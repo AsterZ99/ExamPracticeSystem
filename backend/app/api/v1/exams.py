@@ -9,6 +9,7 @@ from app.models.question import Question
 from app.models.attempt import Attempt
 from app.models.wrong import Wrong
 from app.schemas.exam import ExamCreate, ExamOut
+from app.schemas.question import QuestionOut
 from app.schemas.attempt import AttemptSubmit, AttemptOut
 
 router = APIRouter(prefix="/exams", tags=["exams"])
@@ -37,6 +38,17 @@ def get_exam(exam_id: int, db: Session = Depends(get_db)):
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
     return exam
+
+
+@router.get("/{exam_id}/questions", response_model=list[QuestionOut])
+def get_exam_questions(exam_id: int, db: Session = Depends(get_db)):
+    exam = db.query(Exam).filter(Exam.id == exam_id).first()
+    if not exam:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
+    questions = db.query(Question).filter(Question.id.in_(exam.question_ids)).all()
+    id_order = {qid: i for i, qid in enumerate(exam.question_ids)}
+    questions.sort(key=lambda q: id_order.get(q.id, 0))
+    return questions
 
 
 @router.post("/{exam_id}/submit", response_model=AttemptOut)
