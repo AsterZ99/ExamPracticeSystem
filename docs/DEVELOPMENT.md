@@ -16,6 +16,42 @@
 
 ---
 
+## 1.1 快速开始
+
+### 方式一：Docker 部署（推荐，无需本地安装）
+
+```bash
+# 前置条件：安装 Docker Desktop for Windows
+
+# 一键启动全部服务
+docker compose up -d
+
+# 访问 http://localhost 即可使用
+```
+
+Docker Compose 会自动创建 PostgreSQL 容器 + 后端 API + 前端 Nginx。
+
+### 方式二：本地手动启动
+
+```bash
+# 前置条件：安装 PostgreSQL 并创建数据库 exam_system
+
+# 1. 启动后端
+cd backend
+uv sync                              # 安装依赖
+uv run python scripts/init-db.py     # 初始化数据库表
+uv run uvicorn app.main:app --reload --port 8000   # 启动 API（热重载）
+
+# 2. 新开终端，启动前端
+cd frontend
+pnpm install                         # 安装依赖
+pnpm run dev                         # 启动开发服务器 → http://127.0.0.1:5173
+```
+
+> **PostgreSQL 安装提示**：可用 `docker compose up -d db` 仅启动数据库容器，无需本地安装。
+
+---
+
 ## 2. 项目目录结构
 
 ```
