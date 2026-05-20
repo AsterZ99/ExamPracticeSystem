@@ -1,0 +1,34 @@
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
+import type { User } from '../types'
+import http from '../services/http'
+
+export const useUserStore = defineStore('user', () => {
+  const user = ref<User | null>(null)
+  const token = ref(localStorage.getItem('token') || '')
+
+  async function login(username: string, password: string) {
+    const res = await http.post('/users/login', { username, password })
+    token.value = res.data.access_token
+    localStorage.setItem('token', res.data.access_token)
+    user.value = { id: res.data.user_id, username, role: res.data.role, create_time: '' }
+  }
+
+  async function register(username: string, password: string) {
+    await http.post('/users/register', { username, password })
+  }
+
+  async function fetchMe() {
+    if (!token.value) return
+    const res = await http.get('/users/me')
+    user.value = res.data
+  }
+
+  function logout() {
+    token.value = ''
+    user.value = null
+    localStorage.removeItem('token')
+  }
+
+  return { user, token, login, register, fetchMe, logout }
+})

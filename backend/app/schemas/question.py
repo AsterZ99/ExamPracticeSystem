@@ -1,0 +1,22 @@
+from pydantic import BaseModel, Field
+from typing import Any
+
+
+class QuestionCreate(BaseModel):
+    type: str = Field(..., pattern="^(single|multiple|judge|fill|essay)$")
+    content: str
+    options: list[Any] | None = None
+    answer: str
+    score: int = 1
+    tags: list[str] = []
+    difficulty: int = 1
+
+
+class QuestionOut(QuestionCreate):
+    id: int
+
+    model_config = {"from_attributes": True}
+
+
+class QuestionImport(BaseModel):
+    file: bytes

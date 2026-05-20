@@ -1,0 +1,42 @@
+export interface User {
+  id: number
+  username: string
+  role: string
+  create_time: string
+}
+
+export interface Question {
+  id: number
+  type: string
+  content: string
+  options: string[] | null
+  answer: string
+  score: number
+  tags: string[]
+  difficulty: number
+}
+
+export interface Exam {
+  id: number
+  name: string
+  question_ids: number[]
+  create_time: string
+}
+
+export interface Attempt {
+  id: number
+  user_id: number
+  exam_id: number
+  score: number
+  timestamp: string
+}
+
+export interface Ranking {
+  rank: number
+  user_id: number
+  username: string
+  score: number
+  time?: string
+  total_score?: number
+  attempts?: number
+}
