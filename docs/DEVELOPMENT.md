@@ -30,9 +30,10 @@
 │   │   ├── schemas/        # Pydantic 请求/响应
 │   │   ├── services/       # 核心业务逻辑
 │   │   └── utils/          # 工具类
-│   ├── Dockerfile          # 后端容器镜像
+│   ├── Dockerfile          # 后端容器镜像（基于 uv）
 │   ├── .dockerignore
-│   └── requirements.txt
+│   ├── pyproject.toml      # 依赖管理（uv）
+│   └── uv.lock             # 锁定版本
 │
 ├── frontend/            # Vue 前端
 │   ├── src/
@@ -183,9 +184,9 @@ Docker Compose 包含三个服务：
   - `cd frontend && pnpm install && pnpm run build`
   - 将 `dist/` 目录部署到 Nginx 或 FastAPI 静态目录
 - **后端**：
-  - `cd backend && pip install -r requirements.txt`
-  - 先执行 `python scripts/init-db.py` 初始化数据库表
-  - `uvicorn app.main:app --host 0.0.0.0 --port 8000`
+  - `cd backend && uv sync`（安装依赖，自动创建 `.venv`）
+  - 先执行 `uv run python scripts/init-db.py` 初始化数据库表
+  - `uv run uvicorn app.main:app --host 0.0.0.0 --port 8000`
 - **数据库**：
   - PostgreSQL 单机部署，支持并发读写，局域网内访问
 - **多用户场景**：
@@ -219,16 +220,15 @@ Docker Compose 包含三个服务：
 ```bash
 cd backend
 
-# 1. 创建虚拟环境并安装依赖
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
+# 1. 安装依赖（自动创建 .venv）
+uv sync
 
 # 2. 确保 PostgreSQL 已运行，修改 .env 中的数据库连接
 # 3. 初始化数据库表
-python scripts/init-db.py
+uv run python scripts/init-db.py
 
 # 4. 启动开发服务器（热重载）
-.venv\Scripts\uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
 - API 文档地址：`http://127.0.0.1:8000/docs`（Swagger UI）
@@ -271,8 +271,8 @@ docker compose exec db psql -U postgres -d exam_system
 
 | 场景 | 后端命令 | 前端命令 | 访问地址 |
 |------|---------|---------|---------|
-| 前后端分离调试 | `uvicorn --reload --port 8000` | `pnpm run dev` | `http://127.0.0.1:5173` |
-| 后端独立测试 | `uvicorn --port 8000` | — | `http://127.0.0.1:8000/docs` |
+| 前后端分离调试 | `uv run uvicorn --reload --port 8000` | `pnpm run dev` | `http://127.0.0.1:5173` |
+| 后端独立测试 | `uv run uvicorn --port 8000` | — | `http://127.0.0.1:8000/docs` |
 | Docker 全栈 | `docker compose up -d` | — | `http://127.0.0.1` |
 
 ---

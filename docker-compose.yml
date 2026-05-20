@@ -20,6 +20,8 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/exam_system
       SECRET_KEY: change-this-in-production
+    ports:
+      - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
