@@ -21,30 +21,38 @@
 ```
 /project-root
 │
-├── backend/        # FastAPI 后端
+├── backend/             # FastAPI 后端
 │   ├── app/
-│   │   ├── main.py    # FastAPI 启动入口
-│   │   ├── api/       # API 路由
-│   │   ├── models.py  # 数据库模型（SQLAlchemy / Pydantic）
-│   │   ├── services/  # 核心业务逻辑
-│   │   ├── agent/     # AI Agent 功能（错题本、排行榜）
-│   │   └── utils/     # 工具类（加密、校验等）
-│   └── requirements.txt  # Python 依赖
+│   │   ├── main.py         # FastAPI 启动入口
+│   │   ├── api/            # API 路由
+│   │   ├── core/           # 配置、数据库、安全
+│   │   ├── models/         # SQLAlchemy ORM 模型
+│   │   ├── schemas/        # Pydantic 请求/响应
+│   │   ├── services/       # 核心业务逻辑
+│   │   └── utils/          # 工具类
+│   ├── Dockerfile          # 后端容器镜像
+│   ├── .dockerignore
+│   └── requirements.txt
 │
-├── frontend/       # Vue 前端
+├── frontend/            # Vue 前端
 │   ├── src/
-│   │   ├── components/ # UI 组件
-│   │   ├── pages/      # 页面组件
-│   │   ├── router/     # Vue Router 配置
-│   │   ├── store/      # Pinia 状态管理
-│   │   └── services/   # HTTP 请求服务 (http.ts)
+│   │   ├── components/     # UI 组件
+│   │   ├── pages/          # 页面组件
+│   │   ├── router/         # Vue Router 配置
+│   │   ├── store/          # Pinia 状态管理
+│   │   └── services/       # HTTP 请求服务
+│   ├── Dockerfile          # 前端多阶段构建镜像
+│   ├── nginx.conf          # Nginx 反向代理配置
+│   ├── .dockerignore
 │   └── package.json
 │
 ├── docs/
-│   ├── requirements/   # 需求文档
+│   ├── requirements/       # 需求文档
 │   └── DEVELOPMENT.md
 │
-└── scripts/            # 部署脚本、初始化脚本
+├── scripts/                # 部署脚本、初始化脚本
+├── docker-compose.yml      # 一键启动 PostgreSQL + 后端 + 前端
+└── .gitignore
 ```
 
 
@@ -150,15 +158,36 @@
 ---
 
 ## 6. 部署方案
+
+### 6.1 Docker 部署（推荐）
+
+```bash
+# 一键启动全部服务
+docker compose up -d
+
+# 查看日志
+docker compose logs -f
+
+# 停止服务
+docker compose down
+```
+
+启动后访问 `http://<局域网IP>` 即可使用。  
+Docker Compose 包含三个服务：
+- **db** — PostgreSQL 16，数据持久化到 named volume
+- **backend** — FastAPI + Uvicorn，监听 8000
+- **frontend** — Nginx 托管静态文件 + 反向代理 `/api/` 到后端
+
+### 6.2 手动部署
 - **前端**：
-  - 打包为静态文件 → Nginx 或 FastAPI 静态目录
-  - 浏览器访问局域网 IP + 端口
+  - `cd frontend && pnpm install && pnpm run build`
+  - 将 `dist/` 目录部署到 Nginx 或 FastAPI 静态目录
 - **后端**：
-  - FastAPI + Uvicorn/Gunicorn
-  - API 服务绑定局域网 IP
+  - `cd backend && pip install -r requirements.txt`
+  - 先执行 `python scripts/init-db.py` 初始化数据库表
+  - `uvicorn app.main:app --host 0.0.0.0 --port 8000`
 - **数据库**：
-  - PostgreSQL 单机部署
-  - 支持并发读写，局域网内访问
+  - PostgreSQL 单机部署，支持并发读写，局域网内访问
 - **多用户场景**：
   - 前端请求通过 HTTP 调用后端 API
   - 后端保证事务一致性，错题本、练习提交、排行榜更新正确
@@ -180,5 +209,70 @@
 - 后端 API 遵循 REST 风格
 - 异常处理需清晰可追踪
 - 所有代码需可复现、可测试、可交接
+
+---
+
+## 9. 本地调试
+
+### 9.1 后端调试
+
+```bash
+cd backend
+
+# 1. 创建虚拟环境并安装依赖
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+
+# 2. 确保 PostgreSQL 已运行，修改 .env 中的数据库连接
+# 3. 初始化数据库表
+python scripts/init-db.py
+
+# 4. 启动开发服务器（热重载）
+.venv\Scripts\uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+- API 文档地址：`http://127.0.0.1:8000/docs`（Swagger UI）
+- 代码修改后自动重载，无需手动重启
+- 使用 Pydantic + FastAPI 校验异常，错误以 JSON 格式返回
+
+### 9.2 前端调试
+
+```bash
+cd frontend
+
+# 1. 安装依赖（首次）
+pnpm install
+
+# 2. 启动开发服务器（HMR 热更新）
+pnpm run dev
+```
+
+- Vite 开发服务器默认 `http://127.0.0.1:5173`
+- 通过 `vite.config.ts` 中的 proxy 将 `/api/` 请求转发到后端 8000 端口
+- 修改代码后浏览器自动热更新，无需刷新
+
+### 9.3 Docker 调试
+
+```bash
+# 实时查看所有容器日志
+docker compose logs -f
+
+# 进入后端容器调试
+docker compose exec backend sh
+
+# 进入前端容器调试
+docker compose exec frontend sh
+
+# 查看数据库
+docker compose exec db psql -U postgres -d exam_system
+```
+
+### 9.4 前后端联调提示
+
+| 场景 | 后端命令 | 前端命令 | 访问地址 |
+|------|---------|---------|---------|
+| 前后端分离调试 | `uvicorn --reload --port 8000` | `pnpm run dev` | `http://127.0.0.1:5173` |
+| 后端独立测试 | `uvicorn --port 8000` | — | `http://127.0.0.1:8000/docs` |
+| Docker 全栈 | `docker compose up -d` | — | `http://127.0.0.1` |
 
 ---
