@@ -105,7 +105,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, unref } from 'vue'
 import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { Exam, Question } from '../types'
@@ -166,11 +166,12 @@ function setArrAnswer(qid: number, val: string[]) {
 
 function cellClass(qid: number, i: number): Record<string, boolean> {
   const d = result.value?.details.find((x) => x.question_id === qid)
+  const done = unref(submitted)
   return {
     current: currentIndex.value === i,
-    'correct-cell': submitted && d?.correct === true,
-    'wrong-cell': submitted && d?.correct === false,
-    answered: !submitted && isAnswered(qid),
+    'correct-cell': done && d?.correct === true,
+    'wrong-cell': done && d?.correct === false,
+    answered: !done && isAnswered(qid),
   }
 }
 
