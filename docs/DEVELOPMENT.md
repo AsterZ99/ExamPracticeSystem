@@ -6,12 +6,12 @@
 ## 1. 项目概述
 - **系统类型**：局域网网页考试练习平台  
 - **前端技术栈**：Vue 3 + TypeScript + Pinia + Vue Router + Axios + Element Plus  
-- **包管理**：前端使用 `pnpm`  
-- **后端技术栈**：Python FastAPI + Pydantic + PostgreSQL  
-- **数据库**：PostgreSQL，支持多用户并发读写  
+- **包管理**：前端 `pnpm`，后端 `uv`
+- **后端技术栈**：Python FastAPI + SQLAlchemy + Pydantic + PostgreSQL  
+- **数据库**：PostgreSQL 16，支持多用户并发读写  
 - **部署方式**：
-  - 前端静态文件部署至 Nginx 或 FastAPI 静态目录
-  - 后端 API 服务部署在局域网服务器
+  - Docker Compose 编排三个服务：PostgreSQL + FastAPI 后端 + Nginx 前端
+  - 前端 Nginx 提供静态文件服务，反向代理 `/api/` 到后端
   - 局域网用户通过浏览器访问前端页面
 
 ---
@@ -23,10 +23,11 @@
 ```bash
 # 前置条件：安装 Docker Desktop for Windows
 
-# 一键启动全部服务
-docker compose up -d
+# 一键启动全部服务（构建并启动）
+docker compose up -d --build
 
-# 访问 http://localhost 即可使用
+# 访问 http://localhost:4074 即可使用
+# 默认管理员账号：admin / admin123
 ```
 
 Docker Compose 会自动创建 PostgreSQL 容器 + 后端 API + 前端 Nginx。
@@ -39,8 +40,8 @@ Docker Compose 会自动创建 PostgreSQL 容器 + 后端 API + 前端 Nginx。
 # 1. 启动后端
 cd backend
 uv sync                              # 安装依赖
-uv run python scripts/init-db.py     # 初始化数据库表
 uv run uvicorn app.main:app --reload --port 8000   # 启动 API（热重载）
+# API 文档 → http://127.0.0.1:8000/docs
 
 # 2. 新开终端，启动前端
 cd frontend
@@ -48,7 +49,7 @@ pnpm install                         # 安装依赖
 pnpm run dev                         # 启动开发服务器 → http://127.0.0.1:5173
 ```
 
-> **PostgreSQL 安装提示**：可用 `docker compose up -d db` 仅启动数据库容器，无需本地安装。
+> **PostgreSQL 本地安装提示**：可用 `docker compose up -d db` 仅启动数据库容器，无需本地安装 PostgreSQL。
 
 ---
 
@@ -59,27 +60,36 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │
 ├── backend/             # FastAPI 后端
 │   ├── app/
-│   │   ├── main.py         # FastAPI 启动入口
-│   │   ├── api/            # API 路由
-│   │   ├── core/           # 配置、数据库、安全
-│   │   ├── models/         # SQLAlchemy ORM 模型
-│   │   ├── schemas/        # Pydantic 请求/响应
+│   │   ├── main.py         # FastAPI 启动入口（lifespan: 建表 + 迁移 + 种子管理员）
+│   │   ├── api/v1/         # API 路由（users, questions, exams, wrongs, rankings）
+│   │   ├── core/           # 配置、数据库引擎、JWT 安全
+│   │   ├── models/         # SQLAlchemy ORM 模型（User, Question, Exam, Attempt, Wrong）
+│   │   ├── schemas/        # Pydantic 请求/响应（含 AttemptResult 每题结果）
 │   │   ├── services/       # 核心业务逻辑
 │   │   └── utils/          # 工具类
-│   ├── Dockerfile          # 后端容器镜像（基于 uv）
+│   ├── Dockerfile          # 后端容器镜像（基于 python:3.12-slim + uv）
 │   ├── .dockerignore
 │   ├── pyproject.toml      # 依赖管理（uv）
 │   └── uv.lock             # 锁定版本
 │
 ├── frontend/            # Vue 前端
 │   ├── src/
-│   │   ├── components/     # UI 组件
 │   │   ├── pages/          # 页面组件
-│   │   ├── router/         # Vue Router 配置
-│   │   ├── store/          # Pinia 状态管理
-│   │   └── services/       # HTTP 请求服务
-│   ├── Dockerfile          # 前端多阶段构建镜像
-│   ├── nginx.conf          # Nginx 反向代理配置
+│   │   │   ├── Login.vue       # 单页面登录/注册切换
+│   │   │   ├── Home.vue        # 首页
+│   │   │   ├── ExamList.vue    # 组卷列表
+│   │   │   ├── ExamDetail.vue  # 答题页（含交卷后结果回顾）
+│   │   │   ├── Dashboard.vue   # 个人看板
+│   │   │   ├── Wrongs.vue      # 错题本
+│   │   │   ├── Rankings.vue    # 排行榜
+│   │   │   └── admin/
+│   │   │       └── Questions.vue  # 管理员题库管理
+│   │   ├── router/         # Vue Router 配置（含 auth/admin 路由守卫）
+│   │   ├── store/          # Pinia 用户状态管理
+│   │   ├── services/       # HTTP 请求封装（http.ts）
+│   │   └── types/          # TypeScript 接口定义
+│   ├── Dockerfile          # 前端多阶段构建镜像（node:22-alpine → nginx:alpine）
+│   ├── nginx.conf          # Nginx 反向代理 /api/ 到后端
 │   ├── .dockerignore
 │   └── package.json
 │
@@ -87,11 +97,14 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   ├── requirements/       # 需求文档
 │   └── DEVELOPMENT.md
 │
-├── scripts/                # 部署脚本、初始化脚本
-├── docker-compose.yml      # 一键启动 PostgreSQL + 后端 + 前端
+├── scripts/                # 工具脚本
+│   ├── init-db.py          # 初始化数据库表
+│   ├── seed.py             # 种子管理员
+│   └── sample-questions.csv  # 15题示例题库
+│
+├── docker-compose.yml      # PostgreSQL 16 + 后端 + 前端（端口4074）
 └── .gitignore
 ```
-
 
 ---
 
@@ -100,103 +113,136 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ### 3.1 users
 | 字段 | 类型 | 描述 |
 |------|------|------|
-| id | serial | 用户唯一ID |
-| username | varchar | 用户名 |
-| password_hash | varchar | 密码哈希 |
+| id | serial PK | 用户唯一ID |
+| username | varchar(50) UNIQUE | 用户名 |
+| password_hash | varchar | bcrypt 密码哈希 |
+| role | varchar(20) | `admin` / `user` |
 | create_time | timestamp | 注册时间 |
-| role | enum | 普通用户 / 管理员 |
 
 ### 3.2 questions
 | 字段 | 类型 | 描述 |
 |------|------|------|
-| id | serial | 题目ID |
-| type | enum | 单选/多选/判断/填空/简答 |
+| id | serial PK | 题目ID |
+| type | varchar(20) | `single`/`multiple`/`judge`/`fill`/`essay` |
 | content | text | 题干 |
-| options | json | 可选项（针对选择题） |
-| answer | text/json | 正确答案 |
-| score | int | 分值 |
-| tags | text[] | 标签/知识点 |
-| difficulty | int | 难度等级 |
+| options | json | A-F 选项数组（选择题）；判断题 `["正确","错误"]` |
+| answer | text | 正确答案（多选用 JSON 字符串） |
+| score | int | 分值，默认1 |
+| tags | json | 标签/知识点数组 |
+| difficulty | int | 难度 1-5 |
 
 ### 3.3 exams
 | 字段 | 类型 | 描述 |
 |------|------|------|
-| id | serial | 组卷ID |
-| name | varchar | 组卷名称 |
-| question_ids | int[] | 题目ID列表 |
+| id | serial PK | 组卷ID |
+| name | varchar(100) | 组卷名称 |
+| question_ids | json | 题目ID数组 |
 | duration_minutes | int | 考试时长（分钟），默认30 |
 | create_time | timestamp | 创建时间 |
 
 ### 3.4 attempts
 | 字段 | 类型 | 描述 |
 |------|------|------|
-| id | serial | 尝试记录ID |
-| user_id | int | 用户ID |
-| exam_id | int | 组卷ID |
-| answers | json | 用户答案 |
+| id | serial PK | 尝试记录ID |
+| user_id | int FK→users | 用户ID |
+| exam_id | int FK→exams | 组卷ID |
+| answers | json | `{question_id: user_answer}` |
 | score | int | 得分 |
 | timestamp | timestamp | 提交时间 |
 
 ### 3.5 wrongs
 | 字段 | 类型 | 描述 |
 |------|------|------|
-| id | serial | 错题记录ID |
-| user_id | int | 用户ID |
-| question_id | int | 题目ID |
+| id | serial PK | 错题记录ID |
+| user_id | int FK→users | 用户ID |
+| question_id | int FK→questions | 题目ID |
 | last_attempt | timestamp | 最近一次练习时间 |
 | wrong_count | int | 错误次数 |
 
 ---
 
-## 4. 后端 API 设计（FastAPI）
+## 4. 后端 API 设计
+
+所有 API 统一前缀 `/api/v1`。
 
 ### 4.1 用户管理
-- **POST /users/register** – 用户注册
-- **POST /users/login** – 用户登录
-- **GET /users/{id}** – 获取用户信息
-- **GET /users/{id}/dashboard** – 获取个人看板数据
+- **POST /api/v1/users/register** – 注册新用户（201）
+- **POST /api/v1/users/login** – 登录，返回 JWT token
+- **GET /api/v1/users/me** – 获取当前用户信息
+- **GET /api/v1/users/{id}/dashboard** – 个人看板数据（总练习数、正确率、错题数、得分历史）
 
-### 4.2 题库管理
-- **POST /questions/import** – 导入题库（CSV/Excel）
-- **GET /questions** – 查询题目（可筛选题型/标签/难度）
-- **GET /questions/{id}** – 获取单题信息
-- **PUT /questions/{id}** – 编辑题目
-- **DELETE /questions/{id}** – 删除题目
+### 4.2 题库管理（管理员）
+- **GET /api/v1/questions** – 查询题目（可选 type/tag/difficulty 筛选，skip/limit 分页）
+- **POST /api/v1/questions** – 创建单题（201）
+- **GET /api/v1/questions/{id}** – 获取单题
+- **PUT /api/v1/questions/{id}** – 编辑题目
+- **DELETE /api/v1/questions/{id}** – 删除题目（204）
+- **POST /api/v1/questions/import** – 批量导入 CSV/Excel（支持 `exam_name` 表单参数自动创建组卷）
 
 ### 4.3 组卷与练习
-- **POST /exams** – 创建组卷（含 `duration_minutes`，默认30分钟）
-- **GET /exams/{id}** – 获取组卷信息
-- **GET /exams/{id}/questions** – 获取组卷的全部题目
-- **POST /exams/{id}/submit** – 提交答案
-- **GET /exams/{id}/results** – 获取成绩
+- **GET /api/v1/exams** – 获取所有组卷列表
+- **POST /api/v1/exams** – 创建组卷（含 `duration_minutes`，默认30）
+- **GET /api/v1/exams/{id}** – 获取组卷信息
+- **GET /api/v1/exams/{id}/questions** – 获取组卷全部题目
+- **POST /api/v1/exams/{id}/submit** – 提交答案，返回 `AttemptResult`（含每题正确/错误详情）
+- **GET /api/v1/exams/{id}/results** – 获取组卷所有提交记录
+- **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜（得分降序）
 
-### 4.4 错题本
-- **GET /users/{id}/wrongs** – 获取错题
-- **POST /users/{id}/wrongs/retry** – 再练习
-- **DELETE /users/{id}/wrongs/{question_id}** – 删除错题
+### 4.4 提交响应（AttemptResult）
+```json
+{
+  "attempt_id": 1,
+  "score": 8,
+  "total": 15,
+  "details": [
+    { "question_id": 1, "correct": true, "user_answer": "A", "correct_answer": "A", "score": 1 },
+    { "question_id": 2, "correct": false, "user_answer": "B", "correct_answer": "C", "score": 0 }
+  ]
+}
+```
 
-### 4.5 排行榜
-- **GET /pk/rankings** – 全局排行榜
-- **GET /exams/{id}/rankings** – 获取指定组卷排行榜
+### 4.5 错题本
+- **GET /api/v1/users/{id}/wrongs** – 获取错题列表（可选 type/tag 筛选）
+- **POST /api/v1/users/{id}/wrongs/retry** – 返回所有错题用于重练
+- **DELETE /api/v1/users/{id}/wrongs/{question_id}** – 删除错题记录（204）
+
+### 4.6 排行榜
+- **GET /api/v1/pk/rankings** – 全局排行榜（汇总所有attempt）
+- **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜
 
 ---
 
 ## 5. 前端架构说明
-- **UI 组件库**：Element Plus
-- **页面**：
-  - 登录/注册
-  - 题库管理（管理员）
-  - 练习页面（左右分栏布局）
-    - **顶部栏**：组卷名称、倒计时器、进度统计
-    - **左侧面板**：题目导航网格（题号 + 题型 + 已答/未答/当前状态颜色区分，点击跳转）
-    - **右侧面板**：单题展示 + A-F 选项 + 上一题/下一题按钮
-    - **底部栏**：提交按钮
-  - 个人看板页面（统计图、错题本）
-  - 排行榜页面（组卷排名、全局排名）
-- **状态管理**：
-  - Pinia 管理用户信息、练习进度、排行榜数据
-- **服务封装**：
-  - `frontend/src/services/http.ts`：统一管理 API 调用、错误处理、请求拦截
+
+### 5.1 页面路由
+| 路径 | 页面 | 权限 |
+|------|------|------|
+| `/login` | 登录/注册 | 公开 |
+| `/` | 首页 | 登录用户 |
+| `/exams` | 组卷列表 | 登录用户 |
+| `/exams/:id` | 答题页 | 登录用户 |
+| `/exams/:id/rankings` | 组卷排行榜 | 登录用户 |
+| `/dashboard` | 个人看板 | 登录用户 |
+| `/wrongs` | 错题本 | 登录用户 |
+| `/rankings` | 全局排行榜 | 登录用户 |
+| `/admin` | 题库管理 | 管理员 |
+
+### 5.2 答题页面（ExamDetail.vue）
+- **顶部栏**：组卷名称、得分（交卷后）/ 倒计时（交卷前）、进度统计
+- **左侧面板**：题目导航网格（题号 + 题型）
+  - 交卷前：灰=未答、绿=已答、蓝=当前
+  - 交卷后：绿=正确、红=错误
+- **右侧面板**：单题展示，A-F 选项
+  - 交卷后选项禁用，绿色高亮正确答案，红色高亮错误选择
+  - 填空/简答题显示用户答案 vs 正确答案
+- **底部栏**：提交按钮（交卷前）/ 返回按钮（交卷后）
+- 倒计时归零自动交卷
+
+### 5.3 状态管理
+- Pinia `useUserStore`：token、用户信息、登录/登出/注册
+
+### 5.4 HTTP 服务封装
+- `frontend/src/services/http.ts`：Axios 实例，自动附加 JWT 请求头，401 自动跳转登录
 
 ---
 
@@ -205,116 +251,77 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ### 6.1 Docker 部署（推荐）
 
 ```bash
-# 一键启动全部服务
-docker compose up -d
+# 构建并启动全部服务
+docker compose up -d --build
 
 # 查看日志
 docker compose logs -f
 
-# 停止服务
+# 停止并移除容器（保留数据卷）
 docker compose down
 ```
 
-启动后访问 `http://<局域网IP>` 即可使用。  
-Docker Compose 包含三个服务：
-- **db** — PostgreSQL 16，数据持久化到 named volume
-- **backend** — FastAPI + Uvicorn，监听 8000
-- **frontend** — Nginx 托管静态文件 + 反向代理 `/api/` 到后端
+启动后访问 `http://<局域网IP>:4074`。
 
-### 6.2 手动部署
-- **前端**：
-  - `cd frontend && pnpm install && pnpm run build`
-  - 将 `dist/` 目录部署到 Nginx 或 FastAPI 静态目录
-- **后端**：
-  - `cd backend && uv sync`（安装依赖，自动创建 `.venv`）
-  - 先执行 `uv run python scripts/init-db.py` 初始化数据库表
-  - `uv run uvicorn app.main:app --host 0.0.0.0 --port 8000`
-- **数据库**：
-  - PostgreSQL 单机部署，支持并发读写，局域网内访问
-- **多用户场景**：
-  - 前端请求通过 HTTP 调用后端 API
-  - 后端保证事务一致性，错题本、练习提交、排行榜更新正确
+### 6.2 服务说明
+| 服务 | 镜像 | 端口映射 | 说明 |
+|------|------|---------|------|
+| db | postgres:16-alpine | — | PostgreSQL 数据库，数据持久化到 `pgdata` 卷 |
+| backend | 本地构建 | 8000:8000 | FastAPI + Uvicorn，自动建表 + 迁移 + 种子管理员 |
+| frontend | 本地构建 | 4074:80 | Nginx 托管前端静态文件 + 反向代理 `/api/` |
+
+### 6.3 手动部署
+- **前端**：`cd frontend && pnpm install && pnpm run build`，将 `dist/` 部署到 Nginx
+- **后端**：`cd backend && uv sync && uv run uvicorn app.main:app --host 0.0.0.0 --port 8000`
+- **数据库**：`docker compose up -d db` 或本地安装 PostgreSQL
 
 ---
 
-## 7. 验收与测试说明
-- 用户登录/注册功能通过表单验证及后端认证测试
-- 题库导入成功，题型、分值、标签解析正确
-- 练习提交计算成绩、更新错题本准确
-- 排行榜在用户提交组卷后正确更新排名
-- 前端页面显示正确，无卡顿
-- API 响应时间 < 500ms，支持几十人同时使用
+## 7. 质量门禁
+
+| 等级 | 触发条件 | 检查命令 |
+|------|---------|---------|
+| L1 | 界面小改/纯展示 | `pnpm run type-check`（前端） |
+| L2 | 业务流程/练习提交/组卷 | L1 通过 + `python -m compileall app`（后端） |
+| L3 | 跨模块/全局修改 | L2 通过 + 补充验收映射 |
 
 ---
 
-## 8. 开发约束
-- 前端组件按模块拆分，禁止超大文件
-- 后端 API 遵循 REST 风格
-- 异常处理需清晰可追踪
-- 所有代码需可复现、可测试、可交接
+## 8. 本地调试
 
----
-
-## 9. 本地调试
-
-### 9.1 后端调试
-
+### 8.1 后端
 ```bash
 cd backend
-
-# 1. 安装依赖（自动创建 .venv）
 uv sync
-
-# 2. 确保 PostgreSQL 已运行，修改 .env 中的数据库连接
-# 3. 初始化数据库表
-uv run python scripts/init-db.py
-
-# 4. 启动开发服务器（热重载）
 uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
+- Swagger UI：`http://127.0.0.1:8000/docs`
+- 数据库表自动建，管理员自动种子，无需手动 init-db
 
-- API 文档地址：`http://127.0.0.1:8000/docs`（Swagger UI）
-- 代码修改后自动重载，无需手动重启
-- 使用 Pydantic + FastAPI 校验异常，错误以 JSON 格式返回
-
-### 9.2 前端调试
-
+### 8.2 前端
 ```bash
 cd frontend
-
-# 1. 安装依赖（首次）
 pnpm install
-
-# 2. 启动开发服务器（HMR 热更新）
 pnpm run dev
 ```
+- Vite HMR 开发服务器 `http://127.0.0.1:5173`
+- `vite.config.ts` 中 proxy `/api/` → 后端 8000 端口
 
-- Vite 开发服务器默认 `http://127.0.0.1:5173`
-- 通过 `vite.config.ts` 中的 proxy 将 `/api/` 请求转发到后端 8000 端口
-- 修改代码后浏览器自动热更新，无需刷新
-
-### 9.3 Docker 调试
-
+### 8.3 Docker 调试
 ```bash
-# 实时查看所有容器日志
 docker compose logs -f
-
-# 进入后端容器调试
 docker compose exec backend sh
-
-# 进入前端容器调试
 docker compose exec frontend sh
-
-# 查看数据库
 docker compose exec db psql -U postgres -d exam_system
 ```
 
-### 9.4 前后端联调提示
-
+### 8.4 联调对照表
 | 场景 | 后端命令 | 前端命令 | 访问地址 |
 |------|---------|---------|---------|
 | 前后端分离调试 | `uv run uvicorn --reload --port 8000` | `pnpm run dev` | `http://127.0.0.1:5173` |
 | 后端独立测试 | `uv run uvicorn --port 8000` | — | `http://127.0.0.1:8000/docs` |
-| Docker 全栈 | `docker compose up -d` | — | `http://127.0.0.1` |
+| Docker 全栈 | `docker compose up -d --build` | — | `http://localhost:4074` |
 
 ---
+
+最后更新：2026-05-22

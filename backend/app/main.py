@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.v1 import router as api_router
@@ -8,6 +9,16 @@ from app.core.database import engine, SessionLocal, Base
 from app.core.security import hash_password
 from app.models.user import User
 import app.models  # noqa: F401 - register models
+
+
+def _migrate():
+    """Add missing columns for existing databases."""
+    with engine.connect() as conn:
+        try:
+            conn.execute(text("ALTER TABLE exams ADD COLUMN duration_minutes INTEGER DEFAULT 30"))
+            conn.commit()
+        except Exception:
+            conn.rollback()
 
 
 def _seed_admin():
@@ -24,6 +35,7 @@ def _seed_admin():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    _migrate()
     _seed_admin()
     yield
 

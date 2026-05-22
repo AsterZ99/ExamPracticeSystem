@@ -2,80 +2,88 @@
 
 ## 1. 系统概述
 本系统为局域网内考试练习平台，前端网页访问，后端 FastAPI 提供 API，数据库使用 PostgreSQL。  
-前端使用 Vue 3 + Element Plus，包管理使用 `pnpm`。  
+前端使用 Vue 3 + Element Plus，包管理使用 `pnpm`，后端使用 `uv`。  
 系统目标：
 - 多用户支持（几十人局域网内同时使用）
 - 支持多种题型、组卷、练习模式
+- 交卷后在线查阅答题详情（正确/错误标记、答案对比）
 - 提供个人看板、错题本及排行榜功能
-- 高可用、轻量级、易部署
+- 高可用、轻量级、易部署（Docker Compose）
 
 ---
 
 ## 2. 功能需求
 
 ### 2.1 用户系统
-- 用户注册 / 登录 / 登出
+- 用户注册 / 登录 / 登出（登录注册同页面切换）
 - 权限管理：
   - 普通用户：练习、组卷、查看个人看板、错题本、排行榜
-  - 管理员：题库管理、用户管理
-- 用户信息包括：
-  - 用户名、密码（加密存储）、注册时间、练习历史、排行榜成绩
-- 用户登录后可访问个人看板和错题本
+  - 管理员：题库管理（CRUD + 导入）、用户管理
+- 用户信息包括：用户名、密码（bcrypt 加密存储）、注册时间、练习历史、排行榜成绩
+- JWT 认证，前端自动附带 token，401 跳转登录
 
 ---
 
 ### 2.2 题库管理
 - 支持导入 CSV / Excel 格式题库
+  - 导入时支持 `exam_name` 参数，自动创建组卷并关联所有导入题目
 - 支持题型：
-  - 单选、多选、判断、填空、简答
+  - 单选（single）、多选（multiple）、判断（judge）、填空（fill）、简答（essay）
 - 题目属性：
-  - 分值、难度等级、标签/知识点
+  - 分值（score）、难度等级（difficulty 1-5）、标签/知识点（tags）
+  - 选择题 A~F 六选项（option_a ~ option_f）
 - 功能：
-  - 查询题目（按题型、标签、难度）
+  - 查询题目（按题型、标签、难度筛选、分页）
   - 编辑、删除、批量管理
-  - 自动检查重复题目
 
 ---
 
 ### 2.3 组卷与练习
-- **自定义组卷**：
-  - 选择题型、题目数量、分值
-  - 随机抽题，可按标签或难度筛选
-- **练习模式**：
-  - 顺序练习 / 乱序练习
-  - 可选择题型练习
-  - 显示正确答案或解析（可选）
-- **练习提交**：
-  - 每次练习记录答案、得分、错误题目
-  - 自动写入错题本
+- **组卷创建**：
+  - 管理员通过导入 CSV 或手动创建组卷
+  - 指定组卷名称、题目列表、考试时长（duration_minutes）
+- **练习页面**（ExamDetail.vue）：
+  - **顶部栏**：组卷名称 + 倒计时器（交卷前）/ 得分（交卷后）+ 已答进度
+  - **左侧面板**：题目导航网格（题号 + 题型）
+    - 交卷前：灰=未答、绿=已答、蓝=当前题
+    - 交卷后：绿=正确、红=错误
+  - **右侧面板**：单题展示 + A-F 选项（单选/多选用 radio/checkbox，判断用二选一，填空/简答用 textarea）
+  - **底部提交栏**：提交按钮（交卷前）/ 返回列表（交卷后）
+- **自动交卷**：倒计时归零自动提交
+- **提交响应**：后端返回 `AttemptResult`，包含总分、每题正确/错误标记、用户答案 vs 正确答案
+- **交卷后回顾**：
+  - 选项禁用，绿色高亮正确答案、红色高亮用户错误选择
+  - 填空/简答题显示用户答案和正确答案对比
+  - 导航网格显示正确/错误颜色标记
+- **成绩计算**：每题取 `question.score`，提交时与正确答案比对自动评分
+- **错题记录**：提交时自动将错误题目写入错题本（wrongs 表）
 
 ---
 
 ### 2.4 错题本
-- 自动收集用户练习错误题
-- 可按题型、标签、时间筛选
-- 提供再次练习功能
-- 成功练习后更新状态，减少重复记录
+- 自动收集用户练习错误题（每道题首次错误时插入，重复错误增加计数）
+- 可按题型、标签筛选
+- 提供重练功能（返回所有错题供再次练习）
+- 支持删除错题记录
 
 ---
 
 ### 2.5 个人看板
 - 显示用户练习统计：
   - 总练习次数、正确率、错题数量
-  - 分数趋势图、答题历史
-- 支持导出报告（JSON / CSV 可选）
+  - 最后 20 次得分历史（用于趋势图展示）
+- 支持导出报告（JSON / CSV，可选）
 
 ---
 
 ### 2.6 排行榜
-- **全局排行榜**：展示所有用户的累计得分排名
+- **全局排行榜**：展示所有用户的累计总分排名（聚合所有 attempt）
 - **组卷排行榜**：每套组卷独立排名，展示完成该组卷的用户得分与排名
 - **排名规则**：按得分从高到低排序，得分相同按完成时间先后
 - **交互方式**：
   - 用户完成组卷提交后，自动参与该组卷排行榜
   - 排行榜页面可查看全局排名或按组卷筛选
-  - 排名结果异步更新，无需实时通信
-- **数据展示**：排名、用户名、得分、完成时间
+  - 排名结果异步更新（POST /submit 时写入，查询时聚合）
 
 ---
 
@@ -84,71 +92,237 @@
   - 支持几十人同时在线练习，前端不卡顿
   - 题库查询、练习提交响应时间 < 500ms
 - **安全**：
-  - 用户密码加密存储（bcrypt）
-  - API 使用 JWT 或会话 token 验证
-  - 局域网内访问，CORS 限定局域网 IP
+  - 用户密码 bcrypt 加密存储
+  - API 使用 JWT token 验证
+  - 局域网内访问
 - **可维护性**：
-  - 前后端分离
-  - REST API 规范化
+  - 前后端分离，REST API 规范化
   - 模块化组件设计
 - **可部署性**：
-  - FastAPI + PostgreSQL，静态前端文件部署到 Nginx 或 FastAPI 静态服务
-  - 单机部署或局域网多用户部署均可
+  - Docker Compose 一键部署（PostgreSQL + FastAPI + Nginx）
+  - Nginx 前端反向代理 `/api/` 到后端
+  - 前端端口 4074
 
 ---
 
-## 4. 数据存储设计（概略）
-- **users**：用户信息
-- **questions**：题库
-- **exams**：组卷信息
-- **attempts**：用户练习记录
-- **wrongs**：错题本
-- 数据库建议使用 PostgreSQL，支持并发读写
+## 4. 数据存储设计
+
+### 4.1 users（用户）
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| id | serial PK | 用户唯一ID |
+| username | varchar(50) UNIQUE | 用户名 |
+| password_hash | varchar | bcrypt 密码哈希 |
+| role | varchar(20) | `admin` / `user` |
+| create_time | timestamp | 注册时间 |
+
+### 4.2 questions（题库）
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| id | serial PK | 题目ID |
+| type | varchar(20) | `single`/`multiple`/`judge`/`fill`/`essay` |
+| content | text | 题干 |
+| options | json | A-F 选项数组 |
+| answer | text | 正确答案 |
+| score | int | 分值 |
+| tags | json | 标签/知识点数组 |
+| difficulty | int | 难度 1-5 |
+
+### 4.3 exams（组卷）
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| id | serial PK | 组卷ID |
+| name | varchar(100) | 组卷名称 |
+| question_ids | json | 题目ID数组 |
+| duration_minutes | int | 考试时长（分钟），默认30 |
+| create_time | timestamp | 创建时间 |
+
+### 4.4 attempts（答题记录）
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| id | serial PK | 记录ID |
+| user_id | int FK | 用户ID |
+| exam_id | int FK | 组卷ID |
+| answers | json | `{question_id: user_answer}` |
+| score | int | 得分 |
+| timestamp | timestamp | 提交时间 |
+
+### 4.5 wrongs（错题本）
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| id | serial PK | 记录ID |
+| user_id | int FK | 用户ID |
+| question_id | int FK | 题目ID |
+| last_attempt | timestamp | 最近错误时间 |
+| wrong_count | int | 错误次数 |
 
 ---
 
-## 5. API 概览（示例）
-- 用户：
-  - POST `/users/register` 注册
-  - POST `/users/login` 登录
-  - GET `/users/{id}` 获取用户信息
-- 题库：
-  - POST `/questions/import` 导入题库
-  - GET `/questions` 查询题目
-- 练习：
-  - POST `/exams` 创建组卷
-  - POST `/exams/{id}/submit` 提交答案
-  - GET `/exams/{id}/results` 获取成绩
-- 错题本：
-  - GET `/users/{id}/wrongs` 获取错题
-  - POST `/users/{id}/wrongs/retry` 再练习
-- 排行榜：
-  - GET `/pk/rankings` 获取全局排行榜
-  - GET `/exams/{id}/rankings` 获取指定组卷排行榜
+## 5. API 概览
+
+所有 API 统一前缀 `/api/v1`。
+
+### 5.1 用户
+| 方法 | 路径 | 描述 | 认证 |
+|------|------|------|------|
+| POST | /api/v1/users/register | 注册 | 无 |
+| POST | /api/v1/users/login | 登录（返回 JWT） | 无 |
+| GET | /api/v1/users/me | 当前用户信息 | 是 |
+| GET | /api/v1/users/{id}/dashboard | 个人看板数据 | 是 |
+
+### 5.2 题库
+| 方法 | 路径 | 描述 | 认证 |
+|------|------|------|------|
+| GET | /api/v1/questions | 查询题目 | 是 |
+| POST | /api/v1/questions | 创建题目 | 管理员 |
+| GET | /api/v1/questions/{id} | 获取题目 | 是 |
+| PUT | /api/v1/questions/{id} | 编辑题目 | 管理员 |
+| DELETE | /api/v1/questions/{id} | 删除题目 | 管理员 |
+| POST | /api/v1/questions/import | CSV/Excel 导入 | 管理员 |
+
+### 5.3 组卷
+| 方法 | 路径 | 描述 | 认证 |
+|------|------|------|------|
+| GET | /api/v1/exams | 组卷列表 | 是 |
+| POST | /api/v1/exams | 创建组卷 | 管理员 |
+| GET | /api/v1/exams/{id} | 获取组卷 | 是 |
+| GET | /api/v1/exams/{id}/questions | 获取组卷题目 | 是 |
+| POST | /api/v1/exams/{id}/submit | 提交答案 | 是 |
+| GET | /api/v1/exams/{id}/results | 提交记录 | 是 |
+
+### 5.4 错题本
+| 方法 | 路径 | 描述 | 认证 |
+|------|------|------|------|
+| GET | /api/v1/users/{id}/wrongs | 获取错题 | 是 |
+| POST | /api/v1/users/{id}/wrongs/retry | 重练 | 是 |
+| DELETE | /api/v1/users/{id}/wrongs/{qid} | 删除错题 | 是 |
+
+### 5.5 排行榜
+| 方法 | 路径 | 描述 | 认证 |
+|------|------|------|------|
+| GET | /api/v1/pk/rankings | 全局排行榜 | 是 |
+| GET | /api/v1/exams/{id}/rankings | 组卷排行榜 | 是 |
+
+### 5.6 提交响应格式（AttemptResult）
+```json
+{
+  "attempt_id": 1,
+  "score": 8,
+  "total": 15,
+  "details": [
+    { "question_id": 1, "correct": true, "user_answer": "A", "correct_answer": "A", "score": 1 },
+    { "question_id": 2, "correct": false, "user_answer": "B", "correct_answer": "C", "score": 0 }
+  ]
+}
+```
 
 ---
 
-## 6. 前端功能概览
-- 用户登录/注册页面
-- 题库浏览/导入页面（管理员）
-- 练习页面（顺序/乱序、题型选择）
-- 个人看板页面（统计图、成绩、错题本）
-- 排行榜页面（组卷排名、全局排名）
+## 6. 前端页面说明
+
+### 6.1 页面路由
+| 路径 | 页面 | 权限 | 说明 |
+|------|------|------|------|
+| `/login` | 登录/注册 | 公开 | 单页面登录/注册切换 |
+| `/` | 首页 | 用户 | 功能入口导航 |
+| `/exams` | 组卷列表 | 用户 | 所有可用组卷 |
+| `/exams/:id` | 答题页 | 用户 | 答题 + 交卷后结果回顾 |
+| `/exams/:id/rankings` | 组卷排行榜 | 用户 | 指定组卷的排名 |
+| `/dashboard` | 个人看板 | 用户 | 练习统计 |
+| `/wrongs` | 错题本 | 用户 | 错题管理 |
+| `/rankings` | 全局排行榜 | 用户 | 全局排名 |
+| `/admin` | 题库管理 | 管理员 | CRUD + CSV/Excel 导入 |
+
+### 6.2 答题页（ExamDetail.vue）交卷前后对比
+| 区域 | 交卷前 | 交卷后 |
+|------|--------|--------|
+| 顶部栏 | 组卷名称 + 倒计时 + 已答进度 | 组卷名称 + 得分 + 已答进度 |
+| 导航网格 | 灰=未答、绿=已答、蓝=当前 | 绿=正确、红=错误 |
+| 选项 | 可点选/输入 | 禁用，绿色=正确答案，红色=错误选择 |
+| 填空/简答 | textarea 可输入 | 显示用户答案 vs 正确答案 |
+| 底部 | 提交按钮（确认弹窗） | 返回组卷列表按钮 |
 
 ---
 
-## 7. 验收标准示例
-| 功能模块 | 验收标准 |
-|---------|-----------|
-| 用户登录 | 输入正确用户名密码成功登录，错误信息正确显示 |
-| 题库导入 | CSV/Excel 成功导入题目，题型、分值、标签正确解析 |
-| 练习提交 | 用户答题提交成功，成绩正确计算，错题本更新 |
-| 组卷排行榜 | 用户完成组卷后该组卷排行榜正确更新 |
-| 看板统计 | 正确率、练习次数、分数趋势与数据一致 |
+## 7. 验收标准
+
+### 7.1 用户系统
+| 验收项 | 验证方法 |
+|--------|---------|
+| AC1: 注册新用户 | POST /users/register，201 返回用户信息 |
+| AC2: 注册重复用户名 | POST /users/register 相同用户名，409 返回错误 |
+| AC3: 登录成功返回 JWT | POST /users/login 正确密码，200 返回 access_token |
+| AC4: 登录失败返回错误 | POST /users/login 错误密码，401 返回错误 |
+| AC5: 未认证无法访问受保护路由 | 不带 token 访问 /api/v1/users/me，401 返回 |
+
+### 7.2 题库管理
+| 验收项 | 验证方法 |
+|--------|---------|
+| AC6: 管理员创建题目 | POST /questions，201 返回题目信息 |
+| AC7: 管理员编辑题目 | PUT /questions/{id}，200 返回更新后题目 |
+| AC8: 管理员删除题目 | DELETE /questions/{id}，204 无内容 |
+| AC9: 非管理员无法操作题库 | 普通用户 POST /questions，403 返回 |
+| AC10: CSV 导入成功 | POST /questions/import 上传 sample-questions.csv，200 返回导入数量和 exam_id |
+| AC11: 导入时自动创建组卷 | 带 exam_name 参数导入，返回 exam_id，GET /exams/{exam_id} 可查 |
+| AC12: 按题型筛选 | GET /questions?type=single，仅返回单选题 |
+
+### 7.3 组卷与练习
+| 验收项 | 验证方法 |
+|--------|---------|
+| AC13: 查看组卷列表 | GET /exams，返回所有组卷 |
+| AC14: 获取组卷题目 | GET /exams/{id}/questions，返回题目数组 |
+| AC15: 提交答案 | POST /exams/{id}/submit，返回 AttemptResult |
+| AC16: 提交后每题正误正确标记 | AttemptResult.details 中 correct 字段与用户实际答题一致 |
+| AC17: 分数计算正确 | score 等于答对题的 score 之和，total 等于所有题 score 之和 |
+| AC18: 交卷后选项禁用 | 前端验证：submit 后所有 input/radio/checkbox 为 disabled |
+| AC19: 正确选项绿色高亮 | 前端验证：正确选项有 correct-option class |
+| AC20: 错误选项红色高亮 | 前端验证：用户错误选择有 wrong-option class |
+| AC21: 导航网格正确显示结果 | 前端验证：正确题绿色、错误题红色 |
+| AC22: 倒计时归零自动交卷 | 等待计时器归零或手动测试 interval 逻辑 |
+
+### 7.4 错题本
+| 验收项 | 验证方法 |
+|--------|---------|
+| AC23: 答错题自动写入错题本 | 提交有错题后 GET /users/{id}/wrongs 包含该题 |
+| AC24: 同一题重复错误增加计数 | 再次答错同一题，wrong_count 递增 |
+| AC25: 删除错题 | DELETE /users/{id}/wrongs/{qid}，204 删除成功 |
+
+### 7.5 排行榜
+| 验收项 | 验证方法 |
+|--------|---------|
+| AC26: 提交后自动进入组卷排行榜 | POST submit 后 GET /exams/{id}/rankings 包含该用户 |
+| AC27: 组卷排行按得分降序 | 验证 ranking 数组 score 非递增 |
+| AC28: 全局排行榜聚合所有 attempt 得分 | GET /pk/rankings 返回 total_score 汇总 |
 
 ---
 
-## 8. 附加说明
+## 8. 当前进度与变更记录
+
+### 当前进度
+- 已实现：用户系统（注册/登录/JWT 认证）
+- 已实现：题库管理（CRUD + CSV/Excel 导入 + exam_name 自动创建组卷）
+- 已实现：组卷与练习（答题页含导航网格/计时/交卷/结果回顾）
+- 已实现：错题本（自动记录/计数/筛选/删除/重练）
+- 已实现：排行榜（全局排名 + 组卷排名）
+- 已实现：个人看板（练习次数/正确率/错题数/得分历史）
+- 已实现：管理员自动种子（admin / admin123）
+- 已实现：Docker Compose 部署（端口 4074）
+
+### 变更记录
+| 日期 | 变更内容 |
+|------|---------|
+| 2026-05-20 | 项目初始化，基础架构搭建 |
+| 2026-05-20 | 登录注册页面修复，bcrypt 版本锁定 |
+| 2026-05-20 | 管理员功能（题库管理 + CSV/Excel 导入 + exam_name） |
+| 2026-05-21 | ExamDetail 交卷后结果回顾页面重写 |
+| 2026-05-22 | 新增 duration_minutes 字段及数据库迁移 |
+
+---
+
+## 9. 附加说明
 - 所有功能需局域网内可访问
-- 支持多用户同时操作（PostgreSQL 保障并发）
+- 支持多用户同时操作（PostgreSQL 事务保障并发）
 - 前端仅网页访问，无需桌面客户端
+- **Docker 部署访问地址**：`http://<服务器IP>:4074`
+- **管理员默认账号**：admin / admin123
+- **自动建表**：main.py lifespan 使用 `create_all` + `_migrate()` 自动建表加列，无需手动执行脚本
