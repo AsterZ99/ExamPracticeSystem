@@ -5,6 +5,7 @@ import openpyxl
 import csv
 import io
 import json
+import re
 
 from app.core.database import get_db
 from app.core.security import require_admin
@@ -87,6 +88,65 @@ def update_question(question_id: int, body: QuestionCreate, db: Session = Depend
     return q
 
 
+@router.post("/import/preview")
+def import_preview(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
+    raw = file.file.read()
+
+    if ext == "csv":
+        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+        headers = reader.fieldnames or []
+        sample = []
+        for i, row in enumerate(reader):
+            if i >= 5:
+                break
+            sample.append(row)
+        return {"headers": headers, "sample": sample, "total": reader.line_num - 1}
+    elif ext in ("xlsx", "xls"):
+        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
+        ws = wb.active
+        headers = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1))]
+        sample = []
+        total = 0
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            if all(v is None for v in row):
+                break
+            total += 1
+            if len(sample) < 5:
+                sample.append(dict(zip(headers, row)))
+        return {"headers": headers, "sample": sample, "total": total}
+    elif ext == "txt":
+        text = raw.decode("utf-8-sig")
+        blocks = re.split(r"\n\s*\n", text.strip())
+        rows = []
+        for block in blocks:
+            lines = block.strip().splitlines()
+            if not lines:
+                continue
+            row: dict[str, str] = {}
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                if "=" in line:
+                    k, _, v = line.partition("=")
+                elif ":" in line:
+                    k, _, v = line.partition(":")
+                else:
+                    continue
+                row[k.strip().lower()] = v.strip()
+            if row.get("type") and row.get("content"):
+                rows.append(row)
+        headers = list(set(k for r in rows for k in r))
+        return {"headers": headers, "sample": rows[:5], "total": len(rows)}
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported file format")
+
+
 @router.delete("/{question_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_question(question_id: int, db: Session = Depends(get_db), _=Depends(require_admin)):
     q = db.query(Question).filter(Question.id == question_id).first()
@@ -96,27 +156,65 @@ def delete_question(question_id: int, db: Session = Depends(get_db), _=Depends(r
     db.commit()
 
 
+def _apply_mapping(rows: list[dict], mapping: dict[str, str]) -> list[dict]:
+    if not mapping:
+        return rows
+    result = []
+    for r in rows:
+        mapped = {}
+        for k, v in r.items():
+            target = mapping.get(k, k)
+            mapped[target] = v
+        result.append(mapped)
+    return result
+
+
 @router.post("/import", response_model=list[QuestionOut], status_code=status.HTTP_201_CREATED)
 def import_questions(
     file: UploadFile = File(...),
     exam_name: str | None = Form(None),
     bank_id: int | None = Form(None),
+    column_mapping: str | None = Form(None, description="JSON dict mapping source columns to target fields"),
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
     ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
     raw = file.file.read()
+    mapping: dict[str, str] = json.loads(column_mapping) if column_mapping else {}
 
     rows: list[dict] = []
     if ext == "csv":
         reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
-        rows = list(reader)
+        rows = _apply_mapping(list(reader), mapping)
     elif ext in ("xlsx", "xls"):
         wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
         ws = wb.active
         headers = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1))]
+        raw_rows = []
         for row in ws.iter_rows(min_row=2, values_only=True):
-            rows.append(dict(zip(headers, row)))
+            raw_rows.append(dict(zip(headers, row)))
+        rows = _apply_mapping(raw_rows, mapping)
+    elif ext == "txt":
+        text = raw.decode("utf-8-sig")
+        for block in re.split(r"\n\s*\n", text.strip()):
+            lines = block.strip().splitlines()
+            if not lines:
+                continue
+            row: dict[str, str] = {}
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                if "=" in line:
+                    k, _, v = line.partition("=")
+                elif ":" in line:
+                    k, _, v = line.partition(":")
+                else:
+                    continue
+                row[k.strip().lower()] = v.strip()
+            if row.get("type") and row.get("content"):
+                rows.append(row)
+        rows = _apply_mapping(rows, mapping)
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported file format")
 

@@ -1,0 +1,48 @@
+type: single
+content: 中国的首都是？
+options: ["北京","上海","广州","深圳"]
+answer: 北京
+tags: 地理
+difficulty: 1
+
+type: multiple
+content: 以下哪些是哺乳动物？
+options: ["鲸鱼","海龟","海豚","企鹅"]
+answer: 鲸鱼,海豚
+tags: 生物
+difficulty: 2
+
+type: judge
+content: 地球是太阳系中最大的行星。
+answer: 错
+tags: 天文
+difficulty: 1
+
+type: fill
+content: Python 中用于定义函数的关键字是____。
+answer: def
+tags: 编程
+difficulty: 1
+
+type: essay
+content: 请简述 RESTful API 的设计原则。
+answer: 使用HTTP动词表示操作，资源通过URL定位，无状态通信等
+tags: 编程,架构
+difficulty: 3
+
+type=single
+content=1 字节等于多少位？
+options=["4","8","16","32"]
+answer=8
+tags=计算机基础
+difficulty=1
+
+type=single
+content=HTTP 状态码 404 表示什么？
+option_a=服务器错误
+option_b=未授权
+option_c=资源未找到
+option_d=请求超时
+answer=资源未找到
+tags=网络
+difficulty=1

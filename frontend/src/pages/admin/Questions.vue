@@ -14,11 +14,37 @@
           <el-input v-model="importForm.examName" placeholder="留空仅导入题目" />
         </el-form-item>
         <el-form-item>
-          <el-upload :http-request="handleImport" accept=".csv,.xlsx" :show-file-list="false">
-            <el-button type="primary">选择 CSV / Excel 文件</el-button>
+          <el-upload accept=".csv,.xlsx,.txt" :show-file-list="false" :before-upload="beforePreview">
+            <el-button type="primary">选择文件（CSV / Excel / TXT）</el-button>
           </el-upload>
         </el-form-item>
       </el-form>
+      <el-space style="margin-top:4px">
+        <el-button text size="small" @click="showCsvHint = !showCsvHint">CSV/Excel 格式参考</el-button>
+        <el-button text size="small" @click="showTxtHint = !showTxtHint">TXT 格式参考</el-button>
+        <el-button text size="small" @click="downloadSample('csv')">下载 CSV 样例</el-button>
+        <el-button text size="small" @click="downloadSample('txt')">下载 TXT 样例</el-button>
+      </el-space>
+      <el-collapse-transition>
+        <el-alert v-if="showCsvHint" type="info" :closable="false" style="margin-top:8px">
+          <template #title>CSV/Excel 必须包含以下列（列名可自定义，上传后可映射）</template>
+          <pre style="margin:4px 0 0;font-size:12px">type,content,options,answer,tags,difficulty
+single,中国的首都是？,"[""北京"",""上海"",""广州"",""深圳""]",北京,地理,1</pre>
+          注：多选项用 JSON 数组格式；也可用 <code>option_a,option_b,option_c,option_d</code> 多列代替 <code>options</code> 列
+        </el-alert>
+      </el-collapse-transition>
+      <el-collapse-transition>
+        <el-alert v-if="showTxtHint" type="info" :closable="false" style="margin-top:8px">
+          <template #title>TXT 格式（题目之间用空行分隔，key: value 或 key=value）</template>
+          <pre style="margin:4px 0 0;font-size:12px">type: single
+content: 中国的首都是？
+options: ["北京","上海","广州","深圳"]
+answer: 北京
+tags: 地理
+difficulty: 1</pre>
+          支持题型：single / multiple / judge / fill / essay
+        </el-alert>
+      </el-collapse-transition>
     </el-card>
 
     <el-button type="success" style="margin-bottom:12px" @click="openNew">新建题目</el-button>
@@ -35,6 +61,48 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <!-- Column Mapping Dialog -->
+    <el-dialog v-model="mappingVisible" title="列映射 - 将文件列对应到系统字段" width="800px" :close-on-click-modal="false">
+      <div v-if="previewInfo" style="margin-bottom:12px;color:#909399;font-size:13px">
+        检测到 {{ previewInfo.total }} 条题目，{{ previewInfo.headers.length }} 列。
+        请将文件列名映射到系统字段（自动匹配已预填）：
+      </div>
+      <el-table :data="mappingRows" border size="small" style="margin-bottom:12px">
+        <el-table-column label="文件列名" prop="source" width="160" />
+        <el-table-column label="映射到" width="200">
+          <template #default="{ row }">
+            <el-select v-model="row.target" clearable placeholder="不导入" style="width:100%">
+              <el-option label="题型 (type)" value="type" />
+              <el-option label="题干 (content)" value="content" />
+              <el-option label="选项JSON (options)" value="options" />
+              <el-option label="答案 (answer)" value="answer" />
+              <el-option label="标签 (tags)" value="tags" />
+              <el-option label="难度 (difficulty)" value="difficulty" />
+              <el-option label="分值 (score)" value="score" />
+              <el-option label="选项A (option_a)" value="option_a" />
+              <el-option label="选项B (option_b)" value="option_b" />
+              <el-option label="选项C (option_c)" value="option_c" />
+              <el-option label="选项D (option_d)" value="option_d" />
+              <el-option label="选项E (option_e)" value="option_e" />
+              <el-option label="来源 (source)" value="source" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="示例值" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ getSampleValue(row.source) }}
+          </template>
+        </el-table-column>
+      </el-table>
+      <div style="font-size:12px;color:#909399;margin-bottom:8px">
+        提示：题型 (type) 和题干 (content) 为必填字段。<code>type</code> 可选值：single / multiple / judge / fill / essay
+      </div>
+      <template #footer>
+        <el-button @click="mappingVisible = false">取消</el-button>
+        <el-button type="primary" @click="confirmImport" :loading="importing">确认导入</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="dialogVisible" :title="editingId ? '编辑题目' : '新建题目'" width="600px">
       <el-form :model="form" label-width="80px">
@@ -77,7 +145,7 @@ import { useRoute } from 'vue-router'
 import http from '../../services/http'
 import type { Question } from '../../types'
 import { ElMessage } from 'element-plus'
-import type { UploadProps } from 'element-plus'
+import * as XLSX from 'xlsx'
 
 const route = useRoute()
 const bankId = Number(route.params.bankId)
@@ -99,6 +167,41 @@ const form = reactive({
 })
 
 const importForm = reactive({ examName: '' })
+const showCsvHint = ref(false)
+const showTxtHint = ref(false)
+
+// Mapping state
+const mappingVisible = ref(false)
+const importing = ref(false)
+const currentFile = ref<File | null>(null)
+const previewInfo = ref<{ headers: string[]; sample: Record<string, string>[]; total: number } | null>(null)
+const mappingRows = ref<{ source: string; target: string }[]>([])
+
+const AUTO_MAP: Record<string, string> = {
+  type: 'type', '题型': 'type', '题目类型': 'type',
+  content: 'content', '题干': 'content', '题目': 'content', '问题': 'content', 'question': 'content',
+  options: 'options', '选项': 'options',
+  answer: 'answer', '答案': 'answer',
+  tags: 'tags', '标签': 'tags', 'source': 'source', '来源': 'source',
+  difficulty: 'difficulty', '难度': 'difficulty',
+  score: 'score', '分值': 'score', '分数': 'score',
+  option_a: 'option_a', '选项A': 'option_a', '选项a': 'option_a',
+  option_b: 'option_b', '选项B': 'option_b', '选项b': 'option_b',
+  option_c: 'option_c', '选项C': 'option_c', '选项c': 'option_c',
+  option_d: 'option_d', '选项D': 'option_d', '选项d': 'option_d',
+  option_e: 'option_e', '选项E': 'option_e', '选项e': 'option_e',
+}
+
+function autoDetectTarget(source: string): string {
+  const key = source.trim().toLowerCase()
+  return AUTO_MAP[key] || ''
+}
+
+function getSampleValue(source: string): string {
+  if (!previewInfo.value?.sample.length) return ''
+  const v = previewInfo.value.sample[0][source]
+  return v != null ? String(v) : ''
+}
 
 function resetForm() {
   editingId.value = null
@@ -124,17 +227,143 @@ async function fetchQuestions() {
   }
 }
 
-const handleImport: UploadProps['httpRequest'] = async (options) => {
-  const fd = new FormData()
-  fd.append('file', options.file as File)
-  fd.append('bank_id', String(bankId))
-  if (importForm.examName) {
-    fd.append('exam_name', importForm.examName)
+function readCSVHeaders(file: File): Promise<string[]> {
+  return new Promise((resolve) => {
+    const reader = new FileReader()
+    reader.onload = (e) => {
+      const text = e.target?.result as string
+      const firstLine = text.split('\n')[0]
+      const separators = [',', '\t', ';', '|']
+      let best = separators[0]
+      for (const sep of separators) {
+        if (firstLine.includes(sep) && sep.length > best.length) best = sep
+      }
+      resolve(firstLine.split(best).map(h => h.replace(/^["']|["']$/g, '').trim()))
+    }
+    reader.readAsText(file.slice(0, 4096))
+  })
+}
+
+function readXLSXHeaders(file: File): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = (e) => {
+      try {
+        const data = new Uint8Array(e.target?.result as ArrayBuffer)
+        const wb = XLSX.read(data, { type: 'array' })
+        const ws = wb.Sheets[wb.SheetNames[0]]
+        const rows = XLSX.utils.sheet_to_json<(string | number)[]>(ws, { header: 1 }) as (string | number)[][]
+        const headers = (rows[0] || []).map(h => String(h).trim()).filter(Boolean)
+        resolve(headers)
+      } catch {
+        reject(new Error('无法解析 Excel 文件'))
+      }
+    }
+    reader.readAsArrayBuffer(file)
+  })
+}
+
+function readTXTHeaders(file: File): Promise<string[]> {
+  return new Promise((resolve) => {
+    const reader = new FileReader()
+    reader.onload = (e) => {
+      const text = e.target?.result as string
+      const headerSet = new Set<string>()
+      const firstBlock = text.split(/\n\s*\n/)[0]
+      for (const line of firstBlock.split('\n')) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        let key = ''
+        if (trimmed.includes('=')) key = trimmed.split('=')[0].trim()
+        else if (trimmed.includes(':')) key = trimmed.split(':')[0].trim()
+        if (key) headerSet.add(key.toLowerCase())
+      }
+      resolve(Array.from(headerSet))
+    }
+    reader.readAsText(file.slice(0, 4096))
+  })
+}
+
+async function beforePreview(file: File): Promise<boolean> {
+  const ext = file.name.split('.').pop()?.toLowerCase()
+  currentFile.value = file
+
+  let headers: string[] = []
+  try {
+    if (ext === 'csv') {
+      headers = await readCSVHeaders(file)
+    } else if (ext === 'xlsx' || ext === 'xls') {
+      headers = await readXLSXHeaders(file)
+    } else if (ext === 'txt') {
+      headers = await readTXTHeaders(file)
+    }
+  } catch {
+    ElMessage.error('无法读取文件格式，请检查文件')
+    return false
   }
-  await http.post('/questions/import', fd)
-  ElMessage.success('导入成功')
-  importForm.examName = ''
-  fetchQuestions()
+
+  // Fetch preview from backend for sample data + total
+  const fd = new FormData()
+  fd.append('file', file)
+  try {
+    const res = await http.post('/questions/import/preview', fd)
+    previewInfo.value = res.data
+    // If backend returned different headers (e.g. sheet order), use those
+    if (res.data.headers?.length) headers = res.data.headers
+  } catch {
+    ElMessage.error('文件预览失败')
+    return false
+  }
+
+  mappingRows.value = headers.map(h => ({
+    source: h,
+    target: autoDetectTarget(h),
+  }))
+  mappingVisible.value = true
+  return false // prevent default upload
+}
+
+async function confirmImport() {
+  if (!currentFile.value || !previewInfo.value) return
+  importing.value = true
+  try {
+    const mapping: Record<string, string> = {}
+    for (const row of mappingRows.value) {
+      if (row.target) mapping[row.source] = row.target
+    }
+    const fd = new FormData()
+    fd.append('file', currentFile.value)
+    fd.append('bank_id', String(bankId))
+    if (importForm.examName) fd.append('exam_name', importForm.examName)
+    if (Object.keys(mapping).length) fd.append('column_mapping', JSON.stringify(mapping))
+
+    await http.post('/questions/import', fd)
+    ElMessage.success(`成功导入 ${previewInfo.value.total} 条题目`)
+    mappingVisible.value = false
+    importForm.examName = ''
+    currentFile.value = null
+    previewInfo.value = null
+    fetchQuestions()
+  } catch (e: unknown) {
+    ElMessage.error('导入失败')
+  } finally {
+    importing.value = false
+  }
+}
+
+async function downloadSample(type: string) {
+  const url = type === 'csv' ? '/scripts/sample-questions.csv' : '/scripts/sample-questions.txt'
+  try {
+    const res = await fetch(url)
+    const blob = await res.blob()
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `sample-questions.${type}`
+    a.click()
+    URL.revokeObjectURL(a.href)
+  } catch {
+    ElMessage.error('下载失败')
+  }
 }
 
 function openNew() {

@@ -31,9 +31,13 @@
 ### 2.2 题库管理
 - **题库（Question Bank）**：题目以题库为组织单位，支持创建多个独立题库
 - 管理流程：后台管理 → 看到题库列表 → 选择题库 → 管理该库下的题目
-- 支持导入 CSV / Excel 格式题目到指定题库
+- 支持导入 CSV / Excel / TXT 格式题目到指定题库
   - 导入时支持 `exam_name` 参数，自动创建组卷并关联所有导入题目
   - 导入时支持 `bank_id` 参数，指定目标题库
+  - CSV/Excel 导入时自动预览文件头并弹出列映射对话框，用户可将自定义列名映射到系统字段
+  - TXT 格式采用 `key: value` 或 `key=value` 行格式，空行分隔题目
+  - 支持 `column_mapping` 参数，传入 JSON 字典映射源列名到目标字段
+  - 前端提供格式参考折叠面板 + 下载样例文件（CSV/TXT）
 - 支持题型：
   - 单选（single）、多选（multiple）、判断（judge）、填空（fill）、简答（essay）
 - 题目属性：
@@ -221,7 +225,7 @@
 | GET | /api/v1/questions/{id} | 获取题目 | 是 |
 | PUT | /api/v1/questions/{id} | 编辑题目 | 管理员 |
 | DELETE | /api/v1/questions/{id} | 删除题目 | 管理员 |
-| POST | /api/v1/questions/import | CSV/Excel 导入 | 管理员 |
+| POST | /api/v1/questions/import | CSV / Excel / TXT 导入 | 管理员 |
 
 ### 5.3 题库
 | 方法 | 路径 | 描述 | 认证 |
@@ -318,7 +322,8 @@
 | AC7: 管理员编辑题目 | PUT /questions/{id}，200 返回更新后题目 |
 | AC8: 管理员删除题目 | DELETE /questions/{id}，204 无内容 |
 | AC9: 非管理员无法操作题库 | 普通用户 POST /questions，403 返回 |
-| AC10: CSV 导入成功 | POST /questions/import 上传 sample-questions.csv，200 返回导入数量和 exam_id |
+| AC10: CSV/Excel 导入成功 | POST /questions/import 上传 sample-questions.csv，200 返回导入题目列表 |
+| AC10b: TXT 导入成功 | 上传 sample-questions.txt（key=value 或 key: value 格式，空行分隔题目），200 返回导入题目列表 |
 | AC11: 导入时自动创建组卷 | 带 exam_name 参数导入，返回 exam_id，GET /exams/{exam_id} 可查 |
 | AC12: 按题型筛选 | GET /questions?type=single，仅返回单选题 |
 
@@ -356,7 +361,7 @@
 
 ### 当前进度
 - 已实现：用户系统（注册/登录/JWT 认证 + 管理员用户管理）
-- 已实现：题库管理（多题库支持 + 按题库组织题目 + CRUD + CSV/Excel 导入到指定题库）
+- 已实现：题库管理（多题库支持 + 按题库组织题目 + CRUD + CSV/Excel/TXT 导入到指定题库）
 - 已实现：组卷与练习（归属题库 + 试卷组成规则 + 自动抽题 + 答题页按题型分组导航 + 计时 + 交卷 + 结果回顾）
 - 已实现：用户/管理员均可创建试卷（选择题库 + 配置题型/题数/分值，总分=100）
 - 已实现：错题本（自动记录/计数/筛选/删除/重练）
@@ -381,6 +386,7 @@
 | 2026-05-22 | 新增自由练习模式：按题型筛选 + 顺序/乱序 + 逐题作答即时反馈 + 总结页 |
 | 2026-05-22 | 引入题库概念：QuestionBank 模型，题目/组卷归属题库，管理流程先选库再管题 |
 | 2026-05-22 | 管理员用户管理：用户列表、创建用户（含管理员）、修改角色、删除用户 |
+| 2026-05-22 | 题库导入增强：支持 TXT 文件（key=value 格式）；新增列映射功能（前端预览文件头 + 下拉映射 + 后端 column_mapping 参数）；所有导入文件类型加格式提示 + 下载样例；新增 /questions/import/preview 预览接口 |
 
 ---
 

@@ -188,7 +188,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/questions/{id}** – 获取单题
 - **PUT /api/v1/questions/{id}** – 编辑题目
 - **DELETE /api/v1/questions/{id}** – 删除题目（204）
-- **POST /api/v1/questions/import** – 批量导入 CSV/Excel（支持 `exam_name` 表单参数自动创建组卷）
+- **POST /api/v1/questions/import** – 批量导入 CSV / Excel / TXT（支持 `exam_name` 表单参数自动创建组卷，支持 `column_mapping` JSON 参数映射列名）
+- **POST /api/v1/questions/import/preview** – 预览文件内容，返回 headers + 前 5 条样本 + 总条数
 
 ### 4.3 组卷与练习
 - **GET /api/v1/exams** – 获取所有组卷列表（含 sections 配置）
