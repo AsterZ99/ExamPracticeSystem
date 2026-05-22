@@ -7,6 +7,16 @@ class UserCreate(BaseModel):
     password: str = Field(..., min_length=6, max_length=128)
 
 
+class AdminUserCreate(BaseModel):
+    username: str = Field(..., min_length=2, max_length=50)
+    password: str = Field(..., min_length=6, max_length=128)
+    role: str = Field(default="user", pattern="^(user|admin)$")
+
+
+class UserRoleUpdate(BaseModel):
+    role: str = Field(..., pattern="^(user|admin)$")
+
+
 class UserLogin(BaseModel):
     username: str
     password: str

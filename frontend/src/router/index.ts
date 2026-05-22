@@ -26,6 +26,12 @@ const router = createRouter({
       component: () => import('../pages/admin/Questions.vue'),
       meta: { requiresAuth: true, requiresAdmin: true },
     },
+    {
+      path: '/admin/users',
+      name: 'AdminUsers',
+      component: () => import('../pages/admin/UserManagement.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true },
+    },
   ],
 })
 

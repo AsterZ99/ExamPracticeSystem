@@ -10,7 +10,11 @@
             <el-menu-item index="/dashboard">个人看板</el-menu-item>
             <el-menu-item index="/wrongs">错题本</el-menu-item>
             <el-menu-item index="/rankings">排行榜</el-menu-item>
-            <el-menu-item index="/admin" v-if="store.user?.role === 'admin'">后台管理</el-menu-item>
+            <el-sub-menu index="/admin" v-if="store.user?.role === 'admin'">
+              <template #title>后台管理</template>
+              <el-menu-item index="/admin">题库管理</el-menu-item>
+              <el-menu-item index="/admin/users">用户管理</el-menu-item>
+            </el-sub-menu>
           </el-menu>
           <div class="user-info">
             <el-dropdown trigger="click">
