@@ -30,7 +30,7 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "80:80"
+      - "4074:80"
     depends_on:
       - backend
     restart: unless-stopped
