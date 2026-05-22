@@ -6,6 +6,8 @@ const router = createRouter({
   routes: [
     { path: '/login', name: 'Login', component: () => import('../pages/Login.vue') },
     { path: '/', name: 'Home', component: () => import('../pages/Home.vue'), meta: { requiresAuth: true } },
+    { path: '/practice', name: 'PracticeConfig', component: () => import('../pages/PracticeConfig.vue'), meta: { requiresAuth: true } },
+    { path: '/practice/session', name: 'PracticeSession', component: () => import('../pages/PracticeSession.vue'), meta: { requiresAuth: true } },
     { path: '/exams', name: 'Exams', component: () => import('../pages/ExamList.vue'), meta: { requiresAuth: true } },
     { path: '/exams/:id', name: 'ExamDetail', component: () => import('../pages/ExamDetail.vue'), meta: { requiresAuth: true } },
     { path: '/exams/:id/rankings', name: 'ExamRankings', component: () => import('../pages/Rankings.vue'), meta: { requiresAuth: true } },

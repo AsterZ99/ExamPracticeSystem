@@ -14,6 +14,7 @@
 <script setup lang="ts">
 const menu = [
   { path: '/exams', label: '组卷练习' },
+  { path: '/practice', label: '自由练习' },
   { path: '/dashboard', label: '个人看板' },
   { path: '/wrongs', label: '错题本' },
   { path: '/rankings', label: '排行榜' },

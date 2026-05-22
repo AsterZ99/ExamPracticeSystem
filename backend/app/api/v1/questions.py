@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 import openpyxl
 import csv
 import io
@@ -31,6 +32,24 @@ def list_questions(
     if difficulty:
         q = q.filter(Question.difficulty == difficulty)
     return q.offset(skip).limit(limit).all()
+
+
+@router.get("/practice", response_model=list[QuestionOut])
+def practice_questions(
+    types: str = Query("", description="comma-separated question types, e.g. 'single,multiple'"),
+    order: str = Query("sequential", pattern="^(sequential|random)$"),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
+    q = db.query(Question)
+    if types:
+        type_list = [t.strip() for t in types.split(",") if t.strip()]
+        q = q.filter(Question.type.in_(type_list))
+    if order == "random":
+        q = q.order_by(func.random())
+    else:
+        q = q.order_by(Question.id)
+    return q.limit(limit).all()
 
 
 @router.get("/{question_id}", response_model=QuestionOut)

@@ -1,0 +1,310 @@
+<template>
+  <div v-if="loading" class="loading-container">
+    <el-skeleton :rows="5" animated />
+  </div>
+
+  <div v-else-if="finished" class="summary-container">
+    <el-result icon="success" title="练习完成">
+      <template #extra>
+        <div class="summary-stats">
+          <div class="summary-stat">
+            <span class="num">{{ correctCount }}</span>
+            <span class="lbl">正确</span>
+          </div>
+          <div class="summary-stat">
+            <span class="num">{{ questions.length - correctCount }}</span>
+            <span class="lbl">错误</span>
+          </div>
+          <div class="summary-stat">
+            <span class="num">{{ Math.round(correctCount / questions.length * 100) }}%</span>
+            <span class="lbl">正确率</span>
+          </div>
+        </div>
+        <el-button type="primary" @click="$router.push('/practice')">继续练习</el-button>
+        <el-button @click="$router.push('/')">返回首页</el-button>
+      </template>
+    </el-result>
+  </div>
+
+  <div v-else class="practice-container">
+    <div class="top-bar">
+      <div class="progress-info">
+        <span class="q-position">第 {{ currentIndex + 1 }}/{{ questions.length }} 题</span>
+        <el-tag>{{ typeLabel(currentQuestion.type) }}</el-tag>
+      </div>
+      <div class="score-info">
+        <span>正确: {{ correctCount }}</span>
+        <el-progress :percentage="Math.round(correctCount / Math.max(currentIndex + answeredCount, 1) * 100)" :stroke-width="12" style="width:160px" />
+      </div>
+    </div>
+
+    <el-card class="question-card">
+      <div class="question-content">{{ currentQuestion.content }}</div>
+
+      <!-- Single choice -->
+      <div v-if="currentQuestion.type === 'single'" class="options">
+        <div
+          v-for="(opt, i) in currentQuestion.options"
+          :key="i"
+          class="option-item"
+          :class="optionClass(opt)"
+          @click="answerSingle(opt)"
+        >
+          <el-radio :value="opt" :disabled="answered" class="option-radio">
+            {{ String.fromCharCode(65 + i) }}. {{ opt }}
+          </el-radio>
+        </div>
+      </div>
+
+      <!-- Multiple choice -->
+      <div v-if="currentQuestion.type === 'multiple'" class="options">
+        <div
+          v-for="(opt, i) in currentQuestion.options"
+          :key="i"
+          class="option-item"
+          :class="optionClass(opt)"
+          @click="toggleMultiple(opt)"
+        >
+          <el-checkbox :checked="multiSelected.has(opt)" :disabled="answered" class="option-checkbox">
+            {{ String.fromCharCode(65 + i) }}. {{ opt }}
+          </el-checkbox>
+        </div>
+        <div v-if="!answered" class="multi-actions">
+          <el-button type="primary" size="small" @click="answerMultiple" :disabled="multiSelected.size === 0">确认选择</el-button>
+        </div>
+      </div>
+
+      <!-- Judge -->
+      <div v-if="currentQuestion.type === 'judge'" class="options">
+        <div
+          class="option-item"
+          :class="optionClass('对')"
+          @click="answerJudge('对')"
+        >
+          <el-radio :value="'对'" :disabled="answered" class="option-radio">对</el-radio>
+        </div>
+        <div
+          class="option-item"
+          :class="optionClass('错')"
+          @click="answerJudge('错')"
+        >
+          <el-radio :value="'错'" :disabled="answered" class="option-radio">错</el-radio>
+        </div>
+      </div>
+
+      <!-- Fill -->
+      <div v-if="currentQuestion.type === 'fill'" class="fill-area">
+        <el-input
+          v-model="fillAnswer"
+          :disabled="answered"
+          placeholder="输入答案"
+          @keyup.enter="answerFill"
+        />
+        <el-button v-if="!answered" type="primary" size="small" class="fill-btn" @click="answerFill">确认</el-button>
+      </div>
+
+      <!-- Essay -->
+      <div v-if="currentQuestion.type === 'essay'" class="fill-area">
+        <el-input
+          v-model="essayAnswer"
+          :disabled="answered"
+          type="textarea"
+          :rows="4"
+          placeholder="输入答案"
+        />
+        <el-button v-if="!answered" type="primary" size="small" class="fill-btn" @click="answerEssay">确认</el-button>
+      </div>
+
+      <!-- Feedback -->
+      <div v-if="answered" class="feedback" :class="lastCorrect ? 'correct' : 'wrong'">
+        <div class="feedback-icon">{{ lastCorrect ? '✓' : '✗' }}</div>
+        <div class="feedback-text">
+          <strong>{{ lastCorrect ? '正确!' : '错误!' }}</strong>
+          <span v-if="!lastCorrect">正确答案: {{ currentQuestion.answer }}</span>
+        </div>
+      </div>
+    </el-card>
+
+    <div class="bottom-bar">
+      <el-button @click="$router.push('/practice')">返回配置</el-button>
+      <div class="nav-buttons">
+        <el-button v-if="currentIndex > 0" @click="prev">上一题</el-button>
+        <el-button v-if="currentIndex < questions.length - 1" type="primary" @click="next" :disabled="!answered">下一题</el-button>
+        <el-button v-else type="success" @click="finish" :disabled="!answered">完成</el-button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import http from '../services/http'
+import type { Question } from '../types'
+
+const route = useRoute()
+
+const questions = ref<Question[]>([])
+const loading = ref(true)
+const currentIndex = ref(0)
+const correctCount = ref(0)
+const answeredCount = ref(0)
+const answered = ref(false)
+const lastCorrect = ref(false)
+const finished = ref(false)
+const userAnswers = ref<Record<number, string>>({})
+
+const multiSelected = ref(new Set<string>())
+const fillAnswer = ref('')
+const essayAnswer = ref('')
+
+const typeLabels: Record<string, string> = {
+  single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题',
+}
+
+function typeLabel(t: string): string {
+  return typeLabels[t] || t
+}
+
+const currentQuestion = computed(() => questions.value[currentIndex.value])
+
+function optionClass(opt: string): Record<string, boolean> {
+  if (!answered.value) return {}
+  const q = currentQuestion.value
+  const isCorrect = q.answer === opt
+  const isSelected = userAnswers.value[q.id]?.includes(opt)
+  return {
+    'correct-option': isCorrect,
+    'wrong-option': !isCorrect && isSelected,
+  }
+}
+
+function checkAnswer(userAnswer: string): boolean {
+  const q = currentQuestion.value
+  if (q.type === 'multiple') {
+    const sortedUser = userAnswer.split(',').map(s => s.trim()).sort().join(',')
+    const sortedCorrect = q.answer.split(',').map(s => s.trim()).sort().join(',')
+    return sortedUser === sortedCorrect
+  }
+  return userAnswer.trim() === q.answer.trim()
+}
+
+function recordAnswer(userAnswer: string) {
+  const q = currentQuestion.value
+  userAnswers.value[q.id] = userAnswer
+  lastCorrect.value = checkAnswer(userAnswer)
+  if (lastCorrect.value) correctCount.value++
+  answered.value = true
+  answeredCount.value++
+}
+
+function answerSingle(opt: string) {
+  if (answered.value) return
+  recordAnswer(opt)
+}
+
+function answerJudge(val: string) {
+  if (answered.value) return
+  recordAnswer(val)
+}
+
+function toggleMultiple(opt: string) {
+  if (answered.value) return
+  if (multiSelected.value.has(opt)) {
+    multiSelected.value.delete(opt)
+  } else {
+    multiSelected.value.add(opt)
+  }
+}
+
+function answerMultiple() {
+  if (answered.value) return
+  const answer = Array.from(multiSelected.value).sort().join(',')
+  recordAnswer(answer)
+}
+
+function answerFill() {
+  if (answered.value || !fillAnswer.value.trim()) return
+  recordAnswer(fillAnswer.value.trim())
+}
+
+function answerEssay() {
+  if (answered.value || !essayAnswer.value.trim()) return
+  recordAnswer(essayAnswer.value.trim())
+}
+
+function next() {
+  currentIndex.value++
+  resetState()
+}
+
+function prev() {
+  currentIndex.value--
+  resetState()
+}
+
+function finish() {
+  finished.value = true
+}
+
+function resetState() {
+  answered.value = false
+  lastCorrect.value = false
+  multiSelected.value.clear()
+  fillAnswer.value = ''
+  essayAnswer.value = ''
+}
+
+onMounted(async () => {
+  const params: Record<string, string> = {}
+  if (route.query.types) params.types = route.query.types as string
+  if (route.query.order) params.order = route.query.order as string
+  if (route.query.limit) params.limit = route.query.limit as string
+  const res = await http.get('/questions/practice', { params })
+  questions.value = res.data
+  loading.value = false
+  if (questions.value.length === 0) {
+    finished.value = true
+  }
+})
+</script>
+
+<style scoped>
+.loading-container { max-width: 700px; margin: 40px auto; padding: 20px; }
+.practice-container { max-width: 700px; margin: 0 auto; }
+.summary-container { max-width: 500px; margin: 60px auto; }
+.summary-stats { display: flex; justify-content: center; gap: 40px; margin-bottom: 24px; }
+.summary-stat { text-align: center; }
+.summary-stat .num { display: block; font-size: 32px; font-weight: 700; color: #409eff; }
+.summary-stat .lbl { font-size: 14px; color: #909399; }
+
+.top-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.progress-info { display: flex; align-items: center; gap: 12px; }
+.q-position { font-size: 16px; font-weight: 600; }
+.score-info { display: flex; align-items: center; gap: 12px; font-size: 14px; color: #606266; }
+
+.question-card { margin-bottom: 16px; }
+.question-content { font-size: 16px; line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap; }
+
+.options { display: flex; flex-direction: column; gap: 8px; }
+.option-item { border: 1px solid #dcdfe6; border-radius: 6px; padding: 10px 16px; cursor: pointer; transition: all 0.15s; }
+.option-item:hover { border-color: #409eff; background: #f5f7fa; }
+.option-item.correct-option { border-color: #67c23a; background: #f0f9eb; }
+.option-item.wrong-option { border-color: #f56c6c; background: #fef0f0; }
+.option-radio, .option-checkbox { width: 100%; }
+
+.multi-actions { margin-top: 8px; }
+
+.fill-area { display: flex; gap: 8px; }
+.fill-btn { flex-shrink: 0; }
+
+.feedback { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 6px; margin-top: 16px; }
+.feedback.correct { background: #f0f9eb; color: #67c23a; }
+.feedback.wrong { background: #fef0f0; color: #f56c6c; }
+.feedback-icon { font-size: 24px; font-weight: 700; }
+.feedback-text { font-size: 14px; }
+.feedback-text span { display: block; margin-top: 2px; color: #606266; }
+
+.bottom-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
+.nav-buttons { display: flex; gap: 8px; }
+</style>
