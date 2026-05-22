@@ -20,7 +20,28 @@ export interface QuestionBank {
   id: number
   name: string
   description: string
+  source_config: Record<string, unknown> | null
   create_time: string
+}
+
+export interface AnalysisQuestion {
+  question_id: number
+  content: string
+  type: string
+  total_attempts: number
+  correct_count: number
+  correct_rate: number
+  wrong_count: number
+  unique_users_wrong: number
+}
+
+export interface AnalysisDashboard {
+  total_questions_attempted: number
+  total_attempts: number
+  total_users_active: number
+  overall_correct_rate: number
+  worst_questions: AnalysisQuestion[]
+  most_wrong_questions: AnalysisQuestion[]
 }
 
 export interface ExamSection {

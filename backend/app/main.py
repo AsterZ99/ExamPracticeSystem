@@ -21,6 +21,7 @@ def _migrate():
             "ALTER TABLE exams ADD COLUMN is_official BOOLEAN DEFAULT FALSE",
             "ALTER TABLE questions ADD COLUMN bank_id INTEGER REFERENCES question_banks(id)",
             "ALTER TABLE exams ADD COLUMN bank_id INTEGER REFERENCES question_banks(id)",
+            "ALTER TABLE question_banks ADD COLUMN source_config JSON",
         ):
             try:
                 conn.execute(text(sql))

@@ -22,6 +22,7 @@ def list_questions(
     tag: str | None = Query(None),
     difficulty: int | None = Query(None),
     bank_id: int | None = Query(None),
+    ids: str | None = Query(None, description="Comma-separated question IDs"),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
@@ -35,6 +36,10 @@ def list_questions(
         q = q.filter(Question.difficulty == difficulty)
     if bank_id:
         q = q.filter(Question.bank_id == bank_id)
+    if ids:
+        id_list = [int(x) for x in ids.split(",") if x.strip()]
+        if id_list:
+            q = q.filter(Question.id.in_(id_list))
     return q.offset(skip).limit(limit).all()
 
 

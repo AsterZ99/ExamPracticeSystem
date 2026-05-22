@@ -38,6 +38,7 @@
   - TXT 格式采用 `key: value` 或 `key=value` 行格式，空行分隔题目
   - 支持 `column_mapping` 参数，传入 JSON 字典映射源列名到目标字段
   - 前端提供格式参考折叠面板 + 下载样例文件（CSV/TXT）
+- 学情分析：管理员后台分析难题（低正确率）、高频错题（多错误次数）、整体统计，可筛选题库、生成易错题题库
 - 支持题型：
   - 单选（single）、多选（multiple）、判断（judge）、填空（fill）、简答（essay）
 - 题目属性：
@@ -387,6 +388,7 @@
 | 2026-05-22 | 引入题库概念：QuestionBank 模型，题目/组卷归属题库，管理流程先选库再管题 |
 | 2026-05-22 | 管理员用户管理：用户列表、创建用户（含管理员）、修改角色、删除用户 |
 | 2026-05-22 | 题库导入增强：支持 TXT 文件（key=value 格式）；新增列映射功能（前端预览文件头 + 下拉映射 + 后端 column_mapping 参数）；所有导入文件类型加格式提示 + 下载样例；新增 /questions/import/preview 预览接口 |
+| 2026-05-22 | 新增学情分析模块：GET /analysis/dashboard 分析仪表盘、GET /analysis/questions 每题分析、POST /analysis/generate-bank 生成易错题题库；前端新增 /admin/analysis 页面，后台管理菜单新增"学情分析"；QuestionBank 新增 source_config JSON 字段 |
 
 ---
 
