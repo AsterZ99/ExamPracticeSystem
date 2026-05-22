@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, status
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
 import openpyxl
 import csv
@@ -8,6 +8,7 @@ import json
 from app.core.database import get_db
 from app.core.security import require_admin
 from app.models.question import Question
+from app.models.exam import Exam
 from app.schemas.question import QuestionCreate, QuestionOut
 
 router = APIRouter(prefix="/questions", tags=["questions"])
@@ -71,16 +72,21 @@ def delete_question(question_id: int, db: Session = Depends(get_db), _=Depends(r
 
 
 @router.post("/import", response_model=list[QuestionOut], status_code=status.HTTP_201_CREATED)
-def import_questions(file: UploadFile = File(...), db: Session = Depends(get_db), _=Depends(require_admin)):
+def import_questions(
+    file: UploadFile = File(...),
+    exam_name: str | None = Form(None),
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
     ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
-    content = file.file.read()
+    raw = file.file.read()
 
     rows: list[dict] = []
     if ext == "csv":
-        reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")))
+        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
         rows = list(reader)
     elif ext in ("xlsx", "xls"):
-        wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True)
+        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
         ws = wb.active
         headers = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1))]
         for row in ws.iter_rows(min_row=2, values_only=True):
@@ -90,13 +96,19 @@ def import_questions(file: UploadFile = File(...), db: Session = Depends(get_db)
 
     questions = []
     for r in rows:
+        opts = None
+        if r.get("options"):
+            opts = json.loads(r["options"])
+        elif r.get("option_a"):
+            opts = [v for k, v in r.items() if k.startswith("option_") and v]
+
         q = Question(
             type=r["type"],
             content=r["content"],
-            options=json.loads(r["options"]) if r.get("options") else None,
+            options=opts,
             answer=r["answer"],
             score=int(r.get("score", 1)),
-            tags=r.get("tags", "").split(",") if r.get("tags") else [],
+            tags=r.get("source", "").split(",") if r.get("source") else (r.get("tags", "").split(",") if r.get("tags") else []),
             difficulty=int(r.get("difficulty", 1)),
         )
         db.add(q)
@@ -104,4 +116,10 @@ def import_questions(file: UploadFile = File(...), db: Session = Depends(get_db)
     db.commit()
     for q in questions:
         db.refresh(q)
+
+    if exam_name:
+        exam = Exam(name=exam_name, question_ids=[q.id for q in questions])
+        db.add(exam)
+        db.commit()
+
     return questions

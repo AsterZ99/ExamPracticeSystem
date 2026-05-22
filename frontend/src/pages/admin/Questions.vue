@@ -4,10 +4,16 @@
 
     <el-card style="margin-bottom:20px">
       <template #header>导入题目</template>
-      <el-upload :http-request="handleImport" accept=".csv,.xlsx" :show-file-list="false">
-        <el-button type="primary">选择 CSV / Excel 文件</el-button>
-        <template #tip>支持 CSV、XLSX 格式</template>
-      </el-upload>
+      <el-form :model="importForm" inline>
+        <el-form-item label="组卷名称">
+          <el-input v-model="importForm.examName" placeholder="留空仅导入题目" />
+        </el-form-item>
+        <el-form-item>
+          <el-upload :http-request="handleImport" accept=".csv,.xlsx" :show-file-list="false">
+            <el-button type="primary">选择 CSV / Excel 文件</el-button>
+          </el-upload>
+        </el-form-item>
+      </el-form>
     </el-card>
 
     <el-button type="success" style="margin-bottom:12px" @click="openNew">新建题目</el-button>
@@ -87,6 +93,8 @@ const form = reactive({
   tagsText: '',
 })
 
+const importForm = reactive({ examName: '' })
+
 function resetForm() {
   editingId.value = null
   form.type = 'single'
@@ -111,8 +119,12 @@ async function fetchQuestions() {
 const handleImport: UploadProps['httpRequest'] = async (options) => {
   const fd = new FormData()
   fd.append('file', options.file as File)
+  if (importForm.examName) {
+    fd.append('exam_name', importForm.examName)
+  }
   await http.post('/questions/import', fd)
   ElMessage.success('导入成功')
+  importForm.examName = ''
   fetchQuestions()
 }
 
