@@ -4,7 +4,7 @@ from sqlalchemy import func
 from datetime import datetime, timezone
 
 from app.core.database import get_db
-from app.core.security import require_admin
+from app.core.security import get_current_user_id, require_admin
 from app.models.question import Question
 from app.models.attempt import Attempt
 from app.models.wrong import Wrong
@@ -21,7 +21,7 @@ def analysis_questions(
     limit: int = Query(50, ge=1, le=200),
     sort: str = Query("difficulty", pattern="^(difficulty|wrongs)$"),
     db: Session = Depends(get_db),
-    _=Depends(require_admin),
+    _=Depends(get_current_user_id),
 ):
     """Per-question analysis: correct rate & wrong frequency."""
     q_filter = []
@@ -103,7 +103,7 @@ def analysis_questions(
 def analysis_dashboard(
     bank_id: int | None = Query(None),
     db: Session = Depends(get_db),
-    _=Depends(require_admin),
+    _=Depends(get_current_user_id),
 ):
     """Summary dashboard stats for analysis."""
     q_filter = []
@@ -202,7 +202,7 @@ def analysis_dashboard(
 
 @router.post("/generate-bank", response_model=BankOut, status_code=status.HTTP_201_CREATED)
 def generate_mistake_bank(
-    name: str = Query(..., min_length=1, max_length=100),
+    name: str | None = Query(None, min_length=1, max_length=100),
     description: str = Query(""),
     source_bank_id: int | None = Query(None),
     threshold: float = Query(0.4, ge=0.0, le=1.0),
@@ -211,6 +211,14 @@ def generate_mistake_bank(
     _=Depends(require_admin),
 ):
     """Generate a new bank from difficult questions (correct_rate <= threshold)."""
+    # Auto-construct name if not provided
+    if not name:
+        if source_bank_id:
+            src = db.query(QuestionBank).filter(QuestionBank.id == source_bank_id).first()
+            name = f"{src.name}易错题集" if src else "易错题集"
+        else:
+            name = "易错题集"
+
     q_filter = []
     if source_bank_id:
         q_filter.append(Question.bank_id == source_bank_id)

@@ -61,12 +61,12 @@
       </el-table>
     </el-card>
 
-    <!-- Generate bank -->
-    <el-card>
+    <!-- Generate bank (admin only) -->
+    <el-card v-if="store.user?.role === 'admin'">
       <template #header>⚙️ 生成易错题题库</template>
       <el-form :model="genForm" inline>
-        <el-form-item label="题库名称">
-          <el-input v-model="genForm.name" placeholder="如：高频错题集" />
+        <el-form-item label="题库名称（留空自动命名）">
+          <el-input v-model="genForm.name" placeholder="留空则自动命名为「原题库名+易错题集」" />
         </el-form-item>
         <el-form-item label="来源题库">
           <el-select v-model="genForm.sourceBankId" clearable placeholder="全部题库" style="width:160px">
@@ -92,10 +92,12 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
+import { useUserStore } from '../../store/user'
 import http from '../../services/http'
 import type { AnalysisDashboard, QuestionBank } from '../../types'
 import { ElMessage } from 'element-plus'
 
+const store = useUserStore()
 const loading = ref(false)
 const generating = ref(false)
 const banks = ref<QuestionBank[]>([])
@@ -110,7 +112,7 @@ const dash = ref<AnalysisDashboard>({
 })
 
 const genForm = reactive({
-  name: '易错题集',
+  name: '',
   sourceBankId: null as number | null,
   threshold: 0.4,
   maxQuestions: 50,
@@ -135,23 +137,17 @@ async function fetchData() {
 }
 
 async function generateBank() {
-  if (!genForm.name.trim()) {
-    ElMessage.warning('请输入题库名称')
-    return
-  }
   generating.value = true
   try {
     await http.post('/analysis/generate-bank', null, {
       params: {
-        name: genForm.name,
+        name: genForm.name || undefined,
         source_bank_id: genForm.sourceBankId || undefined,
         threshold: genForm.threshold,
         max_questions: genForm.maxQuestions,
       },
     })
     ElMessage.success('易错题题库已生成')
-    genForm.name = '易错题集'
-    genForm.sourceBankId = null
   } catch (e: unknown) {
     ElMessage.error('生成失败')
   } finally {
