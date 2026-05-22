@@ -2,15 +2,28 @@
   <div id="app">
     <el-container v-if="store.token">
       <el-header>
-        <el-menu mode="horizontal" router>
-          <el-menu-item index="/">首页</el-menu-item>
-          <el-menu-item index="/exams">组卷练习</el-menu-item>
-          <el-menu-item index="/dashboard">个人看板</el-menu-item>
-          <el-menu-item index="/wrongs">错题本</el-menu-item>
-          <el-menu-item index="/rankings">排行榜</el-menu-item>
-          <el-menu-item index="/admin" v-if="store.user?.role === 'admin'">后台管理</el-menu-item>
-          <el-menu-item style="margin-left:auto" @click="handleLogout">退出 ({{ store.user?.username }})</el-menu-item>
-        </el-menu>
+        <div class="header-inner">
+          <el-menu mode="horizontal" router class="nav-menu">
+            <el-menu-item index="/">首页</el-menu-item>
+            <el-menu-item index="/exams">组卷练习</el-menu-item>
+            <el-menu-item index="/practice">自由练习</el-menu-item>
+            <el-menu-item index="/dashboard">个人看板</el-menu-item>
+            <el-menu-item index="/wrongs">错题本</el-menu-item>
+            <el-menu-item index="/rankings">排行榜</el-menu-item>
+            <el-menu-item index="/admin" v-if="store.user?.role === 'admin'">后台管理</el-menu-item>
+          </el-menu>
+          <div class="user-info">
+            <el-dropdown trigger="click">
+              <span class="user-dropdown">
+                <el-avatar :size="28">{{ store.user?.username?.charAt(0).toUpperCase() }}</el-avatar>
+                <span class="username">{{ store.user?.username }}</span>
+              </span>
+              <template #dropdown>
+                <el-dropdown-item @click="handleLogout">退出登录</el-dropdown-item>
+              </template>
+            </el-dropdown>
+          </div>
+        </div>
       </el-header>
       <el-main>
         <router-view />
@@ -39,3 +52,11 @@ function handleLogout() {
   router.push('/login')
 }
 </script>
+
+<style>
+.header-inner { display: flex; align-items: center; justify-content: space-between; height: 100%; }
+.nav-menu { flex: 1; border-bottom: none !important; }
+.user-info { flex-shrink: 0; margin-left: 16px; }
+.user-dropdown { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.username { font-size: 14px; color: #303133; }
+</style>
