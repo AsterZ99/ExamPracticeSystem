@@ -39,6 +39,7 @@
   - 支持 `column_mapping` 参数，传入 JSON 字典映射源列名到目标字段
   - 前端提供格式参考折叠面板 + 下载样例文件（CSV/TXT）
 - 学情分析：管理员后台分析难题（低正确率）、高频错题（多错误次数）、整体统计，可筛选题库、生成易错题题库
+- 自由练习错题记录：练习完成后自动将答错题写入错题本（与组卷考试共用错题计数）
 - 支持题型：
   - 单选（single）、多选（multiple）、判断（judge）、填空（fill）、简答（essay）
 - 题目属性：
@@ -389,6 +390,8 @@
 | 2026-05-22 | 管理员用户管理：用户列表、创建用户（含管理员）、修改角色、删除用户 |
 | 2026-05-22 | 题库导入增强：支持 TXT 文件（key=value 格式）；新增列映射功能（前端预览文件头 + 下拉映射 + 后端 column_mapping 参数）；所有导入文件类型加格式提示 + 下载样例；新增 /questions/import/preview 预览接口 |
 | 2026-05-22 | 新增学情分析模块：GET /analysis/dashboard 分析仪表盘、GET /analysis/questions 每题分析、POST /analysis/generate-bank 生成易错题题库；前端新增 /admin/analysis 页面，后台管理菜单新增"学情分析"；QuestionBank 新增 source_config JSON 字段 |
+| 2026-05-22 | 学情分析对所有用户可见（移至主导航），生成易错题集仅管理员可见；生成时自动命名 `{原题库名}易错题集` |
+| 2026-05-22 | 自由练习错题记录：POST /analysis/record-practice-mistakes，练习完成时自动将错题写入 Wrong 表 |
 
 ---
 

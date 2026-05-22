@@ -19,8 +19,8 @@
 
         <el-form-item label="练习顺序">
           <el-radio-group v-model="order">
-            <el-radio value="sequential">顺序练习（按题目ID）</el-radio>
-            <el-radio value="random">乱序练习（随机打乱）</el-radio>
+            <el-radio value="sequential">顺序练习（按题型选择出题）</el-radio>
+            <el-radio value="random">乱序练习（所有题型混合随机出题）</el-radio>
           </el-radio-group>
         </el-form-item>
 
