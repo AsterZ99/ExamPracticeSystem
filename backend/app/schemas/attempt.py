@@ -4,7 +4,7 @@ from typing import Any
 
 
 class AttemptSubmit(BaseModel):
-    answers: dict[str, Any]  # {question_id: answer}
+    answers: dict[str, Any]
 
 
 class AttemptOut(BaseModel):
@@ -15,3 +15,18 @@ class AttemptOut(BaseModel):
     timestamp: datetime
 
     model_config = {"from_attributes": True}
+
+
+class QuestionResult(BaseModel):
+    question_id: int
+    correct: bool
+    user_answer: str
+    correct_answer: str
+    score: int
+
+
+class AttemptResult(BaseModel):
+    attempt_id: int
+    score: int
+    total: int
+    details: list[QuestionResult]

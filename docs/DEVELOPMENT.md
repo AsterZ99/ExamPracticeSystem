@@ -124,6 +124,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | id | serial | 组卷ID |
 | name | varchar | 组卷名称 |
 | question_ids | int[] | 题目ID列表 |
+| duration_minutes | int | 考试时长（分钟），默认30 |
 | create_time | timestamp | 创建时间 |
 
 ### 3.4 attempts
@@ -163,8 +164,9 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **DELETE /questions/{id}** – 删除题目
 
 ### 4.3 组卷与练习
-- **POST /exams** – 创建组卷
+- **POST /exams** – 创建组卷（含 `duration_minutes`，默认30分钟）
 - **GET /exams/{id}** – 获取组卷信息
+- **GET /exams/{id}/questions** – 获取组卷的全部题目
 - **POST /exams/{id}/submit** – 提交答案
 - **GET /exams/{id}/results** – 获取成绩
 
@@ -184,7 +186,11 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **页面**：
   - 登录/注册
   - 题库管理（管理员）
-  - 练习页面（顺序/乱序、题型选择）
+  - 练习页面（左右分栏布局）
+    - **顶部栏**：组卷名称、倒计时器、进度统计
+    - **左侧面板**：题目导航网格（题号 + 题型 + 已答/未答/当前状态颜色区分，点击跳转）
+    - **右侧面板**：单题展示 + A-F 选项 + 上一题/下一题按钮
+    - **底部栏**：提交按钮
   - 个人看板页面（统计图、错题本）
   - 排行榜页面（组卷排名、全局排名）
 - **状态管理**：

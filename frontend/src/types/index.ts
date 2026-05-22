@@ -20,6 +20,7 @@ export interface Exam {
   id: number
   name: string
   question_ids: number[]
+  duration_minutes: number
   create_time: string
 }
 

@@ -10,7 +10,7 @@ from app.models.attempt import Attempt
 from app.models.wrong import Wrong
 from app.schemas.exam import ExamCreate, ExamOut
 from app.schemas.question import QuestionOut
-from app.schemas.attempt import AttemptSubmit, AttemptOut
+from app.schemas.attempt import AttemptSubmit, AttemptOut, AttemptResult, QuestionResult
 
 router = APIRouter(prefix="/exams", tags=["exams"])
 
@@ -51,7 +51,7 @@ def get_exam_questions(exam_id: int, db: Session = Depends(get_db)):
     return questions
 
 
-@router.post("/{exam_id}/submit", response_model=AttemptOut)
+@router.post("/{exam_id}/submit", response_model=AttemptResult)
 def submit_exam(
     exam_id: int,
     body: AttemptSubmit,
@@ -65,13 +65,16 @@ def submit_exam(
     questions = db.query(Question).filter(Question.id.in_(exam.question_ids)).all()
     q_map = {q.id: q for q in questions}
 
+    details: list[QuestionResult] = []
     score = 0
     for qid_str, user_answer in body.answers.items():
         qid = int(qid_str)
         question = q_map.get(qid)
         if not question:
             continue
-        if str(user_answer).strip() == question.answer.strip():
+        ua = str(user_answer).strip() if user_answer is not None else ""
+        correct = ua == question.answer.strip()
+        if correct:
             score += question.score
         else:
             existing = db.query(Wrong).filter(
@@ -82,12 +85,17 @@ def submit_exam(
                 existing.last_attempt = __import__("datetime").datetime.now()
             else:
                 db.add(Wrong(user_id=user_id, question_id=qid))
+        details.append(QuestionResult(
+            question_id=qid, correct=correct,
+            user_answer=ua, correct_answer=question.answer,
+            score=question.score,
+        ))
 
     attempt = Attempt(user_id=user_id, exam_id=exam_id, answers=body.answers, score=score)
     db.add(attempt)
     db.commit()
     db.refresh(attempt)
-    return attempt
+    return AttemptResult(attempt_id=attempt.id, score=score, total=len(questions), details=details)
 
 
 @router.get("/{exam_id}/results", response_model=list[AttemptOut])
