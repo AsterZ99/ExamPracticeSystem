@@ -28,6 +28,8 @@ export interface Exam {
   id: number
   name: string
   duration_minutes: number
+  creator_id: number | null
+  is_official: boolean
   create_time: string
   sections: ExamSection[]
 }

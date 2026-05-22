@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from app.core.database import get_db
-from app.core.security import get_current_user_id
+from app.core.security import get_current_user_id, require_admin
 from app.models.exam import Exam
 from app.models.exam_section import ExamSection
 from app.models.question import Question
@@ -21,19 +21,44 @@ def _exam_to_out(exam: Exam) -> ExamOut:
         id=exam.id,
         name=exam.name,
         duration_minutes=exam.duration_minutes,
+        creator_id=exam.creator_id,
+        is_official=exam.is_official,
         create_time=exam.create_time,
         sections=exam.sections if hasattr(exam, "sections") and exam.sections else [],
     )
 
 
 @router.get("", response_model=list[ExamOut])
-def list_exams(db: Session = Depends(get_db)):
-    exams = db.query(Exam).order_by(Exam.create_time.desc()).all()
+def list_exams(
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    from app.models.user import User
+    user = db.query(User).filter(User.id == user_id).first()
+    if user and user.role == "admin":
+        exams = db.query(Exam).order_by(Exam.is_official.desc(), Exam.create_time.desc()).all()
+    else:
+        exams = (
+            db.query(Exam)
+            .filter((Exam.is_official == True) | (Exam.creator_id == user_id))
+            .order_by(Exam.is_official.desc(), Exam.create_time.desc())
+            .all()
+        )
     return [_exam_to_out(e) for e in exams]
 
 
 @router.post("", response_model=ExamOut, status_code=status.HTTP_201_CREATED)
-def create_exam(body: ExamCreate, db: Session = Depends(get_db)):
+def create_exam(
+    body: ExamCreate,
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    from app.models.user import User
+    user = db.query(User).filter(User.id == user_id).first()
+
+    if body.is_official and (not user or user.role != "admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admin can create official exams")
+
     total = sum(s.question_count * s.score_per_question for s in body.sections)
     if total != 100:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
@@ -45,7 +70,12 @@ def create_exam(body: ExamCreate, db: Session = Depends(get_db)):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail=f"Not enough '{s.question_type}' questions in bank (need {s.question_count}, have {count})")
 
-    exam = Exam(name=body.name, duration_minutes=body.duration_minutes)
+    exam = Exam(
+        name=body.name,
+        duration_minutes=body.duration_minutes,
+        creator_id=user_id,
+        is_official=body.is_official,
+    )
     db.add(exam)
     db.flush()
 

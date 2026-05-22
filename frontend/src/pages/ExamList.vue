@@ -2,10 +2,14 @@
   <div>
     <div class="page-header">
       <h1>组卷列表</h1>
-      <el-button type="primary" @click="showCreate = true">创建试卷</el-button>
+      <div class="header-actions">
+        <el-button v-if="isAdmin" type="warning" @click="openCreate(true)">创建官方试卷</el-button>
+        <el-button type="primary" @click="openCreate(false)">创建个人试卷</el-button>
+      </div>
     </div>
 
-    <el-table :data="exams" border stripe>
+    <el-divider content-position="left">官方试卷</el-divider>
+    <el-table :data="officialExams" border stripe style="margin-bottom:24px">
       <el-table-column prop="id" label="ID" width="80" />
       <el-table-column prop="name" label="名称" />
       <el-table-column label="组卷配置" min-width="200">
@@ -24,8 +28,29 @@
       </el-table-column>
     </el-table>
 
+    <el-divider content-position="left">我的组卷</el-divider>
+    <el-table :data="personalExams" border stripe>
+      <el-table-column prop="id" label="ID" width="80" />
+      <el-table-column prop="name" label="名称" />
+      <el-table-column label="组卷配置" min-width="200">
+        <template #default="{ row }">
+          <span v-for="s in row.sections" :key="s.id" class="section-tag">
+            {{ typeLabel(s.question_type) }}{{ s.question_count }}题({{ s.score_per_question }}分/题)
+          </span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="create_time" label="创建时间" />
+      <el-table-column label="操作" width="200">
+        <template #default="{ row }">
+          <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <el-empty v-if="!officialExams.length && !personalExams.length" description="暂无组卷" />
+
     <!-- Create Exam Dialog -->
-    <el-dialog v-model="showCreate" title="创建试卷" width="500px">
+    <el-dialog v-model="showCreate" :title="createMode === 'official' ? '创建官方试卷' : '创建个人试卷'" width="500px">
       <el-form :model="form" label-width="100px">
         <el-form-item label="试卷名称">
           <el-input v-model="form.name" placeholder="输入试卷名称" />
@@ -64,18 +89,26 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import http from '../services/http'
+import { useUserStore } from '../store/user'
 import type { Exam } from '../types'
 import { ElMessage } from 'element-plus'
+
+const userStore = useUserStore()
+const isAdmin = computed(() => userStore.user?.role === 'admin')
 
 const exams = ref<Exam[]>([])
 const showCreate = ref(false)
 const creating = ref(false)
+const createMode = ref<'official' | 'personal'>('personal')
 
 const typeLabels: Record<string, string> = {
   single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题',
 }
 
 const types = ['single', 'multiple', 'judge', 'fill', 'essay']
+
+const officialExams = computed(() => exams.value.filter((e) => e.is_official))
+const personalExams = computed(() => exams.value.filter((e) => !e.is_official))
 
 const form = ref({
   name: '',
@@ -95,6 +128,14 @@ function typeLabel(t: string): string {
   return typeLabels[t] || t
 }
 
+function openCreate(official: boolean) {
+  createMode.value = official ? 'official' : 'personal'
+  form.value.name = ''
+  form.value.durationMinutes = 30
+  form.value.sections = types.map((t) => ({ type: t, count: 0, score: 2 }))
+  showCreate.value = true
+}
+
 onMounted(async () => {
   const res = await http.get('/exams')
   exams.value = res.data
@@ -111,12 +152,10 @@ async function createExam() {
       name: form.value.name,
       duration_minutes: form.value.durationMinutes,
       sections,
+      is_official: createMode.value === 'official',
     })
-    ElMessage.success('试卷创建成功')
+    ElMessage.success(createMode.value === 'official' ? '官方试卷创建成功' : '个人试卷创建成功')
     showCreate.value = false
-    form.value.name = ''
-    form.value.durationMinutes = 30
-    form.value.sections = types.map((t) => ({ type: t, count: 0, score: 2 }))
     const res = await http.get('/exams')
     exams.value = res.data
   } finally {
@@ -127,6 +166,7 @@ async function createExam() {
 
 <style scoped>
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.header-actions { display: flex; gap: 8px; }
 .section-tag { display: inline-block; margin-right: 8px; font-size: 12px; color: #606266; }
 .section-row { display: flex; align-items: center; margin-bottom: 12px; }
 .section-label { width: 80px; font-weight: 500; flex-shrink: 0; }

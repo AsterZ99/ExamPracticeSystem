@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, JSON, func
+from sqlalchemy import Column, Integer, String, DateTime, JSON, Boolean, ForeignKey, func
 from app.core.database import Base
 
 
@@ -7,6 +7,8 @@ class Exam(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), nullable=False)
-    question_ids = Column(JSON, nullable=False)
+    question_ids = Column(JSON, nullable=False, default=[])
     duration_minutes = Column(Integer, default=30)
+    creator_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    is_official = Column(Boolean, default=False)
     create_time = Column(DateTime(timezone=True), server_default=func.now())

@@ -12,6 +12,7 @@ class ExamCreate(BaseModel):
     name: str
     duration_minutes: int = Field(30, ge=1)
     sections: list[ExamSectionCreate] = Field(..., min_length=1)
+    is_official: bool = False
 
 
 class ExamSectionOut(BaseModel):
@@ -28,6 +29,8 @@ class ExamOut(BaseModel):
     id: int
     name: str
     duration_minutes: int
+    creator_id: int | None = None
+    is_official: bool = False
     create_time: datetime
     sections: list[ExamSectionOut] = []
 

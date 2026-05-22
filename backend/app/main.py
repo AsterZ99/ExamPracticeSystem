@@ -14,11 +14,16 @@ import app.models  # noqa: F401 - register models
 def _migrate():
     """Add missing columns for existing databases."""
     with engine.connect() as conn:
-        try:
-            conn.execute(text("ALTER TABLE exams ADD COLUMN duration_minutes INTEGER DEFAULT 30"))
-            conn.commit()
-        except Exception:
-            conn.rollback()
+        for sql in (
+            "ALTER TABLE exams ADD COLUMN duration_minutes INTEGER DEFAULT 30",
+            "ALTER TABLE exams ADD COLUMN creator_id INTEGER REFERENCES users(id)",
+            "ALTER TABLE exams ADD COLUMN is_official BOOLEAN DEFAULT FALSE",
+        ):
+            try:
+                conn.execute(text(sql))
+                conn.commit()
+            except Exception:
+                conn.rollback()
 
 
 def _seed_admin():
