@@ -27,10 +27,10 @@
       </el-space>
       <el-collapse-transition>
         <el-alert v-if="showCsvHint" type="info" :closable="false" style="margin-top:8px">
-          <template #title>CSV/Excel 必须包含以下列（列名可自定义，上传后可映射）</template>
+          <template #title>CSV/Excel 必填列：type, content, answer（列名可自定义，上传后可映射）</template>
           <pre style="margin:4px 0 0;font-size:12px">type,content,options,answer,tags,difficulty
 single,中国的首都是？,"[""北京"",""上海"",""广州"",""深圳""]",北京,地理,1</pre>
-          注：多选项用 JSON 数组格式；也可用 <code>option_a,option_b,option_c,option_d</code> 多列代替 <code>options</code> 列
+          注：多选项用 JSON 数组格式；也可用 <code>option_a,option_b,option_c,option_d</code> 多列代替 <code>options</code>
         </el-alert>
       </el-collapse-transition>
       <el-collapse-transition>
@@ -42,7 +42,7 @@ options: ["北京","上海","广州","深圳"]
 answer: 北京
 tags: 地理
 difficulty: 1</pre>
-          支持题型：single / multiple / judge / fill / essay
+          必填：type / content / answer；支持题型：single / multiple / judge / fill / essay
         </el-alert>
       </el-collapse-transition>
     </el-card>
@@ -73,13 +73,13 @@ difficulty: 1</pre>
         <el-table-column label="映射到" width="200">
           <template #default="{ row }">
             <el-select v-model="row.target" clearable placeholder="不导入" style="width:100%">
+              <el-option label="— 不导入 —" value="" />
               <el-option label="题型 (type)" value="type" />
               <el-option label="题干 (content)" value="content" />
               <el-option label="选项JSON (options)" value="options" />
               <el-option label="答案 (answer)" value="answer" />
               <el-option label="标签 (tags)" value="tags" />
               <el-option label="难度 (difficulty)" value="difficulty" />
-              <el-option label="分值 (score)" value="score" />
               <el-option label="选项A (option_a)" value="option_a" />
               <el-option label="选项B (option_b)" value="option_b" />
               <el-option label="选项C (option_c)" value="option_c" />

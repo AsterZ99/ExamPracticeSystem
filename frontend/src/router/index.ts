@@ -1,36 +1,44 @@
 import { createRouter, createWebHistory } from 'vue-router'
+
+declare module 'vue-router' {
+  interface RouteMeta {
+    requiresAuth?: boolean
+    requiresAdmin?: boolean
+    title?: string
+  }
+}
 import { useUserStore } from '../store/user'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/login', name: 'Login', component: () => import('../pages/Login.vue') },
-    { path: '/', name: 'Home', component: () => import('../pages/Home.vue'), meta: { requiresAuth: true } },
-    { path: '/practice', name: 'PracticeConfig', component: () => import('../pages/PracticeConfig.vue'), meta: { requiresAuth: true } },
-    { path: '/practice/session', name: 'PracticeSession', component: () => import('../pages/PracticeSession.vue'), meta: { requiresAuth: true } },
-    { path: '/exams', name: 'Exams', component: () => import('../pages/ExamList.vue'), meta: { requiresAuth: true } },
-    { path: '/exams/:id', name: 'ExamDetail', component: () => import('../pages/ExamDetail.vue'), meta: { requiresAuth: true } },
-    { path: '/exams/:id/rankings', name: 'ExamRankings', component: () => import('../pages/Rankings.vue'), meta: { requiresAuth: true } },
-    { path: '/dashboard', name: 'Dashboard', component: () => import('../pages/Dashboard.vue'), meta: { requiresAuth: true } },
-    { path: '/wrongs', name: 'Wrongs', component: () => import('../pages/Wrongs.vue'), meta: { requiresAuth: true } },
-    { path: '/rankings', name: 'Rankings', component: () => import('../pages/Rankings.vue'), meta: { requiresAuth: true } },
+    { path: '/login', name: 'Login', component: () => import('../pages/Login.vue'), meta: { title: '登录' } },
+    { path: '/', name: 'Home', component: () => import('../pages/Home.vue'), meta: { requiresAuth: true, title: '首页' } },
+    { path: '/practice', name: 'PracticeConfig', component: () => import('../pages/PracticeConfig.vue'), meta: { requiresAuth: true, title: '自由练习' } },
+    { path: '/practice/session', name: 'PracticeSession', component: () => import('../pages/PracticeSession.vue'), meta: { requiresAuth: true, title: '练习中' } },
+    { path: '/exams', name: 'Exams', component: () => import('../pages/ExamList.vue'), meta: { requiresAuth: true, title: '组卷练习' } },
+    { path: '/exams/:id', name: 'ExamDetail', component: () => import('../pages/ExamDetail.vue'), meta: { requiresAuth: true, title: '答题' } },
+    { path: '/exams/:id/rankings', name: 'ExamRankings', component: () => import('../pages/Rankings.vue'), meta: { requiresAuth: true, title: '排行榜' } },
+    { path: '/dashboard', name: 'Dashboard', component: () => import('../pages/Dashboard.vue'), meta: { requiresAuth: true, title: '个人看板' } },
+    { path: '/wrongs', name: 'Wrongs', component: () => import('../pages/Wrongs.vue'), meta: { requiresAuth: true, title: '错题本' } },
+    { path: '/rankings', name: 'Rankings', component: () => import('../pages/Rankings.vue'), meta: { requiresAuth: true, title: '排行榜' } },
     {
       path: '/admin',
       name: 'AdminBanks',
       component: () => import('../pages/admin/BankList.vue'),
-      meta: { requiresAuth: true, requiresAdmin: true },
+      meta: { requiresAuth: true, requiresAdmin: true, title: '题库管理' },
     },
     {
       path: '/admin/banks/:bankId/questions',
       name: 'AdminQuestions',
       component: () => import('../pages/admin/Questions.vue'),
-      meta: { requiresAuth: true, requiresAdmin: true },
+      meta: { requiresAuth: true, requiresAdmin: true, title: '题目管理' },
     },
     {
       path: '/admin/users',
       name: 'AdminUsers',
       component: () => import('../pages/admin/UserManagement.vue'),
-      meta: { requiresAuth: true, requiresAdmin: true },
+      meta: { requiresAuth: true, requiresAdmin: true, title: '用户管理' },
     },
   ],
 })
@@ -43,6 +51,11 @@ router.beforeEach((to) => {
   if (to.meta.requiresAdmin && store.user?.role !== 'admin') {
     return '/'
   }
+})
+
+router.afterEach((to) => {
+  const title = to.meta.title
+  document.title = title ? `考试练习系统 - ${title}` : '考试练习系统'
 })
 
 export default router
