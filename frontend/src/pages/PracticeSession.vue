@@ -316,6 +316,16 @@ function finish() {
   if (answered.value) {
     saveCurrentState()
   }
+  const mistakes = questions.value
+    .map((q, i) => {
+      const s = answerStates.value[i]
+      if (s && !s.correct) return { question_id: q.id, user_answer: s.userAnswer }
+      return null
+    })
+    .filter(Boolean)
+  if (mistakes.length > 0) {
+    http.post('/analysis/record-practice-mistakes', mistakes).catch(() => {})
+  }
   finished.value = true
 }
 

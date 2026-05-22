@@ -278,3 +278,30 @@ def generate_mistake_bank(
     db.commit()
     db.refresh(bank)
     return bank
+
+
+from pydantic import BaseModel
+
+
+class PracticeMistake(BaseModel):
+    question_id: int
+    user_answer: str
+
+
+@router.post("/record-practice-mistakes", status_code=status.HTTP_204_NO_CONTENT)
+def record_practice_mistakes(
+    body: list[PracticeMistake],
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Record wrong answers from free practice into the Wrong table."""
+    for m in body:
+        existing = db.query(Wrong).filter(
+            Wrong.user_id == user_id, Wrong.question_id == m.question_id
+        ).first()
+        if existing:
+            existing.wrong_count += 1
+            existing.last_attempt = datetime.now(timezone.utc)
+        else:
+            db.add(Wrong(user_id=user_id, question_id=m.question_id))
+    db.commit()
