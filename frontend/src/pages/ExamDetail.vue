@@ -3,9 +3,9 @@
     <!-- Top Bar -->
     <el-card shadow="always" class="top-bar">
       <div class="top-bar-inner">
-        <span class="exam-title">📝 {{ exam.name }}</span>
+        <span class="exam-title">{{ exam.name }}</span>
         <span v-if="!submitted" class="exam-timer" :class="{ warning: remaining <= 300 }">
-          ⏱ {{ formatTime(remaining) }}
+          {{ formatTime(remaining) }}
         </span>
         <span v-if="submitted" class="exam-score">
           得分: {{ result?.score }} / {{ result?.total }}
@@ -40,6 +40,8 @@
         <div class="legend" v-if="!submitted">
           <span><span class="dot current-dot" /> 当前</span>
           <span><span class="dot answered-dot" /> 已答</span>
+          <span><span class="dot correct-dot" /> 答对</span>
+          <span><span class="dot wrong-dot" /> 答错</span>
           <span><span class="dot unanswered-dot" /> 未答</span>
         </div>
         <div class="legend" v-else>
@@ -55,8 +57,8 @@
             <span>第 {{ currentIndex + 1 }} / {{ questions.length }} 题</span>
             <el-tag :type="tagType(question.type)" size="small">{{ typeLabel(question.type) }}</el-tag>
             <el-tag size="small" v-if="question.score">{{ question.score }}分</el-tag>
-            <el-tag v-if="submitted" :type="detail?.correct ? 'success' : 'danger'" size="small">
-              {{ detail?.correct ? '✓ 正确' : '✗ 错误' }}
+            <el-tag v-if="showResultTag(question.id)" :type="isQuestionCorrect(question.id) ? 'success' : 'danger'" size="small">
+              {{ isQuestionCorrect(question.id) ? '正确' : '错误' }}
             </el-tag>
           </div>
         </template>
@@ -64,23 +66,23 @@
         <p class="q-content">{{ question.content }}</p>
 
         <!-- Single choice -->
-        <el-radio-group v-if="question.type === 'single'" :model-value="getAnswer(question.id)" class="options-group" :disabled="submitted" @update:model-value="setAnswer(question.id, $event)">
-          <el-radio v-for="(opt, j) in question.options" :key="j" :label="opt" class="option-item" :class="{ 'correct-option': submitted && opt === question.answer, 'wrong-option': submitted && getAnswer(question.id) === opt && opt !== question.answer }" border>
+        <el-radio-group v-if="question.type === 'single'" :model-value="getAnswer(question.id)" class="options-group" :disabled="isLocked(question.id)" @update:model-value="onAnswer(question.id, $event)">
+          <el-radio v-for="(opt, j) in question.options" :key="j" :label="opt" class="option-item" :class="optionClass(question, opt)" border>
             {{ String.fromCharCode(65 + j) }}. {{ opt }}
           </el-radio>
         </el-radio-group>
 
         <!-- Multiple choice -->
-        <el-checkbox-group v-else-if="question.type === 'multiple'" :model-value="getArrAnswer(question.id)" class="options-group" :disabled="submitted" @update:model-value="setArrAnswer(question.id, $event)">
-          <el-checkbox v-for="(opt, j) in question.options" :key="j" :label="opt" class="option-item" :class="{ 'correct-option': submitted && question.answer.includes(opt), 'wrong-option': submitted && getArrAnswer(question.id)?.includes(opt) && !question.answer.includes(opt) }" border>
+        <el-checkbox-group v-else-if="question.type === 'multiple'" :model-value="getArrAnswer(question.id)" class="options-group" :disabled="isLocked(question.id)" @update:model-value="onArrAnswer(question.id, $event)">
+          <el-checkbox v-for="(opt, j) in question.options" :key="j" :label="opt" class="option-item" :class="mcOptionClass(question, opt)" border>
             {{ String.fromCharCode(65 + j) }}. {{ opt }}
           </el-checkbox>
         </el-checkbox-group>
 
         <!-- Judge -->
-        <el-radio-group v-else-if="question.type === 'judge'" :model-value="getAnswer(question.id)" class="options-group" :disabled="submitted" @update:model-value="setAnswer(question.id, $event)">
-          <el-radio label="正确" class="option-item" :class="{ 'correct-option': submitted && question.answer === '正确', 'wrong-option': submitted && getAnswer(question.id) === '正确' && question.answer !== '正确' }" border>正确</el-radio>
-          <el-radio label="错误" class="option-item" :class="{ 'correct-option': submitted && question.answer === '错误', 'wrong-option': submitted && getAnswer(question.id) === '错误' && question.answer !== '错误' }" border>错误</el-radio>
+        <el-radio-group v-else-if="question.type === 'judge'" :model-value="getAnswer(question.id)" class="options-group" :disabled="isLocked(question.id)" @update:model-value="onAnswer(question.id, $event)">
+          <el-radio label="正确" class="option-item" :class="judgeOptionClass(question, '正确')" border>正确</el-radio>
+          <el-radio label="错误" class="option-item" :class="judgeOptionClass(question, '错误')" border>错误</el-radio>
         </el-radio-group>
 
         <!-- Fill / Essay -->
@@ -131,6 +133,7 @@ const examId = computed(() => Number(route.params.id))
 const exam = ref<Exam>({ id: 0, name: '', question_ids: [], duration_minutes: 30, create_time: '' })
 const questions = ref<Question[]>([])
 const answers = ref<Record<string, string | string[]>>({})
+const checkedQuestions = ref<Record<number, boolean>>({})
 const loading = ref(true)
 const submitting = ref(false)
 const submitted = ref(false)
@@ -141,9 +144,7 @@ let timer: ReturnType<typeof setInterval> | null = null
 
 const question = computed(() => questions.value[currentIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], difficulty: 0 })
 
-const detail = computed(() => result.value?.details.find((d) => d.question_id === question.value.id))
-
-const answeredCount = computed(() => questions.value.filter((q) => isAnswered(q.id)).length)
+const answeredCount = computed(() => questions.value.filter((q) => checkedQuestions.value[q.id] || isAnswered(q.id)).length)
 
 function isAnswered(qid: number): boolean {
   const a = answers.value[String(qid)]
@@ -170,13 +171,80 @@ function setArrAnswer(qid: number, val: string[]) {
   answers.value[String(qid)] = val
 }
 
+function onAnswer(qid: number, val: string) {
+  setAnswer(qid, val)
+  checkedQuestions.value = { ...checkedQuestions.value, [qid]: true }
+}
+
+function onArrAnswer(qid: number, val: string[]) {
+  setArrAnswer(qid, val)
+  checkedQuestions.value = { ...checkedQuestions.value, [qid]: true }
+}
+
+function isLocked(qid: number): boolean {
+  return submitted.value || !!checkedQuestions.value[qid]
+}
+
+function showResultTag(qid: number): boolean {
+  if (submitted.value) return true
+  const q = questions.value.find((x) => x.id === qid)
+  if (!q || q.type === 'fill' || q.type === 'essay') return false
+  return !!checkedQuestions.value[qid]
+}
+
+function frontendCorrect(qid: number): boolean {
+  const q = questions.value.find((x) => x.id === qid)
+  if (!q || !isAnswered(qid)) return false
+  const ua = answers.value[String(qid)]
+  if (q.type === 'multiple') {
+    const arr = Array.isArray(ua) ? [...ua].sort() : []
+    try {
+      const correctArr = JSON.parse(q.answer || '[]')
+      return JSON.stringify(arr) === JSON.stringify([...correctArr].sort())
+    } catch { return false }
+  }
+  return String(ua).trim() === (q.answer || '').trim()
+}
+
+function isQuestionCorrect(qid: number): boolean {
+  if (submitted.value) {
+    const d = result.value?.details.find((x) => x.question_id === qid)
+    if (d !== undefined) return d.correct
+  }
+  return frontendCorrect(qid)
+}
+
+function optionClass(q: Question, opt: string): Record<string, boolean> {
+  const ua = getAnswer(q.id)
+  return {
+    'correct-option': isQuestionCorrect(q.id) && opt === q.answer,
+    'wrong-option': !isQuestionCorrect(q.id) && ua === opt,
+  }
+}
+
+function mcOptionClass(q: Question, opt: string): Record<string, boolean> {
+  const ua = getArrAnswer(q.id)
+  return {
+    'correct-option': isQuestionCorrect(q.id) && (q.answer || '').includes(opt),
+    'wrong-option': !isQuestionCorrect(q.id) && ua.includes(opt),
+  }
+}
+
+function judgeOptionClass(q: Question, opt: string): Record<string, boolean> {
+  const ua = getAnswer(q.id)
+  return {
+    'correct-option': isQuestionCorrect(q.id) && q.answer === opt,
+    'wrong-option': !isQuestionCorrect(q.id) && ua === opt,
+  }
+}
+
 function cellClass(qid: number, i: number): Record<string, boolean> {
-  const d = result.value?.details.find((x) => x.question_id === qid)
   return {
     current: currentIndex.value === i,
-    'correct-cell': submitted && d?.correct === true,
-    'wrong-cell': submitted && d?.correct === false,
-    answered: !submitted && isAnswered(qid),
+    'answered': !submitted.value && isAnswered(qid) && !checkedQuestions.value[qid],
+    'correct-cell': isQuestionCorrect(qid) && (submitted.value || !!checkedQuestions.value[qid]),
+    'wrong-cell': !isQuestionCorrect(qid) && isAnswered(qid) && (submitted.value || !!checkedQuestions.value[qid]),
+    'unanswered': !isAnswered(qid),
   }
 }
 
