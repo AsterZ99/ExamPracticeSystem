@@ -8,6 +8,7 @@ from app.api.v1 import router as api_router
 from app.core.database import engine, SessionLocal, Base
 from app.core.security import hash_password
 from app.models.user import User
+from app.models.question_bank import QuestionBank
 import app.models  # noqa: F401 - register models
 
 
@@ -18,12 +19,31 @@ def _migrate():
             "ALTER TABLE exams ADD COLUMN duration_minutes INTEGER DEFAULT 30",
             "ALTER TABLE exams ADD COLUMN creator_id INTEGER REFERENCES users(id)",
             "ALTER TABLE exams ADD COLUMN is_official BOOLEAN DEFAULT FALSE",
+            "ALTER TABLE questions ADD COLUMN bank_id INTEGER REFERENCES question_banks(id)",
+            "ALTER TABLE exams ADD COLUMN bank_id INTEGER REFERENCES question_banks(id)",
         ):
             try:
                 conn.execute(text(sql))
                 conn.commit()
             except Exception:
                 conn.rollback()
+
+    db: Session = SessionLocal()
+    try:
+        default_bank = db.query(QuestionBank).filter(QuestionBank.name == "默认题库").first()
+        if not default_bank:
+            default_bank = QuestionBank(name="默认题库", description="系统自动创建的默认题库")
+            db.add(default_bank)
+            db.commit()
+            db.refresh(default_bank)
+        with engine.connect() as conn:
+            conn.execute(text("UPDATE questions SET bank_id = :bid WHERE bank_id IS NULL"), {"bid": default_bank.id})
+            conn.execute(text("UPDATE exams SET bank_id = :bid WHERE bank_id IS NULL"), {"bid": default_bank.id})
+            conn.commit()
+    except Exception:
+        pass
+    finally:
+        db.close()
 
 
 def _seed_admin():

@@ -20,6 +20,7 @@ def list_questions(
     type: str | None = Query(None),
     tag: str | None = Query(None),
     difficulty: int | None = Query(None),
+    bank_id: int | None = Query(None),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
@@ -31,6 +32,8 @@ def list_questions(
         q = q.filter(Question.tags.contains(json.dumps(tag)))
     if difficulty:
         q = q.filter(Question.difficulty == difficulty)
+    if bank_id:
+        q = q.filter(Question.bank_id == bank_id)
     return q.offset(skip).limit(limit).all()
 
 
@@ -39,12 +42,15 @@ def practice_questions(
     types: str = Query("", description="comma-separated question types, e.g. 'single,multiple'"),
     order: str = Query("sequential", pattern="^(sequential|random)$"),
     limit: int = Query(50, ge=1, le=200),
+    bank_id: int | None = Query(None),
     db: Session = Depends(get_db),
 ):
     q = db.query(Question)
     if types:
         type_list = [t.strip() for t in types.split(",") if t.strip()]
         q = q.filter(Question.type.in_(type_list))
+    if bank_id:
+        q = q.filter(Question.bank_id == bank_id)
     if order == "random":
         q = q.order_by(func.random())
     else:
@@ -94,6 +100,7 @@ def delete_question(question_id: int, db: Session = Depends(get_db), _=Depends(r
 def import_questions(
     file: UploadFile = File(...),
     exam_name: str | None = Form(None),
+    bank_id: int | None = Form(None),
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
@@ -129,6 +136,7 @@ def import_questions(
             score=int(r.get("score", 1)),
             tags=r.get("source", "").split(",") if r.get("source") else (r.get("tags", "").split(",") if r.get("tags") else []),
             difficulty=int(r.get("difficulty", 1)),
+            bank_id=bank_id,
         )
         db.add(q)
         questions.append(q)

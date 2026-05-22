@@ -16,7 +16,13 @@ const router = createRouter({
     { path: '/rankings', name: 'Rankings', component: () => import('../pages/Rankings.vue'), meta: { requiresAuth: true } },
     {
       path: '/admin',
-      name: 'Admin',
+      name: 'AdminBanks',
+      component: () => import('../pages/admin/BankList.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true },
+    },
+    {
+      path: '/admin/banks/:bankId/questions',
+      name: 'AdminQuestions',
       component: () => import('../pages/admin/Questions.vue'),
       meta: { requiresAuth: true, requiresAdmin: true },
     },

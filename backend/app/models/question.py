@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, JSON
+from sqlalchemy import Column, Integer, String, Text, JSON, ForeignKey
 from app.core.database import Base
 
 
@@ -13,3 +13,4 @@ class Question(Base):
     score = Column(Integer, default=1)
     tags = Column(JSON, default=list)
     difficulty = Column(Integer, default=1)
+    bank_id = Column(Integer, ForeignKey("question_banks.id", ondelete="SET NULL"), nullable=True, index=True)

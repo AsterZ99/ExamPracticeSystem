@@ -321,6 +321,7 @@ function finish() {
 
 onMounted(async () => {
   const params: Record<string, string> = {}
+  if (route.query.bank_id) params.bank_id = route.query.bank_id as string
   if (route.query.types) params.types = route.query.types as string
   if (route.query.order) params.order = route.query.order as string
   if (route.query.limit) params.limit = route.query.limit as string

@@ -3,6 +3,12 @@
     <h1>自由练习</h1>
     <el-card class="config-card">
       <el-form label-width="100px">
+        <el-form-item label="选择题库">
+          <el-select v-model="bankId" placeholder="请选择题库" style="width:300px" @change="onBankChange">
+            <el-option v-for="b in banks" :key="b.id" :label="b.name" :value="b.id" />
+          </el-select>
+        </el-form-item>
+
         <el-form-item label="题型选择">
           <el-checkbox-group v-model="selectedTypes">
             <el-checkbox v-for="t in allTypes" :key="t.value" :label="t.value" :value="t.value">
@@ -39,6 +45,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import http from '../services/http'
+import type { QuestionBank } from '../types'
 
 const router = useRouter()
 
@@ -50,15 +57,32 @@ const allTypes = [
   { value: 'essay', label: '简答题' },
 ]
 
+const banks = ref<QuestionBank[]>([])
+const bankId = ref<number | null>(null)
 const selectedTypes = ref<string[]>(['single', 'multiple', 'judge'])
 const order = ref<'sequential' | 'random'>('sequential')
 const count = ref(10)
 const maxCount = ref(0)
 
-const canStart = computed(() => selectedTypes.value.length > 0 && count.value > 0)
+const canStart = computed(() => bankId.value && selectedTypes.value.length > 0 && count.value > 0)
 
 onMounted(async () => {
-  const res = await http.get('/questions', { params: { limit: 1 } })
+  const res = await http.get('/banks')
+  banks.value = res.data
+  if (banks.value.length > 0) {
+    bankId.value = banks.value[0].id
+    await updateCount()
+  }
+})
+
+async function onBankChange() {
+  await updateCount()
+}
+
+async function updateCount() {
+  if (!bankId.value) return
+  const params: Record<string, any> = { bank_id: bankId.value, limit: 1 }
+  const res = await http.get('/questions', { params })
   const total = parseInt(res.headers['x-total-count'] || res.headers['x-total'] || '0', 10)
   if (total > 0) {
     maxCount.value = total
@@ -66,15 +90,16 @@ onMounted(async () => {
   } else {
     maxCount.value = 50
   }
-})
+}
 
 function start() {
   router.push({
     name: 'PracticeSession',
     query: {
+      bank_id: String(bankId.value),
       types: selectedTypes.value.join(','),
       order: order.value,
-      limit: count.value,
+      limit: String(count.value),
     },
   })
 }

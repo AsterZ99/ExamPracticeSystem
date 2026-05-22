@@ -24,6 +24,7 @@ def _exam_to_out(exam: Exam) -> ExamOut:
         creator_id=exam.creator_id,
         is_official=exam.is_official,
         create_time=exam.create_time,
+        bank_id=exam.bank_id,
         sections=exam.sections if hasattr(exam, "sections") and exam.sections else [],
     )
 
@@ -65,7 +66,10 @@ def create_exam(
                             detail=f"Total score must be 100, got {total}")
 
     for s in body.sections:
-        count = db.query(Question).filter(Question.type == s.question_type).count()
+        q_filter = [Question.type == s.question_type]
+        if body.bank_id:
+            q_filter.append(Question.bank_id == body.bank_id)
+        count = db.query(Question).filter(*q_filter).count()
         if count < s.question_count:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail=f"Not enough '{s.question_type}' questions in bank (need {s.question_count}, have {count})")
@@ -75,6 +79,7 @@ def create_exam(
         duration_minutes=body.duration_minutes,
         creator_id=user_id,
         is_official=body.is_official,
+        bank_id=body.bank_id,
     )
     db.add(exam)
     db.flush()
@@ -109,9 +114,12 @@ def get_exam_questions(exam_id: int, db: Session = Depends(get_db)):
     if sections:
         questions: list[Question] = []
         for sec in sections:
+            q_filter = [Question.type == sec.question_type]
+            if exam.bank_id:
+                q_filter.append(Question.bank_id == exam.bank_id)
             qs = (
                 db.query(Question)
-                .filter(Question.type == sec.question_type)
+                .filter(*q_filter)
                 .order_by(func.random())
                 .limit(sec.question_count)
                 .all()

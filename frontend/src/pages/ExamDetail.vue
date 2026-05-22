@@ -125,7 +125,7 @@ interface QuestionGroup {
 const route = useRoute()
 const examId = computed(() => Number(route.params.id))
 
-const exam = ref<Exam>({ id: 0, name: '', duration_minutes: 30, create_time: '', sections: [], creator_id: null, is_official: false })
+const exam = ref<Exam>({ id: 0, name: '', duration_minutes: 30, create_time: '', sections: [], creator_id: null, is_official: false, bank_id: null })
 const questions = ref<Question[]>([])
 const answers = ref<Record<string, string | string[]>>({})
 const loading = ref(true)

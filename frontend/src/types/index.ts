@@ -16,6 +16,13 @@ export interface Question {
   difficulty: number
 }
 
+export interface QuestionBank {
+  id: number
+  name: string
+  description: string
+  create_time: string
+}
+
 export interface ExamSection {
   id: number
   exam_id: number
@@ -30,6 +37,7 @@ export interface Exam {
   duration_minutes: number
   creator_id: number | null
   is_official: boolean
+  bank_id: number | null
   create_time: string
   sections: ExamSection[]
 }

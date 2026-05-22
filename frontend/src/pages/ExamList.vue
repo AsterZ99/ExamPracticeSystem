@@ -10,8 +10,11 @@
 
     <el-divider content-position="left">官方试卷</el-divider>
     <el-table :data="officialExams" border stripe style="margin-bottom:24px">
-      <el-table-column prop="id" label="ID" width="80" />
-      <el-table-column prop="name" label="名称" />
+      <el-table-column prop="id" label="ID" width="60" />
+      <el-table-column prop="name" label="名称" min-width="160" />
+      <el-table-column label="题库" width="120">
+        <template #default="{ row }">{{ bankName(row.bank_id) }}</template>
+      </el-table-column>
       <el-table-column label="组卷配置" min-width="200">
         <template #default="{ row }">
           <span v-for="s in row.sections" :key="s.id" class="section-tag">
@@ -21,7 +24,7 @@
         </template>
       </el-table-column>
       <el-table-column prop="create_time" label="创建时间" />
-      <el-table-column label="操作" width="200">
+      <el-table-column label="操作" width="120">
         <template #default="{ row }">
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
         </template>
@@ -30,8 +33,11 @@
 
     <el-divider content-position="left">我的组卷</el-divider>
     <el-table :data="personalExams" border stripe>
-      <el-table-column prop="id" label="ID" width="80" />
-      <el-table-column prop="name" label="名称" />
+      <el-table-column prop="id" label="ID" width="60" />
+      <el-table-column prop="name" label="名称" min-width="160" />
+      <el-table-column label="题库" width="120">
+        <template #default="{ row }">{{ bankName(row.bank_id) }}</template>
+      </el-table-column>
       <el-table-column label="组卷配置" min-width="200">
         <template #default="{ row }">
           <span v-for="s in row.sections" :key="s.id" class="section-tag">
@@ -40,7 +46,7 @@
         </template>
       </el-table-column>
       <el-table-column prop="create_time" label="创建时间" />
-      <el-table-column label="操作" width="200">
+      <el-table-column label="操作" width="120">
         <template #default="{ row }">
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
         </template>
@@ -49,9 +55,13 @@
 
     <el-empty v-if="!officialExams.length && !personalExams.length" description="暂无组卷" />
 
-    <!-- Create Exam Dialog -->
-    <el-dialog v-model="showCreate" :title="createMode === 'official' ? '创建官方试卷' : '创建个人试卷'" width="500px">
+    <el-dialog v-model="showCreate" :title="createMode === 'official' ? '创建官方试卷' : '创建个人试卷'" width="520px">
       <el-form :model="form" label-width="100px">
+        <el-form-item label="所属题库">
+          <el-select v-model="form.bank_id" placeholder="请选择题库" style="width:300px">
+            <el-option v-for="b in banks" :key="b.id" :label="b.name" :value="b.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="试卷名称">
           <el-input v-model="form.name" placeholder="输入试卷名称" />
         </el-form-item>
@@ -90,13 +100,14 @@
 import { ref, computed, onMounted } from 'vue'
 import http from '../services/http'
 import { useUserStore } from '../store/user'
-import type { Exam } from '../types'
+import type { Exam, QuestionBank } from '../types'
 import { ElMessage } from 'element-plus'
 
 const userStore = useUserStore()
 const isAdmin = computed(() => userStore.user?.role === 'admin')
 
 const exams = ref<Exam[]>([])
+const banks = ref<QuestionBank[]>([])
 const showCreate = ref(false)
 const creating = ref(false)
 const createMode = ref<'official' | 'personal'>('personal')
@@ -113,12 +124,14 @@ const personalExams = computed(() => exams.value.filter((e) => !e.is_official))
 const form = ref({
   name: '',
   durationMinutes: 30,
+  bank_id: null as number | null,
   sections: types.map((t) => ({ type: t, count: 0, score: 2 })),
 })
 
 const totalScore = computed(() => form.value.sections.reduce((s, sec) => s + sec.count * sec.score, 0))
 
 const canCreate = computed(() => {
+  if (!form.value.bank_id) return false
   if (!form.value.name.trim()) return false
   if (totalScore.value !== 100) return false
   return form.value.sections.some((s) => s.count > 0)
@@ -128,17 +141,27 @@ function typeLabel(t: string): string {
   return typeLabels[t] || t
 }
 
+function bankName(id: number | null): string {
+  if (!id) return '-'
+  return banks.value.find((b) => b.id === id)?.name || '-'
+}
+
 function openCreate(official: boolean) {
   createMode.value = official ? 'official' : 'personal'
   form.value.name = ''
   form.value.durationMinutes = 30
+  form.value.bank_id = banks.value.length > 0 ? banks.value[0].id : null
   form.value.sections = types.map((t) => ({ type: t, count: 0, score: 2 }))
   showCreate.value = true
 }
 
 onMounted(async () => {
-  const res = await http.get('/exams')
-  exams.value = res.data
+  const [examRes, bankRes] = await Promise.all([
+    http.get('/exams'),
+    http.get('/banks'),
+  ])
+  exams.value = examRes.data
+  banks.value = bankRes.data
 })
 
 async function createExam() {
@@ -151,6 +174,7 @@ async function createExam() {
     await http.post('/exams', {
       name: form.value.name,
       duration_minutes: form.value.durationMinutes,
+      bank_id: form.value.bank_id,
       sections,
       is_official: createMode.value === 'official',
     })
