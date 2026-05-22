@@ -6,6 +6,7 @@ import io
 import json
 
 from app.core.database import get_db
+from app.core.security import require_admin
 from app.models.question import Question
 from app.schemas.question import QuestionCreate, QuestionOut
 
@@ -39,8 +40,17 @@ def get_question(question_id: int, db: Session = Depends(get_db)):
     return q
 
 
+@router.post("", response_model=QuestionOut, status_code=status.HTTP_201_CREATED)
+def create_question(body: QuestionCreate, db: Session = Depends(get_db), _=Depends(require_admin)):
+    q = Question(**body.model_dump())
+    db.add(q)
+    db.commit()
+    db.refresh(q)
+    return q
+
+
 @router.put("/{question_id}", response_model=QuestionOut)
-def update_question(question_id: int, body: QuestionCreate, db: Session = Depends(get_db)):
+def update_question(question_id: int, body: QuestionCreate, db: Session = Depends(get_db), _=Depends(require_admin)):
     q = db.query(Question).filter(Question.id == question_id).first()
     if not q:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
@@ -52,7 +62,7 @@ def update_question(question_id: int, body: QuestionCreate, db: Session = Depend
 
 
 @router.delete("/{question_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_question(question_id: int, db: Session = Depends(get_db)):
+def delete_question(question_id: int, db: Session = Depends(get_db), _=Depends(require_admin)):
     q = db.query(Question).filter(Question.id == question_id).first()
     if not q:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
@@ -61,7 +71,7 @@ def delete_question(question_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/import", response_model=list[QuestionOut], status_code=status.HTTP_201_CREATED)
-def import_questions(file: UploadFile = File(...), db: Session = Depends(get_db)):
+def import_questions(file: UploadFile = File(...), db: Session = Depends(get_db), _=Depends(require_admin)):
     ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
     content = file.file.read()
 

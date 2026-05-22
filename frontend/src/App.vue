@@ -8,7 +8,8 @@
           <el-menu-item index="/dashboard">个人看板</el-menu-item>
           <el-menu-item index="/wrongs">错题本</el-menu-item>
           <el-menu-item index="/rankings">排行榜</el-menu-item>
-          <el-menu-item style="margin-left:auto" @click="handleLogout">退出</el-menu-item>
+          <el-menu-item index="/admin" v-if="store.user?.role === 'admin'">后台管理</el-menu-item>
+          <el-menu-item style="margin-left:auto" @click="handleLogout">退出 ({{ store.user?.username }})</el-menu-item>
         </el-menu>
       </el-header>
       <el-main>

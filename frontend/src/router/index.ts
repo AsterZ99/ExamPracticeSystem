@@ -8,9 +8,16 @@ const router = createRouter({
     { path: '/', name: 'Home', component: () => import('../pages/Home.vue'), meta: { requiresAuth: true } },
     { path: '/exams', name: 'Exams', component: () => import('../pages/ExamList.vue'), meta: { requiresAuth: true } },
     { path: '/exams/:id', name: 'ExamDetail', component: () => import('../pages/ExamDetail.vue'), meta: { requiresAuth: true } },
+    { path: '/exams/:id/rankings', name: 'ExamRankings', component: () => import('../pages/Rankings.vue'), meta: { requiresAuth: true } },
     { path: '/dashboard', name: 'Dashboard', component: () => import('../pages/Dashboard.vue'), meta: { requiresAuth: true } },
     { path: '/wrongs', name: 'Wrongs', component: () => import('../pages/Wrongs.vue'), meta: { requiresAuth: true } },
     { path: '/rankings', name: 'Rankings', component: () => import('../pages/Rankings.vue'), meta: { requiresAuth: true } },
+    {
+      path: '/admin',
+      name: 'Admin',
+      component: () => import('../pages/admin/Questions.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true },
+    },
   ],
 })
 
@@ -18,6 +25,9 @@ router.beforeEach((to) => {
   const store = useUserStore()
   if (to.meta.requiresAuth && !store.token) {
     return '/login'
+  }
+  if (to.meta.requiresAdmin && store.user?.role !== 'admin') {
+    return '/'
   }
 })
 
