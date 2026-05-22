@@ -1,15 +1,30 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
 
 from app.api.v1 import router as api_router
-from app.core.database import engine, Base
+from app.core.database import engine, SessionLocal, Base
+from app.core.security import hash_password
+from app.models.user import User
 import app.models  # noqa: F401 - register models
+
+
+def _seed_admin():
+    db: Session = SessionLocal()
+    try:
+        if not db.query(User).filter(User.role == "admin").first():
+            db.add(User(username="admin", password_hash=hash_password("admin123"), role="admin"))
+            db.commit()
+            print("Default admin created (admin / admin123)")
+    finally:
+        db.close()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    _seed_admin()
     yield
 
 
