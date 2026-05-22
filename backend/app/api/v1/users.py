@@ -41,14 +41,46 @@ def get_me(user_id: int = Depends(get_current_user_id), db: Session = Depends(ge
 def dashboard(user_id: int, db: Session = Depends(get_db)):
     from app.models.attempt import Attempt
     from app.models.wrong import Wrong
-    attempts = db.query(Attempt).filter(Attempt.user_id == user_id).all()
+    from app.models.question import Question
+    attempts = db.query(Attempt).filter(Attempt.user_id == user_id).order_by(Attempt.timestamp.desc()).all()
     total = len(attempts)
-    correct = sum(1 for a in attempts if a.score > 0)
-    accuracy = round(correct / total * 100, 1) if total else 0.0
+    correct_attempts = sum(1 for a in attempts if a.score > 0)
+    accuracy = round(correct_attempts / total * 100, 1) if total else 0.0
     wrong_count = db.query(Wrong).filter(Wrong.user_id == user_id).count()
+
+    scores = [a.score for a in attempts]
+    avg_score = round(sum(scores) / total, 1) if total else 0.0
+    highest_score = max(scores) if scores else 0
+    total_score = sum(scores)
+
+    all_qids = set()
+    for a in attempts:
+        for k in a.answers.keys():
+            try:
+                all_qids.add(int(k))
+            except (ValueError, TypeError):
+                pass
+    type_stats = {}
+    if all_qids:
+        questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(list(all_qids))).all()}
+        for a in attempts:
+            for qid_str, ua in a.answers.items():
+                q = questions.get(int(qid_str))
+                if not q:
+                    continue
+                if q.type not in type_stats:
+                    type_stats[q.type] = {"correct": 0, "total": 0}
+                type_stats[q.type]["total"] += 1
+                if str(ua).strip() == q.answer.strip():
+                    type_stats[q.type]["correct"] += 1
+
     return {
         "total_attempts": total,
         "accuracy": accuracy,
         "wrong_count": wrong_count,
-        "score_history": [{"exam_id": a.exam_id, "score": a.score, "time": a.timestamp.isoformat()} for a in attempts[-20:]],
+        "avg_score": avg_score,
+        "highest_score": highest_score,
+        "total_score": total_score,
+        "type_stats": type_stats,
+        "score_history": [{"exam_id": a.exam_id, "score": a.score, "time": a.timestamp.isoformat()} for a in attempts[:20]],
     }
