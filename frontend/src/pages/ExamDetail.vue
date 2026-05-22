@@ -1,6 +1,5 @@
 <template>
   <div class="exam-layout">
-    <!-- Top Bar -->
     <el-card shadow="always" class="top-bar">
       <div class="top-bar-inner">
         <span class="exam-title">{{ exam.name }}</span>
@@ -14,26 +13,25 @@
       </div>
     </el-card>
 
-    <!-- Loading -->
     <div v-if="loading" class="loading-wrap">
       <el-skeleton :rows="8" animated />
     </div>
 
-    <!-- Exam body -->
     <div v-else class="exam-body">
-      <!-- Left: Question Navigator -->
       <el-card class="nav-panel" shadow="never">
         <template #header>题目导航</template>
-        <div class="question-grid">
-          <div
-            v-for="(q, i) in questions"
-            :key="q.id"
-            class="q-cell"
-            :class="cellClass(q.id, i)"
-            @click="goTo(i)"
-          >
-            <span class="q-num">{{ i + 1 }}</span>
-            <span class="q-type">{{ typeLabel(q.type) }}</span>
+        <div v-for="grp in questionGroups" :key="grp.label" class="nav-section">
+          <div class="nav-section-title">{{ grp.label }}（{{ grp.start + 1 }}-{{ grp.start + grp.questions.length }}）</div>
+          <div class="question-grid">
+            <div
+              v-for="(q, i) in grp.questions"
+              :key="q.id"
+              class="q-cell"
+              :class="cellClass(q.id, grp.start + i)"
+              @click="goTo(grp.start + i)"
+            >
+              <span class="q-num">{{ grp.start + i + 1 }}</span>
+            </div>
           </div>
         </div>
         <el-divider />
@@ -48,7 +46,6 @@
         </div>
       </el-card>
 
-      <!-- Right: Question Display -->
       <el-card class="question-panel" shadow="never">
         <template #header>
           <div class="q-header">
@@ -119,10 +116,16 @@ interface Detail {
   score: number
 }
 
+interface QuestionGroup {
+  label: string
+  start: number
+  questions: Question[]
+}
+
 const route = useRoute()
 const examId = computed(() => Number(route.params.id))
 
-const exam = ref<Exam>({ id: 0, name: '', question_ids: [], duration_minutes: 30, create_time: '' })
+const exam = ref<Exam>({ id: 0, name: '', duration_minutes: 30, create_time: '', sections: [] })
 const questions = ref<Question[]>([])
 const answers = ref<Record<string, string | string[]>>({})
 const loading = ref(true)
@@ -133,11 +136,28 @@ const currentIndex = ref(0)
 const remaining = ref(0)
 let timer: ReturnType<typeof setInterval> | null = null
 
+const typeLabels: Record<string, string> = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题' }
+
 const question = computed(() => questions.value[currentIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], difficulty: 0 })
 
 const detail = computed(() => result.value?.details.find((d) => d.question_id === question.value.id))
 
 const answeredCount = computed(() => questions.value.filter((q) => isAnswered(q.id)).length)
+
+const allQuestionIds = computed(() => questions.value.map((q) => q.id))
+
+const questionGroups = computed(() => {
+  const groups: QuestionGroup[] = []
+  let start = 0
+  for (const type of ['single', 'multiple', 'judge', 'fill', 'essay']) {
+    const qs = questions.value.filter((q) => q.type === type)
+    if (qs.length > 0) {
+      groups.push({ label: typeLabels[type] || type, start, questions: qs })
+      start += qs.length
+    }
+  }
+  return groups
+})
 
 function isAnswered(qid: number): boolean {
   const a = answers.value[String(qid)]
@@ -176,8 +196,7 @@ function cellClass(qid: number, i: number): Record<string, boolean> {
 }
 
 function typeLabel(t: string): string {
-  const map: Record<string, string> = { single: '单选', multiple: '多选', judge: '判断', fill: '填空', essay: '简答' }
-  return map[t] || t
+  return typeLabels[t] || t
 }
 
 function tagType(t: string): 'primary' | 'success' | 'warning' | 'info' | 'danger' {
@@ -228,7 +247,10 @@ onUnmounted(() => {
 async function doSubmit() {
   submitting.value = true
   try {
-    const res = await http.post(`/exams/${examId.value}/submit`, { answers: answers.value })
+    const res = await http.post(`/exams/${examId.value}/submit`, {
+      answers: answers.value,
+      question_ids: allQuestionIds.value,
+    })
     result.value = res.data
     submitted.value = true
     if (timer) clearInterval(timer)
@@ -258,8 +280,10 @@ async function submit() {
 .loading-wrap { padding: 40px 0; }
 .exam-body { display: flex; gap: 16px; align-items: flex-start; }
 .nav-panel { width: 220px; flex-shrink: 0; }
-.question-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.q-cell { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px 4px; border-radius: 6px; cursor: pointer; font-size: 12px; transition: all 0.15s; border: 2px solid transparent; }
+.nav-section { margin-bottom: 12px; }
+.nav-section-title { font-size: 12px; font-weight: 600; color: #606266; margin-bottom: 4px; padding-left: 2px; }
+.question-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.q-cell { display: flex; align-items: center; justify-content: center; padding: 6px 4px; border-radius: 6px; cursor: pointer; font-size: 12px; transition: all 0.15s; border: 2px solid transparent; }
 .q-cell:hover { opacity: 0.8; }
 .q-cell.unanswered { background: #f0f2f5; color: #606266; }
 .q-cell.answered { background: #e1f3d8; color: #67c23a; }
@@ -267,7 +291,6 @@ async function submit() {
 .q-cell.correct-cell { background: #e1f3d8; color: #67c23a; border-color: #67c23a; }
 .q-cell.wrong-cell { background: #fef0f0; color: #f56c6c; border-color: #f56c6c; }
 .q-num { font-weight: 700; font-size: 14px; }
-.q-type { font-size: 10px; opacity: 0.7; }
 .legend { display: flex; gap: 12px; font-size: 12px; color: #606266; }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
 .current-dot { background: #ecf5ff; border: 2px solid #409eff; }

@@ -2,17 +2,33 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 
 
+class ExamSectionCreate(BaseModel):
+    question_type: str = Field(..., pattern=r"^(single|multiple|judge|fill|essay)$")
+    question_count: int = Field(..., ge=1)
+    score_per_question: int = Field(..., ge=1)
+
+
 class ExamCreate(BaseModel):
     name: str
-    question_ids: list[int] = Field(..., min_length=1)
     duration_minutes: int = Field(30, ge=1)
+    sections: list[ExamSectionCreate] = Field(..., min_length=1)
+
+
+class ExamSectionOut(BaseModel):
+    id: int
+    exam_id: int
+    question_type: str
+    question_count: int
+    score_per_question: int
+
+    model_config = {"from_attributes": True}
 
 
 class ExamOut(BaseModel):
     id: int
     name: str
-    question_ids: list[int]
     duration_minutes: int
     create_time: datetime
+    sections: list[ExamSectionOut] = []
 
     model_config = {"from_attributes": True}

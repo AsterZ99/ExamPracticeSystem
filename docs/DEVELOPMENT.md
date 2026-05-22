@@ -136,9 +136,20 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 |------|------|------|
 | id | serial PK | 组卷ID |
 | name | varchar(100) | 组卷名称 |
-| question_ids | json | 题目ID数组 |
+| question_ids | json | 题目ID数组（旧，仅兼容旧导入） |
 | duration_minutes | int | 考试时长（分钟），默认30 |
 | create_time | timestamp | 创建时间 |
+
+### 3.6 exam_sections（试卷组成规则）
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| id | serial PK | 记录ID |
+| exam_id | int FK→exams | 组卷ID |
+| question_type | varchar(20) | 题型（single/multiple/judge/fill/essay） |
+| question_count | int | 该题型抽取题数 |
+| score_per_question | int | 每题分值 |
+
+试卷通过 sections 定义组成，答题时自动从题库中按题型随机抽取对应数量题目。总分 = sum(count × score_per_question) = 100。
 
 ### 3.4 attempts
 | 字段 | 类型 | 描述 |
@@ -180,10 +191,10 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **POST /api/v1/questions/import** – 批量导入 CSV/Excel（支持 `exam_name` 表单参数自动创建组卷）
 
 ### 4.3 组卷与练习
-- **GET /api/v1/exams** – 获取所有组卷列表
-- **POST /api/v1/exams** – 创建组卷（含 `duration_minutes`，默认30）
-- **GET /api/v1/exams/{id}** – 获取组卷信息
-- **GET /api/v1/exams/{id}/questions** – 获取组卷全部题目
+- **GET /api/v1/exams** – 获取所有组卷列表（含 sections 配置）
+- **POST /api/v1/exams** – 创建组卷（sections 定义题型/题数/每题分值，总分必须=100）
+- **GET /api/v1/exams/{id}** – 获取组卷信息（含 sections）
+- **GET /api/v1/exams/{id}/questions** – 根据 sections 从题库中随机抽取题目（按题型分组返回）
 - **POST /api/v1/exams/{id}/submit** – 提交答案，返回 `AttemptResult`（含每题正确/错误详情）
 - **GET /api/v1/exams/{id}/results** – 获取组卷所有提交记录
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜（得分降序）
@@ -219,8 +230,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 |------|------|------|
 | `/login` | 登录/注册 | 公开 |
 | `/` | 首页 | 登录用户 |
-| `/exams` | 组卷列表 | 登录用户 |
-| `/exams/:id` | 答题页 | 登录用户 |
+| `/exams` | 组卷列表 | 登录用户 | 列表 + 创建试卷对话框（配置题型/题数/分值） |
+| `/exams/:id` | 答题页 | 登录用户 | 答题 + 交卷后结果回顾，导航网格按题型分组 |
 | `/exams/:id/rankings` | 组卷排行榜 | 登录用户 |
 | `/dashboard` | 个人看板 | 登录用户 |
 | `/wrongs` | 错题本 | 登录用户 |
@@ -229,12 +240,15 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 ### 5.2 答题页面（ExamDetail.vue）
 - **顶部栏**：组卷名称、得分（交卷后）/ 倒计时（交卷前）、进度统计
-- **左侧面板**：题目导航网格（题号 + 题型）
+- **左侧面板**：按题型分组导航网格，每组标题显示题型名称及题号范围
   - 交卷前：灰=未答、绿=已答、蓝=当前
   - 交卷后：绿=正确、红=错误
 - **右侧面板**：单题展示，A-F 选项
   - 交卷后选项禁用，绿色高亮正确答案，红色高亮错误选择
   - 填空/简答题仅交卷后显示答案对比
+- **底部栏**：提交按钮（交卷前）/ 返回按钮（交卷后）
+- 倒计时归零自动交卷
+- 提交时自动发送本次考题的全部 question_ids，后端据此评分
 - **底部栏**：提交按钮（交卷前）/ 返回按钮（交卷后）
 - 倒计时归零自动交卷
 

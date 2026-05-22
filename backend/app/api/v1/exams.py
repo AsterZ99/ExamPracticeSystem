@@ -1,10 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-import json
+from sqlalchemy import func
 
 from app.core.database import get_db
 from app.core.security import get_current_user_id
 from app.models.exam import Exam
+from app.models.exam_section import ExamSection
 from app.models.question import Question
 from app.models.attempt import Attempt
 from app.models.wrong import Wrong
@@ -15,21 +16,49 @@ from app.schemas.attempt import AttemptSubmit, AttemptOut, AttemptResult, Questi
 router = APIRouter(prefix="/exams", tags=["exams"])
 
 
+def _exam_to_out(exam: Exam) -> ExamOut:
+    return ExamOut(
+        id=exam.id,
+        name=exam.name,
+        duration_minutes=exam.duration_minutes,
+        create_time=exam.create_time,
+        sections=exam.sections if hasattr(exam, "sections") and exam.sections else [],
+    )
+
+
 @router.get("", response_model=list[ExamOut])
 def list_exams(db: Session = Depends(get_db)):
-    return db.query(Exam).order_by(Exam.create_time.desc()).all()
+    exams = db.query(Exam).order_by(Exam.create_time.desc()).all()
+    return [_exam_to_out(e) for e in exams]
 
 
 @router.post("", response_model=ExamOut, status_code=status.HTTP_201_CREATED)
 def create_exam(body: ExamCreate, db: Session = Depends(get_db)):
-    existing = db.query(Question).filter(Question.id.in_(body.question_ids)).count()
-    if existing != len(body.question_ids):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Some question IDs do not exist")
-    exam = Exam(name=body.name, question_ids=body.question_ids)
+    total = sum(s.question_count * s.score_per_question for s in body.sections)
+    if total != 100:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Total score must be 100, got {total}")
+
+    for s in body.sections:
+        count = db.query(Question).filter(Question.type == s.question_type).count()
+        if count < s.question_count:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail=f"Not enough '{s.question_type}' questions in bank (need {s.question_count}, have {count})")
+
+    exam = Exam(name=body.name, duration_minutes=body.duration_minutes)
     db.add(exam)
+    db.flush()
+
+    for s in body.sections:
+        db.add(ExamSection(
+            exam_id=exam.id,
+            question_type=s.question_type,
+            question_count=s.question_count,
+            score_per_question=s.score_per_question,
+        ))
     db.commit()
     db.refresh(exam)
-    return exam
+    return _exam_to_out(exam)
 
 
 @router.get("/{exam_id}", response_model=ExamOut)
@@ -37,7 +66,7 @@ def get_exam(exam_id: int, db: Session = Depends(get_db)):
     exam = db.query(Exam).filter(Exam.id == exam_id).first()
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
-    return exam
+    return _exam_to_out(exam)
 
 
 @router.get("/{exam_id}/questions", response_model=list[QuestionOut])
@@ -45,10 +74,28 @@ def get_exam_questions(exam_id: int, db: Session = Depends(get_db)):
     exam = db.query(Exam).filter(Exam.id == exam_id).first()
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
-    questions = db.query(Question).filter(Question.id.in_(exam.question_ids)).all()
-    id_order = {qid: i for i, qid in enumerate(exam.question_ids)}
-    questions.sort(key=lambda q: id_order.get(q.id, 0))
-    return questions
+
+    sections = db.query(ExamSection).filter(ExamSection.exam_id == exam_id).all()
+    if sections:
+        questions: list[Question] = []
+        for sec in sections:
+            qs = (
+                db.query(Question)
+                .filter(Question.type == sec.question_type)
+                .order_by(func.random())
+                .limit(sec.question_count)
+                .all()
+            )
+            questions.extend(qs)
+        return questions
+
+    if exam.question_ids:
+        questions = db.query(Question).filter(Question.id.in_(exam.question_ids)).all()
+        id_order = {qid: i for i, qid in enumerate(exam.question_ids)}
+        questions.sort(key=lambda q: id_order.get(q.id, 0))
+        return questions
+
+    return []
 
 
 @router.post("/{exam_id}/submit", response_model=AttemptResult)
@@ -62,20 +109,31 @@ def submit_exam(
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
 
-    questions = db.query(Question).filter(Question.id.in_(exam.question_ids)).all()
+    question_ids = body.question_ids or exam.question_ids or []
+    if not question_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No questions in this exam")
+
+    sections = {s.question_type: s for s in db.query(ExamSection).filter(ExamSection.exam_id == exam_id).all()}
+    questions = db.query(Question).filter(Question.id.in_(question_ids)).all()
     q_map = {q.id: q for q in questions}
 
     details: list[QuestionResult] = []
     score = 0
-    for qid_str, user_answer in body.answers.items():
-        qid = int(qid_str)
+    total_score = 0
+
+    for qid in question_ids:
         question = q_map.get(qid)
         if not question:
             continue
-        ua = str(user_answer).strip() if user_answer is not None else ""
+
+        section = sections.get(question.type)
+        per_q_score = section.score_per_question if section else question.score
+        total_score += per_q_score
+
+        ua = str(body.answers.get(str(qid), "")).strip()
         correct = ua == question.answer.strip()
         if correct:
-            score += question.score
+            score += per_q_score
         else:
             existing = db.query(Wrong).filter(
                 Wrong.user_id == user_id, Wrong.question_id == qid
@@ -85,17 +143,18 @@ def submit_exam(
                 existing.last_attempt = __import__("datetime").datetime.now()
             else:
                 db.add(Wrong(user_id=user_id, question_id=qid))
+
         details.append(QuestionResult(
             question_id=qid, correct=correct,
             user_answer=ua, correct_answer=question.answer,
-            score=question.score,
+            score=per_q_score,
         ))
 
     attempt = Attempt(user_id=user_id, exam_id=exam_id, answers=body.answers, score=score)
     db.add(attempt)
     db.commit()
     db.refresh(attempt)
-    return AttemptResult(attempt_id=attempt.id, score=score, total=len(questions), details=details)
+    return AttemptResult(attempt_id=attempt.id, score=score, total=total_score, details=details)
 
 
 @router.get("/{exam_id}/results", response_model=list[AttemptOut])

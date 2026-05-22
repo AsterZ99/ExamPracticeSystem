@@ -5,6 +5,7 @@ from typing import Any
 
 class AttemptSubmit(BaseModel):
     answers: dict[str, Any]
+    question_ids: list[int] = []
 
 
 class AttemptOut(BaseModel):

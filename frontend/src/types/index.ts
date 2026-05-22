@@ -16,12 +16,20 @@ export interface Question {
   difficulty: number
 }
 
+export interface ExamSection {
+  id: number
+  exam_id: number
+  question_type: string
+  question_count: number
+  score_per_question: number
+}
+
 export interface Exam {
   id: number
   name: string
-  question_ids: number[]
   duration_minutes: number
   create_time: string
+  sections: ExamSection[]
 }
 
 export interface Attempt {
