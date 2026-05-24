@@ -217,7 +217,10 @@ def get_results(exam_id: int, db: Session = Depends(get_db), current_user: User 
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
     _ensure_exam_visible(exam, current_user)
-    return db.query(Attempt).filter(Attempt.exam_id == exam_id).order_by(Attempt.timestamp.desc()).all()
+    q_filter = [Attempt.exam_id == exam_id]
+    if current_user.role != "admin":
+        q_filter.append(Attempt.user_id == current_user.id)
+    return db.query(Attempt).filter(*q_filter).order_by(Attempt.timestamp.desc()).all()
 
 
 @router.get("/{exam_id}/rankings")
