@@ -113,7 +113,12 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ├── scripts/                # 工具脚本
 │   ├── init-db.py          # 历史初始化脚本；当前默认由 main.py lifespan 自动建表/迁移
 │   ├── seed.py             # 种子管理员
-│   └── sample-questions.csv  # 15题示例题库
+│   ├── sample-questions.csv  # 15题示例题库
+│   ├── backup.ps1          # Windows 数据库备份
+│   ├── backup.sh           # Linux 数据库备份
+│   ├── restore.ps1         # Windows 数据库恢复
+│   ├── restore.sh          # Linux 数据库恢复
+│   └── smoke-api.py        # API Smoke Test
 │
 ├── docker-compose.yml      # PostgreSQL 16 + 后端 + 前端（端口4074）
 └── .gitignore
@@ -355,6 +360,44 @@ uv run alembic revision --autogenerate -m "描述变更"
 - **前端**：`cd frontend && pnpm install && pnpm run build`，将 `dist/` 部署到 Nginx
 - **后端**：`cd backend && uv sync && uv run uvicorn app.main:app --host 0.0.0.0 --port 8000`
 - **数据库**：`docker compose up -d db` 或本地安装 PostgreSQL
+
+### 6.4 备份与恢复
+
+提供 PowerShell (`.ps1`) 和 Shell (`.sh`) 两份脚本，支持 Docker 和本地 PostgreSQL 两种模式。
+
+#### 备份
+```bash
+# Docker 模式（默认）
+.\scripts\backup.ps1                         # 保存到 backup_<时间戳>.sql
+.\scripts\backup.ps1 -OutputPath "backup.sql" # 自定义文件名
+
+# 本地 PostgreSQL
+.\scripts\backup.ps1 -Local                   # 连接 localhost:5432
+.\scripts\backup.ps1 -Local -Host 192.168.1.5 -Port 5432 -User myuser
+
+# Linux/Mac
+./scripts/backup.sh
+./scripts/backup.sh --local
+```
+
+备份文件包含 `--clean`（DROP TABLE IF EXISTS），恢复时可覆盖已有数据。
+
+#### 恢复
+```bash
+# Docker 模式（默认）
+.\scripts\restore.ps1 -InputPath "backup_20260525_120000.sql"
+
+# 本地 PostgreSQL
+.\scripts\restore.ps1 -InputPath "backup.sql" -Local
+
+# Linux/Mac
+./scripts/restore.sh -i backup_20260525_120000.sql
+./scripts/restore.sh -i backup.sql --local
+```
+
+> **⚠️ 风险提示**：恢复操作会覆盖数据库中所有现有数据。执行前有 5 秒倒计时，可按 Ctrl+C 取消。不要在生产环境或多人同时使用期间执行恢复。
+>
+> **本地 PostgreSQL 密码**：脚本不内嵌密码，请通过 `~/.pgpass` 文件或 `PGPASSWORD` 环境变量提供认证。
 
 ---
 
