@@ -98,9 +98,29 @@ difficulty: 1</pre>
       <div style="font-size:12px;color:#909399;margin-bottom:8px">
         提示：题型 (type) 和题干 (content) 为必填字段。<code>type</code> 可选值：single / multiple / judge / fill / essay
       </div>
+
+      <el-collapse-transition>
+        <div v-if="validationResult" style="margin-bottom:12px">
+          <el-alert :type="validationResult.error_count > 0 ? 'warning' : 'success'" :closable="false">
+            <template #title>
+              校验结果：{{ validationResult.valid_count }} 条有效，{{ validationResult.error_count }} 条有错误
+            </template>
+          </el-alert>
+          <el-table v-if="validationResult.error_count > 0" :data="validationErrors" border size="small" style="margin-top:8px" max-height="200">
+            <el-table-column label="行号" prop="row" width="60" />
+            <el-table-column label="错误" prop="errors" min-width="300">
+              <template #default="{ row }">
+                <span v-for="e in row.errors" :key="e" style="display:block;color:#f56c6c">• {{ e }}</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </el-collapse-transition>
+
       <template #footer>
         <el-button @click="mappingVisible = false">取消</el-button>
-        <el-button type="primary" @click="confirmImport" :loading="importing">确认导入</el-button>
+        <el-button @click="validateMapping" :loading="validating" :disabled="!mappingHasTarget">预校验</el-button>
+        <el-button type="primary" @click="confirmImport" :loading="importing" :disabled="!canImport">确认导入</el-button>
       </template>
     </el-dialog>
 
@@ -140,7 +160,7 @@ difficulty: 1</pre>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import http from '../../services/http'
 import type { Question } from '../../types'
@@ -173,9 +193,22 @@ const showTxtHint = ref(false)
 // Mapping state
 const mappingVisible = ref(false)
 const importing = ref(false)
+const validating = ref(false)
 const currentFile = ref<File | null>(null)
 const previewInfo = ref<{ headers: string[]; sample: Record<string, string>[]; total: number } | null>(null)
 const mappingRows = ref<{ source: string; target: string }[]>([])
+const validationResult = ref<{ valid_count: number; error_count: number; errors: Record<string, string[]> } | null>(null)
+
+const validationErrors = computed(() => {
+  if (!validationResult.value) return []
+  return Object.entries(validationResult.value.errors).map(([row, errs]) => ({ row, errors: errs }))
+})
+
+const mappingHasTarget = computed(() => mappingRows.value.some(r => r.target))
+const canImport = computed(() => {
+  if (!validationResult.value) return false
+  return validationResult.value.valid_count > 0
+})
 
 const AUTO_MAP: Record<string, string> = {
   type: 'type', '题型': 'type', '题目类型': 'type',
@@ -308,6 +341,7 @@ async function beforePreview(file: File): Promise<boolean> {
   try {
     const res = await http.post('/questions/import/preview', fd)
     previewInfo.value = res.data
+    validationResult.value = null
     // If backend returned different headers (e.g. sheet order), use those
     if (res.data.headers?.length) headers = res.data.headers
   } catch {
@@ -321,6 +355,30 @@ async function beforePreview(file: File): Promise<boolean> {
   }))
   mappingVisible.value = true
   return false // prevent default upload
+}
+
+async function validateMapping() {
+  if (!currentFile.value) return
+  validating.value = true
+  try {
+    const mapping: Record<string, string> = {}
+    for (const row of mappingRows.value) {
+      if (row.target) mapping[row.source] = row.target
+    }
+    const fd = new FormData()
+    fd.append('file', currentFile.value)
+    if (Object.keys(mapping).length) fd.append('column_mapping', JSON.stringify(mapping))
+    const res = await http.post('/questions/import/preview', fd)
+    validationResult.value = res.data.validation || null
+    if (!validationResult.value) {
+      ElMessage.warning('请先完成列映射')
+    }
+  } catch {
+    ElMessage.error('预校验失败')
+    validationResult.value = null
+  } finally {
+    validating.value = false
+  }
 }
 
 async function confirmImport() {
@@ -337,12 +395,15 @@ async function confirmImport() {
     if (importForm.examName) fd.append('exam_name', importForm.examName)
     if (Object.keys(mapping).length) fd.append('column_mapping', JSON.stringify(mapping))
 
-    await http.post('/questions/import', fd)
-    ElMessage.success(`成功导入 ${previewInfo.value.total} 条题目`)
+    const res = await http.post('/questions/import', fd)
+    const data = res.data
+    const msg = `成功导入 ${data.imported} 条题目` + (data.skipped?.length ? `，跳过 ${data.skipped.length} 条有误行` : '')
+    ElMessage.success(msg)
     mappingVisible.value = false
     importForm.examName = ''
     currentFile.value = null
     previewInfo.value = null
+    validationResult.value = null
     fetchQuestions()
   } catch (e: unknown) {
     ElMessage.error('导入失败')

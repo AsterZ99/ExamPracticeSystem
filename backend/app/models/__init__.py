@@ -1,8 +1,9 @@
 from app.models.user import User
+from app.models.question_bank import QuestionBank
 from app.models.question import Question
 from app.models.exam import Exam
 from app.models.exam_section import ExamSection
 from app.models.attempt import Attempt
 from app.models.wrong import Wrong
 
-__all__ = ["User", "Question", "Exam", "ExamSection", "Attempt", "Wrong"]
+__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong"]

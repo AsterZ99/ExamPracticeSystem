@@ -6,8 +6,15 @@ from app.core.security import get_current_user, require_self_or_admin
 from app.models.user import User
 from app.models.wrong import Wrong
 from app.models.question import Question
+from app.services.answers import is_correct_answer, update_wrong_on_correct, update_wrong_on_incorrect
 
 router = APIRouter(prefix="/users/{user_id}/wrongs", tags=["wrongs"])
+
+
+def _get_wrong(user_id: int, question_id: int, db: Session):
+    return db.query(Wrong).filter(
+        Wrong.user_id == user_id, Wrong.question_id == question_id
+    ).first()
 
 
 @router.get("")
@@ -19,24 +26,76 @@ def list_wrongs(
     current_user: User = Depends(get_current_user),
 ):
     require_self_or_admin(user_id, current_user)
-    q = db.query(Wrong).filter(Wrong.user_id == user_id)
-    wrongs = q.all()
+    wrongs = db.query(Wrong).filter(Wrong.user_id == user_id).all()
     qids = [w.question_id for w in wrongs]
     questions = db.query(Question).filter(Question.id.in_(qids)).all()
     if type:
         questions = [q for q in questions if q.type == type]
     if tag:
         questions = [q for q in questions if tag in (q.tags or [])]
-    return questions
+
+    q_map = {q.id: q for q in questions}
+    w_map = {w.question_id: w for w in wrongs}
+    result = []
+    for qid in qids:
+        q = q_map.get(qid)
+        w = w_map.get(qid)
+        if q and w:
+            result.append({
+                "id": q.id,
+                "type": q.type,
+                "content": q.content,
+                "options": q.options,
+                "answer": q.answer,
+                "score": q.score,
+                "tags": q.tags,
+                "difficulty": q.difficulty,
+                "bank_id": q.bank_id,
+                "wrong_count": w.wrong_count,
+                "last_attempt": w.last_attempt.isoformat() if w.last_attempt else None,
+                "streak": w.streak,
+                "mastered": w.mastered,
+            })
+    return result
 
 
 @router.post("/retry")
 def retry_wrongs(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     require_self_or_admin(user_id, current_user)
-    wrongs = db.query(Wrong).filter(Wrong.user_id == user_id).all()
+    wrongs = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.mastered == False).all()
     qids = [w.question_id for w in wrongs]
     questions = db.query(Question).filter(Question.id.in_(qids)).all()
     return questions
+
+
+@router.post("/retry-submit", status_code=status.HTTP_200_OK)
+def retry_submit_wrongs(
+    user_id: int,
+    body: list[dict],
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    require_self_or_admin(user_id, current_user)
+    qids = [item["question_id"] for item in body]
+    questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(qids)).all()}
+
+    results = []
+    for item in body:
+        qid = item["question_id"]
+        ua = str(item.get("user_answer", "")).strip()
+        q = questions.get(qid)
+        if not q:
+            continue
+        correct = is_correct_answer(ua, q.answer, q.type)
+        wrong_record = _get_wrong(user_id, qid, db)
+        if correct:
+            update_wrong_on_correct(user_id, qid, wrong_record, db)
+        else:
+            update_wrong_on_incorrect(user_id, qid, wrong_record, db)
+        results.append({"question_id": qid, "correct": correct})
+
+    db.commit()
+    return {"results": results}
 
 
 @router.delete("/{question_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -16,6 +16,69 @@ from app.schemas.question import QuestionCreate, QuestionOut
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
+VALID_TYPES = {"single", "multiple", "judge", "fill", "essay"}
+
+
+def _parse_file(file: UploadFile) -> tuple[list[dict], str]:
+    ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
+    raw = file.file.read()
+    rows: list[dict] = []
+    if ext == "csv":
+        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+        rows = list(reader)
+    elif ext in ("xlsx", "xls"):
+        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
+        ws = wb.active
+        headers = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1))]
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            rows.append(dict(zip(headers, row)))
+    elif ext == "txt":
+        text = raw.decode("utf-8-sig")
+        for block in re.split(r"\n\s*\n", text.strip()):
+            lines = block.strip().splitlines()
+            if not lines:
+                continue
+            row: dict[str, str] = {}
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                if "=" in line:
+                    k, _, v = line.partition("=")
+                elif ":" in line:
+                    k, _, v = line.partition(":")
+                else:
+                    continue
+                row[k.strip().lower()] = v.strip()
+            if row.get("type") and row.get("content"):
+                rows.append(row)
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported file format")
+    file.file.seek(0)
+    return rows, ext
+
+
+def _validate_row(r: dict, index: int) -> list[str]:
+    errors = []
+    missing = [field for field in ("type", "content", "answer") if not r.get(field)]
+    if missing:
+        errors.append(f"缺少必填字段: {', '.join(missing)}")
+    if r.get("type") and r["type"] not in VALID_TYPES:
+        errors.append(f"非法题型: '{r['type']}'")
+    if r.get("options"):
+        try:
+            json.loads(r["options"])
+        except json.JSONDecodeError:
+            errors.append("非法 options JSON")
+    if r.get("difficulty"):
+        try:
+            d = int(r["difficulty"])
+            if d < 1 or d > 5:
+                errors.append("difficulty 超出范围 (1-5)")
+        except (TypeError, ValueError):
+            errors.append("非法 difficulty 值")
+    return errors
+
 
 def _ensure_bank_exists(db: Session, bank_id: int | None) -> None:
     if bank_id is None:
@@ -117,6 +180,7 @@ def update_question(question_id: int, body: QuestionCreate, db: Session = Depend
 @router.post("/import/preview")
 def import_preview(
     file: UploadFile = File(...),
+    column_mapping: str | None = Form(None, description="JSON dict mapping source columns to target fields"),
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
@@ -131,7 +195,7 @@ def import_preview(
             if i >= 5:
                 break
             sample.append(row)
-        return {"headers": headers, "sample": sample, "total": reader.line_num - 1}
+        result = {"headers": headers, "sample": sample, "total": reader.line_num - 1}
     elif ext in ("xlsx", "xls"):
         wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
         ws = wb.active
@@ -144,7 +208,7 @@ def import_preview(
             total += 1
             if len(sample) < 5:
                 sample.append(dict(zip(headers, row)))
-        return {"headers": headers, "sample": sample, "total": total}
+        result = {"headers": headers, "sample": sample, "total": total}
     elif ext == "txt":
         text = raw.decode("utf-8-sig")
         blocks = re.split(r"\n\s*\n", text.strip())
@@ -168,9 +232,31 @@ def import_preview(
             if row.get("type") and row.get("content"):
                 rows.append(row)
         headers = list(set(k for r in rows for k in r))
-        return {"headers": headers, "sample": rows[:5], "total": len(rows)}
+        result = {"headers": headers, "sample": rows[:5], "total": len(rows)}
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported file format")
+
+    if column_mapping:
+        try:
+            mapping = json.loads(column_mapping) if column_mapping else {}
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid column_mapping JSON")
+        if not isinstance(mapping, dict):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="column_mapping must be a JSON object")
+        file.file.seek(0)
+        all_rows, _ = _parse_file(file)
+        mapped = _apply_mapping(all_rows, mapping)
+        errors = {}
+        valid_count = 0
+        for i, r in enumerate(mapped, start=1):
+            row_errors = _validate_row(r, i)
+            if row_errors:
+                errors[str(i)] = row_errors
+            else:
+                valid_count += 1
+        result["validation"] = {"valid_count": valid_count, "error_count": len(errors), "errors": errors}
+
+    return result
 
 
 @router.delete("/{question_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -195,7 +281,7 @@ def _apply_mapping(rows: list[dict], mapping: dict[str, str]) -> list[dict]:
     return result
 
 
-@router.post("/import", response_model=list[QuestionOut], status_code=status.HTTP_201_CREATED)
+@router.post("/import", status_code=status.HTTP_201_CREATED)
 def import_questions(
     file: UploadFile = File(...),
     exam_name: str | None = Form(None),
@@ -204,8 +290,6 @@ def import_questions(
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
-    ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
-    raw = file.file.read()
     try:
         mapping = json.loads(column_mapping) if column_mapping else {}
     except json.JSONDecodeError:
@@ -215,65 +299,23 @@ def import_questions(
 
     _ensure_bank_exists(db, bank_id)
 
-    rows: list[dict] = []
-    if ext == "csv":
-        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
-        rows = _apply_mapping(list(reader), mapping)
-    elif ext in ("xlsx", "xls"):
-        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
-        ws = wb.active
-        headers = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1))]
-        raw_rows = []
-        for row in ws.iter_rows(min_row=2, values_only=True):
-            raw_rows.append(dict(zip(headers, row)))
-        rows = _apply_mapping(raw_rows, mapping)
-    elif ext == "txt":
-        text = raw.decode("utf-8-sig")
-        for block in re.split(r"\n\s*\n", text.strip()):
-            lines = block.strip().splitlines()
-            if not lines:
-                continue
-            row: dict[str, str] = {}
-            for line in lines:
-                line = line.strip()
-                if not line:
-                    continue
-                if "=" in line:
-                    k, _, v = line.partition("=")
-                elif ":" in line:
-                    k, _, v = line.partition(":")
-                else:
-                    continue
-                row[k.strip().lower()] = v.strip()
-            if row.get("type") and row.get("content"):
-                rows.append(row)
-        rows = _apply_mapping(rows, mapping)
-    else:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported file format")
+    rows, _ = _parse_file(file)
+    mapped = _apply_mapping(rows, mapping)
 
     questions = []
-    for index, r in enumerate(rows, start=1):
-        missing = [field for field in ("type", "content", "answer") if not r.get(field)]
-        if missing:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Row {index} missing required fields: {', '.join(missing)}",
-            )
-        if r["type"] not in {"single", "multiple", "judge", "fill", "essay"}:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Row {index} has invalid question type")
+    skipped = []
+    for index, r in enumerate(mapped, start=1):
+        errors = _validate_row(r, index)
+        if errors:
+            skipped.append({"row": index, "errors": errors})
+            continue
         opts = None
         if r.get("options"):
-            try:
-                opts = json.loads(r["options"])
-            except json.JSONDecodeError:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Row {index} has invalid options JSON")
+            opts = json.loads(r["options"])
         elif r.get("option_a"):
             opts = [v for k, v in r.items() if k.startswith("option_") and v]
 
-        try:
-            difficulty = int(r.get("difficulty", 1))
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Row {index} has invalid difficulty")
+        difficulty = int(r.get("difficulty", 1))
 
         q = Question(
             type=r["type"],
@@ -295,4 +337,4 @@ def import_questions(
         db.add(exam)
         db.commit()
 
-    return questions
+    return {"imported": len(questions), "skipped": skipped, "questions": questions}

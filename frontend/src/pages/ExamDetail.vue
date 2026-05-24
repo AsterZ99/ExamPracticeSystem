@@ -97,6 +97,7 @@
     </div>
     <div v-else-if="!loading" class="submit-bar">
       <el-button @click="$router.push('/exams')">返回组卷列表</el-button>
+      <el-button v-if="isAdmin" @click="exportResults" type="success">导出成绩 CSV</el-button>
     </div>
   </div>
 </template>
@@ -105,6 +106,7 @@
 import { ref, computed, onMounted, onUnmounted, unref } from 'vue'
 import { useRoute } from 'vue-router'
 import http from '../services/http'
+import { useUserStore } from '../store/user'
 import type { Exam, Question } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -124,6 +126,8 @@ interface QuestionGroup {
 
 const route = useRoute()
 const examId = computed(() => Number(route.params.id))
+const userStore = useUserStore()
+const isAdmin = computed(() => userStore.user?.role === 'admin')
 
 const exam = ref<Exam>({ id: 0, name: '', duration_minutes: 30, create_time: '', sections: [], creator_id: null, is_official: false, bank_id: null })
 const questions = ref<Question[]>([])
@@ -273,6 +277,16 @@ async function doSubmit() {
   } finally {
     submitting.value = false
   }
+}
+
+async function exportResults() {
+  const res = await http.get(`/exams/${examId.value}/export`, { responseType: 'blob' })
+  const url = URL.createObjectURL(new Blob([res.data]))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `exam_${examId.value}_results.csv`
+  a.click()
+  URL.revokeObjectURL(url)
 }
 
 async function submit() {

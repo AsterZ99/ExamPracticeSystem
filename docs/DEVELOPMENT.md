@@ -7,7 +7,7 @@
 - **系统类型**：局域网网页考试练习平台  
 - **前端技术栈**：Vue 3 + TypeScript + Pinia + Vue Router + Axios + Element Plus  
 - **包管理**：前端 `pnpm`，后端 `uv`
-- **后端技术栈**：Python FastAPI + SQLAlchemy + Pydantic + PostgreSQL  
+- **后端技术栈**：Python FastAPI + SQLAlchemy + Pydantic + Alembic + PostgreSQL  
 - **数据库**：PostgreSQL 16，支持多用户并发读写  
 - **部署方式**：
   - Docker Compose 编排三个服务：PostgreSQL + FastAPI 后端 + Nginx 前端
@@ -55,6 +55,8 @@ pnpm install                         # 安装依赖
 pnpm run dev                         # 启动开发服务器 → http://127.0.0.1:5173
 ```
 
+> **数据库迁移**：Docker 启动或本地 `uvicorn` 启动时，后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。
+>
 > **PostgreSQL 本地安装提示**：可用 `docker compose up -d db` 仅启动数据库容器，无需本地安装 PostgreSQL。
 
 ---
@@ -66,13 +68,18 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │
 ├── backend/             # FastAPI 后端
 │   ├── app/
-│   │   ├── main.py         # FastAPI 启动入口（lifespan: 建表 + 迁移 + 种子管理员）
+│   │   ├── main.py         # FastAPI 启动入口（lifespan: 建表 + Alembic 迁移 + 数据回填 + 种子管理员）
 │   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis）
 │   │   ├── core/           # 配置、数据库引擎、JWT 安全
-│   │   ├── models/         # SQLAlchemy ORM 模型（User, Question, Exam, Attempt, Wrong）
+│   │   ├── models/         # SQLAlchemy ORM 模型（User, QuestionBank, Question, Exam, ExamSection, Attempt, Wrong）
 │   │   ├── schemas/        # Pydantic 请求/响应（含 AttemptResult 每题结果）
 │   │   ├── services/       # 核心业务逻辑
 │   │   └── utils/          # 工具类
+│   ├── alembic/            # Alembic 数据库迁移
+│   │   ├── env.py          # 迁移环境配置（复用项目 engine 和 Base.metadata）
+│   │   ├── script.py.mako  # 迁移模板
+│   │   └── versions/       # 版本化迁移脚本
+│   ├── alembic.ini         # Alembic 配置
 │   ├── Dockerfile          # 后端容器镜像（基于 python:3.13-slim + uv）
 │   ├── .dockerignore
 │   ├── pyproject.toml      # 依赖管理（uv）
@@ -205,6 +212,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **POST /api/v1/exams/{id}/submit** – 提交答案，返回 `AttemptResult`（含每题正确/错误详情）
 - **GET /api/v1/exams/{id}/results** – 获取组卷所有提交记录
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜（得分降序）
+- **GET /api/v1/exams/{id}/export** – 导出组卷所有提交记录为 CSV（管理员，返回文件下载）
 
 答题判分统一走后端答案判定逻辑：单选/判断去除空白并忽略大小写；多选题按选项集合比较，用户提交顺序不影响正确性；填空/简答去除首尾空白后比较。
 
@@ -292,13 +300,28 @@ docker compose logs -f
 docker compose down
 ```
 
+**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。
+
+#### 手动执行迁移
+```bash
+# 进入后端容器执行迁移
+docker compose exec backend sh -c "cd /app && alembic upgrade head"
+
+# 查看当前版本
+docker compose exec backend sh -c "cd /app && alembic current"
+
+# 生成新的自动迁移（本地开发环境，需先启动数据库）
+cd backend
+uv run alembic revision --autogenerate -m "描述变更"
+```
+
 启动后访问 `http://<局域网IP>:4074`。
 
 ### 6.2 服务说明
 | 服务 | 镜像 | 端口映射 | 说明 |
 |------|------|---------|------|
 | db | postgres:16-alpine | — | PostgreSQL 数据库，数据持久化到 `pgdata` 卷 |
-| backend | 本地构建 | 8000:8000 | FastAPI + Uvicorn，自动建表 + 迁移 + 种子管理员 |
+| backend | 本地构建 | 8000:8000 | FastAPI + Uvicorn，自动 Alembic 迁移 + 种子管理员 |
 | frontend | 本地构建 | 4074:80 | Nginx 托管前端静态文件 + 反向代理 `/api/` |
 
 ### 6.3 手动部署
@@ -327,7 +350,7 @@ uv sync
 uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 - Swagger UI：`http://127.0.0.1:8000/docs`
-- 数据库表自动建，管理员自动种子，无需手动 init-db
+- 数据库表通过 Alembic 迁移自动创建，管理员自动种子，无需手动 init-db
 
 ### 8.2 前端
 ```bash

@@ -1,8 +1,11 @@
 from contextlib import asynccontextmanager
 import logging
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from alembic import command
+from alembic.config import Config
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -17,29 +20,13 @@ import app.models  # noqa: F401 - register models
 logger = logging.getLogger(__name__)
 
 
-def _migrate():
-    """Add missing columns for existing databases."""
-    with engine.connect() as conn:
-        for sql in (
-            "ALTER TABLE exams ADD COLUMN duration_minutes INTEGER DEFAULT 30",
-            "ALTER TABLE exams ADD COLUMN creator_id INTEGER REFERENCES users(id)",
-            "ALTER TABLE exams ADD COLUMN is_official BOOLEAN DEFAULT FALSE",
-            "ALTER TABLE questions ADD COLUMN bank_id INTEGER REFERENCES question_banks(id)",
-            "ALTER TABLE exams ADD COLUMN bank_id INTEGER REFERENCES question_banks(id)",
-            "ALTER TABLE question_banks ADD COLUMN source_config JSON",
-        ):
-            try:
-                conn.execute(text(sql))
-                conn.commit()
-                logger.info("Applied startup migration: %s", sql)
-            except SQLAlchemyError as exc:
-                conn.rollback()
-                message = str(exc).lower()
-                if "already exists" in message or "duplicate column" in message:
-                    logger.debug("Startup migration already applied: %s", sql)
-                    continue
-                logger.warning("Startup migration skipped after failure: %s", sql, exc_info=True)
+def _run_alembic_migrations():
+    alembic_cfg = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
+    command.upgrade(alembic_cfg, "head")
+    logger.info("Alembic migrations up to head")
 
+
+def _backfill_default_bank():
     db: Session = SessionLocal()
     try:
         default_bank = db.query(QuestionBank).filter(QuestionBank.name == "默认题库").first()
@@ -72,7 +59,8 @@ def _seed_admin():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
-    _migrate()
+    _run_alembic_migrations()
+    _backfill_default_bank()
     _seed_admin()
     yield
 

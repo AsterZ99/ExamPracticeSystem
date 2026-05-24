@@ -1,4 +1,8 @@
+import csv
+import io
+
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -9,6 +13,7 @@ from app.models.exam_section import ExamSection
 from app.models.question import Question
 from app.models.attempt import Attempt
 from app.models.wrong import Wrong
+from app.services.answers import update_wrong_on_correct, update_wrong_on_incorrect
 from app.schemas.exam import ExamCreate, ExamOut
 from app.schemas.question import QuestionOut
 from app.schemas.attempt import AttemptSubmit, AttemptOut, AttemptResult, QuestionResult
@@ -187,15 +192,11 @@ def submit_exam(
         correct = is_correct_answer(raw_user_answer, question.answer, question.type)
         if correct:
             score += per_q_score
+            wrong_record = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == qid).first()
+            update_wrong_on_correct(user_id, qid, wrong_record, db)
         else:
-            existing = db.query(Wrong).filter(
-                Wrong.user_id == user_id, Wrong.question_id == qid
-            ).first()
-            if existing:
-                existing.wrong_count += 1
-                existing.last_attempt = __import__("datetime").datetime.now()
-            else:
-                db.add(Wrong(user_id=user_id, question_id=qid))
+            wrong_record = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == qid).first()
+            update_wrong_on_incorrect(user_id, qid, wrong_record, db)
 
         details.append(QuestionResult(
             question_id=qid, correct=correct,
@@ -236,3 +237,84 @@ def get_rankings(exam_id: int, db: Session = Depends(get_db), current_user: User
         {"rank": i + 1, "user_id": r.user_id, "username": r.username, "score": r.score, "time": r.timestamp.isoformat()}
         for i, r in enumerate(results)
     ]
+
+
+@router.get("/{exam_id}/export")
+def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admin can export results")
+    exam = db.query(Exam).filter(Exam.id == exam_id).first()
+    if not exam:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
+
+    sections = db.query(ExamSection).filter(ExamSection.exam_id == exam_id).all()
+    attempts = db.query(Attempt).filter(Attempt.exam_id == exam_id).order_by(Attempt.score.desc(), Attempt.timestamp.asc()).all()
+    if not attempts:
+        output = io.StringIO()
+        output.write("\uFEFF")
+        output.write("暂无提交记录\n")
+        return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=exam_{exam_id}_results.csv"})
+
+    user_ids = list(set(a.user_id for a in attempts))
+    users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
+
+    section_map = {s.question_type: s for s in sections}
+
+    question_ids = set()
+    for a in attempts:
+        if a.answers:
+            question_ids.update(int(k) for k in a.answers)
+    questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(question_ids)).all()}
+
+    ranked = sorted(attempts, key=lambda a: (-a.score, a.timestamp))
+
+    output = io.StringIO()
+    output.write("\uFEFF")
+    writer = csv.writer(output)
+
+    headers = ["排名", "用户名", "得分", "总分", "提交时间"]
+    q_headers = []
+    seen_ids = []
+    for a in ranked:
+        if a.answers:
+            for qid_str in a.answers:
+                qid = int(qid_str)
+                if qid not in seen_ids:
+                    seen_ids.append(qid)
+                    q = questions.get(qid)
+                    label = f"题{qid}"
+                    q_headers.append(f"{label}(用户答案)")
+                    q_headers.append(f"{label}(正确答案)")
+                    q_headers.append(f"{label}(是否正确)")
+    headers.extend(q_headers)
+    writer.writerow(headers)
+
+    for rank, a in enumerate(ranked, 1):
+        user = users.get(a.user_id, None)
+        username = user.username if user else str(a.user_id)
+        total = 0
+        if a.answers:
+            for qid_str in a.answers:
+                qid = int(qid_str)
+                q = questions.get(qid)
+                if q:
+                    section = section_map.get(q.type)
+                    total += section.score_per_question if section else (q.score or 1)
+        row = [rank, username, a.score, total, a.timestamp.strftime("%Y-%m-%d %H:%M:%S")]
+        for qid in seen_ids:
+            q = questions.get(qid)
+            if q and a.answers:
+                ua = str(a.answers.get(str(qid), "")).strip()
+                correct = is_correct_answer(ua, q.answer, q.type)
+                row.append(ua)
+                row.append(q.answer)
+                row.append("正确" if correct else "错误")
+            else:
+                row.extend(["", "", ""])
+        writer.writerow(row)
+
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=exam_{exam_id}_results.csv"},
+    )

@@ -66,7 +66,20 @@
 **风险说明**：
 - 涉及数据库结构，开发前必须备份数据。
 
-**状态**：待开发
+**状态**：已完成（2026-05-24）
+
+**实现记录**：
+- 初始化 `backend/alembic/` 目录及 `alembic.ini` 配置
+- 创建基线迁移 `001_initial_schema.py`，覆盖全部 7 张表（users / question_banks / questions / exams / exam_sections / attempts / wrongs）
+- `env.py` 通过 `app.core.database.Base.metadata` 获取元数据，连接 URL 复用 `settings.DATABASE_URL`
+- `main.py` 中 `_migrate()` 替换为 `_run_alembic_migrations()`，启动时自动执行 `alembic upgrade head`
+- 遗留数据迁移（默认题库回填）保留为 `_backfill_default_bank()`，与 schema 迁移分离
+- `models/__init__.py` 补充 `QuestionBank` 导入，确保 Alembic autogenerate 可见全部模型
+- Docker 启动时 lifespan 自动执行迁移，无需手动操作
+
+**后续建议**：
+- 后续模型变更应通过 `uv run alembic revision --autogenerate -m "描述"` 生成迁移
+- 生产环境首次部署建议手动确认迁移 SQL：`uv run alembic upgrade head --sql`
 
 ---
 
@@ -108,7 +121,16 @@
 - AC-P1-1-3：导出文件可被 Excel/WPS 正确打开，中文不乱码。
 - AC-P1-1-4：无提交记录时返回空文件或明确提示。
 
-**状态**：待开发
+**状态**：已完成（2026-05-24）
+
+**实现记录**：
+- 新增后端 `GET /exams/{exam_id}/export` 接口，管理员可导出指定试卷的所有提交记录为 CSV
+- CSV 包含 BOM 头确保 Excel/WPS 中文不乱码
+- 导出字段：排名、用户名、得分、总分、提交时间，后续按所有涉及题目动态生成"题N(用户答案)/题N(正确答案)/题N(是否正确)"列
+- 题目正确答案判定复用 `is_correct_answer` 逻辑（多选顺序无关）
+- 前端组卷列表操作列新增"导出成绩"按钮（仅管理员可见）
+- 前端答题结果页交卷后新增"导出成绩 CSV"按钮（仅管理员可见）
+- 无提交记录时返回含 BOM 提示的空文件
 
 ---
 
@@ -128,7 +150,16 @@
 - AC-P1-2-3：用户调整列映射后可重新预校验。
 - AC-P1-2-4：最终导入数量与预校验有效行数量一致。
 
-**状态**：待开发
+**状态**：已完成（2026-05-24）
+
+**实现记录**：
+- 后端提取 `_parse_file()` / `_validate_row()` 共享函数，消除导入解析与预览的代码重复
+- 扩展 `POST /questions/import/preview` 支持 `column_mapping` 参数，返回逐行校验结果 `{valid_count, error_count, errors: {行号: [错误信息]}}`
+- 修改 `POST /questions/import` 跳过无效行，返回 `{imported, skipped, questions}` 而非直接 400 报错
+- 前端映射对话框新增"预校验"按钮，发送当前列映射到后端进行全量校验
+- 前端展示校验结果摘要（有效/错误数）和错误行详情表格
+- 前端导入成功后显示"成功导入 N 条，跳过 M 条有误行"
+- 未做预校验时"确认导入"按钮禁用
 
 ---
 
@@ -148,7 +179,18 @@
 - AC-P1-3-3：再次答错后连续答对计数清零或按规则回退。
 - AC-P1-3-4：达到阈值后自动移除或标记已掌握。
 
-**状态**：待开发
+**状态**：已完成（2026-05-24）
+
+**实现记录**：
+- Wrong 模型新增 `streak`（连续答对计数）和 `mastered`（已掌握标记）字段
+- 新增 Alembic 迁移 `002_add_streak_mastered_to_wrongs.py`
+- 新增 `app/services/answers.py` 中的 `update_wrong_on_correct`/`update_wrong_on_incorrect` 共享函数
+- `POST /exams/{exam_id}/submit`、`POST /analysis/record-practice-mistakes` 改用共享函数更新错题状态
+- `GET /users/{user_id}/wrongs` 返回 wrong_count、streak、mastered、last_attempt 等元数据
+- `POST /users/{user_id}/wrongs/retry` 排除已掌握题目
+- 新增 `POST /users/{user_id}/wrongs/retry-submit` 接收重练答案并更新连续答对/掌握状态
+- 前端错题本展示错误次数、连续答对数、掌握状态标签
+- 前端新增"重练错题"功能：逐题作答→统一提交→自动更新状态
 
 ---
 

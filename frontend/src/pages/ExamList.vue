@@ -24,9 +24,10 @@
         </template>
       </el-table-column>
       <el-table-column prop="create_time" label="创建时间" />
-      <el-table-column label="操作" width="120">
+      <el-table-column label="操作" width="200">
         <template #default="{ row }">
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
+          <el-button v-if="isAdmin" @click="exportResults(row.id)" size="small">导出成绩</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -163,6 +164,16 @@ onMounted(async () => {
   exams.value = examRes.data
   banks.value = bankRes.data
 })
+
+async function exportResults(examId: number) {
+  const res = await http.get(`/exams/${examId}/export`, { responseType: 'blob' })
+  const url = URL.createObjectURL(new Blob([res.data]))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `exam_${examId}_results.csv`
+  a.click()
+  URL.revokeObjectURL(url)
+}
 
 async function createExam() {
   creating.value = true

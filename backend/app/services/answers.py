@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from typing import Any
 
 
@@ -32,3 +33,23 @@ def normalize_answer(value: Any, question_type: str) -> Any:
 
 def is_correct_answer(user_answer: Any, correct_answer: Any, question_type: str) -> bool:
     return normalize_answer(user_answer, question_type) == normalize_answer(correct_answer, question_type)
+
+
+STREAK_THRESHOLD = 3
+
+
+def update_wrong_on_correct(user_id: int, question_id: int, wrong_record, db_session):
+    if wrong_record:
+        wrong_record.streak += 1
+        if wrong_record.streak >= STREAK_THRESHOLD:
+            wrong_record.mastered = True
+
+
+def update_wrong_on_incorrect(user_id: int, question_id: int, wrong_record, db_session):
+    if wrong_record:
+        wrong_record.wrong_count += 1
+        wrong_record.streak = 0
+        wrong_record.last_attempt = datetime.now()
+    else:
+        from app.models.wrong import Wrong
+        db_session.add(Wrong(user_id=user_id, question_id=question_id))

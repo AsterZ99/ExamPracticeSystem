@@ -374,7 +374,7 @@
 | 自由练习 | 已实现 | 选择题库、按题型筛选、顺序/乱序、逐题即时反馈、左栏题目列表回溯、总结页 |
 | 学情分析 | 已实现 | 分析仪表盘、每题分析、生成易错题题库、自由练习错题记录；高频错题按 wrong_count 累加统计 |
 | 部署 | 已实现 | Docker Compose 部署，前端访问端口 4074 |
-| 自动初始化 | 已实现 | 后端启动时自动建表、带日志执行兼容迁移并种子管理员 `admin / admin123` |
+| 自动初始化 | 已实现 | 后端启动时自动执行 Alembic 迁移（`alembic upgrade head`）+ 数据回填 + 种子管理员 `admin / admin123` |
 | 权限与数据隔离 | 已实现 | 题目/题库/试卷/错题/排行/看板/系统信息读取接口要求登录，用户私有数据限制本人或管理员访问 |
 
 ### 待验收与风险
@@ -383,7 +383,7 @@
 | 全量自动化验收 | 待补充 | 当前文档列出 AC1-AC28，但尚未形成统一脚本化验收套件 |
 | README/开发文档一致性 | 已整理 | 2026-05-24 已统一启动端口、默认账号、自动建表说明和文档职责 |
 | 局域网并发验证 | 待实测 | 需求目标为几十人同时使用，需在真实部署环境或压测环境验证 |
-| 迁移机制 | 待改进 | `_migrate()` 已记录启动迁移日志，后续建议引入 Alembic 管理正式版本迁移 |
+| 迁移机制 | 已改进 | 已用 Alembic 版本化迁移替代 `_migrate()`，基线迁移 `001_initial_schema.py` 覆盖全部 7 张表 |
 
 ### 任务记录模板
 后续每次开发或修复任务完成后，按以下格式追加记录：
@@ -395,6 +395,10 @@
 | 2026-05-24 | 补充导入校验、迁移日志和学情错题统计优化 | L2 | backend/app/main.py、backend/app/api/v1/questions.py、backend/app/api/v1/analysis.py、backend/app/schemas/*、docs/* | 后端 `python -m compileall app`：通过 | AC10、AC10b、AC12；补充：无效导入参数返回 400、错题次数累加 wrong_count、启动迁移失败可记录日志 | `requirements.txt` 已由用户删除，后端依赖以 `pyproject.toml`/`uv.lock` 为准；后续建议引入 Alembic |
 | 2026-05-24 | 新增后续优化需求池 | L1 | docs/requirements/FutureImprovements.md、docs/requirements/ExamPracticeSystem.md | 文档一致性检查：通过 | 补充：P0/P1/P2 后续需求、验收标准、建议等级和开发顺序 | 后续领取任务时需将对应条目状态更新 |
 | 2026-05-24 | 新增后端 API smoke 脚本 | L3 | scripts/smoke-api.py、docs/DEVELOPMENT.md、docs/requirements/FutureImprovements.md、docs/requirements/ExamPracticeSystem.md | 后端 `python -m compileall app`：通过；脚本语法 `python -m py_compile scripts/smoke-api.py`：通过；未连接运行中服务执行端到端 smoke | AC-P0-1-1 至 AC-P0-1-5；覆盖 AC5、AC9、AC15、AC16、AC17、AC23、AC26、AC28 | 需在后端服务启动后运行 `python scripts/smoke-api.py` 完成真实接口验证 |
+| 2026-05-24 | Alembic 正式迁移 | L3 | backend/alembic.ini、backend/alembic/{env.py,script.py.mako,versions/001_initial_schema.py}、backend/app/main.py、backend/app/models/__init__.py、docs/DEVELOPMENT.md、docs/requirements/ExamPracticeSystem.md、docs/requirements/FutureImprovements.md | L2 + 补充验收映射 | AC-P0-2-1~AC-P0-2-4 | 后续模型变更应通过 `alembic revision --autogenerate` 生成迁移 |
+| 2026-05-24 | 考试结果导出 | L2 | backend/app/api/v1/exams.py、frontend/src/pages/ExamList.vue、frontend/src/pages/ExamDetail.vue、docs/* | 后端 `python -m compileall app`：通过 | AC-P1-1-1~AC-P1-1-4 | 导出文件为 CSV UTF-8 BOM 格式 |
+| 2026-05-24 | 题库导入预校验报告 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、docs/* | 后端 `python -m compileall app`：通过 | AC-P1-2-1~AC-P1-2-4 | 后续可考虑前端预校验时展示进度条
+| 2026-05-24 | 错题重练闭环增强 | L2 | backend/app/models/wrong.py、backend/alembic/versions/002_add_streak_mastered_to_wrongs.py、backend/app/services/answers.py、backend/app/api/v1/wrongs.py、backend/app/api/v1/exams.py、backend/app/api/v1/analysis.py、frontend/src/pages/Wrongs.vue、docs/* | 后端 `python -m compileall app`：通过 | AC-P1-3-1~AC-P1-3-4 | 连续答对阈值当前硬编码为 3，后续可改为可配置
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -420,6 +424,10 @@
 | 2026-05-24 | 导入与统计稳定性优化：题目导入校验 bank_id、column_mapping、必填字段、题型、difficulty/options；学情分析错题次数按 wrong_count 累加；启动迁移失败记录日志 |
 | 2026-05-24 | 新增 `docs/requirements/FutureImprovements.md`，沉淀后端 smoke test、Alembic 迁移、权限语义、导出、导入预校验、错题闭环、历史记录、备份恢复等后续需求 |
 | 2026-05-24 | 新增 `scripts/smoke-api.py` 后端 smoke 脚本，覆盖登录、建题库、建题、建卷、抽题、提交、错题、排行榜、权限和多选顺序无关判分 |
+| 2026-05-24 | 引入 Alembic 版本化数据库迁移：初始化 `alembic/` 目录，创建基线迁移 `001_initial_schema.py`，移除 `main.py` 的 `_migrate()` 启动兼容迁移，文档同步更新 |
+| 2026-05-24 | 考试结果导出：新增 `GET /exams/{exam_id}/export` CSV 导出接口，管理员可在组卷列表和答题结果页导出成绩 |
+| 2026-05-24 | 题库导入预校验报告：扩展 preview 接口支持 column_mapping 返回逐行校验结果；import 跳过无效行；前端新增预校验按钮和错误行展示 |
+| 2026-05-24 | 错题重练闭环增强：Wrong 模型新增 streak/mastered；新增 retry-submit 端点；考试提交/练习错题均更新连续答对和掌握状态；前端展示错误次数/掌握状态并支持逐题重练 |
 
 ---
 
@@ -430,7 +438,7 @@
 - 后续优化需求池见 `docs/requirements/FutureImprovements.md`
 - **Docker 部署访问地址**：`http://<服务器IP>:4074`
 - **管理员默认账号**：admin / admin123
-- **自动建表**：main.py lifespan 使用 `create_all` + `_migrate()` 自动建表加列，无需手动执行脚本
+- **自动建表**：main.py lifespan 使用 `create_all` + 自动执行 Alembic 迁移（`alembic upgrade head`），无需手动执行脚本
 
 ---
 

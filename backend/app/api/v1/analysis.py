@@ -10,7 +10,7 @@ from app.models.attempt import Attempt
 from app.models.wrong import Wrong
 from app.models.question_bank import QuestionBank
 from app.schemas.question_bank import BankOut
-from app.services.answers import is_correct_answer
+from app.services.answers import is_correct_answer, update_wrong_on_incorrect
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
@@ -299,9 +299,5 @@ def record_practice_mistakes(
         existing = db.query(Wrong).filter(
             Wrong.user_id == user_id, Wrong.question_id == m.question_id
         ).first()
-        if existing:
-            existing.wrong_count += 1
-            existing.last_attempt = datetime.now(timezone.utc)
-        else:
-            db.add(Wrong(user_id=user_id, question_id=m.question_id))
+        update_wrong_on_incorrect(user_id, m.question_id, existing, db)
     db.commit()
