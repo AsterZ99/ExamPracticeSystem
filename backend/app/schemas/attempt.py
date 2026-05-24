@@ -31,3 +31,25 @@ class AttemptResult(BaseModel):
     score: int
     total: int
     details: list[QuestionResult]
+
+
+class QuestionDetail(BaseModel):
+    question_id: int
+    content: str
+    type: str
+    options: list[str] | None = None
+    score: int
+    user_answer: str
+    correct_answer: str
+    correct: bool
+
+
+class AttemptDetailOut(BaseModel):
+    attempt_id: int
+    exam_id: int
+    exam_name: str
+    user_id: int
+    score: int
+    total: int
+    timestamp: datetime
+    details: list[QuestionDetail]

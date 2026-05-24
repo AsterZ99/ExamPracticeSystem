@@ -141,5 +141,5 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
         "highest_score": highest_score,
         "total_score": total_score,
         "type_stats": type_stats,
-        "score_history": [{"exam_id": a.exam_id, "score": a.score, "time": a.timestamp.isoformat()} for a in attempts[:20]],
+        "score_history": [{"attempt_id": a.id, "exam_id": a.exam_id, "score": a.score, "time": a.timestamp.isoformat()} for a in attempts[:20]],
     }

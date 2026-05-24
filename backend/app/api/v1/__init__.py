@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.v1 import users, questions, exams, wrongs, rankings, banks, about, analysis
+from app.api.v1 import users, questions, exams, wrongs, rankings, banks, about, analysis, attempts
 
 router = APIRouter(prefix="/api/v1")
 router.include_router(users.router)
@@ -11,3 +11,4 @@ router.include_router(rankings.router)
 router.include_router(banks.router)
 router.include_router(about.router)
 router.include_router(analysis.router)
+router.include_router(attempts.router)

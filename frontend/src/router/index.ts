@@ -19,6 +19,7 @@ const router = createRouter({
     { path: '/exams', name: 'Exams', component: () => import('../pages/ExamList.vue'), meta: { requiresAuth: true, title: '组卷练习' } },
     { path: '/exams/:id', name: 'ExamDetail', component: () => import('../pages/ExamDetail.vue'), meta: { requiresAuth: true, title: '答题' } },
     { path: '/exams/:id/rankings', name: 'ExamRankings', component: () => import('../pages/Rankings.vue'), meta: { requiresAuth: true, title: '排行榜' } },
+    { path: '/attempts/:id', name: 'AttemptDetail', component: () => import('../pages/AttemptDetail.vue'), meta: { requiresAuth: true, title: '答题详情' } },
     { path: '/dashboard', name: 'Dashboard', component: () => import('../pages/Dashboard.vue'), meta: { requiresAuth: true, title: '个人看板' } },
     { path: '/wrongs', name: 'Wrongs', component: () => import('../pages/Wrongs.vue'), meta: { requiresAuth: true, title: '错题本' } },
     { path: '/rankings', name: 'Rankings', component: () => import('../pages/Rankings.vue'), meta: { requiresAuth: true, title: '排行榜' } },

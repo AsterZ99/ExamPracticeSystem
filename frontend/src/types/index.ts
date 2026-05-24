@@ -72,6 +72,28 @@ export interface Attempt {
   timestamp: string
 }
 
+export interface QuestionDetail {
+  question_id: number
+  content: string
+  type: string
+  options: string[] | null
+  score: number
+  user_answer: string
+  correct_answer: string
+  correct: boolean
+}
+
+export interface AttemptDetail {
+  attempt_id: number
+  exam_id: number
+  exam_name: string
+  user_id: number
+  score: number
+  total: number
+  timestamp: string
+  details: QuestionDetail[]
+}
+
 export interface Ranking {
   rank: number
   user_id: number

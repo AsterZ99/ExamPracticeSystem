@@ -259,14 +259,17 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **POST /api/v1/analysis/generate-bank** – 生成易错题题库（`name`/`threshold`/`max_questions`/`source_bank_id`），`source_config` 记录分析源
 - **POST /api/v1/analysis/record-practice-mistakes** – 记录自由练习中的错题（`list[{question_id, user_answer}]`），upsert 到 Wrong 表
 
-### 4.6 错题本
+### 4.6 答题记录详情
+- **GET /api/v1/attempts/{attempt_id}** – 获取单次提交的完整答题详情（含题干、选项、用户答案、正确答案、每题得分和正误；仅本人或管理员）
+
+### 4.7 错题本
 - **GET /api/v1/users/{id}/wrongs** – 获取错题列表（可选 type/tag 筛选）
 - **POST /api/v1/users/{id}/wrongs/retry** – 返回所有错题用于重练
 - **DELETE /api/v1/users/{id}/wrongs/{question_id}** – 删除错题记录（204）
 
 用户私有资源（个人看板、错题本）必须校验本人或管理员权限；试卷详情、抽题、提交、结果、组卷排行榜需校验当前用户可见性（管理员可见全部，普通用户可见官方试卷和本人创建的试卷）。
 
-### 4.7 排行榜
+### 4.8 排行榜
 - **GET /api/v1/pk/rankings** – 全局排行榜（汇总所有attempt）
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜
 

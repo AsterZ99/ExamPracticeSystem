@@ -26,7 +26,7 @@
       <el-col :span="12">
         <el-card>
           <template #header>最近成绩</template>
-          <el-table :data="data.score_history" border stripe size="small" v-if="data.score_history.length">
+          <el-table :data="data.score_history" border stripe size="small" v-if="data.score_history.length" @row-click="goAttempt">
             <el-table-column prop="exam_id" label="组卷ID" width="80" />
             <el-table-column label="得分" width="100">
               <template #default="{ row }">
@@ -46,10 +46,12 @@
 
 <script setup lang="ts">
 import { reactive, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { useUserStore } from '../store/user'
 import http from '../services/http'
 
 const store = useUserStore()
+const router = useRouter()
 
 interface TypeStat {
   type: string
@@ -101,6 +103,12 @@ const typeStatsArray = computed<TypeStat[]>(() => {
     }))
     .filter((s) => s.total > 0)
 })
+
+function goAttempt(row: { attempt_id?: number }) {
+  if (row.attempt_id) {
+    router.push(`/attempts/${row.attempt_id}`)
+  }
+}
 
 onMounted(async () => {
   if (!store.user) return
