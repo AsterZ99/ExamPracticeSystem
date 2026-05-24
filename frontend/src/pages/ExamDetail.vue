@@ -67,7 +67,7 @@
         </el-radio-group>
 
         <el-checkbox-group v-else-if="question.type === 'multiple'" :model-value="getArrAnswer(question.id)" class="options-group" :disabled="submitted" @update:model-value="setArrAnswer(question.id, $event)">
-          <el-checkbox v-for="(opt, j) in question.options" :key="j" :label="opt" class="option-item" :class="{ 'correct-option': submitted && question.answer.includes(opt), 'wrong-option': submitted && getArrAnswer(question.id)?.includes(opt) && !question.answer.includes(opt) }" border>
+          <el-checkbox v-for="(opt, j) in question.options" :key="j" :label="opt" class="option-item" :class="{ 'correct-option': submitted && isCorrectMultipleOption(question, opt), 'wrong-option': submitted && getArrAnswer(question.id).includes(opt) && !isCorrectMultipleOption(question, opt) }" border>
             {{ String.fromCharCode(65 + j) }}. {{ opt }}
           </el-checkbox>
         </el-checkbox-group>
@@ -138,7 +138,7 @@ let timer: ReturnType<typeof setInterval> | null = null
 
 const typeLabels: Record<string, string> = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题' }
 
-const question = computed(() => questions.value[currentIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], difficulty: 0 })
+const question = computed(() => questions.value[currentIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], difficulty: 0, bank_id: null })
 
 const detail = computed(() => result.value?.details.find((d) => d.question_id === question.value.id))
 
@@ -182,6 +182,22 @@ function getArrAnswer(qid: number): string[] {
 
 function setArrAnswer(qid: number, val: string[]) {
   answers.value[String(qid)] = val
+}
+
+function normalizeMultipleAnswer(answer: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(answer)
+    if (Array.isArray(parsed)) {
+      return parsed.map((item) => String(item).trim()).filter(Boolean)
+    }
+  } catch {
+    // Plain comma-separated answers are also supported.
+  }
+  return answer.split(/[，,]/).map((item) => item.trim()).filter(Boolean)
+}
+
+function isCorrectMultipleOption(q: Question, option: string): boolean {
+  return normalizeMultipleAnswer(q.answer).includes(option)
 }
 
 function cellClass(qid: number, i: number): Record<string, boolean> {

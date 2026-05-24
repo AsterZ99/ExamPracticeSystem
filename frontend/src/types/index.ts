@@ -14,6 +14,7 @@ export interface Question {
   score: number
   tags: string[]
   difficulty: number
+  bank_id: number | null
 }
 
 export interface QuestionBank {

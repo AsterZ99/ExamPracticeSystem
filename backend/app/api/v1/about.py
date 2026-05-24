@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import get_current_user_id
 from app.models.user import User
 from app.models.question_bank import QuestionBank
 from app.models.question import Question
@@ -18,7 +19,7 @@ _process_start_time = time.time()
 
 
 @router.get("")
-def get_about(db: Session = Depends(get_db)):
+def get_about(db: Session = Depends(get_db), _user_id: int = Depends(get_current_user_id)):
     cpu_percent = psutil.cpu_percent(interval=0.3)
     mem = psutil.virtual_memory()
     disk = psutil.disk_usage("/")

@@ -34,6 +34,6 @@ class ExamOut(BaseModel):
     is_official: bool = False
     bank_id: int | None = None
     create_time: datetime
-    sections: list[ExamSectionOut] = []
+    sections: list[ExamSectionOut] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}

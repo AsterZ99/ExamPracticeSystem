@@ -38,7 +38,7 @@
   - TXT 格式采用 `key: value` 或 `key=value` 行格式，空行分隔题目
   - 支持 `column_mapping` 参数，传入 JSON 字典映射源列名到目标字段
   - 前端提供格式参考折叠面板 + 下载样例文件（CSV/TXT）
-- 学情分析：管理员后台分析难题（低正确率）、高频错题（多错误次数）、整体统计，可筛选题库、生成易错题题库
+- 学情分析：登录用户可查看难题（低正确率）、高频错题（多错误次数）、整体统计，可筛选题库；管理员可生成易错题题库
 - 自由练习错题记录：练习完成后自动将答错题写入错题本（与组卷考试共用错题计数）
 - 支持题型：
   - 单选（single）、多选（multiple）、判断（judge）、填空（fill）、简答（essay）
@@ -218,7 +218,7 @@
 | DELETE | /api/v1/users/{id} | 删除用户 | 管理员 |
 | GET | /api/v1/users/{id}/dashboard | 个人看板数据 | 是 |
 
-### 5.2 题库
+### 5.2 题目
 | 方法 | 路径 | 描述 | 认证 |
 |------|------|------|------|
 | GET | /api/v1/questions | 查询题目 | 是 |
@@ -336,7 +336,7 @@
 | AC14: 获取组卷题目 | GET /exams/{id}/questions，返回题目数组 |
 | AC15: 提交答案 | POST /exams/{id}/submit，返回 AttemptResult |
 | AC16: 提交后每题正误正确标记 | AttemptResult.details 中 correct 字段与用户实际答题一致 |
-| AC17: 分数计算正确 | score 等于答对题的 score 之和，total 等于所有题 score 之和 |
+| AC17: 分数计算正确 | score 等于答对题的 score 之和，total 等于所有题 score 之和；多选题按选项集合判定，提交顺序不影响结果 |
 | AC18: 交卷后选项禁用 | submit 后所有 input/radio/checkbox 为 disabled |
 | AC19: 正确选项绿色高亮 | 提交后正确选项有 correct-option class |
 | AC20: 错误选项红色高亮 | 提交后错误选择有 wrong-option class |
@@ -362,16 +362,39 @@
 ## 8. 当前进度与变更记录
 
 ### 当前进度
-- 已实现：用户系统（注册/登录/JWT 认证 + 管理员用户管理）
-- 已实现：题库管理（多题库支持 + 按题库组织题目 + CRUD + CSV/Excel/TXT 导入到指定题库）
-- 已实现：组卷与练习（归属题库 + 试卷组成规则 + 自动抽题 + 答题页按题型分组导航 + 计时 + 交卷 + 结果回顾）
-- 已实现：用户/管理员均可创建试卷（选择题库 + 配置题型/题数/分值，总分=100）
-- 已实现：错题本（自动记录/计数/筛选/删除/重练）
-- 已实现：排行榜（全局排名 + 组卷排名）
-- 已实现：个人看板（练习次数/正确率/错题数/平均分/最高分/累计总分/各题型正确率/得分历史）
-- 已实现：自由练习（选择题库 + 按题型筛选 + 顺序/乱序 + 逐题作答即时反馈 + 左栏题目列表支持回溯 + 总结页）
-- 已实现：管理员自动种子（admin / admin123）
-- 已实现：Docker Compose 部署（端口 4074）
+| 模块 | 状态 | 说明 |
+|------|------|------|
+| 用户系统 | 已实现 | 注册/登录/JWT 认证、管理员用户管理 |
+| 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览；手动创建/编辑题目保留 bank_id |
+| 组卷与练习 | 已实现 | 题库归属、试卷组成规则、自动抽题、按题型分组导航、计时、交卷、结果回顾 |
+| 试卷创建 | 已实现 | 用户/管理员均可选择题库并配置题型、题数、分值，总分校验为 100 |
+| 错题本 | 已实现 | 自动记录、重复计数、筛选、删除、重练 |
+| 排行榜 | 已实现 | 全局排名、组卷排名 |
+| 个人看板 | 已实现 | 练习次数、正确率、错题数、平均分、最高分、累计总分、各题型正确率、得分历史 |
+| 自由练习 | 已实现 | 选择题库、按题型筛选、顺序/乱序、逐题即时反馈、左栏题目列表回溯、总结页 |
+| 学情分析 | 已实现 | 分析仪表盘、每题分析、生成易错题题库、自由练习错题记录；高频错题按 wrong_count 累加统计 |
+| 部署 | 已实现 | Docker Compose 部署，前端访问端口 4074 |
+| 自动初始化 | 已实现 | 后端启动时自动建表、带日志执行兼容迁移并种子管理员 `admin / admin123` |
+| 权限与数据隔离 | 已实现 | 题目/题库/试卷/错题/排行/看板/系统信息读取接口要求登录，用户私有数据限制本人或管理员访问 |
+
+### 待验收与风险
+| 项目 | 状态 | 说明 |
+|------|------|------|
+| 全量自动化验收 | 待补充 | 当前文档列出 AC1-AC28，但尚未形成统一脚本化验收套件 |
+| README/开发文档一致性 | 已整理 | 2026-05-24 已统一启动端口、默认账号、自动建表说明和文档职责 |
+| 局域网并发验证 | 待实测 | 需求目标为几十人同时使用，需在真实部署环境或压测环境验证 |
+| 迁移机制 | 待改进 | `_migrate()` 已记录启动迁移日志，后续建议引入 Alembic 管理正式版本迁移 |
+
+### 任务记录模板
+后续每次开发或修复任务完成后，按以下格式追加记录：
+
+| 日期 | 任务 | 等级 | 改动文件 | 检查命令及结果 | 验收映射 | 风险/后续 |
+|------|------|------|----------|----------------|----------|-----------|
+| YYYY-MM-DD | 简述任务 | L1/L2/L3 | 文件列表 | 命令：通过/失败原因 | ACx/手工验证项 | 无/具体风险 |
+| 2026-05-24 | 修复接口权限、用户数据隔离、答案判定和题目 bank_id | L2 | backend/app/api/v1/*、backend/app/core/security.py、backend/app/services/answers.py、backend/app/schemas/question.py、frontend/src/pages/ExamDetail.vue、frontend/src/pages/PracticeConfig.vue、frontend/src/types/index.ts、docs/* | 后端 `python -m compileall app`：通过；答案判定小测试：通过；前端 `npm run type-check`：未执行成功，当前 Codex 会话无法识别新安装的 npm/pnpm/vue-tsc | AC5、AC9、AC12、AC14、AC15、AC16、AC17、AC23、AC25、AC26、AC27、AC28；补充：本人/管理员访问控制、多选顺序无关判分与高亮 | 前端类型检查需在 Node/NVM PATH 生效后补跑；启动迁移仍建议后续改为 Alembic |
+| 2026-05-24 | 补充导入校验、迁移日志和学情错题统计优化 | L2 | backend/app/main.py、backend/app/api/v1/questions.py、backend/app/api/v1/analysis.py、backend/app/schemas/*、docs/* | 后端 `python -m compileall app`：通过 | AC10、AC10b、AC12；补充：无效导入参数返回 400、错题次数累加 wrong_count、启动迁移失败可记录日志 | `requirements.txt` 已由用户删除，后端依赖以 `pyproject.toml`/`uv.lock` 为准；后续建议引入 Alembic |
+| 2026-05-24 | 新增后续优化需求池 | L1 | docs/requirements/FutureImprovements.md、docs/requirements/ExamPracticeSystem.md | 文档一致性检查：通过 | 补充：P0/P1/P2 后续需求、验收标准、建议等级和开发顺序 | 后续领取任务时需将对应条目状态更新 |
+| 2026-05-24 | 新增后端 API smoke 脚本 | L3 | scripts/smoke-api.py、docs/DEVELOPMENT.md、docs/requirements/FutureImprovements.md、docs/requirements/ExamPracticeSystem.md | 后端 `python -m compileall app`：通过；脚本语法 `python -m py_compile scripts/smoke-api.py`：通过；未连接运行中服务执行端到端 smoke | AC-P0-1-1 至 AC-P0-1-5；覆盖 AC5、AC9、AC15、AC16、AC17、AC23、AC26、AC28 | 需在后端服务启动后运行 `python scripts/smoke-api.py` 完成真实接口验证 |
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -389,9 +412,14 @@
 | 2026-05-22 | 引入题库概念：QuestionBank 模型，题目/组卷归属题库，管理流程先选库再管题 |
 | 2026-05-22 | 管理员用户管理：用户列表、创建用户（含管理员）、修改角色、删除用户 |
 | 2026-05-22 | 题库导入增强：支持 TXT 文件（key=value 格式）；新增列映射功能（前端预览文件头 + 下拉映射 + 后端 column_mapping 参数）；所有导入文件类型加格式提示 + 下载样例；新增 /questions/import/preview 预览接口 |
-| 2026-05-22 | 新增学情分析模块：GET /analysis/dashboard 分析仪表盘、GET /analysis/questions 每题分析、POST /analysis/generate-bank 生成易错题题库；前端新增 /admin/analysis 页面，后台管理菜单新增"学情分析"；QuestionBank 新增 source_config JSON 字段 |
+| 2026-05-22 | 新增学情分析模块：GET /analysis/dashboard 分析仪表盘、GET /analysis/questions 每题分析、POST /analysis/generate-bank 生成易错题题库；前端新增 /analysis 页面，主导航新增"学情分析"；QuestionBank 新增 source_config JSON 字段 |
 | 2026-05-22 | 学情分析对所有用户可见（移至主导航），生成易错题集仅管理员可见；生成时自动命名 `{原题库名}易错题集` |
 | 2026-05-22 | 自由练习错题记录：POST /analysis/record-practice-mistakes，练习完成时自动将错题写入 Wrong 表 |
+| 2026-05-24 | 文档体系优化：统一 README/开发文档/需求文档职责，修正快速启动端口与自动建表说明，补充待验收与任务记录模板 |
+| 2026-05-24 | 修复权限与判分一致性：读取型业务接口补充登录校验，用户私有数据限制本人或管理员访问；抽取统一答案判定逻辑，多选题按集合比较；手动题目 CRUD 支持 bank_id |
+| 2026-05-24 | 导入与统计稳定性优化：题目导入校验 bank_id、column_mapping、必填字段、题型、difficulty/options；学情分析错题次数按 wrong_count 累加；启动迁移失败记录日志 |
+| 2026-05-24 | 新增 `docs/requirements/FutureImprovements.md`，沉淀后端 smoke test、Alembic 迁移、权限语义、导出、导入预校验、错题闭环、历史记录、备份恢复等后续需求 |
+| 2026-05-24 | 新增 `scripts/smoke-api.py` 后端 smoke 脚本，覆盖登录、建题库、建题、建卷、抽题、提交、错题、排行榜、权限和多选顺序无关判分 |
 
 ---
 
@@ -399,6 +427,11 @@
 - 所有功能需局域网内可访问
 - 支持多用户同时操作（PostgreSQL 事务保障并发）
 - 前端仅网页访问，无需桌面客户端
+- 后续优化需求池见 `docs/requirements/FutureImprovements.md`
 - **Docker 部署访问地址**：`http://<服务器IP>:4074`
 - **管理员默认账号**：admin / admin123
 - **自动建表**：main.py lifespan 使用 `create_all` + `_migrate()` 自动建表加列，无需手动执行脚本
+
+---
+
+最后更新：2026-05-24

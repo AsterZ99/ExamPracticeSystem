@@ -81,7 +81,7 @@ async function onBankChange() {
 
 async function updateCount() {
   if (!bankId.value) return
-  const params: Record<string, any> = { bank_id: bankId.value, limit: 1 }
+  const params: { bank_id: number; limit: number } = { bank_id: bankId.value, limit: 1 }
   const res = await http.get('/questions', { params })
   const total = parseInt(res.headers['x-total-count'] || res.headers['x-total'] || '0', 10)
   if (total > 0) {

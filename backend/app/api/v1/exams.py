@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from app.core.database import get_db
-from app.core.security import get_current_user_id, require_admin
+from app.core.security import get_current_user, get_current_user_id
 from app.models.exam import Exam
 from app.models.exam_section import ExamSection
 from app.models.question import Question
@@ -12,6 +12,8 @@ from app.models.wrong import Wrong
 from app.schemas.exam import ExamCreate, ExamOut
 from app.schemas.question import QuestionOut
 from app.schemas.attempt import AttemptSubmit, AttemptOut, AttemptResult, QuestionResult
+from app.models.user import User
+from app.services.answers import is_correct_answer
 
 router = APIRouter(prefix="/exams", tags=["exams"])
 
@@ -29,12 +31,19 @@ def _exam_to_out(exam: Exam) -> ExamOut:
     )
 
 
+def _ensure_exam_visible(exam: Exam, user: User) -> None:
+    if user.role == "admin":
+        return
+    if exam.is_official or exam.creator_id == user.id:
+        return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to access this exam")
+
+
 @router.get("", response_model=list[ExamOut])
 def list_exams(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    from app.models.user import User
     user = db.query(User).filter(User.id == user_id).first()
     if user and user.role == "admin":
         exams = db.query(Exam).order_by(Exam.is_official.desc(), Exam.create_time.desc()).all()
@@ -54,7 +63,6 @@ def create_exam(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    from app.models.user import User
     user = db.query(User).filter(User.id == user_id).first()
 
     if body.is_official and (not user or user.role != "admin"):
@@ -97,18 +105,20 @@ def create_exam(
 
 
 @router.get("/{exam_id}", response_model=ExamOut)
-def get_exam(exam_id: int, db: Session = Depends(get_db)):
+def get_exam(exam_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     exam = db.query(Exam).filter(Exam.id == exam_id).first()
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
+    _ensure_exam_visible(exam, current_user)
     return _exam_to_out(exam)
 
 
 @router.get("/{exam_id}/questions", response_model=list[QuestionOut])
-def get_exam_questions(exam_id: int, db: Session = Depends(get_db)):
+def get_exam_questions(exam_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     exam = db.query(Exam).filter(Exam.id == exam_id).first()
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
+    _ensure_exam_visible(exam, current_user)
 
     sections = db.query(ExamSection).filter(ExamSection.exam_id == exam_id).all()
     if sections:
@@ -146,6 +156,10 @@ def submit_exam(
     exam = db.query(Exam).filter(Exam.id == exam_id).first()
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
+    current_user = db.query(User).filter(User.id == user_id).first()
+    if not current_user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    _ensure_exam_visible(exam, current_user)
 
     question_ids = body.question_ids or exam.question_ids or []
     if not question_ids:
@@ -168,8 +182,9 @@ def submit_exam(
         per_q_score = section.score_per_question if section else question.score
         total_score += per_q_score
 
-        ua = str(body.answers.get(str(qid), "")).strip()
-        correct = ua == question.answer.strip()
+        raw_user_answer = body.answers.get(str(qid), "")
+        ua = str(raw_user_answer).strip()
+        correct = is_correct_answer(raw_user_answer, question.answer, question.type)
         if correct:
             score += per_q_score
         else:
@@ -196,13 +211,20 @@ def submit_exam(
 
 
 @router.get("/{exam_id}/results", response_model=list[AttemptOut])
-def get_results(exam_id: int, db: Session = Depends(get_db)):
+def get_results(exam_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    exam = db.query(Exam).filter(Exam.id == exam_id).first()
+    if not exam:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
+    _ensure_exam_visible(exam, current_user)
     return db.query(Attempt).filter(Attempt.exam_id == exam_id).order_by(Attempt.timestamp.desc()).all()
 
 
 @router.get("/{exam_id}/rankings")
-def get_rankings(exam_id: int, db: Session = Depends(get_db)):
-    from app.models.user import User
+def get_rankings(exam_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    exam = db.query(Exam).filter(Exam.id == exam_id).first()
+    if not exam:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
+    _ensure_exam_visible(exam, current_user)
     results = (
         db.query(Attempt.user_id, Attempt.score, Attempt.timestamp, User.username)
         .join(User, Attempt.user_id == User.id)

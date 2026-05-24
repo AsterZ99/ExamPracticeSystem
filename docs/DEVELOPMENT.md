@@ -14,9 +14,15 @@
   - 前端 Nginx 提供静态文件服务，反向代理 `/api/` 到后端
   - 局域网用户通过浏览器访问前端页面
 
+### 1.1 文档职责
+- `README.md`：项目简介、快速启动、默认账号和文档入口。
+- `docs/DEVELOPMENT.md`：工程事实，包括架构、运行方式、接口约定、部署方式和质量门禁。
+- `docs/requirements/ExamPracticeSystem.md`：业务事实，包括功能范围、验收标准、当前状态和任务变更记录。
+- `AGENTS.md`：AI 协作流程与质量要求；如与本文件冲突，以本文件的工程约束为准。
+
 ---
 
-## 1.1 快速开始
+## 1.2 快速开始
 
 ### 方式一：Docker 部署（推荐，无需本地安装）
 
@@ -61,13 +67,13 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ├── backend/             # FastAPI 后端
 │   ├── app/
 │   │   ├── main.py         # FastAPI 启动入口（lifespan: 建表 + 迁移 + 种子管理员）
-│   │   ├── api/v1/         # API 路由（users, questions, exams, wrongs, rankings）
+│   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis）
 │   │   ├── core/           # 配置、数据库引擎、JWT 安全
 │   │   ├── models/         # SQLAlchemy ORM 模型（User, Question, Exam, Attempt, Wrong）
 │   │   ├── schemas/        # Pydantic 请求/响应（含 AttemptResult 每题结果）
 │   │   ├── services/       # 核心业务逻辑
 │   │   └── utils/          # 工具类
-│   ├── Dockerfile          # 后端容器镜像（基于 python:3.12-slim + uv）
+│   ├── Dockerfile          # 后端容器镜像（基于 python:3.13-slim + uv）
 │   ├── .dockerignore
 │   ├── pyproject.toml      # 依赖管理（uv）
 │   └── uv.lock             # 锁定版本
@@ -98,7 +104,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   └── DEVELOPMENT.md
 │
 ├── scripts/                # 工具脚本
-│   ├── init-db.py          # 初始化数据库表
+│   ├── init-db.py          # 历史初始化脚本；当前默认由 main.py lifespan 自动建表/迁移
 │   ├── seed.py             # 种子管理员
 │   └── sample-questions.csv  # 15题示例题库
 │
@@ -180,7 +186,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **POST /api/v1/users/register** – 注册新用户（201）
 - **POST /api/v1/users/login** – 登录，返回 JWT token
 - **GET /api/v1/users/me** – 获取当前用户信息
-- **GET /api/v1/users/{id}/dashboard** – 个人看板数据（总练习数、正确率、错题数、得分历史）
+- **GET /api/v1/users/{id}/dashboard** – 个人看板数据（总练习数、正确率、错题数、得分历史；仅本人或管理员）
 
 ### 4.2 题库管理（管理员）
 - **GET /api/v1/questions** – 查询题目（可选 type/tag/difficulty 筛选，skip/limit 分页）
@@ -200,6 +206,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/exams/{id}/results** – 获取组卷所有提交记录
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜（得分降序）
 
+答题判分统一走后端答案判定逻辑：单选/判断去除空白并忽略大小写；多选题按选项集合比较，用户提交顺序不影响正确性；填空/简答去除首尾空白后比较。
+
 ### 4.4 提交响应（AttemptResult）
 ```json
 {
@@ -215,7 +223,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 ### 4.5 学情分析
 - **GET /api/v1/analysis/dashboard** – 分析仪表盘：整体正确率、活跃用户数、难题Top10、高频错题Top10（可选 `bank_id`）
-- **GET /api/v1/analysis/questions** – 每题分析：正确率、错题次数（可选 `bank_id`/`min_attempts`/`sort`/`limit`）
+- **GET /api/v1/analysis/questions** – 每题分析：正确率、错题次数（累加 wrong_count，可选 `bank_id`/`min_attempts`/`sort`/`limit`）
 - **POST /api/v1/analysis/generate-bank** – 生成易错题题库（`name`/`threshold`/`max_questions`/`source_bank_id`），`source_config` 记录分析源
 - **POST /api/v1/analysis/record-practice-mistakes** – 记录自由练习中的错题（`list[{question_id, user_answer}]`），upsert 到 Wrong 表
 
@@ -224,7 +232,9 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **POST /api/v1/users/{id}/wrongs/retry** – 返回所有错题用于重练
 - **DELETE /api/v1/users/{id}/wrongs/{question_id}** – 删除错题记录（204）
 
-### 4.6 排行榜
+用户私有资源（个人看板、错题本）必须校验本人或管理员权限；试卷详情、抽题、提交、结果、组卷排行榜需校验当前用户可见性（管理员可见全部，普通用户可见官方试卷和本人创建的试卷）。
+
+### 4.7 排行榜
 - **GET /api/v1/pk/rankings** – 全局排行榜（汇总所有attempt）
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜
 
@@ -343,6 +353,17 @@ docker compose exec db psql -U postgres -d exam_system
 | 后端独立测试 | `uv run uvicorn --port 8000` | — | `http://127.0.0.1:8000/docs` |
 | Docker 全栈 | `docker compose up -d --build` | — | `http://localhost:4074` |
 
+### 8.5 后端 Smoke Test
+后端或 Docker 服务启动后，可运行标准库 smoke 脚本验证核心 API 链路：
+
+```bash
+python scripts/smoke-api.py
+# 或指定地址
+python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
+```
+
+脚本覆盖登录、管理员建题库、建题、建卷、普通用户抽题/提交、错题、排行榜、未登录 403、跨用户看板 403、多选顺序无关判分。默认使用管理员账号 `admin / admin123`，会创建带 `smoke_` 前缀的测试用户、题库、题目和试卷。
+
 ---
 
-最后更新：2026-05-22
+最后更新：2026-05-24

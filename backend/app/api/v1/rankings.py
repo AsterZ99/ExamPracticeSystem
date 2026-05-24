@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import get_current_user_id
 from app.models.attempt import Attempt
 from app.models.user import User
 
@@ -9,7 +10,7 @@ router = APIRouter(prefix="/pk", tags=["rankings"])
 
 
 @router.get("/rankings")
-def global_rankings(db: Session = Depends(get_db)):
+def global_rankings(db: Session = Depends(get_db), _user_id: int = Depends(get_current_user_id)):
     results = (
         db.query(Attempt.user_id, User.username, Attempt.score)
         .join(User, Attempt.user_id == User.id)

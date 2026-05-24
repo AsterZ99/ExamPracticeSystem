@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import require_admin
+from app.core.security import get_current_user_id, require_admin
 from app.models.question_bank import QuestionBank
 from app.schemas.question_bank import BankCreate, BankUpdate, BankOut
 
@@ -10,12 +10,12 @@ router = APIRouter(prefix="/banks", tags=["banks"])
 
 
 @router.get("", response_model=list[BankOut])
-def list_banks(db: Session = Depends(get_db)):
+def list_banks(db: Session = Depends(get_db), _user_id: int = Depends(get_current_user_id)):
     return db.query(QuestionBank).order_by(QuestionBank.id).all()
 
 
 @router.get("/{bank_id}", response_model=BankOut)
-def get_bank(bank_id: int, db: Session = Depends(get_db)):
+def get_bank(bank_id: int, db: Session = Depends(get_db), _user_id: int = Depends(get_current_user_id)):
     bank = db.query(QuestionBank).filter(QuestionBank.id == bank_id).first()
     if not bank:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bank not found")

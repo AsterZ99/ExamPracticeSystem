@@ -10,6 +10,7 @@ from app.models.attempt import Attempt
 from app.models.wrong import Wrong
 from app.models.question_bank import QuestionBank
 from app.schemas.question_bank import BankOut
+from app.services.answers import is_correct_answer
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
@@ -34,7 +35,7 @@ def analysis_questions(
 
     # Count wrong entries per question
     wrong_counts = dict(
-        db.query(Wrong.question_id, func.count(Wrong.id))
+        db.query(Wrong.question_id, func.coalesce(func.sum(Wrong.wrong_count), 0))
         .filter(Wrong.question_id.in_(q_ids))
         .group_by(Wrong.question_id)
         .all()
@@ -68,8 +69,7 @@ def analysis_questions(
             if qid not in q_answers:
                 continue
             total_count[qid] = total_count.get(qid, 0) + 1
-            ua = str(user_answer).strip()
-            if ua == q_answers[qid]:
+            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
 
     result = []
@@ -124,7 +124,7 @@ def analysis_dashboard(
 
     # Wrong counts
     wrong_counts = dict(
-        db.query(Wrong.question_id, func.count(Wrong.id))
+        db.query(Wrong.question_id, func.coalesce(func.sum(Wrong.wrong_count), 0))
         .filter(Wrong.question_id.in_(q_ids))
         .group_by(Wrong.question_id)
         .all()
@@ -138,6 +138,7 @@ def analysis_dashboard(
 
     all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
     q_answers = {q.id: q.answer.strip() for q in questions}
+    q_type = {q.id: q.type for q in questions}
 
     correct_count: dict[int, int] = {}
     total_count: dict[int, int] = {}
@@ -158,8 +159,7 @@ def analysis_dashboard(
             if qid not in q_answers:
                 continue
             total_count[qid] = total_count.get(qid, 0) + 1
-            ua = str(user_answer).strip()
-            if ua == q_answers[qid]:
+            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
 
     total_correct = sum(correct_count.values())
@@ -229,6 +229,7 @@ def generate_mistake_bank(
 
     all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
     q_answers = {q.id: q.answer.strip() for q in questions}
+    q_type = {q.id: q.type for q in questions}
 
     correct_count: dict[int, int] = {}
     total_count: dict[int, int] = {}
@@ -243,8 +244,7 @@ def generate_mistake_bank(
             if qid not in q_answers:
                 continue
             total_count[qid] = total_count.get(qid, 0) + 1
-            ua = str(user_answer).strip()
-            if ua == q_answers[qid]:
+            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
 
     selected = []

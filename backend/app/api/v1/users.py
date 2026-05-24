@@ -2,9 +2,18 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import hash_password, verify_password, create_token, get_current_user_id, require_admin
+from app.core.security import (
+    hash_password,
+    verify_password,
+    create_token,
+    get_current_user_id,
+    require_admin,
+    get_current_user,
+    require_self_or_admin,
+)
 from app.models.user import User
 from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, UserOut
+from app.services.answers import is_correct_answer
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -87,7 +96,8 @@ def delete_user(
 
 
 @router.get("/{user_id}/dashboard")
-def dashboard(user_id: int, db: Session = Depends(get_db)):
+def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    require_self_or_admin(user_id, current_user)
     from app.models.attempt import Attempt
     from app.models.wrong import Wrong
     from app.models.question import Question
@@ -120,7 +130,7 @@ def dashboard(user_id: int, db: Session = Depends(get_db)):
                 if q.type not in type_stats:
                     type_stats[q.type] = {"correct": 0, "total": 0}
                 type_stats[q.type]["total"] += 1
-                if str(ua).strip() == q.answer.strip():
+                if is_correct_answer(ua, q.answer, q.type):
                     type_stats[q.type]["correct"] += 1
 
     return {

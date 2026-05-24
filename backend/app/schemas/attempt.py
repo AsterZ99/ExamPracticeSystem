@@ -1,11 +1,11 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import datetime
 from typing import Any
 
 
 class AttemptSubmit(BaseModel):
     answers: dict[str, Any]
-    question_ids: list[int] = []
+    question_ids: list[int] = Field(default_factory=list)
 
 
 class AttemptOut(BaseModel):

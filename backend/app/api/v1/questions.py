@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 import openpyxl
@@ -8,16 +8,32 @@ import json
 import re
 
 from app.core.database import get_db
-from app.core.security import require_admin
+from app.core.security import get_current_user_id, require_admin
 from app.models.question import Question
 from app.models.exam import Exam
+from app.models.question_bank import QuestionBank
 from app.schemas.question import QuestionCreate, QuestionOut
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
 
+def _ensure_bank_exists(db: Session, bank_id: int | None) -> None:
+    if bank_id is None:
+        return
+    if not db.query(QuestionBank).filter(QuestionBank.id == bank_id).first():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bank not found")
+
+
+def _parse_ids(ids: str) -> list[int]:
+    try:
+        return [int(x) for x in ids.split(",") if x.strip()]
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid question IDs")
+
+
 @router.get("", response_model=list[QuestionOut])
 def list_questions(
+    response: Response,
     type: str | None = Query(None),
     tag: str | None = Query(None),
     difficulty: int | None = Query(None),
@@ -26,6 +42,7 @@ def list_questions(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
+    _user_id: int = Depends(get_current_user_id),
 ):
     q = db.query(Question)
     if type:
@@ -37,9 +54,10 @@ def list_questions(
     if bank_id:
         q = q.filter(Question.bank_id == bank_id)
     if ids:
-        id_list = [int(x) for x in ids.split(",") if x.strip()]
+        id_list = _parse_ids(ids)
         if id_list:
             q = q.filter(Question.id.in_(id_list))
+    response.headers["X-Total-Count"] = str(q.count())
     return q.offset(skip).limit(limit).all()
 
 
@@ -50,6 +68,7 @@ def practice_questions(
     limit: int = Query(50, ge=1, le=200),
     bank_id: int | None = Query(None),
     db: Session = Depends(get_db),
+    _user_id: int = Depends(get_current_user_id),
 ):
     q = db.query(Question)
     if types:
@@ -65,7 +84,7 @@ def practice_questions(
 
 
 @router.get("/{question_id}", response_model=QuestionOut)
-def get_question(question_id: int, db: Session = Depends(get_db)):
+def get_question(question_id: int, db: Session = Depends(get_db), _user_id: int = Depends(get_current_user_id)):
     q = db.query(Question).filter(Question.id == question_id).first()
     if not q:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
@@ -74,6 +93,7 @@ def get_question(question_id: int, db: Session = Depends(get_db)):
 
 @router.post("", response_model=QuestionOut, status_code=status.HTTP_201_CREATED)
 def create_question(body: QuestionCreate, db: Session = Depends(get_db), _=Depends(require_admin)):
+    _ensure_bank_exists(db, body.bank_id)
     q = Question(**body.model_dump())
     db.add(q)
     db.commit()
@@ -83,6 +103,7 @@ def create_question(body: QuestionCreate, db: Session = Depends(get_db), _=Depen
 
 @router.put("/{question_id}", response_model=QuestionOut)
 def update_question(question_id: int, body: QuestionCreate, db: Session = Depends(get_db), _=Depends(require_admin)):
+    _ensure_bank_exists(db, body.bank_id)
     q = db.query(Question).filter(Question.id == question_id).first()
     if not q:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
@@ -185,7 +206,14 @@ def import_questions(
 ):
     ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
     raw = file.file.read()
-    mapping: dict[str, str] = json.loads(column_mapping) if column_mapping else {}
+    try:
+        mapping = json.loads(column_mapping) if column_mapping else {}
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid column_mapping JSON")
+    if not isinstance(mapping, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="column_mapping must be a JSON object")
+
+    _ensure_bank_exists(db, bank_id)
 
     rows: list[dict] = []
     if ext == "csv":
@@ -224,12 +252,28 @@ def import_questions(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported file format")
 
     questions = []
-    for r in rows:
+    for index, r in enumerate(rows, start=1):
+        missing = [field for field in ("type", "content", "answer") if not r.get(field)]
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Row {index} missing required fields: {', '.join(missing)}",
+            )
+        if r["type"] not in {"single", "multiple", "judge", "fill", "essay"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Row {index} has invalid question type")
         opts = None
         if r.get("options"):
-            opts = json.loads(r["options"])
+            try:
+                opts = json.loads(r["options"])
+            except json.JSONDecodeError:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Row {index} has invalid options JSON")
         elif r.get("option_a"):
             opts = [v for k, v in r.items() if k.startswith("option_") and v]
+
+        try:
+            difficulty = int(r.get("difficulty", 1))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Row {index} has invalid difficulty")
 
         q = Question(
             type=r["type"],
@@ -237,7 +281,7 @@ def import_questions(
             options=opts,
             answer=r["answer"],
             tags=r.get("source", "").split(",") if r.get("source") else (r.get("tags", "").split(",") if r.get("tags") else []),
-            difficulty=int(r.get("difficulty", 1)),
+            difficulty=difficulty,
             bank_id=bank_id,
         )
         db.add(q)

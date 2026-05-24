@@ -1,6 +1,9 @@
 from contextlib import asynccontextmanager
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -10,6 +13,8 @@ from app.core.security import hash_password
 from app.models.user import User
 from app.models.question_bank import QuestionBank
 import app.models  # noqa: F401 - register models
+
+logger = logging.getLogger(__name__)
 
 
 def _migrate():
@@ -26,8 +31,14 @@ def _migrate():
             try:
                 conn.execute(text(sql))
                 conn.commit()
-            except Exception:
+                logger.info("Applied startup migration: %s", sql)
+            except SQLAlchemyError as exc:
                 conn.rollback()
+                message = str(exc).lower()
+                if "already exists" in message or "duplicate column" in message:
+                    logger.debug("Startup migration already applied: %s", sql)
+                    continue
+                logger.warning("Startup migration skipped after failure: %s", sql, exc_info=True)
 
     db: Session = SessionLocal()
     try:
@@ -41,8 +52,8 @@ def _migrate():
             conn.execute(text("UPDATE questions SET bank_id = :bid WHERE bank_id IS NULL"), {"bid": default_bank.id})
             conn.execute(text("UPDATE exams SET bank_id = :bid WHERE bank_id IS NULL"), {"bid": default_bank.id})
             conn.commit()
-    except Exception:
-        pass
+    except SQLAlchemyError:
+        logger.warning("Failed to backfill default question bank", exc_info=True)
     finally:
         db.close()
 
@@ -53,7 +64,7 @@ def _seed_admin():
         if not db.query(User).filter(User.role == "admin").first():
             db.add(User(username="admin", password_hash=hash_password("admin123"), role="admin"))
             db.commit()
-            print("Default admin created (admin / admin123)")
+            logger.info("Default admin created (admin / admin123)")
     finally:
         db.close()
 
