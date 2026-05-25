@@ -69,10 +69,10 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ├── backend/             # FastAPI 后端
 │   ├── app/
 │   │   ├── main.py         # FastAPI 启动入口（lifespan: 建表 + Alembic 迁移 + 数据回填 + 种子管理员）
-│   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis）
+│   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis, supplements）
 │   │   ├── core/           # 配置、数据库引擎、JWT 安全
-│   │   ├── models/         # SQLAlchemy ORM 模型（User, QuestionBank, Question, Exam, ExamSection, Attempt, Wrong）
-│   │   ├── schemas/        # Pydantic 请求/响应（含 AttemptResult 每题结果）
+│   │   ├── models/         # SQLAlchemy ORM 模型（User, QuestionBank, Question, Exam, ExamSection, Attempt, Wrong, KnowledgeSupplement）
+│   │   ├── schemas/        # Pydantic 请求/响应（含 AttemptResult 每题结果、知识补充、导入预览）
 │   │   ├── services/       # 核心业务逻辑
 │   │   └── utils/          # 工具类
 │   ├── alembic/            # Alembic 数据库迁移
@@ -87,16 +87,29 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │
 ├── frontend/            # Vue 前端
 │   ├── src/
+│   │   ├── components/     # 可复用组件
+│   │   │   └── SupplementSubmit.vue  # 知识补充提交组件
 │   │   ├── pages/          # 页面组件
-│   │   │   ├── Login.vue       # 单页面登录/注册切换
-│   │   │   ├── Home.vue        # 首页
-│   │   │   ├── ExamList.vue    # 组卷列表
-│   │   │   ├── ExamDetail.vue  # 答题页（含交卷后结果回顾）
-│   │   │   ├── Dashboard.vue   # 个人看板
-│   │   │   ├── Wrongs.vue      # 错题本
-│   │   │   ├── Rankings.vue    # 排行榜
+│   │   │   ├── Login.vue           # 单页面登录/注册切换
+│   │   │   ├── Home.vue            # 首页
+│   │   │   ├── ExamList.vue        # 组卷列表
+│   │   │   ├── ExamDetail.vue      # 答题页（含交卷后结果回顾）
+│   │   │   ├── PracticeConfig.vue  # 练习模式配置页
+│   │   │   ├── PracticeSession.vue # 练习模式答题页（逐题即时反馈）
+│   │   │   ├── BrowseConfig.vue    # 背题模式配置页
+│   │   │   ├── BrowseSession.vue   # 背题模式浏览页
+│   │   │   ├── Dashboard.vue       # 个人看板
+│   │   │   ├── Wrongs.vue          # 错题本
+│   │   │   ├── Rankings.vue        # 排行榜
+│   │   │   ├── Analysis.vue        # 学情分析
+│   │   │   ├── AttemptDetail.vue   # 历史答题详情
 │   │   │   └── admin/
-│   │   │       └── Questions.vue  # 管理员题库管理
+│   │   │       ├── Banks.vue           # 题库管理
+│   │   │       ├── Questions.vue       # 题目管理（CRUD+导入）
+│   │   │       ├── Users.vue           # 用户管理
+│   │   │       ├── AdminDashboard.vue  # 管理员数据看板
+│   │   │       ├── AdminHealth.vue     # 系统健康页
+│   │   │       └── AdminSupplements.vue # 知识补充审批
 │   │   ├── router/         # Vue Router 配置（含 auth/admin 路由守卫）
 │   │   ├── store/          # Pinia 用户状态管理
 │   │   ├── services/       # HTTP 请求封装（http.ts）
@@ -148,6 +161,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | score | int | 分值，默认1 |
 | tags | json | 标签/知识点数组 |
 | difficulty | int | 难度 1-5 |
+| explanation | text | 答案解析（管理员填写，知识补充审批后也会更新） |
 
 ### 3.3 exams
 | 字段 | 类型 | 描述 |
@@ -181,6 +195,20 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | answers | json | `{question_id: user_answer}` |
 | score | int | 得分 |
 | timestamp | timestamp | 提交时间 |
+
+### 3.7 knowledge_supplements（知识补充）
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| id | serial PK | 记录ID |
+| question_id | int FK→questions | 关联题目 |
+| user_id | int FK→users | 提交用户 |
+| content | text | 补充内容 |
+| status | varchar(20) | `pending`/`approved`/`rejected` |
+| created_at | timestamp | 提交时间 |
+| reviewed_at | timestamp | 审批时间 |
+| reviewer_id | int FK→users | 审批管理员 |
+
+用户提交知识补充 → 管理员审批 → 批准时 content（或编辑后）写入 question.explanation。
 
 ### 3.5 wrongs
 | 字段 | 类型 | 描述 |
@@ -286,22 +314,39 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/pk/rankings** – 全局排行榜（汇总所有attempt）
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜
 
+### 4.9 知识补充
+- **POST /api/v1/questions/{question_id}/supplements** – 用户提交知识补充（201；练习/考试/背题模式均可）
+- **GET /api/v1/admin/supplements** – 管理员查看补充列表（可选 `status` 参数：pending/approved/rejected）
+- **PATCH /api/v1/supplements/{supplement_id}** – 管理员审批（`status: approved|rejected`，可选 `content` 编辑补充内容）；批准后自动更新对应题目的 `explanation` 字段
+
+提交接口对登录用户开放（无需门控），审批和列表仅管理员可用。审批时 `content` 为空则使用原补充内容写回解析。
+
 ---
 
 ## 5. 前端架构说明
 
 ### 5.1 页面路由
-| 路径 | 页面 | 权限 |
-|------|------|------|
-| `/login` | 登录/注册 | 公开 |
-| `/` | 首页 | 登录用户 |
-| `/exams` | 组卷列表 | 登录用户 | 列表 + 创建试卷对话框（配置题型/题数/分值） |
-| `/exams/:id` | 答题页 | 登录用户 | 答题 + 交卷后结果回顾，导航网格按题型分组 |
+| 路径 | 页面 | 权限 | 说明 |
+|------|------|------|------|
+| `/login` | 登录/注册 | 公开 | 单页面登录/注册切换 |
+| `/` | 首页 | 登录用户 | 功能入口导航（考试/练习/背题/看板/错题/排行） |
+| `/exams` | 考试模式 | 登录用户 | 组卷列表 + 创建试卷对话框（配置题型/题数/分值） |
+| `/exams/:id` | 考试答题 | 登录用户 | 答题 + 交卷后结果回顾，导航网格按题型分组 |
 | `/exams/:id/rankings` | 组卷排行榜 | 登录用户 |
+| `/practice` | 练习模式配置 | 登录用户 | 选择题库/题型/顺序/题数 |
+| `/practice/session` | 练习模式答题 | 登录用户 | 逐题作答即时反馈 |
+| `/browse` | 背题模式配置 | 登录用户 | 选择题库/题型/题数 |
+| `/browse/session` | 背题模式浏览 | 登录用户 | 直接看题+答案+解析，可提交知识补充 |
 | `/dashboard` | 个人看板 | 登录用户 |
 | `/wrongs` | 错题本 | 登录用户 |
-| `/rankings` | 全局排行榜 | 登录用户 |
+| `/rankings` | 排行榜 | 登录用户 | 全局排行榜 |
+| `/analysis` | 学情分析 | 登录用户 | 整体正确率/难题Top10/高频错题 |
 | `/admin` | 题库管理 | 管理员 |
+| `/admin/dashboard` | 数据看板 | 管理员 | 用户活跃/题库使用/题型正确率 |
+| `/admin/health` | 系统健康 | 管理员 | 健康探测+系统资源 |
+| `/admin/supplements` | 知识审批 | 管理员 | 待审批/已采纳/已驳回三栏 |
+| `/admin/users` | 用户管理 | 管理员 |
+| `/admin/banks/:bankId/questions` | 题目管理 | 管理员 | 指定题库的 CRUD + 导入 |
 
 ### 5.2 答题页面（ExamDetail.vue）
 - **顶部栏**：组卷名称、得分（交卷后）/ 倒计时（交卷前）、进度统计
@@ -467,4 +512,4 @@ python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 
 ---
 
-最后更新：2026-05-24
+最后更新：2026-05-25

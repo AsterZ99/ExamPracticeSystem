@@ -145,7 +145,7 @@
         </div>
 
         <div v-if="answered" class="supplement-wrapper">
-          <KnowledgeSupplement :question-id="currentQuestion.id" />
+          <SupplementSubmit :question-id="currentQuestion.id" />
         </div>
       </el-card>
 
@@ -166,7 +166,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { Question } from '../types'
-import KnowledgeSupplement from '../components/KnowledgeSupplement.vue'
+import SupplementSubmit from '../components/SupplementSubmit.vue'
 
 const route = useRoute()
 

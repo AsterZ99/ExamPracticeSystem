@@ -63,7 +63,7 @@
     <el-card class="desc-card">
       <template #header><span class="section-title">📋 关于系统</span></template>
       <p>本系统为局域网考试练习平台，支持多用户同时在线使用。系统采用前后端分离架构，前端基于 Vue 3 + Element Plus 构建，后端使用 FastAPI + SQLAlchemy，数据库采用 PostgreSQL 16，通过 Docker Compose 一键部署。</p>
-      <p>核心功能包括：多题库管理、智能组卷（按题型/题数/分值配置）、限时练习、自动批改、错题本、个人看板、全局/组卷排行榜、自由练习模式等。</p>
+      <p>核心功能包括：多题库管理、智能组卷（按题型/题数/分值配置）、限时练习、自动批改、错题本、个人看板、全局/组卷排行榜、考试/练习/背题模式等。</p>
     </el-card>
   </div>
 </template>
@@ -77,8 +77,9 @@ const userStore = useUserStore()
 const isAdmin = computed(() => userStore.user?.role === 'admin')
 
 const menu = [
-  { path: '/exams', label: '组卷练习', icon: '📋' },
-  { path: '/practice', label: '自由练习', icon: '✏️' },
+  { path: '/exams', label: '考试模式', icon: '📋' },
+  { path: '/practice', label: '练习模式', icon: '✏️' },
+  { path: '/browse', label: '背题模式', icon: '👁️' },
   { path: '/dashboard', label: '个人看板', icon: '📊' },
   { path: '/wrongs', label: '错题本', icon: '❌' },
   { path: '/rankings', label: '排行榜', icon: '🏆' },

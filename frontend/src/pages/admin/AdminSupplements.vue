@@ -12,9 +12,9 @@
           <el-table-column prop="created_at" label="提交时间" width="160">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="160">
+          <el-table-column label="操作" width="180">
             <template #default="{ row }">
-              <el-button size="small" type="success" @click="approve(row.id)" :loading="loadingAction === row.id">采纳</el-button>
+              <el-button size="small" type="success" @click="openApprove(row)">采纳</el-button>
               <el-button size="small" type="danger" @click="reject(row.id)" :loading="loadingAction === row.id">驳回</el-button>
             </template>
           </el-table-column>
@@ -40,6 +40,21 @@
         </el-table>
       </el-tab-pane>
     </el-tabs>
+
+    <el-dialog v-model="approveDialog" title="采纳知识补充" width="700px">
+      <el-form label-position="top">
+        <el-form-item label="当前解析（只读）">
+          <el-input :model-value="currentExplanation" type="textarea" :rows="3" disabled />
+        </el-form-item>
+        <el-form-item label="用户提交内容（可编辑）">
+          <el-input v-model="approveContent" type="textarea" :rows="4" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="approveDialog = false">取消</el-button>
+        <el-button type="primary" @click="confirmApprove" :loading="approving">采纳并更新解析</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -68,6 +83,13 @@ const pendingItems = computed(() => items.value.filter(s => s.status === 'pendin
 const approvedItems = computed(() => items.value.filter(s => s.status === 'approved'))
 const rejectedItems = computed(() => items.value.filter(s => s.status === 'rejected'))
 
+// Approve dialog
+const approveDialog = ref(false)
+const approving = ref(false)
+const currentSupplement = ref<Supplement | null>(null)
+const currentExplanation = ref('')
+const approveContent = ref('')
+
 function formatTime(ts: string | null): string {
   if (!ts) return '-'
   try { return new Date(ts).toLocaleString('zh-CN') } catch { return ts }
@@ -87,14 +109,31 @@ async function fetchAll() {
   }
 }
 
-async function approve(id: number) {
-  loadingAction.value = id
+async function openApprove(row: Supplement) {
+  currentSupplement.value = row
+  approveContent.value = row.content
   try {
-    await http.patch(`/supplements/${id}`, { status: 'approved' })
-    ElMessage.success('已采纳')
+    const res = await http.get(`/questions/${row.question_id}`)
+    currentExplanation.value = res.data.explanation || ''
+  } catch {
+    currentExplanation.value = ''
+  }
+  approveDialog.value = true
+}
+
+async function confirmApprove() {
+  if (!currentSupplement.value) return
+  approving.value = true
+  try {
+    await http.patch(`/supplements/${currentSupplement.value.id}`, {
+      status: 'approved',
+      content: approveContent.value,
+    })
+    ElMessage.success('已采纳并更新解析')
+    approveDialog.value = false
     await fetchAll()
   } finally {
-    loadingAction.value = null
+    approving.value = false
   }
 }
 

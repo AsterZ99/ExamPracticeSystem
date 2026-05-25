@@ -94,7 +94,7 @@
         </div>
 
         <div v-if="submitted" class="supplement-wrapper">
-          <KnowledgeSupplement :question-id="question.id" />
+          <SupplementSubmit :question-id="question.id" />
         </div>
 
         <div class="nav-buttons">
@@ -121,7 +121,7 @@ import http from '../services/http'
 import { useUserStore } from '../store/user'
 import type { Exam, Question } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import KnowledgeSupplement from '../components/KnowledgeSupplement.vue'
+import SupplementSubmit from '../components/SupplementSubmit.vue'
 
 interface Detail {
   question_id: number

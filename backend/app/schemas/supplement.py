@@ -21,3 +21,4 @@ class SupplementOut(BaseModel):
 
 class SupplementReview(BaseModel):
     status: str = Field(..., pattern=r"^(approved|rejected)$")
+    content: str | None = None

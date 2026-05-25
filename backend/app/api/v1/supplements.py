@@ -12,47 +12,6 @@ from app.schemas.supplement import SupplementCreate, SupplementOut, SupplementRe
 router = APIRouter(tags=["supplements"])
 
 
-def _user_has_answered(user_id: int, question_id: int, db: Session) -> bool:
-    """Check if user has answered this question in any exam."""
-    from app.models.attempt import Attempt
-    attempts = db.query(Attempt).filter(Attempt.user_id == user_id).all()
-    for a in attempts:
-        if a.answers and str(question_id) in a.answers:
-            return True
-    return False
-
-
-@router.get("/questions/{question_id}/supplements", response_model=list[SupplementOut])
-def list_supplements(
-    question_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    q = db.query(Question).filter(Question.id == question_id).first()
-    if not q:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
-
-    supplements = (
-        db.query(KnowledgeSupplement)
-        .filter(
-            KnowledgeSupplement.question_id == question_id,
-            KnowledgeSupplement.status == "approved",
-        )
-        .order_by(KnowledgeSupplement.created_at.asc())
-        .all()
-    )
-    users = {u.id: u for u in db.query(User).filter(User.id.in_(set(s.user_id for s in supplements))).all()}
-    return [
-        SupplementOut(
-            id=s.id, question_id=s.question_id, user_id=s.user_id,
-            username=users[s.user_id].username if s.user_id in users else "Unknown",
-            content=s.content, status=s.status,
-            created_at=s.created_at, reviewed_at=s.reviewed_at,
-        )
-        for s in supplements
-    ]
-
-
 @router.post("/questions/{question_id}/supplements", response_model=SupplementOut, status_code=status.HTTP_201_CREATED)
 def create_supplement(
     question_id: int,
@@ -91,7 +50,7 @@ def list_pending_supplements(
         .all()
     )
     user_ids = set(s.user_id for s in supplements)
-    users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
+    users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()} if user_ids else {}
     return [
         SupplementOut(
             id=s.id, question_id=s.question_id, user_id=s.user_id,
@@ -117,6 +76,13 @@ def review_supplement(
     sup.status = body.status
     sup.reviewed_at = datetime.now(timezone.utc)
     sup.reviewer_id = admin.id
+
+    if body.status == "approved":
+        question = db.query(Question).filter(Question.id == sup.question_id).first()
+        if not question:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
+        question.explanation = body.content or sup.content
+
     db.commit()
     db.refresh(sup)
 
