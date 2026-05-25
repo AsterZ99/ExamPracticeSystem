@@ -28,6 +28,7 @@
                 <span class="username">{{ store.user?.username }}</span>
               </span>
               <template #dropdown>
+                <el-dropdown-item @click="showPassword = true">修改密码</el-dropdown-item>
                 <el-dropdown-item @click="handleLogout">退出登录</el-dropdown-item>
               </template>
             </el-dropdown>
@@ -39,16 +40,52 @@
       </el-main>
     </el-container>
     <router-view v-else />
+    <el-dialog v-model="showPassword" title="修改密码" width="400px">
+      <el-form :model="pwForm" label-width="100px" @submit.prevent="changePassword">
+        <el-form-item label="旧密码">
+          <el-input v-model="pwForm.oldPassword" type="password" show-password />
+        </el-form-item>
+        <el-form-item label="新密码">
+          <el-input v-model="pwForm.newPassword" type="password" show-password />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="showPassword = false">取消</el-button>
+        <el-button type="primary" @click="changePassword" :loading="pwLoading" :disabled="!pwForm.oldPassword || !pwForm.newPassword">确认修改</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from './store/user'
+import http from './services/http'
+import { ElMessage } from 'element-plus'
 
 const store = useUserStore()
 const router = useRouter()
+
+const showPassword = ref(false)
+const pwLoading = ref(false)
+const pwForm = reactive({ oldPassword: '', newPassword: '' })
+
+async function changePassword() {
+  pwLoading.value = true
+  try {
+    await http.put('/users/me/password', {
+      old_password: pwForm.oldPassword,
+      new_password: pwForm.newPassword,
+    })
+    ElMessage.success('密码已修改')
+    showPassword.value = false
+    pwForm.oldPassword = ''
+    pwForm.newPassword = ''
+  } finally {
+    pwLoading.value = false
+  }
+}
 
 onMounted(() => {
   if (store.token) {

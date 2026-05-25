@@ -12,7 +12,7 @@ from app.core.security import (
     require_self_or_admin,
 )
 from app.models.user import User
-from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, UserOut
+from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, UserOut, ChangePassword
 from app.services.answers import is_correct_answer
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -92,6 +92,18 @@ def delete_user(
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     db.delete(user)
+    db.commit()
+
+
+@router.put("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+def change_password(
+    body: ChangePassword,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(body.old_password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="旧密码不正确")
+    user.password_hash = hash_password(body.new_password)
     db.commit()
 
 
