@@ -157,7 +157,6 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | question_ids | json | 题目ID数组（旧，仅兼容旧导入） |
 | duration_minutes | int | 考试时长（分钟），默认30 |
 | creator_id | int FK→users | 创建者ID |
-| is_official | bool | 是否官方（旧，保留兼容，由 visibility 派生） |
 | visibility | varchar(20) | `private`/`shared`/`official`，默认 `private` |
 | bank_id | int FK→question_banks | 所属题库ID |
 | create_time | timestamp | 创建时间 |
@@ -204,9 +203,9 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 |------|------|---------------|-----------------|
 | 题目 (questions) | 读取 | ✅ 全部 | ✅ 全部 |
 | 题目 (questions) | 增/改/删/导入 | ✅ | ❌ 403 |
-| 官方试卷 (visibility=official) | 读取/答题/排行榜 | ✅ 全部 | ✅ 全部 |
-| 共享试卷 (visibility=shared) | 读取/答题/排行榜 | ✅ 全部 | ✅ 全部 |
-| 私有试卷 (visibility=private) | 读取/答题/排行榜 | ✅ 全部 | ✅ 仅本人创建 |
+| 试卷 (visibility=official) | 读取/答题/排行榜 | ✅ 全部 | ✅ 全部 |
+| 试卷 (visibility=shared) | 读取/答题/排行榜 | ✅ 全部 | ✅ 全部 |
+| 试卷 (visibility=private) | 读取/答题/排行榜 | ✅ 全部 | ✅ 仅本人创建 |
 | 试卷创建 | 创建 | ✅（可选 official/shared/private） | ✅（仅 shared/private） |
 | 试卷可见性变更 | 更新 | ✅ 任意试卷 | ✅ 仅本人的试卷，不可设 official |
 | 答题结果 (attempts) | 查看 | ✅ 全部用户的明细 | ✅ 仅本人的明细 |

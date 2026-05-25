@@ -282,7 +282,7 @@
 - 新增 `PATCH /exams/{exam_id}/visibility` 接口，创建者可切换 `private`↔`shared`，管理员可切换任意状态
 - 前端 ExamList.vue 新增"共享试卷"分段，每行展示可见性标签，创建者可一键分享/取消分享，管理员可"设为官方"
 - 前端 ExamDetail.vue 顶部栏展示可见性标签
-- 向后兼容：`is_official` 列保留，导入等旧功能仍使用 `is_official=True` 并同步设置 `visibility='official'`
+- 清理旧 `is_official` 列：迁移 `004_drop_is_official_from_exams.py` 删除该列，所有逻辑统一使用 `visibility`
 
 ---
 

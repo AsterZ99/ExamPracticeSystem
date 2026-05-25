@@ -24,29 +24,22 @@ router = APIRouter(prefix="/exams", tags=["exams"])
 
 
 def _exam_to_out(exam: Exam) -> ExamOut:
-    visibility = getattr(exam, "visibility", None) or ("official" if exam.is_official else "private")
     return ExamOut(
         id=exam.id,
         name=exam.name,
         duration_minutes=exam.duration_minutes,
         creator_id=exam.creator_id,
-        is_official=visibility == "official",
-        visibility=visibility,
+        visibility=exam.visibility,
         create_time=exam.create_time,
         bank_id=exam.bank_id,
         sections=exam.sections if hasattr(exam, "sections") and exam.sections else [],
     )
 
 
-def _get_visibility(exam: Exam) -> str:
-    return getattr(exam, "visibility", None) or ("official" if exam.is_official else "private")
-
-
 def _ensure_exam_visible(exam: Exam, user: User) -> None:
     if user.role == "admin":
         return
-    visibility = _get_visibility(exam)
-    if visibility in ("official", "shared") or exam.creator_id == user.id:
+    if exam.visibility in ("official", "shared") or exam.creator_id == user.id:
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to access this exam")
 
@@ -102,7 +95,6 @@ def create_exam(
         name=body.name,
         duration_minutes=body.duration_minutes,
         creator_id=user_id,
-        is_official=visibility == "official",
         visibility=visibility,
         bank_id=body.bank_id,
     )
@@ -272,7 +264,6 @@ def update_visibility(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to change visibility of this exam")
 
     exam.visibility = body.visibility
-    exam.is_official = body.visibility == "official"
     db.commit()
     db.refresh(exam)
     return _exam_to_out(exam)

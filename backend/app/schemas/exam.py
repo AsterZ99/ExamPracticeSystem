@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 from datetime import datetime
 
 
@@ -12,15 +12,8 @@ class ExamCreate(BaseModel):
     name: str
     duration_minutes: int = Field(30, ge=1)
     sections: list[ExamSectionCreate] = Field(..., min_length=1)
-    is_official: bool = False
     visibility: str = "private"
     bank_id: int | None = None
-
-    @model_validator(mode="after")
-    def resolve_visibility(self):
-        if self.is_official:
-            self.visibility = "official"
-        return self
 
 
 class VisibilityUpdate(BaseModel):
@@ -42,7 +35,6 @@ class ExamOut(BaseModel):
     name: str
     duration_minutes: int
     creator_id: int | None = None
-    is_official: bool = False
     visibility: str = "private"
     bank_id: int | None = None
     create_time: datetime

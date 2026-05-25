@@ -182,7 +182,7 @@ def main() -> int:
         {
             "name": f"Smoke Exam {suffix}",
             "duration_minutes": 30,
-            "is_official": True,
+            "visibility": "official",
             "bank_id": bank["id"],
             "sections": [
                 {"question_type": "single", "question_count": 1, "score_per_question": 50},
