@@ -14,3 +14,4 @@ class Question(Base):
     tags = Column(JSON, default=list)
     difficulty = Column(Integer, default=1)
     bank_id = Column(Integer, ForeignKey("question_banks.id", ondelete="SET NULL"), nullable=True, index=True)
+    explanation = Column(Text, nullable=True)

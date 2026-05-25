@@ -76,6 +76,11 @@
           </div>
         </div>
 
+        <div v-if="currentQuestion.explanation" class="explanation-box">
+          <div class="explanation-title">📖 解析</div>
+          <div class="explanation-content">{{ currentQuestion.explanation }}</div>
+        </div>
+
         <div class="nav-buttons">
           <el-button @click="prev" :disabled="currentIndex === 0">上一题</el-button>
           <el-button @click="next" :disabled="currentIndex === detail.details.length - 1">下一题</el-button>
@@ -210,4 +215,7 @@ onMounted(async () => {
 .option-item.wrong-option { background: #fef0f0; border-color: #f56c6c; }
 .nav-buttons { display: flex; justify-content: space-between; margin-top: 24px; }
 .submit-bar { display: flex; justify-content: center; padding: 12px 0; }
+.explanation-box { margin-top: 16px; padding: 12px 16px; background: #fdf6ec; border-left: 4px solid #e6a23c; border-radius: 4px; }
+.explanation-title { font-weight: 600; font-size: 14px; color: #e6a23c; margin-bottom: 6px; }
+.explanation-content { font-size: 14px; color: #606266; line-height: 1.6; white-space: pre-wrap; }
 </style>

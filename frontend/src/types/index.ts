@@ -11,6 +11,7 @@ export interface Question {
   content: string
   options: string[] | null
   answer: string
+  explanation: string | null
   score: number
   tags: string[]
   difficulty: number
@@ -81,6 +82,7 @@ export interface QuestionDetail {
   user_answer: string
   correct_answer: string
   correct: boolean
+  explanation: string | null
 }
 
 export interface AttemptDetail {

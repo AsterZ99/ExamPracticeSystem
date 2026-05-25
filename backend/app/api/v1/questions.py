@@ -322,6 +322,7 @@ def import_questions(
             content=r["content"],
             options=opts,
             answer=r["answer"],
+            explanation=r.get("explanation") or None,
             tags=r.get("source", "").split(",") if r.get("source") else (r.get("tags", "").split(",") if r.get("tags") else []),
             difficulty=difficulty,
             bank_id=bank_id,

@@ -61,6 +61,7 @@ def get_attempt_detail(attempt_id: int, db: Session = Depends(get_db), current_u
             user_answer=user_answer,
             correct_answer=q.answer,
             correct=correct,
+            explanation=q.explanation,
         ))
 
     return AttemptDetailOut(

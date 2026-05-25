@@ -5,5 +5,6 @@ from app.models.exam import Exam
 from app.models.exam_section import ExamSection
 from app.models.attempt import Attempt
 from app.models.wrong import Wrong
+from app.models.question_comment import QuestionComment
 
-__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong"]
+__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "QuestionComment"]

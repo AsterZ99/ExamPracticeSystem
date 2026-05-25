@@ -42,6 +42,7 @@ class QuestionDetail(BaseModel):
     user_answer: str
     correct_answer: str
     correct: bool
+    explanation: str | None = None
 
 
 class AttemptDetailOut(BaseModel):

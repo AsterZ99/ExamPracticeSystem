@@ -85,6 +85,7 @@ difficulty: 1</pre>
               <el-option label="选项C (option_c)" value="option_c" />
               <el-option label="选项D (option_d)" value="option_d" />
               <el-option label="选项E (option_e)" value="option_e" />
+              <el-option label="解析 (explanation)" value="explanation" />
               <el-option label="来源 (source)" value="source" />
             </el-select>
           </template>
@@ -144,6 +145,9 @@ difficulty: 1</pre>
         <el-form-item label="答案">
           <el-input v-model="form.answer" type="textarea" :rows="2" />
         </el-form-item>
+        <el-form-item label="解析">
+          <el-input v-model="form.explanation" type="textarea" :rows="3" placeholder="答案解析，选填" />
+        </el-form-item>
         <el-form-item label="难度">
           <el-rate v-model="form.difficulty" :max="5" />
         </el-form-item>
@@ -182,6 +186,7 @@ const form = reactive({
   content: '',
   optionsText: '',
   answer: '',
+  explanation: '',
   difficulty: 1,
   tagsText: '',
 })
@@ -242,6 +247,7 @@ function resetForm() {
   form.content = ''
   form.optionsText = ''
   form.answer = ''
+  form.explanation = ''
   form.difficulty = 1
   form.tagsText = ''
 }
@@ -438,6 +444,7 @@ function openEdit(row: Question) {
   form.content = row.content
   form.optionsText = (row.options || []).join('\n')
   form.answer = row.answer
+  form.explanation = row.explanation || ''
   form.difficulty = row.difficulty
   form.tagsText = (row.tags || []).join(',')
   dialogVisible.value = true
@@ -451,6 +458,7 @@ async function save() {
       content: form.content,
       options: form.optionsText ? form.optionsText.split('\n').filter(Boolean) : null,
       answer: form.answer,
+      explanation: form.explanation || null,
       score: 1,
       difficulty: form.difficulty,
       tags: form.tagsText ? form.tagsText.split(',').map((t: string) => t.trim()).filter(Boolean) : [],
