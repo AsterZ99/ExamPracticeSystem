@@ -17,6 +17,10 @@ class UserRoleUpdate(BaseModel):
     role: str = Field(..., pattern="^(user|admin)$")
 
 
+class ForgotPassword(BaseModel):
+    username: str
+
+
 class UserLogin(BaseModel):
     username: str
     password: str

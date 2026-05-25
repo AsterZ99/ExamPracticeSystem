@@ -4,22 +4,31 @@
       <template #header><h2>{{ isRegister ? '注册' : '登录' }}</h2></template>
       <el-form :model="form" label-width="80px">
         <el-form-item label="用户名">
-          <el-input v-model="form.username" />
+          <el-input v-model="form.username" :disabled="resetMode" />
         </el-form-item>
-        <el-form-item label="密码">
+        <el-form-item label="密码" v-if="!resetMode">
           <el-input v-model="form.password" type="password" show-password />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="handleSubmit" :loading="loading" style="width:100%">
-            {{ isRegister ? '注册' : '登录' }}
+            {{ resetMode ? '提交申请' : isRegister ? '注册' : '登录' }}
           </el-button>
         </el-form-item>
-        <el-form-item>
-          <el-button @click="isRegister = !isRegister" text>
+        <el-form-item style="justify-content: space-between">
+          <el-button @click="isRegister = !isRegister; resetMode = false" text>
             {{ isRegister ? '已有账号？去登录' : '没有账号？去注册' }}
+          </el-button>
+          <el-button v-if="!isRegister && !resetMode" text type="primary" @click="resetMode = true">
+            忘记密码
           </el-button>
         </el-form-item>
       </el-form>
+      <div v-if="resetMode" style="text-align:center;margin-top:-8px">
+        <el-button text @click="resetMode = false; form.password = ''">返回登录</el-button>
+      </div>
+      <el-alert v-if="resetDone" type="success" :closable="false" show-icon style="margin-top:12px">
+        申请已提交，请联系管理员重置密码
+      </el-alert>
     </el-card>
   </el-row>
 </template>
@@ -28,15 +37,29 @@
 import { ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '../store/user'
+import http from '../services/http'
 import { ElMessage } from 'element-plus'
 
 const router = useRouter()
 const store = useUserStore()
 const loading = ref(false)
 const isRegister = ref(false)
+const resetMode = ref(false)
+const resetDone = ref(false)
 const form = reactive({ username: '', password: '' })
 
 async function handleSubmit() {
+  if (resetMode.value) {
+    if (!form.username.trim()) return
+    loading.value = true
+    try {
+      await http.post('/users/forgot-password', { username: form.username.trim() })
+      resetDone.value = true
+    } finally {
+      loading.value = false
+    }
+    return
+  }
   loading.value = true
   try {
     if (isRegister.value) {

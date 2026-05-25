@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -12,7 +14,8 @@ from app.core.security import (
     require_self_or_admin,
 )
 from app.models.user import User
-from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, UserOut, ChangePassword
+from app.models.password_reset_request import PasswordResetRequest
+from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, UserOut, ChangePassword, ForgotPassword
 from app.services.answers import is_correct_answer
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -93,6 +96,63 @@ def delete_user(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     db.delete(user)
     db.commit()
+
+
+@router.post("/forgot-password")
+def forgot_password(body: ForgotPassword, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.username == body.username).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
+    existing = db.query(PasswordResetRequest).filter(
+        PasswordResetRequest.username == body.username,
+        PasswordResetRequest.status == "pending",
+    ).first()
+    if existing:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="已有待处理的申请，请联系管理员")
+    req = PasswordResetRequest(username=body.username)
+    db.add(req)
+    db.commit()
+    return {"message": "申请已提交，请联系管理员重置密码", "request_id": req.id}
+
+
+@router.get("/admin/password-reset-requests")
+def list_reset_requests(db: Session = Depends(get_db), _=Depends(require_admin)):
+    return db.query(PasswordResetRequest).order_by(PasswordResetRequest.created_at.desc()).all()
+
+
+@router.put("/admin/password-reset-requests/{request_id}")
+def process_reset_request(
+    request_id: int,
+    body: AdminUserCreate,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    req = db.query(PasswordResetRequest).filter(PasswordResetRequest.id == request_id).first()
+    if not req:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="申请不存在")
+    user = db.query(User).filter(User.username == body.username).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
+    user.password_hash = hash_password(body.password)
+    req.status = "done"
+    req.reviewed_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"message": "密码已重置"}
+
+
+@router.put("/admin/users/{user_id}/reset-password")
+def admin_reset_password(
+    user_id: int,
+    body: AdminUserCreate,
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
+    user.password_hash = hash_password(body.password)
+    db.commit()
+    return {"message": "密码已重置"}
 
 
 @router.put("/me/password", status_code=status.HTTP_204_NO_CONTENT)
