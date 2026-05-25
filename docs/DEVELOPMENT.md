@@ -156,6 +156,10 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | name | varchar(100) | 组卷名称 |
 | question_ids | json | 题目ID数组（旧，仅兼容旧导入） |
 | duration_minutes | int | 考试时长（分钟），默认30 |
+| creator_id | int FK→users | 创建者ID |
+| is_official | bool | 是否官方（旧，保留兼容，由 visibility 派生） |
+| visibility | varchar(20) | `private`/`shared`/`official`，默认 `private` |
+| bank_id | int FK→question_banks | 所属题库ID |
 | create_time | timestamp | 创建时间 |
 
 ### 3.6 exam_sections（试卷组成规则）
@@ -200,10 +204,11 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 |------|------|---------------|-----------------|
 | 题目 (questions) | 读取 | ✅ 全部 | ✅ 全部 |
 | 题目 (questions) | 增/改/删/导入 | ✅ | ❌ 403 |
-| 官方试卷 (is_official=true) | 读取/答题/排行榜 | ✅ 全部 | ✅ 全部 |
-| 个人试卷 (is_official=false) | 读取/答题/排行榜 | ✅ 全部 | ✅ 仅本人创建 |
-| 个人试卷 (is_official=false) | 创建 | ✅ | ✅（自动设为非官方） |
-| 官方试卷 | 创建 | ✅ | ❌ 403 |
+| 官方试卷 (visibility=official) | 读取/答题/排行榜 | ✅ 全部 | ✅ 全部 |
+| 共享试卷 (visibility=shared) | 读取/答题/排行榜 | ✅ 全部 | ✅ 全部 |
+| 私有试卷 (visibility=private) | 读取/答题/排行榜 | ✅ 全部 | ✅ 仅本人创建 |
+| 试卷创建 | 创建 | ✅（可选 official/shared/private） | ✅（仅 shared/private） |
+| 试卷可见性变更 | 更新 | ✅ 任意试卷 | ✅ 仅本人的试卷，不可设 official |
 | 答题结果 (attempts) | 查看 | ✅ 全部用户的明细 | ✅ 仅本人的明细 |
 | 答题结果 | 导出 CSV | ✅ | ❌ 403 |
 | 错题本 | 查看/重练/删除 | ✅ 任意用户 | ✅ 仅本人 |
@@ -234,10 +239,11 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **POST /api/v1/questions/import/preview** – 预览文件内容，返回 headers + 前 5 条样本 + 总条数
 
 ### 4.3 组卷与练习
-- **GET /api/v1/exams** – 获取所有组卷列表（含 sections 配置）
-- **POST /api/v1/exams** – 创建组卷（sections 定义题型/题数/每题分值，总分必须=100）
+- **GET /api/v1/exams** – 获取所有组卷列表（含 sections 配置；用户可见 official + shared + 本人创建）
+- **POST /api/v1/exams** – 创建组卷（sections 定义题型/题数/每题分值，总分必须=100；支持 `visibility` 字段）
 - **GET /api/v1/exams/{id}** – 获取组卷信息（含 sections）
 - **GET /api/v1/exams/{id}/questions** – 根据 sections 从题库中随机抽取题目（按题型分组返回）
+- **PATCH /api/v1/exams/{id}/visibility** – 更新试卷可见性（创建者可切换 private↔shared，管理员可设 official）
 - **POST /api/v1/exams/{id}/submit** – 提交答案，返回 `AttemptResult`（含每题正确/错误详情）
 - **GET /api/v1/exams/{id}/results** – 获取组卷所有提交记录
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜（得分降序）

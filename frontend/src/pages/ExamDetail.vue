@@ -3,6 +3,9 @@
     <el-card shadow="always" class="top-bar">
       <div class="top-bar-inner">
         <span class="exam-title">{{ exam.name }}</span>
+        <el-tag v-if="exam.visibility" :type="visibilityTagType(exam.visibility)" size="small" effect="plain" class="visibility-tag">
+          {{ visibilityLabel(exam.visibility) }}
+        </el-tag>
         <span v-if="!submitted" class="exam-timer" :class="{ warning: remaining <= 300 }">
           {{ formatTime(remaining) }}
         </span>
@@ -129,7 +132,7 @@ const examId = computed(() => Number(route.params.id))
 const userStore = useUserStore()
 const isAdmin = computed(() => userStore.user?.role === 'admin')
 
-const exam = ref<Exam>({ id: 0, name: '', duration_minutes: 30, create_time: '', sections: [], creator_id: null, is_official: false, bank_id: null })
+const exam = ref<Exam>({ id: 0, name: '', duration_minutes: 30, create_time: '', sections: [], creator_id: null, is_official: false, visibility: 'private', bank_id: null })
 const questions = ref<Question[]>([])
 const answers = ref<Record<string, string | string[]>>({})
 const loading = ref(true)
@@ -219,6 +222,14 @@ function typeLabel(t: string): string {
   return typeLabels[t] || t
 }
 
+function visibilityLabel(v: string): string {
+  return v === 'official' ? '官方' : v === 'shared' ? '共享' : '私有'
+}
+
+function visibilityTagType(v: string): 'warning' | 'success' | 'info' | '' {
+  return v === 'official' ? 'warning' : v === 'shared' ? 'success' : 'info'
+}
+
 function tagType(t: string): 'primary' | 'success' | 'warning' | 'info' | 'danger' {
   const map: Record<string, 'primary' | 'success' | 'warning' | 'info' | 'danger'> = {
     single: 'primary', multiple: 'success', judge: 'warning', fill: 'info', essay: 'danger',
@@ -302,6 +313,7 @@ async function submit() {
 .top-bar { border-radius: 8px; }
 .top-bar-inner { display: flex; align-items: center; gap: 20px; }
 .exam-title { font-size: 16px; font-weight: 600; flex: 1; }
+.visibility-tag { flex-shrink: 0; }
 .exam-timer { font-size: 18px; font-weight: bold; color: #409eff; }
 .exam-timer.warning { color: #e6a23c; animation: pulse 1s infinite; }
 .exam-score { font-size: 18px; font-weight: bold; color: #67c23a; }

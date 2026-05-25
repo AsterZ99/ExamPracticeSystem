@@ -333,7 +333,7 @@ def import_questions(
         db.refresh(q)
 
     if exam_name:
-        exam = Exam(name=exam_name, question_ids=[q.id for q in questions], is_official=True)
+        exam = Exam(name=exam_name, question_ids=[q.id for q in questions], is_official=True, visibility="official")
         db.add(exam)
         db.commit()
 

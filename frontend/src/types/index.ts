@@ -59,6 +59,7 @@ export interface Exam {
   duration_minutes: number
   creator_id: number | null
   is_official: boolean
+  visibility: string
   bank_id: number | null
   create_time: string
   sections: ExamSection[]

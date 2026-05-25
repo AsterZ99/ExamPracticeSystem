@@ -32,6 +32,33 @@
       </el-table-column>
     </el-table>
 
+    <template v-if="sharedExams.length">
+      <el-divider content-position="left">共享试卷</el-divider>
+      <el-table :data="sharedExams" border stripe style="margin-bottom:24px">
+        <el-table-column prop="id" label="ID" width="60" />
+        <el-table-column prop="name" label="名称" min-width="160" />
+        <el-table-column label="题库" width="120">
+          <template #default="{ row }">{{ bankName(row.bank_id) }}</template>
+        </el-table-column>
+        <el-table-column label="组卷配置" min-width="200">
+          <template #default="{ row }">
+            <span v-for="s in row.sections" :key="s.id" class="section-tag">
+              {{ typeLabel(s.question_type) }}{{ s.question_count }}题({{ s.score_per_question }}分/题)
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="创建者" width="100">
+          <template #default="{ row }">{{ row.creator_id ? `#${row.creator_id}` : '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="create_time" label="创建时间" />
+        <el-table-column label="操作" width="120">
+          <template #default="{ row }">
+            <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </template>
+
     <el-divider content-position="left">我的组卷</el-divider>
     <el-table :data="personalExams" border stripe>
       <el-table-column prop="id" label="ID" width="60" />
@@ -46,15 +73,25 @@
           </span>
         </template>
       </el-table-column>
+      <el-table-column label="可见性" width="120">
+        <template #default="{ row }">
+          <el-tag :type="visibilityTagType(row.visibility)" size="small" effect="plain">
+            {{ visibilityLabel(row.visibility) }}
+          </el-tag>
+        </template>
+      </el-table-column>
       <el-table-column prop="create_time" label="创建时间" />
-      <el-table-column label="操作" width="120">
+      <el-table-column label="操作" width="230">
         <template #default="{ row }">
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
+          <el-button v-if="row.visibility === 'private'" @click="changeVisibility(row, 'shared')" size="small" type="success">分享</el-button>
+          <el-button v-if="row.visibility === 'shared'" @click="changeVisibility(row, 'private')" size="small" type="info">取消分享</el-button>
+          <el-button v-if="isAdmin && row.visibility !== 'official'" @click="changeVisibility(row, 'official')" size="small" type="warning">设为官方</el-button>
         </template>
       </el-table-column>
     </el-table>
 
-    <el-empty v-if="!officialExams.length && !personalExams.length" description="暂无组卷" />
+    <el-empty v-if="!officialExams.length && !personalExams.length && !sharedExams.length" description="暂无组卷" />
 
     <el-dialog v-model="showCreate" :title="createMode === 'official' ? '创建官方试卷' : '创建个人试卷'" width="520px">
       <el-form :model="form" label-width="100px">
@@ -117,10 +154,19 @@ const typeLabels: Record<string, string> = {
   single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题',
 }
 
+const visibilityLabels: Record<string, string> = {
+  official: '官方', shared: '共享', private: '私有',
+}
+
+const visibilityTagTypes: Record<string, string> = {
+  official: 'warning', shared: 'success', private: 'info',
+}
+
 const types = ['single', 'multiple', 'judge', 'fill', 'essay']
 
-const officialExams = computed(() => exams.value.filter((e) => e.is_official))
-const personalExams = computed(() => exams.value.filter((e) => !e.is_official))
+const officialExams = computed(() => exams.value.filter((e) => e.visibility === 'official'))
+const sharedExams = computed(() => exams.value.filter((e) => e.visibility === 'shared' && e.creator_id !== userStore.user?.id))
+const personalExams = computed(() => exams.value.filter((e) => e.creator_id === userStore.user?.id))
 
 const form = ref({
   name: '',
@@ -142,6 +188,14 @@ function typeLabel(t: string): string {
   return typeLabels[t] || t
 }
 
+function visibilityLabel(v: string): string {
+  return visibilityLabels[v] || v
+}
+
+function visibilityTagType(v: string): string {
+  return visibilityTagTypes[v] || 'info'
+}
+
 function bankName(id: number | null): string {
   if (!id) return '-'
   return banks.value.find((b) => b.id === id)?.name || '-'
@@ -154,6 +208,17 @@ function openCreate(official: boolean) {
   form.value.bank_id = banks.value.length > 0 ? banks.value[0].id : null
   form.value.sections = types.map((t) => ({ type: t, count: 0, score: 2 }))
   showCreate.value = true
+}
+
+async function changeVisibility(exam: Exam, target: string) {
+  try {
+    await http.patch(`/exams/${exam.id}/visibility`, { visibility: target })
+    ElMessage.success(`可见性已更新为「${visibilityLabel(target)}」`)
+    const res = await http.get('/exams')
+    exams.value = res.data
+  } catch {
+    // http.ts already shows error
+  }
 }
 
 onMounted(async () => {
@@ -187,7 +252,7 @@ async function createExam() {
       duration_minutes: form.value.durationMinutes,
       bank_id: form.value.bank_id,
       sections,
-      is_official: createMode.value === 'official',
+      visibility: createMode.value === 'official' ? 'official' : 'private',
     })
     ElMessage.success(createMode.value === 'official' ? '官方试卷创建成功' : '个人试卷创建成功')
     showCreate.value = false

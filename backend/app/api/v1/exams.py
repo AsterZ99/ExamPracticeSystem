@@ -14,7 +14,7 @@ from app.models.question import Question
 from app.models.attempt import Attempt
 from app.models.wrong import Wrong
 from app.services.answers import update_wrong_on_correct, update_wrong_on_incorrect
-from app.schemas.exam import ExamCreate, ExamOut
+from app.schemas.exam import ExamCreate, ExamOut, VisibilityUpdate
 from app.schemas.question import QuestionOut
 from app.schemas.attempt import AttemptSubmit, AttemptOut, AttemptResult, QuestionResult
 from app.models.user import User
@@ -24,22 +24,29 @@ router = APIRouter(prefix="/exams", tags=["exams"])
 
 
 def _exam_to_out(exam: Exam) -> ExamOut:
+    visibility = getattr(exam, "visibility", None) or ("official" if exam.is_official else "private")
     return ExamOut(
         id=exam.id,
         name=exam.name,
         duration_minutes=exam.duration_minutes,
         creator_id=exam.creator_id,
-        is_official=exam.is_official,
+        is_official=visibility == "official",
+        visibility=visibility,
         create_time=exam.create_time,
         bank_id=exam.bank_id,
         sections=exam.sections if hasattr(exam, "sections") and exam.sections else [],
     )
 
 
+def _get_visibility(exam: Exam) -> str:
+    return getattr(exam, "visibility", None) or ("official" if exam.is_official else "private")
+
+
 def _ensure_exam_visible(exam: Exam, user: User) -> None:
     if user.role == "admin":
         return
-    if exam.is_official or exam.creator_id == user.id:
+    visibility = _get_visibility(exam)
+    if visibility in ("official", "shared") or exam.creator_id == user.id:
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to access this exam")
 
@@ -51,12 +58,15 @@ def list_exams(
 ):
     user = db.query(User).filter(User.id == user_id).first()
     if user and user.role == "admin":
-        exams = db.query(Exam).order_by(Exam.is_official.desc(), Exam.create_time.desc()).all()
+        exams = db.query(Exam).order_by(Exam.create_time.desc()).all()
     else:
         exams = (
             db.query(Exam)
-            .filter((Exam.is_official == True) | (Exam.creator_id == user_id))
-            .order_by(Exam.is_official.desc(), Exam.create_time.desc())
+            .filter(
+                (Exam.visibility.in_(["official", "shared"]))
+                | (Exam.creator_id == user_id)
+            )
+            .order_by(Exam.create_time.desc())
             .all()
         )
     return [_exam_to_out(e) for e in exams]
@@ -70,7 +80,8 @@ def create_exam(
 ):
     user = db.query(User).filter(User.id == user_id).first()
 
-    if body.is_official and (not user or user.role != "admin"):
+    visibility = body.visibility
+    if visibility == "official" and (not user or user.role != "admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admin can create official exams")
 
     total = sum(s.question_count * s.score_per_question for s in body.sections)
@@ -91,7 +102,8 @@ def create_exam(
         name=body.name,
         duration_minutes=body.duration_minutes,
         creator_id=user_id,
-        is_official=body.is_official,
+        is_official=visibility == "official",
+        visibility=visibility,
         bank_id=body.bank_id,
     )
     db.add(exam)
@@ -240,6 +252,30 @@ def get_rankings(exam_id: int, db: Session = Depends(get_db), current_user: User
         {"rank": i + 1, "user_id": r.user_id, "username": r.username, "score": r.score, "time": r.timestamp.isoformat()}
         for i, r in enumerate(results)
     ]
+
+
+@router.patch("/{exam_id}/visibility", response_model=ExamOut)
+def update_visibility(
+    exam_id: int,
+    body: VisibilityUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    exam = db.query(Exam).filter(Exam.id == exam_id).first()
+    if not exam:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
+
+    if body.visibility == "official" and current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admin can set visibility to official")
+
+    if current_user.role != "admin" and exam.creator_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to change visibility of this exam")
+
+    exam.visibility = body.visibility
+    exam.is_official = body.visibility == "official"
+    db.commit()
+    db.refresh(exam)
+    return _exam_to_out(exam)
 
 
 @router.get("/{exam_id}/export")

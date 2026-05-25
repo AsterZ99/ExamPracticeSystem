@@ -271,7 +271,18 @@
 - AC-P2-1-3：管理员可将试卷设为官方。
 - AC-P2-1-4：列表、详情、抽题、提交权限与可见性一致。
 
-**状态**：待开发
+**状态**：已完成（2026-05-25）
+
+**实现记录**：
+- Exam 模型新增 `visibility` 字段（VARCHAR(20)，取值 `private`/`shared`/`official`）
+- 新增 Alembic 迁移 `003_add_visibility_to_exams.py`，从 `is_official` 回填数据
+- `ExamCreate` schema 支持 `visibility` 参数，`is_official=True` 自动映射为 `visibility='official'`
+- `_ensure_exam_visible` 更新为基于 visibility 判断：`official`/`shared` 对所有用户可见，`private` 仅创建者和管理员可见
+- `list_exams` 对普通用户返回 `official` + `shared` + 本人创建的试卷
+- 新增 `PATCH /exams/{exam_id}/visibility` 接口，创建者可切换 `private`↔`shared`，管理员可切换任意状态
+- 前端 ExamList.vue 新增"共享试卷"分段，每行展示可见性标签，创建者可一键分享/取消分享，管理员可"设为官方"
+- 前端 ExamDetail.vue 顶部栏展示可见性标签
+- 向后兼容：`is_official` 列保留，导入等旧功能仍使用 `is_official=True` 并同步设置 `visibility='official'`
 
 ---
 
@@ -318,8 +329,8 @@
 6. ✅ P1-3 错题重练闭环增强（已完成）
 7. ✅ P1-4 历史考试记录详情页（已完成）
 8. ✅ P1-5 备份与恢复脚本（已完成）
-9. **P2-1 试卷分享与发布机制** — 下一个建议任务（需 P0-3 权限矩阵基础）
-10. P2-2 管理员数据看板
+9. ✅ P2-1 试卷分享与发布机制（已完成）
+10. **P2-2 管理员数据看板** — 下一个建议任务
 11. P2-3 管理员部署健康页
 
 ---
