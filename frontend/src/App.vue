@@ -5,8 +5,9 @@
         <div class="header-inner">
           <el-menu mode="horizontal" router class="nav-menu">
             <el-menu-item index="/">首页</el-menu-item>
-            <el-menu-item index="/exams">组卷练习</el-menu-item>
-            <el-menu-item index="/practice">自由练习</el-menu-item>
+            <el-menu-item index="/exams">考试模式</el-menu-item>
+            <el-menu-item index="/practice">练习模式</el-menu-item>
+            <el-menu-item index="/browse">背题模式</el-menu-item>
             <el-menu-item index="/dashboard">个人看板</el-menu-item>
             <el-menu-item index="/wrongs">错题本</el-menu-item>
             <el-menu-item index="/rankings">排行榜</el-menu-item>
@@ -15,6 +16,7 @@
                 <template #title>后台管理</template>
                 <el-menu-item index="/admin/dashboard">数据看板</el-menu-item>
                 <el-menu-item index="/admin/health">系统健康</el-menu-item>
+                <el-menu-item index="/admin/supplements">知识审批</el-menu-item>
                 <el-menu-item index="/admin">题库管理</el-menu-item>
                 <el-menu-item index="/admin/users">用户管理</el-menu-item>
               </el-sub-menu>

@@ -77,7 +77,7 @@
         </div>
 
         <div v-if="currentQuestion.explanation" class="explanation-box">
-          <div class="explanation-title">📖 解析</div>
+          <div class="explanation-title">解析</div>
           <div class="explanation-content">{{ currentQuestion.explanation }}</div>
         </div>
 

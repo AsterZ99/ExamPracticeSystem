@@ -89,12 +89,12 @@
         </div>
 
         <div v-if="submitted && question.explanation" class="explanation-box">
-          <div class="explanation-title">📖 解析</div>
+          <div class="explanation-title">解析</div>
           <div class="explanation-content">{{ question.explanation }}</div>
         </div>
 
-        <div v-if="submitted" class="comment-wrapper">
-          <CommentSection :question-id="question.id" />
+        <div v-if="submitted" class="supplement-wrapper">
+          <KnowledgeSupplement :question-id="question.id" />
         </div>
 
         <div class="nav-buttons">
@@ -108,7 +108,7 @@
       <el-button type="primary" size="large" @click="submit" :loading="submitting" style="width:300px">提交答案</el-button>
     </div>
     <div v-else-if="!loading" class="submit-bar">
-      <el-button @click="$router.push('/exams')">返回组卷列表</el-button>
+      <el-button @click="$router.push('/exams')">返回考试列表</el-button>
       <el-button v-if="isAdmin" @click="exportResults" type="success">导出成绩 CSV</el-button>
     </div>
   </div>
@@ -121,7 +121,7 @@ import http from '../services/http'
 import { useUserStore } from '../store/user'
 import type { Exam, Question } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import CommentSection from '../components/CommentSection.vue'
+import KnowledgeSupplement from '../components/KnowledgeSupplement.vue'
 
 interface Detail {
   question_id: number
@@ -362,5 +362,5 @@ async function submit() {
 .explanation-box { margin-top: 16px; padding: 12px 16px; background: #fdf6ec; border-left: 4px solid #e6a23c; border-radius: 4px; }
 .explanation-title { font-weight: 600; font-size: 14px; color: #e6a23c; margin-bottom: 6px; }
 .explanation-content { font-size: 14px; color: #606266; line-height: 1.6; white-space: pre-wrap; }
-.comment-wrapper { margin-top: 8px; }
+.supplement-wrapper { margin-top: 8px; }
 </style>

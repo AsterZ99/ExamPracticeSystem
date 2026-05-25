@@ -1,0 +1,136 @@
+<template>
+  <div v-if="loading" class="loading-container">
+    <el-skeleton :rows="5" animated />
+  </div>
+
+  <div v-else class="browse-layout">
+    <div class="browse-sidebar">
+      <div class="sidebar-header">题目列表</div>
+      <div class="question-list">
+        <div
+          v-for="(q, i) in questions"
+          :key="q.id"
+          class="question-item"
+          :class="{ 'item-current': i === currentIndex }"
+          @click="goTo(i)"
+        >
+          <span class="q-num">{{ i + 1 }}</span>
+          <span class="q-type-badge" :class="'badge-' + q.type">{{ typeLabel(q.type).charAt(0) }}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="browse-main">
+      <div class="top-bar">
+        <span class="q-position">第 {{ currentIndex + 1 }}/{{ questions.length }} 题</span>
+        <el-tag>{{ typeLabel(currentQuestion.type) }}</el-tag>
+      </div>
+
+      <el-card class="question-card">
+        <div class="question-content">{{ currentQuestion.content }}</div>
+
+        <div v-if="currentQuestion.options" class="options">
+          <div v-for="(opt, i) in currentQuestion.options" :key="i" class="option-item">
+            <span class="option-label">{{ String.fromCharCode(65 + i) }}.</span>
+            <span>{{ opt }}</span>
+          </div>
+        </div>
+
+        <el-divider />
+        <div class="answer-section">
+          <div class="answer-label">正确答案：</div>
+          <div class="answer-value">{{ currentQuestion.answer }}</div>
+        </div>
+
+        <div v-if="currentQuestion.explanation" class="explanation-box">
+          <div class="explanation-title">解析</div>
+          <div class="explanation-content">{{ currentQuestion.explanation }}</div>
+        </div>
+
+        <div class="supplement-wrapper">
+          <KnowledgeSupplement :question-id="currentQuestion.id" />
+        </div>
+      </el-card>
+
+      <div class="bottom-bar">
+        <el-button @click="$router.push('/browse')">返回配置</el-button>
+        <div class="nav-buttons">
+          <el-button v-if="currentIndex > 0" @click="goTo(currentIndex - 1)">上一题</el-button>
+          <el-button v-if="currentIndex < questions.length - 1" type="primary" @click="goTo(currentIndex + 1)">下一题</el-button>
+          <el-button v-else type="success" @click="$router.push('/browse')">完成</el-button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import http from '../services/http'
+import type { Question } from '../types'
+import KnowledgeSupplement from '../components/KnowledgeSupplement.vue'
+
+const route = useRoute()
+const questions = ref<Question[]>([])
+const loading = ref(true)
+const currentIndex = ref(0)
+
+const typeLabels: Record<string, string> = {
+  single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题',
+}
+
+function typeLabel(t: string): string {
+  return typeLabels[t] || t
+}
+
+const currentQuestion = computed(() => questions.value[currentIndex.value])
+
+function goTo(i: number) {
+  if (i >= 0 && i < questions.value.length) currentIndex.value = i
+}
+
+onMounted(async () => {
+  const params: Record<string, string> = {}
+  if (route.query.bank_id) params.bank_id = route.query.bank_id as string
+  if (route.query.types) params.types = route.query.types as string
+  if (route.query.limit) params.limit = route.query.limit as string
+  const res = await http.get('/questions/practice', { params })
+  questions.value = res.data
+  loading.value = false
+})
+</script>
+
+<style scoped>
+.loading-container { max-width: 700px; margin: 40px auto; padding: 20px; }
+.browse-layout { display: flex; gap: 20px; align-items: flex-start; }
+.browse-sidebar { width: 160px; flex-shrink: 0; border: 1px solid #e4e7ed; border-radius: 6px; overflow: hidden; }
+.browse-main { flex: 1; min-width: 0; }
+.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: #f5f7fa; border-bottom: 1px solid #e4e7ed; }
+.question-list { padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+.question-item { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; border: 2px solid transparent; background: #f5f7fa; color: #909399; }
+.question-item.item-current { border-color: #409eff; background: #ecf5ff; color: #409eff; }
+.q-num { font-weight: 600; min-width: 16px; text-align: center; }
+.q-type-badge { font-size: 11px; }
+.badge-single { color: #409eff; }
+.badge-multiple { color: #e6a23c; }
+.badge-judge { color: #67c23a; }
+.badge-fill { color: #909399; }
+.badge-essay { color: #9b59b6; }
+.top-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.q-position { font-size: 16px; font-weight: 600; }
+.question-card { margin-bottom: 16px; }
+.question-content { font-size: 16px; line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap; }
+.options { display: flex; flex-direction: column; gap: 8px; padding: 0; }
+.option-item { border: 1px solid #dcdfe6; border-radius: 6px; padding: 10px 16px; background: #fafafa; display: flex; gap: 8px; }
+.option-label { font-weight: 600; color: #606266; }
+.answer-section { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.answer-label { font-weight: 600; color: #409eff; font-size: 15px; }
+.answer-value { font-size: 15px; color: #67c23a; font-weight: 600; }
+.explanation-box { margin-top: 16px; padding: 12px 16px; background: #fdf6ec; border-left: 4px solid #e6a23c; border-radius: 4px; }
+.explanation-title { font-weight: 600; font-size: 14px; color: #e6a23c; margin-bottom: 6px; }
+.explanation-content { font-size: 14px; color: #606266; line-height: 1.6; white-space: pre-wrap; }
+.supplement-wrapper { margin-top: 8px; }
+.bottom-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
+.nav-buttons { display: flex; gap: 8px; }
+</style>

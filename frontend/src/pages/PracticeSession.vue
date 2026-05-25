@@ -140,12 +140,12 @@
         </div>
 
         <div v-if="answered && currentQuestion.explanation" class="explanation-box">
-          <div class="explanation-title">📖 解析</div>
+          <div class="explanation-title">解析</div>
           <div class="explanation-content">{{ currentQuestion.explanation }}</div>
         </div>
 
-        <div v-if="answered" class="comment-wrapper">
-          <CommentSection :question-id="currentQuestion.id" />
+        <div v-if="answered" class="supplement-wrapper">
+          <KnowledgeSupplement :question-id="currentQuestion.id" />
         </div>
       </el-card>
 
@@ -166,7 +166,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { Question } from '../types'
-import CommentSection from '../components/CommentSection.vue'
+import KnowledgeSupplement from '../components/KnowledgeSupplement.vue'
 
 const route = useRoute()
 
@@ -413,5 +413,5 @@ onMounted(async () => {
 .explanation-box { margin-top: 16px; padding: 12px 16px; background: #fdf6ec; border-left: 4px solid #e6a23c; border-radius: 4px; }
 .explanation-title { font-weight: 600; font-size: 14px; color: #e6a23c; margin-bottom: 6px; }
 .explanation-content { font-size: 14px; color: #606266; line-height: 1.6; white-space: pre-wrap; }
-.comment-wrapper { margin-top: 8px; }
+.supplement-wrapper { margin-top: 8px; }
 </style>
