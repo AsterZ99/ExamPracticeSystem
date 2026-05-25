@@ -4,9 +4,10 @@ import platform
 import psutil
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 
-from app.core.database import get_db
-from app.core.security import get_current_user_id
+from app.core.database import get_db, engine
+from app.core.security import get_current_user, require_admin
 from app.models.user import User
 from app.models.question_bank import QuestionBank
 from app.models.question import Question
@@ -16,38 +17,12 @@ from app.models.attempt import Attempt
 router = APIRouter(prefix="/about", tags=["about"])
 
 _process_start_time = time.time()
+_BACKEND_VERSION = "1.0.0"
 
 
 @router.get("")
-def get_about(db: Session = Depends(get_db), _user_id: int = Depends(get_current_user_id)):
-    cpu_percent = psutil.cpu_percent(interval=0.3)
-    mem = psutil.virtual_memory()
-    disk = psutil.disk_usage("/")
-
-    return {
-        "system": {
-            "platform": platform.platform(),
-            "python_version": platform.python_version(),
-            "hostname": platform.node(),
-            "uptime_seconds": int(time.time() - _process_start_time),
-            "cpu": {
-                "percent": cpu_percent,
-                "cores": psutil.cpu_count(logical=True),
-                "physical_cores": psutil.cpu_count(logical=False),
-            },
-            "memory": {
-                "total": mem.total,
-                "available": mem.available,
-                "percent": mem.percent,
-                "used": mem.used,
-            },
-            "disk": {
-                "total": disk.total,
-                "free": disk.free,
-                "percent": disk.percent,
-                "used": disk.used,
-            },
-        },
+def get_about(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    base = {
         "stats": {
             "users": db.query(User).count(),
             "question_banks": db.query(QuestionBank).count(),
@@ -56,27 +31,57 @@ def get_about(db: Session = Depends(get_db), _user_id: int = Depends(get_current
             "attempts": db.query(Attempt).count(),
         },
         "tech_stack": {
-            "backend": {
-                "language": "Python",
-                "version": platform.python_version(),
-                "framework": "FastAPI",
-                "orm": "SQLAlchemy",
-                "auth": "JWT + bcrypt",
-            },
-            "frontend": {
-                "language": "TypeScript",
-                "framework": "Vue 3",
-                "ui": "Element Plus",
-                "state": "Pinia",
-                "build": "Vite",
-            },
-            "infra": {
-                "database": "PostgreSQL 16",
-                "server": "Uvicorn",
-                "proxy": "Nginx",
-                "container": "Docker Compose",
-                "package_backend": "uv",
-                "package_frontend": "pnpm",
-            },
+            "backend": {"language": "Python", "version": platform.python_version(), "framework": "FastAPI", "orm": "SQLAlchemy", "auth": "JWT + bcrypt"},
+            "frontend": {"language": "TypeScript", "framework": "Vue 3", "ui": "Element Plus", "state": "Pinia", "build": "Vite"},
+            "infra": {"database": "PostgreSQL 16", "server": "Uvicorn", "proxy": "Nginx", "container": "Docker Compose", "package_backend": "uv", "package_frontend": "pnpm"},
+        },
+    }
+    if current_user.role == "admin":
+        mem = psutil.virtual_memory()
+        disk = psutil.disk_usage("/")
+        base["system"] = {
+            "platform": platform.platform(),
+            "python_version": platform.python_version(),
+            "hostname": platform.node(),
+            "uptime_seconds": int(time.time() - _process_start_time),
+            "cpu": {"percent": psutil.cpu_percent(interval=0.3), "cores": psutil.cpu_count(logical=True), "physical_cores": psutil.cpu_count(logical=False)},
+            "memory": {"total": mem.total, "available": mem.available, "percent": mem.percent, "used": mem.used},
+            "disk": {"total": disk.total, "free": disk.free, "percent": disk.percent, "used": disk.used},
+        }
+    return base
+
+
+@router.get("/health")
+def get_health(_=Depends(require_admin)):
+    db_status = "disconnected"
+    db_ping_ms = None
+    try:
+        start = time.perf_counter()
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        db_ping_ms = round((time.perf_counter() - start) * 1000, 1)
+        db_status = "connected"
+    except Exception:
+        db_status = "error"
+
+    mem = psutil.virtual_memory()
+    disk = psutil.disk_usage("/")
+    uptime = int(time.time() - _process_start_time)
+
+    return {
+        "status": "healthy" if db_status == "connected" else "degraded",
+        "database": {"status": db_status, "ping_ms": db_ping_ms},
+        "backend": {
+            "version": _BACKEND_VERSION,
+            "python_version": platform.python_version(),
+            "platform": platform.platform(),
+            "hostname": platform.node(),
+            "uptime_seconds": uptime,
+            "startup_time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - uptime)),
+        },
+        "system": {
+            "cpu": {"percent": psutil.cpu_percent(interval=0.3), "cores": psutil.cpu_count(logical=True), "physical_cores": psutil.cpu_count(logical=False)},
+            "memory": {"total": mem.total, "available": mem.available, "percent": mem.percent, "used": mem.used},
+            "disk": {"total": disk.total, "free": disk.free, "percent": disk.percent, "used": disk.used},
         },
     }

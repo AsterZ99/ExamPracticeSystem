@@ -14,6 +14,7 @@
               <el-sub-menu index="/admin" v-if="store.user?.role === 'admin'">
                 <template #title>后台管理</template>
                 <el-menu-item index="/admin/dashboard">数据看板</el-menu-item>
+                <el-menu-item index="/admin/health">系统健康</el-menu-item>
                 <el-menu-item index="/admin">题库管理</el-menu-item>
                 <el-menu-item index="/admin/users">用户管理</el-menu-item>
               </el-sub-menu>

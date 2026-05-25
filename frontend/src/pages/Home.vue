@@ -25,7 +25,7 @@
     </div>
 
     <el-row :gutter="20">
-      <el-col :span="12">
+      <el-col :span="12" v-if="isAdmin">
         <el-card class="section-card">
           <template #header><span class="section-title">🖥 系统资源</span></template>
           <div class="metric" v-for="m in systemMetrics" :key="m.label">
@@ -44,7 +44,7 @@
           </div>
         </el-card>
       </el-col>
-      <el-col :span="12">
+      <el-col :span="isAdmin ? 12 : 24">
         <el-card class="section-card">
           <template #header><span class="section-title">⚙ 技术栈</span></template>
           <div class="stack-section" v-for="section in techStack" :key="section.title">
@@ -70,7 +70,11 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useUserStore } from '../store/user'
 import http from '../services/http'
+
+const userStore = useUserStore()
+const isAdmin = computed(() => userStore.user?.role === 'admin')
 
 const menu = [
   { path: '/exams', label: '组卷练习', icon: '📋' },
@@ -137,8 +141,8 @@ const statCards = computed(() => {
 })
 
 const systemMetrics = computed(() => {
-  if (!data.value) return []
-  const sys = data.value.system
+  const sys = data.value?.system
+  if (!sys) return []
   return [
     { label: 'CPU 使用率', percent: sys.cpu.percent, usage: sys.cpu.percent + '%', color: sys.cpu.percent > 80 ? '#f56c6c' : sys.cpu.percent > 50 ? '#e6a23c' : '#67c23a' },
     { label: '内存使用率', percent: sys.memory.percent, usage: fmtBytes(sys.memory.used) + ' / ' + fmtBytes(sys.memory.total), color: sys.memory.percent > 80 ? '#f56c6c' : sys.memory.percent > 50 ? '#e6a23c' : '#67c23a' },
@@ -147,8 +151,8 @@ const systemMetrics = computed(() => {
 })
 
 const systemInfo = computed(() => {
-  if (!data.value) return []
-  const sys = data.value.system
+  const sys = data.value?.system
+  if (!sys) return []
   return [
     { label: '操作系统', value: sys.platform },
     { label: 'Python 版本', value: sys.python_version },
