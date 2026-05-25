@@ -266,6 +266,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ### 4.5 学情分析
 - **GET /api/v1/analysis/dashboard** – 分析仪表盘：整体正确率、活跃用户数、难题Top10、高频错题Top10（可选 `bank_id`）
 - **GET /api/v1/analysis/questions** – 每题分析：正确率、错题次数（累加 wrong_count，可选 `bank_id`/`min_attempts`/`sort`/`limit`）
+- **GET /api/v1/analysis/admin-dashboard** – 管理员数据看板：用户活跃排行、题库使用统计、题型正确率、最近提交记录（仅管理员）
 - **POST /api/v1/analysis/generate-bank** – 生成易错题题库（`name`/`threshold`/`max_questions`/`source_bank_id`），`source_config` 记录分析源
 - **POST /api/v1/analysis/record-practice-mistakes** – 记录自由练习中的错题（`list[{question_id, user_answer}]`），upsert 到 Wrong 表
 

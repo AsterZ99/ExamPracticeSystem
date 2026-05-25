@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, desc
 from datetime import datetime, timezone
 
 from app.core.database import get_db
@@ -9,6 +9,7 @@ from app.models.question import Question
 from app.models.attempt import Attempt
 from app.models.wrong import Wrong
 from app.models.question_bank import QuestionBank
+from app.models.user import User
 from app.schemas.question_bank import BankOut
 from app.services.answers import is_correct_answer, update_wrong_on_incorrect
 
@@ -197,6 +198,112 @@ def analysis_dashboard(
         "overall_correct_rate": round(total_correct / total_answered, 4) if total_answered else 0,
         "worst_questions": worst[:10],
         "most_wrong_questions": most_wrong[:10],
+    }
+
+
+@router.get("/admin-dashboard")
+def admin_dashboard(
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    """Admin operational dashboard: user activity, bank usage, type accuracy, recent submissions."""
+
+    # 1. User activity ranking (top 20)
+    user_activity = (
+        db.query(
+            User.id,
+            User.username,
+            func.count(Attempt.id).label("attempt_count"),
+            func.coalesce(func.sum(Attempt.score), 0).label("total_score"),
+        )
+        .join(Attempt, Attempt.user_id == User.id, isouter=True)
+        .group_by(User.id, User.username)
+        .order_by(desc("attempt_count"))
+        .limit(20)
+        .all()
+    )
+
+    # 2. Bank usage
+    banks = db.query(QuestionBank).all()
+    bank_usage = []
+    for bank in banks:
+        q_ids = [q.id for q in db.query(Question.id).filter(Question.bank_id == bank.id).all()]
+        count = 0
+        if q_ids:
+            attempts_with_bank = db.query(Attempt).filter(
+                Attempt.answers.isnot(None)
+            ).all()
+            for att in attempts_with_bank:
+                answers = att.answers or {}
+                for str_qid in answers:
+                    try:
+                        if int(str_qid) in q_ids:
+                            count += 1
+                            break
+                    except (ValueError, TypeError):
+                        continue
+        bank_usage.append({"bank_id": bank.id, "bank_name": bank.name, "attempt_count": count})
+
+    # 3. Per-type accuracy
+    all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
+    type_stats: dict[str, dict[str, int]] = {}
+    for att in all_attempts:
+        answers = att.answers or {}
+        for str_qid, user_answer in answers.items():
+            try:
+                qid = int(str_qid)
+            except (ValueError, TypeError):
+                continue
+            q = db.query(Question).filter(Question.id == qid).first()
+            if not q:
+                continue
+            t = q.type
+            if t not in type_stats:
+                type_stats[t] = {"total": 0, "correct": 0}
+            type_stats[t]["total"] += 1
+            if is_correct_answer(user_answer, q.answer.strip(), t):
+                type_stats[t]["correct"] += 1
+
+    type_labels = {"single": "单选题", "multiple": "多选题", "judge": "判断题", "fill": "填空题", "essay": "简答题"}
+    type_accuracy = [
+        {
+            "type": t,
+            "label": type_labels.get(t, t),
+            "total": stats["total"],
+            "correct": stats["correct"],
+            "correct_rate": round(stats["correct"] / stats["total"], 4) if stats["total"] else 0,
+        }
+        for t, stats in sorted(type_stats.items())
+    ]
+
+    # 4. Recent submissions (latest 20)
+    recent_attempts = (
+        db.query(Attempt, User.username)
+        .join(User, Attempt.user_id == User.id)
+        .order_by(Attempt.timestamp.desc())
+        .limit(20)
+        .all()
+    )
+    recent_submissions = [
+        {
+            "attempt_id": a.id,
+            "user_id": a.user_id,
+            "username": username,
+            "exam_id": a.exam_id,
+            "score": a.score,
+            "timestamp": a.timestamp.isoformat() if a.timestamp else None,
+        }
+        for a, username in recent_attempts
+    ]
+
+    return {
+        "user_activity": [
+            {"user_id": u.id, "username": u.username, "attempt_count": u.attempt_count, "total_score": u.total_score}
+            for u in user_activity
+        ],
+        "bank_usage": bank_usage,
+        "type_accuracy": type_accuracy,
+        "recent_submissions": recent_submissions,
     }
 
 
