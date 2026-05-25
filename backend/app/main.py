@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.v1 import router as api_router
-from app.core.database import engine, SessionLocal, Base
+from app.core.database import engine, SessionLocal
 from app.core.security import hash_password
 from app.models.user import User
 from app.models.question_bank import QuestionBank
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 def _run_alembic_migrations():
-    alembic_cfg = Config(Path(__file__).resolve().parents[2] / "alembic.ini")
+    alembic_cfg = Config(Path(__file__).resolve().parent.parent / "alembic.ini")
     command.upgrade(alembic_cfg, "head")
     logger.info("Alembic migrations up to head")
 
@@ -58,7 +58,6 @@ def _seed_admin():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
     _run_alembic_migrations()
     _backfill_default_bank()
     _seed_admin()
