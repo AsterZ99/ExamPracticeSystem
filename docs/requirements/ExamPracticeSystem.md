@@ -437,15 +437,129 @@
 
 ---
 
-## 9. 附加说明
-- 所有功能需局域网内可访问
-- 支持多用户同时操作（PostgreSQL 事务保障并发）
-- 前端仅网页访问，无需桌面客户端
-- 后续优化需求池见 `docs/requirements/FutureImprovements.md`
-- **Docker 部署访问地址**：`http://<服务器IP>:4074`
-- **管理员默认账号**：admin / admin123
-- **自动建表**：main.py lifespan 使用 `create_all` + 自动执行 Alembic 迁移（`alembic upgrade head`），无需手动执行脚本
+## 9. 已归档优化任务
+
+以下为从 `docs/requirements/FutureImprovements.md` 归档的全部已完成优化任务，共 11 项（P0×3、P1×5、P2×3）。
+
+各任务详情（验收标准、实现记录、后续建议）见对应子节。
 
 ---
 
-最后更新：2026-05-24
+### P0-1 后端 Smoke Test 与权限回归测试
+**等级**：L3｜**状态**：已完成（2026-05-24）
+
+**实现记录**：
+- 新增 `scripts/smoke-api.py`，覆盖注册、登录、建题库、建题、建卷、抽题、提交、错题、排行榜、未登录 401、跨用户看板 403、多选顺序无关判分
+- AC-P0-1-1~AC-P0-1-5 全部通过
+
+---
+
+### P0-2 Alembic 正式迁移
+**等级**：L3｜**状态**：已完成（2026-05-24）
+
+**实现记录**：
+- 初始化 `alembic/` 目录，基线迁移 `001_initial_schema.py` 覆盖全部 7 张表
+- `main.py` 启动自动执行 `alembic upgrade head`
+- 数据回填（默认题库）与 schema 迁移分离
+
+---
+
+### P0-3 权限语义细化
+**等级**：L3｜**状态**：已完成（2026-05-25）
+
+**实现记录**：
+- 新增 `docs/DEVELOPMENT.md` §4.0 权限访问矩阵
+- 修复 `GET /exams/{exam_id}/results` 权限差距
+- 审计确认全栈权限体系一致
+
+---
+
+### P1-1 考试结果导出
+**等级**：L2｜**状态**：已完成（2026-05-24）
+
+**实现记录**：
+- `GET /exams/{exam_id}/export` CSV 导出（BOM 头保障中文不乱码）
+- 前端组卷列表 + 答题结果页「导出成绩」按钮（仅管理员可见）
+
+---
+
+### P1-2 题库导入预校验报告
+**等级**：L2｜**状态**：已完成（2026-05-24）
+
+**实现记录**：
+- preview 接口支持 `column_mapping` 逐行校验；import 跳过无效行
+- 前端预校验按钮 + 错误行展示 + 有效/错误摘要
+
+---
+
+### P1-3 错题重练闭环增强
+**等级**：L2｜**状态**：已完成（2026-05-24）
+
+**实现记录**：
+- Wrong 模型新增 streak/mastered 字段；迁移 `002_add_streak_mastered_to_wrongs.py`
+- 共享函数 `update_wrong_on_correct`/`update_wrong_on_incorrect`
+- 前端展示掌握状态 + 逐题重练流程
+
+---
+
+### P1-4 历史考试记录详情页
+**等级**：L2｜**状态**：已完成（2026-05-25）
+
+**实现记录**：
+- `GET /api/v1/attempts/{attempt_id}` 接口，本人或管理员可访问
+- 前端 AttemptDetail.vue，导航网格 + 单题面板 + 正误高亮
+- 个人看板行点击跳转详情
+
+---
+
+### P1-5 备份与恢复脚本
+**等级**：L3｜**状态**：已完成（2026-05-25）
+
+**实现记录**：
+- `scripts/backup.ps1` / `.sh` + `restore.ps1` / `.sh`，Docker 和本地模式
+- `docs/DEVELOPMENT.md` §6.4 备份与恢复文档
+
+---
+
+### P2-1 试卷分享与发布机制
+**等级**：L3｜**状态**：已完成（2026-05-25）
+
+**实现记录**：
+- Exam 模型 visibility 字段（private/shared/official）
+- 迁移 `003_add_visibility_to_exams.py` + `004_drop_is_official_from_exams.py`
+- `PATCH /exams/{exam_id}/visibility` 接口
+- 前端 ExamList 三分段 + 可见性标签 + 分享/取消/设为官方按钮
+
+---
+
+### P2-2 管理员数据看板
+**等级**：L2｜**状态**：已完成（2026-05-25）
+
+**实现记录**：
+- `GET /api/v1/analysis/admin-dashboard`（用户活跃/题库使用/题型正确率/最近提交）
+- 前端 AdminDashboard.vue，路由 `/admin/dashboard`
+
+---
+
+### P2-3 管理员部署健康页
+**等级**：L2｜**状态**：已完成（2026-05-25）
+
+**实现记录**：
+- `/about` 按角色过滤；新增 `GET /about/health`（数据库 ping + 系统资源）
+- 前端 AdminHealth.vue，路由 `/admin/health`
+- 首页 Home.vue 系统资源仅管理员可见
+
+---
+
+## 10. 附加说明
+- 所有功能需局域网内可访问
+- 支持多用户同时操作（PostgreSQL 事务保障并发）
+- 前端仅网页访问，无需桌面客户端
+- 后续新需求见 `docs/requirements/FutureImprovements.md`
+- **Docker 部署访问地址**：`http://<服务器IP>:4074`
+- **管理员默认账号**：admin / admin123
+- **自动建表**：main.py lifespan 自动执行 Alembic 迁移（`alembic upgrade head`），无需手动执行脚本
+
+---
+
+最后更新：2026-05-25
