@@ -23,8 +23,10 @@
           <span v-if="!row.sections?.length">固定题库</span>
         </template>
       </el-table-column>
-      <el-table-column prop="create_time" label="创建时间" />
-      <el-table-column label="操作" width="200">
+      <el-table-column label="创建时间">
+        <template #default="{ row }">{{ formatTime(row.create_time) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="240">
         <template #default="{ row }">
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
           <el-button v-if="isAdmin" @click="exportResults(row.id)" size="small">导出成绩</el-button>
@@ -50,8 +52,10 @@
         <el-table-column label="创建者" width="100">
           <template #default="{ row }">{{ row.creator_id ? `#${row.creator_id}` : '-' }}</template>
         </el-table-column>
-        <el-table-column prop="create_time" label="创建时间" />
-        <el-table-column label="操作" width="120">
+      <el-table-column label="创建时间">
+        <template #default="{ row }">{{ formatTime(row.create_time) }}</template>
+      </el-table-column>
+        <el-table-column label="操作" width="160">
           <template #default="{ row }">
             <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
           </template>
@@ -80,8 +84,10 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="create_time" label="创建时间" />
-      <el-table-column label="操作" width="230">
+      <el-table-column label="创建时间">
+        <template #default="{ row }">{{ formatTime(row.create_time) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="320">
         <template #default="{ row }">
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
           <el-button v-if="row.visibility === 'private'" @click="changeVisibility(row, 'shared')" size="small" type="success">分享</el-button>
@@ -183,6 +189,15 @@ const canCreate = computed(() => {
   if (totalScore.value !== 100) return false
   return form.value.sections.some((s) => s.count > 0)
 })
+
+function formatTime(ts: string | null): string {
+  if (!ts) return '-'
+  const d = new Date(ts)
+  // Convert UTC to Beijing time (UTC+8) in-place
+  const bj = new Date(d.getTime() + 8 * 60 * 60 * 1000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}`
+}
 
 function typeLabel(t: string): string {
   return typeLabels[t] || t
