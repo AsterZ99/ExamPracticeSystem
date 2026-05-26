@@ -160,7 +160,7 @@
 | answer | text | 正确答案 |
 | score | int | 分值（仅旧版兼容，实际以组卷section为准） |
 | tags | json | 标签/知识点数组 |
-| difficulty | int | 难度 1-5 |
+| difficulty | int | 已移除 |
 | bank_id | int FK | 所属题库ID |
 
 ### 4.3 exams（组卷）

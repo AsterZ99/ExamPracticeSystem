@@ -155,7 +155,7 @@ let timer: ReturnType<typeof setInterval> | null = null
 
 const typeLabels: Record<string, string> = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题' }
 
-const question = computed(() => questions.value[currentIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], difficulty: 0, bank_id: null })
+const question = computed(() => questions.value[currentIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], bank_id: null })
 
 const detail = computed(() => result.value?.details.find((d) => d.question_id === question.value.id))
 

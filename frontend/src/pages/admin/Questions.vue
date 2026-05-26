@@ -29,8 +29,8 @@
       <el-collapse-transition>
         <el-alert v-if="showCsvHint" type="info" :closable="false" style="margin-top:8px">
           <template #title>CSV/Excel 必填列：type, content, answer（列名可自定义，上传后可映射）</template>
-          <pre style="margin:4px 0 0;font-size:12px">type,content,options,answer,tags,difficulty
-single,中国的首都是？,"[""北京"",""上海"",""广州"",""深圳""]",北京,地理,1</pre>
+          <pre style="margin:4px 0 0;font-size:12px">type,content,options,answer,tags
+single,中国的首都是？,"[""北京"",""上海"",""广州"",""深圳""]",北京,地理</pre>
           注：多选项用 JSON 数组格式；也可用 <code>option_a,option_b,option_c,option_d</code> 多列代替 <code>options</code>
         </el-alert>
       </el-collapse-transition>
@@ -41,8 +41,7 @@ single,中国的首都是？,"[""北京"",""上海"",""广州"",""深圳""]",北
 content: 中国的首都是？
 options: ["北京","上海","广州","深圳"]
 answer: 北京
-tags: 地理
-difficulty: 1</pre>
+tags: 地理</pre>
           必填：type / content / answer；支持题型：single / multiple / judge / fill / essay
         </el-alert>
       </el-collapse-transition>
@@ -54,7 +53,6 @@ difficulty: 1</pre>
       <el-table-column prop="id" label="ID" width="60" />
       <el-table-column prop="content" label="题干" min-width="300" show-overflow-tooltip />
       <el-table-column prop="type" label="题型" width="100" />
-      <el-table-column prop="difficulty" label="难度" width="60" />
       <el-table-column label="操作" width="160">
         <template #default="{ row }">
           <el-button @click="openEdit(row)" size="small">编辑</el-button>
@@ -80,7 +78,6 @@ difficulty: 1</pre>
               <el-option label="选项JSON (options)" value="options" />
               <el-option label="答案 (answer)" value="answer" />
               <el-option label="标签 (tags)" value="tags" />
-              <el-option label="难度 (difficulty)" value="difficulty" />
               <el-option label="选项A (option_a)" value="option_a" />
               <el-option label="选项B (option_b)" value="option_b" />
               <el-option label="选项C (option_c)" value="option_c" />
@@ -149,9 +146,6 @@ difficulty: 1</pre>
         <el-form-item label="解析">
           <el-input v-model="form.explanation" type="textarea" :rows="3" placeholder="答案解析，选填" />
         </el-form-item>
-        <el-form-item label="难度">
-          <el-rate v-model="form.difficulty" :max="5" />
-        </el-form-item>
         <el-form-item label="标签">
           <el-input v-model="form.tagsText" placeholder="逗号分隔" />
         </el-form-item>
@@ -188,7 +182,6 @@ const form = reactive({
   optionsText: '',
   answer: '',
   explanation: '',
-  difficulty: 1,
   tagsText: '',
 })
 
@@ -222,7 +215,6 @@ const AUTO_MAP: Record<string, string> = {
   options: 'options', '选项': 'options',
   answer: 'answer', '答案': 'answer',
   tags: 'tags', '标签': 'tags', 'source': 'source', '来源': 'source',
-  difficulty: 'difficulty', '难度': 'difficulty',
   score: 'score', '分值': 'score', '分数': 'score',
   option_a: 'option_a', '选项A': 'option_a', '选项a': 'option_a',
   option_b: 'option_b', '选项B': 'option_b', '选项b': 'option_b',
@@ -249,7 +241,6 @@ function resetForm() {
   form.optionsText = ''
   form.answer = ''
   form.explanation = ''
-  form.difficulty = 1
   form.tagsText = ''
 }
 
@@ -447,7 +438,6 @@ function openEdit(row: Question) {
   form.optionsText = (row.options || []).join('\n')
   form.answer = row.answer
   form.explanation = row.explanation || ''
-  form.difficulty = row.difficulty
   form.tagsText = (row.tags || []).join(',')
   dialogVisible.value = true
 }
@@ -462,7 +452,6 @@ async function save() {
       answer: form.answer,
       explanation: form.explanation || null,
       score: 1,
-      difficulty: form.difficulty,
       tags: form.tagsText ? form.tagsText.split(',').map((t: string) => t.trim()).filter(Boolean) : [],
       bank_id: bankId,
     }

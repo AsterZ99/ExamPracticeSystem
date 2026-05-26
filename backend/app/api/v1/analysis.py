@@ -21,7 +21,7 @@ def analysis_questions(
     bank_id: int | None = Query(None),
     min_attempts: int = Query(3, ge=1),
     limit: int = Query(50, ge=1, le=200),
-    sort: str = Query("difficulty", pattern="^(difficulty|wrongs)$"),
+    sort: str = Query("wrongs", pattern="^(wrongs)$"),
     db: Session = Depends(get_db),
     _=Depends(get_current_user_id),
 ):

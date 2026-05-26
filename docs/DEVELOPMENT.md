@@ -160,7 +160,6 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | answer | text | 正确答案（多选用 JSON 字符串） |
 | score | int | 分值，默认1 |
 | tags | json | 标签/知识点数组 |
-| difficulty | int | 难度 1-5 |
 | explanation | text | 答案解析（管理员填写，知识补充审批后也会更新） |
 
 ### 3.3 exams

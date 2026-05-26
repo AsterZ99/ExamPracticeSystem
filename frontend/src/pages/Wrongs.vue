@@ -96,7 +96,7 @@ const displayQuestions = computed(() => questions.value)
 
 const unmasteredCount = computed(() => questions.value.filter(q => !q.mastered).length)
 
-const currentRetryQuestion = computed(() => retryQuestions.value[retryIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], difficulty: 0, bank_id: null })
+const currentRetryQuestion = computed(() => retryQuestions.value[retryIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], bank_id: null })
 
 const retryAnswerGiven = computed(() => {
   if (!retryQuestions.value.length) return false

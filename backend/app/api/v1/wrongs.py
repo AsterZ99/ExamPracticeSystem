@@ -49,7 +49,6 @@ def list_wrongs(
                 "answer": q.answer,
                 "score": q.score,
                 "tags": q.tags,
-                "difficulty": q.difficulty,
                 "bank_id": q.bank_id,
                 "wrong_count": w.wrong_count,
                 "last_attempt": w.last_attempt.isoformat() if w.last_attempt else None,

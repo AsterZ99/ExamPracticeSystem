@@ -14,7 +14,6 @@ export interface Question {
   explanation: string | null
   score: number
   tags: string[]
-  difficulty: number
   bank_id: number | null
 }
 

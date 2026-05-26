@@ -82,13 +82,6 @@ def _validate_row(r: dict, index: int) -> list[str]:
             json.loads(r["options"])
         except json.JSONDecodeError:
             errors.append("非法 options JSON")
-    if r.get("difficulty"):
-        try:
-            d = int(r["difficulty"])
-            if d < 1 or d > 5:
-                errors.append("difficulty 超出范围 (1-5)")
-        except (TypeError, ValueError):
-            errors.append("非法 difficulty 值")
     return errors
 
 
@@ -111,7 +104,6 @@ def list_questions(
     response: Response,
     type: str | None = Query(None),
     tag: str | None = Query(None),
-    difficulty: int | None = Query(None),
     bank_id: int | None = Query(None),
     ids: str | None = Query(None, description="Comma-separated question IDs"),
     skip: int = Query(0, ge=0),
@@ -124,8 +116,6 @@ def list_questions(
         q = q.filter(Question.type == type)
     if tag:
         q = q.filter(Question.tags.contains(json.dumps(tag)))
-    if difficulty:
-        q = q.filter(Question.difficulty == difficulty)
     if bank_id:
         q = q.filter(Question.bank_id == bank_id)
     if ids:
@@ -333,8 +323,6 @@ def import_questions(
         elif r.get("option_a"):
             opts = [v for k, v in r.items() if k.startswith("option_") and v]
 
-        difficulty = int(r.get("difficulty", 1))
-
         q = Question(
             type=r["type"],
             content=r["content"],
@@ -342,7 +330,6 @@ def import_questions(
             answer=r["answer"],
             explanation=r.get("explanation") or None,
             tags=r.get("source", "").split(",") if r.get("source") else (r.get("tags", "").split(",") if r.get("tags") else []),
-            difficulty=difficulty,
             bank_id=bank_id,
         )
         db.add(q)
