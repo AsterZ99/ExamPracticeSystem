@@ -17,9 +17,32 @@ http.interceptors.request.use((config) => {
 http.interceptors.response.use(
   (res) => res,
   (error) => {
-    const msg = error.response?.data?.detail || error.message
-    ElMessage.error(msg)
-    if (error.response?.status === 401) {
+    const status = error.response?.status
+    const detail = error.response?.data?.detail
+    const url = error.config?.url
+    const method = error.config?.method?.toUpperCase()
+
+    // Log full error to console for debugging
+    console.error(`[API] ${method} ${url} -> ${status}`, {
+      detail,
+      data: error.response?.data,
+      requestBody: error.config?.data,
+    })
+
+    // Show user-friendly message
+    if (status === 0 || !status) {
+      ElMessage.error('网络连接失败，请检查服务器是否运行')
+    } else if (status === 422) {
+      ElMessage.error(`请求参数错误: ${detail || '请检查输入'}`)
+    } else if (status === 500) {
+      ElMessage.error(detail || '服务器内部错误')
+    } else if (detail) {
+      ElMessage.error(detail)
+    } else {
+      ElMessage.error(`请求失败 (${status})`)
+    }
+
+    if (status === 401) {
       localStorage.removeItem('token')
       window.location.href = '/login'
     }

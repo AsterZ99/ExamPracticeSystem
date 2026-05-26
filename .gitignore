@@ -15,6 +15,9 @@ env/
 *.swp
 *.swo
 
+# Office temp files
+~$*
+
 # OS
 .DS_Store
 Thumbs.db

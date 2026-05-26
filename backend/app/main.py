@@ -1,9 +1,11 @@
 from contextlib import asynccontextmanager
 import logging
+import time
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from alembic import command
 from alembic.config import Config
 from sqlalchemy.exc import SQLAlchemyError
@@ -13,10 +15,12 @@ from sqlalchemy.orm import Session
 from app.api.v1 import router as api_router
 from app.core.database import engine, SessionLocal
 from app.core.security import hash_password
+from app.core.logging_config import setup_logging
 from app.models.user import User
 from app.models.question_bank import QuestionBank
 import app.models  # noqa: F401 - register models
 
+setup_logging()
 logger = logging.getLogger(__name__)
 
 
@@ -73,6 +77,36 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    start = time.perf_counter()
+    body = None
+    try:
+        # Read body for logging (only if small enough, avoid huge file uploads)
+        ct = request.headers.get("content-type", "")
+        if "multipart" not in ct and "octet-stream" not in ct:
+            body = await request.json() if request.method in ("POST", "PUT", "PATCH") else None
+    except Exception:
+        pass
+
+    try:
+        response = await call_next(request)
+        elapsed = time.perf_counter() - start
+        log_msg = f"{request.method} {request.url.path} -> {response.status_code} ({elapsed:.2f}s)"
+        if response.status_code >= 500:
+            logger.error(log_msg)
+        elif response.status_code >= 400:
+            logger.warning(log_msg)
+        else:
+            logger.info(log_msg)
+        return response
+    except Exception as exc:
+        elapsed = time.perf_counter() - start
+        logger.exception(f"{request.method} {request.url.path} -> 500 ({elapsed:.2f}s) unhandled: {exc}")
+        return JSONResponse(status_code=500, content={"detail": f"服务器内部错误: {type(exc).__name__}"})
+
 
 app.include_router(api_router)
 
