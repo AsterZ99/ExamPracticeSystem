@@ -27,18 +27,22 @@ TYPE_ALIASES = {
 }
 
 
-def _parse_file(file: UploadFile) -> tuple[list[dict], str]:
+def _parse_file(file: UploadFile, skip_rows: int = 0) -> tuple[list[dict], str]:
     ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
     raw = file.file.read()
     rows: list[dict] = []
     if ext == "csv":
-        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+        lines = raw.decode("utf-8-sig").splitlines()
+        if skip_rows > 0:
+            lines = lines[skip_rows:]
+        reader = csv.DictReader(io.StringIO("\n".join(lines)))
         rows = list(reader)
     elif ext in ("xlsx", "xls"):
         wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
         ws = wb.active
-        headers = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1))]
-        for row in ws.iter_rows(min_row=2, values_only=True):
+        header_row = skip_rows + 1
+        headers = [c.value for c in next(ws.iter_rows(min_row=header_row, max_row=header_row))]
+        for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
             rows.append(dict(zip(headers, row)))
     elif ext == "txt":
         text = raw.decode("utf-8-sig")
@@ -183,14 +187,19 @@ def update_question(question_id: int, body: QuestionCreate, db: Session = Depend
 def import_preview(
     file: UploadFile = File(...),
     column_mapping: str | None = Form(None, description="JSON dict mapping source columns to target fields"),
+    skip_rows: int = Form(0, description="Number of leading rows to skip before header row"),
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
     ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
     raw = file.file.read()
+    sk = max(0, skip_rows)
 
     if ext == "csv":
-        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+        lines = raw.decode("utf-8-sig").splitlines()
+        if sk > 0:
+            lines = lines[sk:]
+        reader = csv.DictReader(io.StringIO("\n".join(lines)))
         headers = reader.fieldnames or []
         sample = []
         for i, row in enumerate(reader):
@@ -201,10 +210,11 @@ def import_preview(
     elif ext in ("xlsx", "xls"):
         wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
         ws = wb.active
-        headers = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1))]
+        header_row = sk + 1
+        headers = [c.value for c in next(ws.iter_rows(min_row=header_row, max_row=header_row))]
         sample = []
         total = 0
-        for row in ws.iter_rows(min_row=2, values_only=True):
+        for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
             if all(v is None for v in row):
                 break
             total += 1
@@ -292,6 +302,7 @@ def import_questions(
     exam_name: str | None = Form(None),
     bank_id: int | None = Form(None),
     column_mapping: str | None = Form(None, description="JSON dict mapping source columns to target fields"),
+    skip_rows: int = Form(0, description="Number of leading rows to skip before header row"),
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
@@ -304,7 +315,7 @@ def import_questions(
 
     _ensure_bank_exists(db, bank_id)
 
-    rows, _ = _parse_file(file)
+    rows, _ = _parse_file(file, skip_rows=max(0, skip_rows))
     mapped = _apply_mapping(rows, mapping)
     for r in mapped:
         if r.get("type"):

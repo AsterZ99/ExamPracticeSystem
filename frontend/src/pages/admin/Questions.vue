@@ -67,6 +67,12 @@ tags: 地理</pre>
         检测到 {{ previewInfo.total }} 条题目，{{ previewInfo.headers.length }} 列。
         请将文件列名映射到系统字段（自动匹配已预填）：
       </div>
+      <div style="margin-bottom:12px">
+        <span style="font-size:13px;color:#606266;margin-right:8px">跳过前</span>
+        <el-input-number v-model="skipRows" :min="0" :max="20" size="small" style="width:100px" />
+        <span style="font-size:13px;color:#606266;margin-left:8px">行（表头前的标题行）</span>
+        <el-button size="small" @click="reloadPreview" :loading="reloading" style="margin-left:12px">重新预览</el-button>
+      </div>
       <el-table :data="mappingRows" border size="small" style="margin-bottom:12px">
         <el-table-column label="文件列名" prop="source" width="160" />
         <el-table-column label="映射到" width="200">
@@ -193,6 +199,8 @@ const showTxtHint = ref(false)
 const mappingVisible = ref(false)
 const importing = ref(false)
 const validating = ref(false)
+const reloading = ref(false)
+const skipRows = ref(0)
 const currentFile = ref<File | null>(null)
 const previewInfo = ref<{ headers: string[]; sample: Record<string, string>[]; total: number } | null>(null)
 const mappingRows = ref<{ source: string; target: string }[]>([])
@@ -318,6 +326,7 @@ function readTXTHeaders(file: File): Promise<string[]> {
 async function beforePreview(file: File): Promise<boolean> {
   const ext = file.name.split('.').pop()?.toLowerCase()
   currentFile.value = file
+  skipRows.value = 0
 
   let headers: string[] = []
   try {
@@ -356,6 +365,29 @@ async function beforePreview(file: File): Promise<boolean> {
   return false // prevent default upload
 }
 
+async function reloadPreview() {
+  if (!currentFile.value) return
+  reloading.value = true
+  try {
+    const fd = new FormData()
+    fd.append('file', currentFile.value)
+    fd.append('skip_rows', String(skipRows.value))
+    const res = await http.post('/questions/import/preview', fd)
+    previewInfo.value = res.data
+    validationResult.value = null
+    if (res.data.headers?.length) {
+      mappingRows.value = res.data.headers.map((h: string) => ({
+        source: h,
+        target: autoDetectTarget(h),
+      }))
+    }
+  } catch {
+    ElMessage.error('重新预览失败')
+  } finally {
+    reloading.value = false
+  }
+}
+
 async function validateMapping() {
   if (!currentFile.value) return
   validating.value = true
@@ -366,6 +398,7 @@ async function validateMapping() {
     }
     const fd = new FormData()
     fd.append('file', currentFile.value)
+    fd.append('skip_rows', String(skipRows.value))
     if (Object.keys(mapping).length) fd.append('column_mapping', JSON.stringify(mapping))
     const res = await http.post('/questions/import/preview', fd)
     validationResult.value = res.data.validation || null
@@ -391,6 +424,7 @@ async function confirmImport() {
     const fd = new FormData()
     fd.append('file', currentFile.value)
     fd.append('bank_id', String(bankId))
+    fd.append('skip_rows', String(skipRows.value))
     if (importForm.examName) fd.append('exam_name', importForm.examName)
     if (Object.keys(mapping).length) fd.append('column_mapping', JSON.stringify(mapping))
 
@@ -400,6 +434,7 @@ async function confirmImport() {
     ElMessage.success(msg)
     mappingVisible.value = false
     importForm.examName = ''
+    skipRows.value = 0
     currentFile.value = null
     previewInfo.value = null
     validationResult.value = null
