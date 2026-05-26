@@ -481,9 +481,13 @@ async function confirmImport() {
 }
 
 async function downloadSample(type: string) {
-  const url = type === 'csv' ? '/scripts/sample-questions.csv' : '/scripts/sample-questions.txt'
+  const map: Record<string, string> = {
+    csv: '/scripts/sample-questions.csv',
+    xlsx: '/scripts/sample-questions.xlsx',
+    txt: '/scripts/sample-questions.txt',
+  }
   try {
-    const res = await fetch(url)
+    const res = await fetch(map[type] || map.txt)
     const blob = await res.blob()
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)

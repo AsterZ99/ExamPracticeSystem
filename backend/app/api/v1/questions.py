@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+from sqlalchemy.exc import DataError
 import openpyxl
 import csv
 import io
@@ -400,7 +401,14 @@ def import_questions(
         )
         db.add(q)
         questions.append(q)
-    db.commit()
+    try:
+        db.commit()
+    except DataError as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"数据库写入错误: {e.orig}",
+        )
     for q in questions:
         db.refresh(q)
 

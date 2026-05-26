@@ -444,6 +444,7 @@
 | 2026-05-25 | 重构知识补充组件：删除旧 KnowledgeSupplement.vue，新建共享 SupplementSubmit.vue；重写 AdminSupplements.vue（三栏 tabs+编辑采纳对话框）；后端移除 GET 列表端点，审批时写入 question.explanation；首页增加背题模式入口 |
 | 2026-05-26 | 导入答案格式兼容：支持选项字母答案（A/B/C）自动转为选项内容，支持判断题 √/× 自动转为"正确"/"错误" |
 | 2026-05-26 | 题库翻页与搜索：后端 search 参数模糊匹配题干，前端搜索框 + el-pagination |
+| 2026-05-26 | 导入错误处理增强：捕获 DataError 返回具体数据库错误信息 |
 
 ---
 
