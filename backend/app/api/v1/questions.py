@@ -28,12 +28,21 @@ TYPE_ALIASES = {
 }
 
 
+def _decode_text(raw: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "gbk", "gb2312"):
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def _parse_file(file: UploadFile, skip_rows: int = 0) -> tuple[list[dict], str]:
     ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
     raw = file.file.read()
     rows: list[dict] = []
     if ext == "csv":
-        lines = raw.decode("utf-8-sig").splitlines()
+        lines = _decode_text(raw).splitlines()
         if skip_rows > 0:
             lines = lines[skip_rows:]
         reader = csv.DictReader(io.StringIO("\n".join(lines)))
@@ -46,7 +55,7 @@ def _parse_file(file: UploadFile, skip_rows: int = 0) -> tuple[list[dict], str]:
         for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
             rows.append(dict(zip(headers, row)))
     elif ext == "txt":
-        text = raw.decode("utf-8-sig")
+        text = _decode_text(raw)
         for block in re.split(r"\n\s*\n", text.strip()):
             lines = block.strip().splitlines()
             if not lines:
@@ -250,7 +259,7 @@ def import_preview(
     sk = max(0, skip_rows)
 
     if ext == "csv":
-        lines = raw.decode("utf-8-sig").splitlines()
+        lines = _decode_text(raw).splitlines()
         if sk > 0:
             lines = lines[sk:]
         reader = csv.DictReader(io.StringIO("\n".join(lines)))
@@ -276,7 +285,7 @@ def import_preview(
                 sample.append(dict(zip(headers, row)))
         result = {"headers": headers, "sample": sample, "total": total}
     elif ext == "txt":
-        text = raw.decode("utf-8-sig")
+        text = _decode_text(raw)
         blocks = re.split(r"\n\s*\n", text.strip())
         rows = []
         for block in blocks:
@@ -388,20 +397,33 @@ def import_questions(
         if r.get("options"):
             opts = json.loads(r["options"])
         elif r.get("option_a"):
-            opts = [v for k, v in r.items() if k.startswith("option_") and v]
+            opt_keys = sorted(k for k in r if k.startswith("option_") and r[k])
+            opts = [r[k] for k in opt_keys]
+
+        tags = []
+        if r.get("source"):
+            tags = r["source"].split(",")
+        elif r.get("tags"):
+            tags = r["tags"].split(",")
 
         q = Question(
             type=r["type"],
             content=r["content"],
             options=opts,
             answer=r["answer"],
+            score=1,
             explanation=r.get("explanation") or None,
-            tags=r.get("source", "").split(",") if r.get("source") else (r.get("tags", "").split(",") if r.get("tags") else []),
+            tags=tags,
             bank_id=bank_id,
         )
         db.add(q)
         questions.append(q)
     try:
+        import logging
+        logger = logging.getLogger(__name__)
+        for i, q in enumerate(questions):
+            logger.debug("Pre-commit Q%s: type=%s answer=%s score=%s options=%s tags=%s bank_id=%s expl=%s",
+                         i, q.type, q.answer, q.score, q.options, q.tags, q.bank_id, q.explanation)
         db.commit()
     except DataError as e:
         db.rollback()
@@ -410,8 +432,7 @@ def import_questions(
         tb = diag.table_name if diag else '?'
         stmt = getattr(e, 'statement', '?')
         params = getattr(e, 'params', '?')
-        import logging
-        logging.getLogger(__name__).error(
+        logger.error(
             "DataError: stmt=%s params=%s orig=%s", stmt, params, e.orig
         )
         raise HTTPException(
@@ -422,8 +443,15 @@ def import_questions(
         db.refresh(q)
 
     if exam_name:
-        exam = Exam(name=exam_name, question_ids=[q.id for q in questions], visibility="official")
-        db.add(exam)
-        db.commit()
+        try:
+            exam = Exam(name=exam_name, question_ids=[q.id for q in questions], visibility="official")
+            db.add(exam)
+            db.commit()
+        except DataError as e:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"创建考试失败: {e.orig}",
+            )
 
     return {"imported": len(questions), "skipped": skipped, "questions": questions}

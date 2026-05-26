@@ -385,6 +385,7 @@
 | 题库翻页与搜索 | 已实现 | 后端 `search` 参数模糊匹配题干；前端搜索框 + `el-pagination`（20/50/100） |
 | DataError 捕获 | 已实现 | 后端 import/update 端点捕获 `DataError` 返回 400 + 具体错误信息；可显示表名/列名 |
 | 迁移包生成 | 已实现 | `scripts/export-images.ps1` 一键构建镜像 + 导出源码 + 保存 tar（数据库备份请使用 `scripts/backup.ps1`） |
+| CSV 编码兼容 | 已实现 | `_decode_text()` 支持 UTF-8-SIG / UTF-8 / GBK / GB2312 编码 |
 
 ### 待验收与风险
 | 项目 | 状态 | 说明 |
@@ -397,21 +398,22 @@
 ### 当前待排查问题
 
 #### P1: XLSX 导入 `invalid input syntax for type integer: "9月底"`
-- **现象**：用户文件 `题目样例.xlsx` 导入时，F12 日志显示 `数据库写入错误: invalid input syntax for type integer: "9月底"`，错误 SQL 片段为 `...e95", "11月底",等等}::json, '9月底', '10月底'...`
-- **当前排查**：
-  - `options` 列类型为 JSON，`answer` 列类型为 TEXT，两者均不应导致整型错误
-  - 数据库 `questions` 表仍存在 `difficulty integer DEFAULT 1` 列（从未创建删除迁移），但 Python 模型已移除该字段，SQLAlchemy INSERT 不会包含该列，理论上不影响
-  - 增强错误处理（已提交）将显示具体表名和列名，待用户重新导入验证
-- **根因推测**：未确定。可能与列映射异常（某列被映射为 `score` 或其他整型字段）或 `_normalize_answer` 转换逻辑误写 `r` 中其他字段有关
-- **下一步**：
-  1. 用户使用增强错误信息重新导入，确认报错表/列
-  2. 确认后针对根因修复
-  3. 对应创建 Alembic 迁移删除 `difficulty` 残存列（可选）
+- **现象**：用户文件 `题目样例.xlsx` 导入时，F12 日志显示 `数据库写入错误: invalid input syntax for type integer: "9月底"`，错误 SQL 片段为 `INSERT INTO questions ... SELECT p0::VARCHAR, p1::TEXT, p2::JSON, p3::TEXT, p4::INTEGER, p5::JSON, p6::INTEGER, p7::TEXT FROM (VALUES (%) ...`
+- **诊断说明**：
+  - 通过 `postgres:16-alpine` + `SQLAlchemy 2.0.36` + `psycopg2 2.9.10` 环境复现测试：500 行批量 `insertmanyvalues`，含 `"9月底"` 答案值（`_normalize_answer` 转换后），可正常写入，未重现该错误
+  - `table_name`/`column_name` 为 `?` 表明 DataError 发生在 VALUES 类型推断层而非 INSERT 阶段
+  - PostgreSQL 错误上下文中 `'9月底'` 出现在 `VALUES` 的 answer/TEXT 列位置，但 `p4::INTEGER` 列的 `score` 位收到 `1`（Python int），理论上类型匹配
+- **防御增强（2026-05-26）**：
+  - `Question` 构造函数显式传入 `score=1` 而非依赖 Column default
+  - `_normalize_answer` 与构造函数使用一致的 `sorted(option_*)` 排序提取选项
+  - `DataError` handler 增加 pre-commit 逐题 debug 日志
+  - 考试创建（`exam_name`）提交也纳入 `try/except DataError` 保护
+- **根因推测**：未最终确定。可能为用户特定 XLSX 数据（含默认值与列映射未覆盖的整型字段）触发 PostgreSQL VALUES 类型推断不一致。已施加防御措施，待用户从增强日志获取更完整 SQL 确认。
 
 #### P2: 数据库 `difficulty` 列残存
 - **现象**：`\d questions` 显示仍存在 `difficulty integer DEFAULT 1` 列
 - **影响**：Python 模型已移除，SQLAlchemy INSERT 不包含该列，PostgreSQL 使用 server_default=1。列位置在 `tags` 与 `bank_id` 之间，不影响功能但造成模型-库表不一致
-- **建议**：创建迁移 `009_drop_difficulty_from_questions.py` 清理该列
+- **处理**：迁移 `009_drop_difficulty_from_questions.py` 已创建（2026-05-26），执行 `docker compose restart backend` 即可自动 `alembic upgrade head`
 
 #### P3: `题目样例.xlsx` 未纳入 `.gitignore`
 - **现象**：脚本生成的 `题目样例.xlsx` 及副本文件被误提交到 git 仓库
@@ -444,6 +446,8 @@
 | 2026-05-26 | 修复 `_normalize_answer` multiple 正则过于宽松 + DataError 输出完整 SQL + Alembic 009 清理 difficulty 列 | L2 | backend/app/api/v1/questions.py、backend/alembic/versions/009_drop_difficulty_from_questions.py、docs/* | 后端 `python -m compileall app`：通过 | Q1: multiple 纯大写字母 `[A-Z]+` 才转换；DataError 返回完整 SQL 语句；difficulty 列清理 | 需重启后端执行迁移 009
 | 2026-05-26 | 生成迁移包：build + save images + backup + archive | L2 | migration_package/*、scripts/build-migration-package.ps1 | 镜像构建通过，tar 文件生成，pg_dump 备份完成 | 内网迁移：load tar → compose up → restore | `git archive` 反斜杠路径兼容已在脚本修复
 | 2026-05-26 | 统一迁移脚本：重写 export-images.ps1 替代 build-migration-package.ps1，移除备份逻辑（移交 backup.ps1） | L2 | scripts/export-images.ps1、scripts/build-migration-package.ps1（删）、docs/* | 手动验证：脚本运行通过，镜像导出正常，源码归档正常 | 内网迁移：load tar → compose up → restore | 无
+| 2026-05-26 | 防御性修复：整型解析错误 — 统一选项排序、显式 score=1、考试创建 DataError 保护、pre-commit 日志 | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | 选项排序统一（sorted keys）、score 显式传入、exam 创建有保护 | 根因未完全确认，待增强日志提供更完整 SQL 后继续定位
+| 2026-05-26 | 修复 CSV 编码兼容：新增 `_decode_text()` 支持 UTF-8-SIG/UTF-8/GBK/GB2312，替换 `raw.decode("utf-8-sig")` | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | GBK/GB2312/UTF-8/UTF-8-BOM CSV 文件均可正常解析 | 无
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -489,6 +493,7 @@
 | 2026-05-26 | DataError 错误增强：显示具体表名和列名 |
 | 2026-05-26 | 迁移脚本统一：删除 build-migration-package.ps1，重写 export-images.ps1（build + save + archive，备份移至 backup.ps1） |
 | 2026-05-26 | 修复 `_normalize_answer` multiple 正则过于宽松 + DataError 输出完整 SQL + Alembic 009 清理 difficulty 列 |
+| 2026-05-26 | CSV 编码兼容：`_decode_text()` 支持 UTF-8-SIG/UTF-8/GBK/GB2312，替代 `raw.decode("utf-8-sig")` |
 
 ---
 

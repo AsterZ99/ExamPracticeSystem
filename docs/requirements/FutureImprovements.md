@@ -37,12 +37,17 @@
 ### Q1: 导入答案字母适配导致 XLSX 导入整型错误
 **现象**：用户 `题目样例.xlsx` 导入报 `invalid input syntax for type integer: "9月底"`（表=None，列=None）。
 **诊断**：
-- 根因一：`_normalize_answer` 中 `multiple` 类型使用 `re.fullmatch(r"[A-Za-z]+", cleaned)` 过于宽松，会将纯字母文本答案（如 "MySQLPostgreSQL"）误判为字母编号进行转换，虽然多数场景越界不会修改答案，但特定组合下会错误覆盖
-- 根因二：`table=None, column=None` 表明 DataError 来自一个整型列的隐式类型转换，最可能为 `score`/`difficulty` 列，需确认具体 SQL 语句
+- 根因一（已修复）：`_normalize_answer` 中 `multiple` 类型使用 `re.fullmatch(r"[A-Za-z]+", cleaned)` 会将纯字母文本答案（如 "MySQLPostgreSQL"）误判为字母编号进行转换
+- 根因二（确认中）：SQL 上下文显示 `'9月底'` 出现在 answer/TEXT 位置，但触发 `p4::INTEGER` 报错。`table=None, column=None` 指明错误发生在 VALUES 类型推断层
+- 复现结论：在 `postgres:16-alpine` + `SQLAlchemy 2.0.36` + `psycopg2 2.9.10` 环境中，用 500 行含 `"9月底"` 答案的大批量导入无法重现该错误。推测为用户特定 XLSX 数据（含整型字段的列、未覆盖列映射等）触发 PostgreSQL VALUES 类型推断不一致
 **修复**：
-- `_normalize_answer`：`multiple` 正则收紧为 `r"[A-Z]+"`，只匹配纯大写字母组合
-- DataError handler：输出完整 SQL 语句和参数，方便定位具体列
-**状态**：已修复（2026-05-26）
+- `_normalize_answer`：`multiple` 正则收紧为 `r"[A-Z]+"`，只匹配纯大写字母组合（已提交 0643741）
+- DataError handler：输出完整 SQL 语句和参数（已提交 0643741）
+- 选项排序一致性：构造函数使用 `sorted(option_*)` 提取选项，与 `_get_options` 一致（2026-05-26）
+- Question 构造函数显式传入 `score=1`（2026-05-26）
+- exam 创建提交纳入 `try/except DataError` 保护（2026-05-26）
+- pre-commit 逐题 debug 日志（2026-05-26）
+**状态**：防御性修复已应用（2026-05-26），根因待用户用增强日志采集更多信息后继续定位
 
 ### Q2: `difficulty` 列已清理
 **背景**：`difficulty` 已从 Python 模型移除，数据库表仍存在该列（server_default=1）。
