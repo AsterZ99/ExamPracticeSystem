@@ -310,7 +310,7 @@ def import_preview(
         if not isinstance(mapping, dict):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="column_mapping must be a JSON object")
         file.file.seek(0)
-        all_rows, _ = _parse_file(file)
+        all_rows, _ = _parse_file(file, skip_rows=max(0, skip_rows))
         mapped = _apply_mapping(all_rows, mapping)
         for r in mapped:
             if r.get("type"):
