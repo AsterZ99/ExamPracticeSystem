@@ -131,7 +131,15 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   ├── backup.sh           # Linux 数据库备份
 │   ├── restore.ps1         # Windows 数据库恢复
 │   ├── restore.sh          # Linux 数据库恢复
-│   └── smoke-api.py        # API Smoke Test
+│   ├── smoke-api.py        # API Smoke Test
+│   └── build-migration-package.ps1  # 生成内网迁移包（build + save + backup + archive）
+│
+├── migration_package/      # 迁移包输出目录（gitignored *.tar）
+│   ├── image_postgres.tar
+│   ├── image_backend.tar
+│   ├── image_frontend.tar
+│   ├── exam-system-source.tar
+│   └── backup_*.sql
 │
 ├── docker-compose.yml      # PostgreSQL 16 + 后端 + 前端（端口4074）
 └── .gitignore
@@ -160,6 +168,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | answer | text | 正确答案（多选用 JSON 字符串） |
 | score | int | 分值，默认1 |
 | tags | json | 标签/知识点数组 |
+| difficulty | int | **残存列** — Python 模型已移除，DB 仍存在（server_default=1），待迁移清理 |
+| bank_id | int FK→question_banks | 所属题库ID |
 | explanation | text | 答案解析（管理员填写，知识补充审批后也会更新） |
 
 ### 3.3 exams
@@ -511,4 +521,4 @@ python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 
 ---
 
-最后更新：2026-05-25
+最后更新：2026-05-26

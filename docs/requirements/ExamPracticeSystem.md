@@ -381,6 +381,10 @@
 | 自动初始化 | 已实现 | 后端启动时自动执行 Alembic 迁移（`alembic upgrade head`）+ 数据回填 + 种子管理员 `admin / admin123` |
 | 权限与数据隔离 | 已实现 | 题目/题库/试卷/错题/排行/看板/系统信息读取接口要求登录，用户私有数据限制本人或管理员访问 |
 | 试卷分享与发布机制 | 已实现 | visibility 字段（private/shared/official），用户可分享个人试卷，管理员可设为官方，列表/权限与可见性一致 |
+| 导入答案格式兼容 | 已实现 | 选项字母（A/B/C）自动转选项内容，√/× 转正确/错误；后端 `_normalize_answer()` 处理 |
+| 题库翻页与搜索 | 已实现 | 后端 `search` 参数模糊匹配题干；前端搜索框 + `el-pagination`（20/50/100） |
+| DataError 捕获 | 已实现 | 后端 import/update 端点捕获 `DataError` 返回 400 + 具体错误信息；可显示表名/列名 |
+| 迁移包生成 | 已实现 | `scripts/build-migration-package.ps1` 一键构建镜像 + 导出源码 + 备份数据库 + 保存 tar |
 
 ### 待验收与风险
 | 项目 | 状态 | 说明 |
@@ -389,6 +393,35 @@
 | README/开发文档一致性 | 已整理 | 2026-05-24 已统一启动端口、默认账号、自动建表说明和文档职责 |
 | 局域网并发验证 | 待实测 | 需求目标为几十人同时使用，需在真实部署环境或压测环境验证 |
 | 迁移机制 | 已改进 | 已用 Alembic 版本化迁移替代 `_migrate()`，基线迁移 `001_initial_schema.py` 覆盖全部 7 张表 |
+
+### 当前待排查问题
+
+#### P1: XLSX 导入 `invalid input syntax for type integer: "9月底"`
+- **现象**：用户文件 `题目样例.xlsx` 导入时，F12 日志显示 `数据库写入错误: invalid input syntax for type integer: "9月底"`，错误 SQL 片段为 `...e95", "11月底",等等}::json, '9月底', '10月底'...`
+- **当前排查**：
+  - `options` 列类型为 JSON，`answer` 列类型为 TEXT，两者均不应导致整型错误
+  - 数据库 `questions` 表仍存在 `difficulty integer DEFAULT 1` 列（从未创建删除迁移），但 Python 模型已移除该字段，SQLAlchemy INSERT 不会包含该列，理论上不影响
+  - 增强错误处理（已提交）将显示具体表名和列名，待用户重新导入验证
+- **根因推测**：未确定。可能与列映射异常（某列被映射为 `score` 或其他整型字段）或 `_normalize_answer` 转换逻辑误写 `r` 中其他字段有关
+- **下一步**：
+  1. 用户使用增强错误信息重新导入，确认报错表/列
+  2. 确认后针对根因修复
+  3. 对应创建 Alembic 迁移删除 `difficulty` 残存列（可选）
+
+#### P2: 数据库 `difficulty` 列残存
+- **现象**：`\d questions` 显示仍存在 `difficulty integer DEFAULT 1` 列
+- **影响**：Python 模型已移除，SQLAlchemy INSERT 不包含该列，PostgreSQL 使用 server_default=1。列位置在 `tags` 与 `bank_id` 之间，不影响功能但造成模型-库表不一致
+- **建议**：创建迁移 `009_drop_difficulty_from_questions.py` 清理该列
+
+#### P3: `题目样例.xlsx` 未纳入 `.gitignore`
+- **现象**：脚本生成的 `题目样例.xlsx` 及副本文件被误提交到 git 仓库
+- **影响**：二进制文件膨胀仓库，已通过 `git rm --cached` 移除跟踪
+- **建议**：在 `.gitignore` 中添加 `题目样例*` 或 `scripts/*.xlsx` 模式
+
+#### P4: 迁移包生成脚本 `git archive` 路径兼容
+- **现象**：PowerShell 下 `Join-Path` 返回的含反斜杠路径被 `git archive --output` 误判为对象名
+- **解决方案**：已改用先输出到当前目录再 `Move-Item` 的方式规避
+- **建议**：`scripts/build-migration-package.ps1` 已写好可靠实现，后续可直接调用
 
 ### 任务记录模板
 后续每次开发或修复任务完成后，按以下格式追加记录：
@@ -406,6 +439,9 @@
 | 2026-05-24 | 错题重练闭环增强 | L2 | backend/app/models/wrong.py、backend/alembic/versions/002_add_streak_mastered_to_wrongs.py、backend/app/services/answers.py、backend/app/api/v1/wrongs.py、backend/app/api/v1/exams.py、backend/app/api/v1/analysis.py、frontend/src/pages/Wrongs.vue、docs/* | 后端 `python -m compileall app`：通过 | AC-P1-3-1~AC-P1-3-4 | 连续答对阈值当前硬编码为 3，后续可改为可配置
 | 2026-05-26 | 导入答案格式兼容：选项字母（A/B/C/ABC）→ 选项内容，判断题 √/× → 正确/错误 | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | AC10、AC11；补充：答案含 A/B 字母自动转对应选项内容，√/× 自动转正确/错误 | 导入文件若答案本身为纯字母文本（非选项引用），需确保选项字段存在，否则不转换
 | 2026-05-26 | 题库翻页与搜索：后端新增 search 参数模糊匹配题干；前端搜索框 + el-pagination | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | 搜索可过滤题干，翻页展示结果，每页 20/50/100 可配 | 无
+| 2026-05-26 | 导入跳过行修复 + 预览 null 保护 + AUTO_MAP 补充 + 下载样例修复 + DataError 捕获 + gen_xlsx 修复 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、scripts/gen_xlsx.py、frontend/src/services/http.ts、docs/* | 后端 `python -m compileall app`：通过 | 预览跳过标题行，预览不崩溃，下载样例正常，导入报 DataError 返回 400 | 前端分类错误提示已补充；P3: `题目样例.xlsx` 导入仍报整型错误待排查
+| 2026-05-26 | DataError 增强错误信息：显示表名/列名 | L1 | backend/app/api/v1/questions.py | 后端 `python -m compileall app`：通过 | 数据库写入错误时返回具体表名和列名 | 待用户用增强信息重新导入定位根因
+| 2026-05-26 | 生成迁移包：build + save images + backup + archive | L2 | migration_package/*、scripts/build-migration-package.ps1 | 镜像构建通过，tar 文件生成，pg_dump 备份完成 | 内网迁移：load tar → compose up → restore | `git archive` 反斜杠路径兼容已在脚本修复
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -445,6 +481,11 @@
 | 2026-05-26 | 导入答案格式兼容：支持选项字母答案（A/B/C）自动转为选项内容，支持判断题 √/× 自动转为"正确"/"错误" |
 | 2026-05-26 | 题库翻页与搜索：后端 search 参数模糊匹配题干，前端搜索框 + el-pagination |
 | 2026-05-26 | 导入错误处理增强：捕获 DataError 返回具体数据库错误信息 |
+| 2026-05-26 | 导入跳过行修复（preview 缺 skip_rows 参数）+ 前端预览 null.trim 保护（标题行场景）+ AUTO_MAP 补充 `题目内容→content` + 下载样例 URL 修复 + `gen_xlsx.py` 移除 difficulty 列对齐修复 |
+| 2026-05-26 | 导入兼容：`_normalize_answer()` 选项字母（A/B/C）转选项内容，√/× 转正确/错误 |
+| 2026-05-26 | 题库翻页与搜索：search 参数模糊匹配题干，前端 el-pagination（20/50/100） |
+| 2026-05-26 | DataError 错误增强：显示具体表名和列名 |
+| 2026-05-26 | 生成迁移包：`scripts/build-migration-package.ps1` + `migration_package/`（三镜像 tar + 源码 + 数据库备份） |
 
 ---
 
@@ -573,4 +614,4 @@
 
 ---
 
-最后更新：2026-05-25
+最后更新：2026-05-26
