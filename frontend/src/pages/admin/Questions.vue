@@ -251,6 +251,8 @@ const AUTO_MAP: Record<string, string> = {
   option_c: 'option_c', '选项C': 'option_c', '选项c': 'option_c',
   option_d: 'option_d', '选项D': 'option_d', '选项d': 'option_d',
   option_e: 'option_e', '选项E': 'option_e', '选项e': 'option_e',
+  name: 'tags', '名称': 'tags',
+  explanation: 'explanation', '解析': 'explanation',
 }
 
 function autoDetectTarget(source: string | null | undefined): string {
@@ -302,15 +304,22 @@ async function fetchQuestions() {
 }
 
 function readCSVHeaders(file: File): Promise<string[]> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const reader = new FileReader()
+    reader.onerror = () => reject(new Error('FileReader error'))
     reader.onload = (e) => {
       const text = e.target?.result as string
       const firstLine = text.split('\n')[0]
+      if (!firstLine.trim()) {
+        resolve([])
+        return
+      }
       const separators = [',', '\t', ';', '|']
       let best = separators[0]
+      let bestCount = 0
       for (const sep of separators) {
-        if (firstLine.includes(sep) && sep.length > best.length) best = sep
+        const count = (firstLine.match(new RegExp(sep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length
+        if (count > bestCount) { best = sep; bestCount = count }
       }
       resolve(firstLine.split(best).map(h => h.replace(/^["']|["']$/g, '').trim()))
     }
@@ -381,6 +390,7 @@ async function beforePreview(file: File): Promise<boolean> {
   // Fetch preview from backend for sample data + total
   const fd = new FormData()
   fd.append('file', file)
+  fd.append('skip_rows', String(skipRows.value))
   try {
     const res = await http.post('/questions/import/preview', fd)
     previewInfo.value = res.data

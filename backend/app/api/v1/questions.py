@@ -422,8 +422,8 @@ def import_questions(
         import logging
         logger = logging.getLogger(__name__)
         for i, q in enumerate(questions):
-            logger.debug("Pre-commit Q%s: type=%s answer=%s score=%s options=%s tags=%s bank_id=%s expl=%s",
-                         i, q.type, q.answer, q.score, q.options, q.tags, q.bank_id, q.explanation)
+            logger.info("Pre-commit Q%s: type=%s answer=%s score=%s options=%s tags=%s bank_id=%s expl=%s",
+                        i, q.type, q.answer, q.score, q.options, q.tags, q.bank_id, q.explanation)
         db.commit()
     except DataError as e:
         db.rollback()
@@ -435,6 +435,10 @@ def import_questions(
         logger.error(
             "DataError: stmt=%s params=%s orig=%s", stmt, params, e.orig
         )
+        logger.error("All %d question data on failure: %s", len(questions),
+                     [{"type": q.type, "answer": q.answer, "score": q.score,
+                       "options": q.options, "tags": q.tags, "bank_id": q.bank_id,
+                       "explanation": q.explanation} for q in questions])
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"数据库写入错误 (表={tb}, 列={col}, 语句={stmt[:200]}): {e.orig}",

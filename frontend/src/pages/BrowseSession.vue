@@ -39,7 +39,7 @@
         <el-divider />
         <div class="answer-section">
           <div class="answer-label">正确答案：</div>
-          <div class="answer-value">{{ currentQuestion.answer }}</div>
+          <div class="answer-value">{{ formatAnswer(currentQuestion.answer) }}</div>
         </div>
 
         <div v-if="currentQuestion.explanation" class="explanation-box">
@@ -85,6 +85,14 @@ function typeLabel(t: string): string {
 }
 
 const currentQuestion = computed(() => questions.value[currentIndex.value])
+
+function formatAnswer(answer: string): string {
+  try {
+    const parsed: unknown = JSON.parse(answer)
+    if (Array.isArray(parsed)) return parsed.join('，')
+  } catch {}
+  return answer
+}
 
 function goTo(i: number) {
   if (i >= 0 && i < questions.value.length) currentIndex.value = i

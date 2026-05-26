@@ -135,7 +135,7 @@
           <div class="feedback-icon">{{ lastCorrect ? '✓' : '✗' }}</div>
           <div class="feedback-text">
             <strong>{{ lastCorrect ? '正确!' : '错误!' }}</strong>
-            <span v-if="!lastCorrect">正确答案: {{ currentQuestion.answer }}</span>
+            <span v-if="!lastCorrect">正确答案: {{ formatAnswer(currentQuestion.answer) }}</span>
           </div>
         </div>
 
@@ -222,10 +222,23 @@ function itemClass(index: number): Record<string, boolean> {
   }
 }
 
+function normalizeMultipleAnswer(answer: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(answer)
+    if (Array.isArray(parsed)) {
+      return parsed.map((item) => String(item).trim()).filter(Boolean)
+    }
+  } catch {
+    // Plain comma-separated answers are also supported.
+  }
+  return answer.split(/[，,]/).map((item) => item.trim()).filter(Boolean)
+}
+
 function optionClass(opt: string): Record<string, boolean> {
   if (!answered.value) return {}
   const q = currentQuestion.value
-  const isCorrect = q.answer === opt
+  const correctList = q.type === 'multiple' ? normalizeMultipleAnswer(q.answer) : [q.answer]
+  const isCorrect = correctList.includes(opt)
   const isSelected = currentUserAnswer.value.includes(opt)
   return {
     'correct-option': isCorrect,
@@ -233,12 +246,21 @@ function optionClass(opt: string): Record<string, boolean> {
   }
 }
 
+function formatAnswer(answer: string): string {
+  try {
+    const parsed: unknown = JSON.parse(answer)
+    if (Array.isArray(parsed)) return parsed.join('，')
+  } catch {}
+  return answer
+}
+
 function checkAnswer(userAnswer: string): boolean {
   const q = currentQuestion.value
   if (q.type === 'multiple') {
-    const sortedUser = userAnswer.split(',').map(s => s.trim()).sort().join(',')
-    const sortedCorrect = q.answer.split(',').map(s => s.trim()).sort().join(',')
-    return sortedUser === sortedCorrect
+    const sortedUser = userAnswer.split(',').map(s => s.trim()).sort()
+    const sortedCorrect = normalizeMultipleAnswer(q.answer).sort()
+    return sortedUser.length === sortedCorrect.length &&
+      sortedUser.every((v, i) => v === sortedCorrect[i])
   }
   return userAnswer.trim() === q.answer.trim()
 }
@@ -265,7 +287,7 @@ function restoreQuestion(index: number) {
     lastCorrect.value = state.correct
     const q = questions.value[index]
     if (q.type === 'multiple') {
-      multiSelected.value = new Set(state.userAnswer.split(',').map(s => s.trim()).filter(Boolean))
+      multiSelected.value = new Set(normalizeMultipleAnswer(state.userAnswer))
     } else if (q.type === 'fill') {
       fillAnswer.value = state.userAnswer
     } else if (q.type === 'essay') {
@@ -274,7 +296,7 @@ function restoreQuestion(index: number) {
   } else {
     answered.value = false
     lastCorrect.value = false
-    multiSelected.value.clear()
+    multiSelected.value = new Set()
     fillAnswer.value = ''
     essayAnswer.value = ''
   }
