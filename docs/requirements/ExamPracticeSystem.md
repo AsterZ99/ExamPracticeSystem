@@ -404,6 +404,7 @@
 | 2026-05-24 | 考试结果导出 | L2 | backend/app/api/v1/exams.py、frontend/src/pages/ExamList.vue、frontend/src/pages/ExamDetail.vue、docs/* | 后端 `python -m compileall app`：通过 | AC-P1-1-1~AC-P1-1-4 | 导出文件为 CSV UTF-8 BOM 格式 |
 | 2026-05-24 | 题库导入预校验报告 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、docs/* | 后端 `python -m compileall app`：通过 | AC-P1-2-1~AC-P1-2-4 | 后续可考虑前端预校验时展示进度条
 | 2026-05-24 | 错题重练闭环增强 | L2 | backend/app/models/wrong.py、backend/alembic/versions/002_add_streak_mastered_to_wrongs.py、backend/app/services/answers.py、backend/app/api/v1/wrongs.py、backend/app/api/v1/exams.py、backend/app/api/v1/analysis.py、frontend/src/pages/Wrongs.vue、docs/* | 后端 `python -m compileall app`：通过 | AC-P1-3-1~AC-P1-3-4 | 连续答对阈值当前硬编码为 3，后续可改为可配置
+| 2026-05-26 | 导入答案格式兼容：选项字母（A/B/C/ABC）→ 选项内容，判断题 √/× → 正确/错误 | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | AC10、AC11；补充：答案含 A/B 字母自动转对应选项内容，√/× 自动转正确/错误 | 导入文件若答案本身为纯字母文本（非选项引用），需确保选项字段存在，否则不转换
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -440,6 +441,7 @@
 | 2026-05-25 | 答案解析与题目评论：Question 模型新增 explanation 字段；新建 question_comments 表；评论 API；管理端编辑题目支持解析；考试交卷 / 练习答完 / 历史详情展示解析 + 评论区 |
 | 2026-05-25 | 重构：移除评论功能，改为知识补充；新增背题模式；组卷练习→考试模式，自由练习→练习模式；新增知识补充 API + 管理员审批页 |
 | 2026-05-25 | 重构知识补充组件：删除旧 KnowledgeSupplement.vue，新建共享 SupplementSubmit.vue；重写 AdminSupplements.vue（三栏 tabs+编辑采纳对话框）；后端移除 GET 列表端点，审批时写入 question.explanation；首页增加背题模式入口 |
+| 2026-05-26 | 导入答案格式兼容：支持选项字母答案（A/B/C）自动转为选项内容，支持判断题 √/× 自动转为"正确"/"错误" |
 
 ---
 

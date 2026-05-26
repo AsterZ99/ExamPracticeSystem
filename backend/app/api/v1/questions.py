@@ -74,6 +74,56 @@ def _normalize_type(raw: str) -> str:
     return TYPE_ALIASES.get(raw.strip(), raw.strip())
 
 
+def _get_options(r: dict) -> list[str] | None:
+    """Extract options list from a row dict."""
+    if r.get("options"):
+        try:
+            return json.loads(r["options"])
+        except json.JSONDecodeError:
+            return None
+    opt_keys = sorted(k for k in r if k.startswith("option_") and r[k])
+    if opt_keys:
+        return [r[k] for k in opt_keys]
+    return None
+
+
+def _normalize_answer(r: dict) -> None:
+    """Convert option-letter answers (A/B/C) to actual content, and judge symbols (√/×) to Chinese."""
+    answer = r.get("answer", "").strip()
+    qtype = r.get("type", "")
+    if not answer or not qtype:
+        return
+
+    if qtype == "judge":
+        if answer in ("√", "✔", "✓"):
+            r["answer"] = "正确"
+        elif answer in ("×", "✗", "✘", "X", "x"):
+            r["answer"] = "错误"
+        return
+
+    if qtype in ("single", "multiple"):
+        opts = _get_options(r)
+        if not opts:
+            return
+
+        if qtype == "single":
+            if re.fullmatch(r"[A-Za-z]", answer):
+                idx = ord(answer.upper()) - ord("A")
+                if 0 <= idx < len(opts):
+                    r["answer"] = opts[idx]
+        else:
+            cleaned = re.sub(r"[\s,，、]+", "", answer)
+            letters = re.findall(r"[A-Z]", answer.upper())
+            if letters and re.fullmatch(r"[A-Za-z]+", cleaned):
+                converted = []
+                for letter in letters:
+                    idx = ord(letter) - ord("A")
+                    if 0 <= idx < len(opts):
+                        converted.append(opts[idx])
+                if converted:
+                    r["answer"] = json.dumps(converted, ensure_ascii=False)
+
+
 def _validate_row(r: dict, index: int) -> list[str]:
     errors = []
     missing = [field for field in ("type", "content", "answer") if not r.get(field)]
@@ -261,6 +311,7 @@ def import_preview(
         for r in mapped:
             if r.get("type"):
                 r["type"] = _normalize_type(r["type"])
+            _normalize_answer(r)
         errors = {}
         valid_count = 0
         for i, r in enumerate(mapped, start=1):
@@ -320,6 +371,7 @@ def import_questions(
     for r in mapped:
         if r.get("type"):
             r["type"] = _normalize_type(r["type"])
+        _normalize_answer(r)
 
     questions = []
     skipped = []
