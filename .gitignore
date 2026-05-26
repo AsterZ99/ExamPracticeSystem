@@ -21,6 +21,13 @@ env/
 # Office temp files
 ~$*
 
+# Import test files
+题目样例*
+scripts/*.xlsx
+
+# Migration package output
+migration_package/
+
 # OS
 .DS_Store
 Thumbs.db
