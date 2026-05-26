@@ -18,6 +18,14 @@ router = APIRouter(prefix="/questions", tags=["questions"])
 
 VALID_TYPES = {"single", "multiple", "judge", "fill", "essay"}
 
+TYPE_ALIASES = {
+    "单选题": "single", "单选": "single", "单项选择": "single",
+    "多选题": "multiple", "多选": "multiple", "多项选择": "multiple",
+    "判断题": "judge", "判断": "judge",
+    "填空题": "fill", "填空": "fill",
+    "简答题": "essay", "简答": "essay",
+}
+
 
 def _parse_file(file: UploadFile) -> tuple[list[dict], str]:
     ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
@@ -56,6 +64,10 @@ def _parse_file(file: UploadFile) -> tuple[list[dict], str]:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported file format")
     file.file.seek(0)
     return rows, ext
+
+
+def _normalize_type(raw: str) -> str:
+    return TYPE_ALIASES.get(raw.strip(), raw.strip())
 
 
 def _validate_row(r: dict, index: int) -> list[str]:
@@ -246,6 +258,9 @@ def import_preview(
         file.file.seek(0)
         all_rows, _ = _parse_file(file)
         mapped = _apply_mapping(all_rows, mapping)
+        for r in mapped:
+            if r.get("type"):
+                r["type"] = _normalize_type(r["type"])
         errors = {}
         valid_count = 0
         for i, r in enumerate(mapped, start=1):
@@ -301,6 +316,9 @@ def import_questions(
 
     rows, _ = _parse_file(file)
     mapped = _apply_mapping(rows, mapping)
+    for r in mapped:
+        if r.get("type"):
+            r["type"] = _normalize_type(r["type"])
 
     questions = []
     skipped = []
