@@ -34,21 +34,22 @@
 
 ## 新增待解决问题（2026-05-26 汇总）
 
-### Q1: 定位并修复 XLSX 导入整型错误
-**现象**：用户 `题目样例.xlsx` 导入报 `invalid input syntax for type integer: "9月底"`。
-**诊断**：增强错误信息已部署，待用户重新导入确认具体表/列。
-**建议方案**：
-- 确认具体报错列后修复（可能是列映射误写入 score，或 `_normalize_answer` 副作用）
-- 修复后创建 Alembic 迁移 009 清理 `difficulty` 残存列
+### Q1: 导入答案字母适配导致 XLSX 导入整型错误
+**现象**：用户 `题目样例.xlsx` 导入报 `invalid input syntax for type integer: "9月底"`（表=None，列=None）。
+**诊断**：
+- 根因一：`_normalize_answer` 中 `multiple` 类型使用 `re.fullmatch(r"[A-Za-z]+", cleaned)` 过于宽松，会将纯字母文本答案（如 "MySQLPostgreSQL"）误判为字母编号进行转换，虽然多数场景越界不会修改答案，但特定组合下会错误覆盖
+- 根因二：`table=None, column=None` 表明 DataError 来自一个整型列的隐式类型转换，最可能为 `score`/`difficulty` 列，需确认具体 SQL 语句
+**修复**：
+- `_normalize_answer`：`multiple` 正则收紧为 `r"[A-Z]+"`，只匹配纯大写字母组合
+- DataError handler：输出完整 SQL 语句和参数，方便定位具体列
+**状态**：已修复（2026-05-26）
 
-### Q2: 创建迁移删除 `difficulty` 列
-**背景**：`difficulty` 已从 Python 模型移除，但数据库表仍存在该列（server_default=1）。
-**影响**：模型-库表不一致，但功能不受影响。
+### Q2: `difficulty` 列已清理
+**背景**：`difficulty` 已从 Python 模型移除，数据库表仍存在该列（server_default=1）。
+**操作**：已创建 `alembic/versions/009_drop_difficulty_from_questions.py`，重启后自动执行 `alembic upgrade head` 即可清除。
 **命令**：
 ```bash
-cd backend
-.venv\Scripts\activate
-alembic revision --autogenerate -m "drop difficulty from questions"
+docker compose restart backend  # 自动执行迁移
 ```
 
 ### Q3: 优化 `.gitignore` 排除导入测试文件

@@ -115,7 +115,7 @@ def _normalize_answer(r: dict) -> None:
         else:
             cleaned = re.sub(r"[\s,，、]+", "", answer)
             letters = re.findall(r"[A-Z]", answer.upper())
-            if letters and re.fullmatch(r"[A-Za-z]+", cleaned):
+            if letters and re.fullmatch(r"[A-Z]+", cleaned):
                 converted = []
                 for letter in letters:
                     idx = ord(letter) - ord("A")
@@ -408,9 +408,15 @@ def import_questions(
         diag = getattr(e.orig, 'diag', None)
         col = diag.column_name if diag else '?'
         tb = diag.table_name if diag else '?'
+        stmt = getattr(e, 'statement', '?')
+        params = getattr(e, 'params', '?')
+        import logging
+        logging.getLogger(__name__).error(
+            "DataError: stmt=%s params=%s orig=%s", stmt, params, e.orig
+        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"数据库写入错误 (表={tb}, 列={col}): {e.orig}",
+            detail=f"数据库写入错误 (表={tb}, 列={col}, 语句={stmt[:200]}): {e.orig}",
         )
     for q in questions:
         db.refresh(q)

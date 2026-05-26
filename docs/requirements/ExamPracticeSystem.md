@@ -384,7 +384,7 @@
 | 导入答案格式兼容 | 已实现 | 选项字母（A/B/C）自动转选项内容，√/× 转正确/错误；后端 `_normalize_answer()` 处理 |
 | 题库翻页与搜索 | 已实现 | 后端 `search` 参数模糊匹配题干；前端搜索框 + `el-pagination`（20/50/100） |
 | DataError 捕获 | 已实现 | 后端 import/update 端点捕获 `DataError` 返回 400 + 具体错误信息；可显示表名/列名 |
-| 迁移包生成 | 已实现 | `scripts/build-migration-package.ps1` 一键构建镜像 + 导出源码 + 备份数据库 + 保存 tar |
+| 迁移包生成 | 已实现 | `scripts/export-images.ps1` 一键构建镜像 + 导出源码 + 保存 tar（数据库备份请使用 `scripts/backup.ps1`） |
 
 ### 待验收与风险
 | 项目 | 状态 | 说明 |
@@ -421,7 +421,7 @@
 #### P4: 迁移包生成脚本 `git archive` 路径兼容
 - **现象**：PowerShell 下 `Join-Path` 返回的含反斜杠路径被 `git archive --output` 误判为对象名
 - **解决方案**：已改用先输出到当前目录再 `Move-Item` 的方式规避
-- **建议**：`scripts/build-migration-package.ps1` 已写好可靠实现，后续可直接调用
+- **建议**：`scripts/export-images.ps1` 已改写为统一迁移脚本，后续可直接调用
 
 ### 任务记录模板
 后续每次开发或修复任务完成后，按以下格式追加记录：
@@ -441,7 +441,9 @@
 | 2026-05-26 | 题库翻页与搜索：后端新增 search 参数模糊匹配题干；前端搜索框 + el-pagination | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | 搜索可过滤题干，翻页展示结果，每页 20/50/100 可配 | 无
 | 2026-05-26 | 导入跳过行修复 + 预览 null 保护 + AUTO_MAP 补充 + 下载样例修复 + DataError 捕获 + gen_xlsx 修复 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、scripts/gen_xlsx.py、frontend/src/services/http.ts、docs/* | 后端 `python -m compileall app`：通过 | 预览跳过标题行，预览不崩溃，下载样例正常，导入报 DataError 返回 400 | 前端分类错误提示已补充；P3: `题目样例.xlsx` 导入仍报整型错误待排查
 | 2026-05-26 | DataError 增强错误信息：显示表名/列名 | L1 | backend/app/api/v1/questions.py | 后端 `python -m compileall app`：通过 | 数据库写入错误时返回具体表名和列名 | 待用户用增强信息重新导入定位根因
+| 2026-05-26 | 修复 `_normalize_answer` multiple 正则过于宽松 + DataError 输出完整 SQL + Alembic 009 清理 difficulty 列 | L2 | backend/app/api/v1/questions.py、backend/alembic/versions/009_drop_difficulty_from_questions.py、docs/* | 后端 `python -m compileall app`：通过 | Q1: multiple 纯大写字母 `[A-Z]+` 才转换；DataError 返回完整 SQL 语句；difficulty 列清理 | 需重启后端执行迁移 009
 | 2026-05-26 | 生成迁移包：build + save images + backup + archive | L2 | migration_package/*、scripts/build-migration-package.ps1 | 镜像构建通过，tar 文件生成，pg_dump 备份完成 | 内网迁移：load tar → compose up → restore | `git archive` 反斜杠路径兼容已在脚本修复
+| 2026-05-26 | 统一迁移脚本：重写 export-images.ps1 替代 build-migration-package.ps1，移除备份逻辑（移交 backup.ps1） | L2 | scripts/export-images.ps1、scripts/build-migration-package.ps1（删）、docs/* | 手动验证：脚本运行通过，镜像导出正常，源码归档正常 | 内网迁移：load tar → compose up → restore | 无
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -485,7 +487,8 @@
 | 2026-05-26 | 导入兼容：`_normalize_answer()` 选项字母（A/B/C）转选项内容，√/× 转正确/错误 |
 | 2026-05-26 | 题库翻页与搜索：search 参数模糊匹配题干，前端 el-pagination（20/50/100） |
 | 2026-05-26 | DataError 错误增强：显示具体表名和列名 |
-| 2026-05-26 | 生成迁移包：`scripts/build-migration-package.ps1` + `migration_package/`（三镜像 tar + 源码 + 数据库备份） |
+| 2026-05-26 | 迁移脚本统一：删除 build-migration-package.ps1，重写 export-images.ps1（build + save + archive，备份移至 backup.ps1） |
+| 2026-05-26 | 修复 `_normalize_answer` multiple 正则过于宽松 + DataError 输出完整 SQL + Alembic 009 清理 difficulty 列 |
 
 ---
 
