@@ -241,7 +241,7 @@ const canImport = computed(() => {
 
 const AUTO_MAP: Record<string, string> = {
   type: 'type', '题型': 'type', '题目类型': 'type',
-  content: 'content', '题干': 'content', '题目': 'content', '问题': 'content', 'question': 'content',
+  content: 'content', '题干': 'content', '题目': 'content', '题目内容': 'content', '问题': 'content', 'question': 'content',
   options: 'options', '选项': 'options',
   answer: 'answer', '答案': 'answer',
   tags: 'tags', '标签': 'tags', 'source': 'source', '来源': 'source',
@@ -253,7 +253,8 @@ const AUTO_MAP: Record<string, string> = {
   option_e: 'option_e', '选项E': 'option_e', '选项e': 'option_e',
 }
 
-function autoDetectTarget(source: string): string {
+function autoDetectTarget(source: string | null | undefined): string {
+  if (!source) return ''
   const key = source.trim().toLowerCase()
   return AUTO_MAP[key] || ''
 }
@@ -384,14 +385,14 @@ async function beforePreview(file: File): Promise<boolean> {
     const res = await http.post('/questions/import/preview', fd)
     previewInfo.value = res.data
     validationResult.value = null
-    if (res.data.headers?.length) headers = res.data.headers
+    if (res.data.headers?.length) headers = res.data.headers.filter(Boolean)
   } catch (e: unknown) {
     ElMessage.error('无法读取文件格式，请检查文件是否为有效格式')
     console.error('preview error:', e)
     return false
   }
 
-  mappingRows.value = headers.map(h => ({
+  mappingRows.value = headers.filter(Boolean).map((h: string) => ({
     source: h,
     target: autoDetectTarget(h),
   }))
@@ -410,7 +411,7 @@ async function reloadPreview() {
     previewInfo.value = res.data
     validationResult.value = null
     if (res.data.headers?.length) {
-      mappingRows.value = res.data.headers.map((h: string) => ({
+      mappingRows.value = res.data.headers.filter(Boolean).map((h: string) => ({
         source: h,
         target: autoDetectTarget(h),
       }))
