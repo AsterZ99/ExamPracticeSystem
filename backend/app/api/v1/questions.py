@@ -405,9 +405,12 @@ def import_questions(
         db.commit()
     except DataError as e:
         db.rollback()
+        diag = getattr(e.orig, 'diag', None)
+        col = diag.column_name if diag else '?'
+        tb = diag.table_name if diag else '?'
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"数据库写入错误: {e.orig}",
+            detail=f"数据库写入错误 (表={tb}, 列={col}): {e.orig}",
         )
     for q in questions:
         db.refresh(q)
