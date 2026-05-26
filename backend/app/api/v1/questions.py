@@ -160,6 +160,7 @@ def list_questions(
     tag: str | None = Query(None),
     bank_id: int | None = Query(None),
     ids: str | None = Query(None, description="Comma-separated question IDs"),
+    search: str | None = Query(None, description="Search in question content"),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
@@ -176,6 +177,8 @@ def list_questions(
         id_list = _parse_ids(ids)
         if id_list:
             q = q.filter(Question.id.in_(id_list))
+    if search:
+        q = q.filter(Question.content.ilike(f"%{search}%"))
     response.headers["X-Total-Count"] = str(q.count())
     return q.offset(skip).limit(limit).all()
 

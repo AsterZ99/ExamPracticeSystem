@@ -47,7 +47,12 @@ tags: 地理</pre>
       </el-collapse-transition>
     </el-card>
 
-    <el-button type="success" style="margin-bottom:12px" @click="openNew">新建题目</el-button>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+      <el-button type="success" @click="openNew">新建题目</el-button>
+      <el-input v-model="searchQuery" placeholder="搜索题干..." clearable style="width:280px" @keyup.enter="doSearch" />
+      <el-button @click="doSearch">搜索</el-button>
+      <span style="font-size:13px;color:#909399">共 {{ totalCount }} 题</span>
+    </div>
 
     <el-table :data="questions" border stripe v-loading="loading">
       <el-table-column prop="id" label="ID" width="60" />
@@ -60,6 +65,18 @@ tags: 地理</pre>
         </template>
       </el-table-column>
     </el-table>
+
+    <div style="display:flex;justify-content:center;margin-top:16px">
+      <el-pagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :total="totalCount"
+        :page-sizes="[20, 50, 100]"
+        layout="total, sizes, prev, pager, next"
+        @current-change="fetchQuestions"
+        @size-change="fetchQuestions"
+      />
+    </div>
 
     <!-- Column Mapping Dialog -->
     <el-dialog v-model="mappingVisible" title="列映射 - 将文件列对应到系统字段" width="800px" :close-on-click-modal="false">
@@ -182,6 +199,11 @@ const dialogVisible = ref(false)
 const editingId = ref<number | null>(null)
 const saving = ref(false)
 
+const searchQuery = ref('')
+const page = ref(1)
+const pageSize = ref(20)
+const totalCount = ref(0)
+
 const form = reactive({
   type: 'single',
   content: '',
@@ -252,14 +274,26 @@ function resetForm() {
   form.tagsText = ''
 }
 
+function doSearch() {
+  page.value = 1
+  fetchQuestions()
+}
+
 async function fetchQuestions() {
   loading.value = true
   try {
+    const params: Record<string, string | number> = {
+      bank_id: bankId,
+      skip: (page.value - 1) * pageSize.value,
+      limit: pageSize.value,
+    }
+    if (searchQuery.value.trim()) params.search = searchQuery.value.trim()
     const [qRes, bankRes] = await Promise.all([
-      http.get('/questions', { params: { bank_id: bankId } }),
+      http.get('/questions', { params }),
       http.get(`/banks/${bankId}`),
     ])
     questions.value = qRes.data
+    totalCount.value = Number(qRes.headers['x-total-count'] || 0)
     bankName.value = bankRes.data.name
   } finally {
     loading.value = false
