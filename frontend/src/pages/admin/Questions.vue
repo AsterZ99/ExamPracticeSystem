@@ -23,6 +23,7 @@
         <el-button text size="small" @click="showCsvHint = !showCsvHint">CSV/Excel 格式参考</el-button>
         <el-button text size="small" @click="showTxtHint = !showTxtHint">TXT 格式参考</el-button>
         <el-button text size="small" @click="downloadSample('csv')">下载 CSV 样例</el-button>
+        <el-button text size="small" @click="downloadSample('xlsx')">下载 Excel 样例</el-button>
         <el-button text size="small" @click="downloadSample('txt')">下载 TXT 样例</el-button>
       </el-space>
       <el-collapse-transition>
@@ -336,8 +337,9 @@ async function beforePreview(file: File): Promise<boolean> {
     } else if (ext === 'txt') {
       headers = await readTXTHeaders(file)
     }
-  } catch {
-    ElMessage.error('无法读取文件格式，请检查文件')
+  } catch (e: unknown) {
+    ElMessage.error('无法读取文件格式，请检查文件是否为有效格式')
+    console.error('readHeaders error:', e)
     return false
   }
 
@@ -348,10 +350,10 @@ async function beforePreview(file: File): Promise<boolean> {
     const res = await http.post('/questions/import/preview', fd)
     previewInfo.value = res.data
     validationResult.value = null
-    // If backend returned different headers (e.g. sheet order), use those
     if (res.data.headers?.length) headers = res.data.headers
-  } catch {
-    ElMessage.error('文件预览失败')
+  } catch (e: unknown) {
+    ElMessage.error('无法读取文件格式，请检查文件是否为有效格式')
+    console.error('preview error:', e)
     return false
   }
 
