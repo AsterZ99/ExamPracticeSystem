@@ -15,6 +15,9 @@ env/
 *.swp
 *.swo
 
+# Exported Docker images
+*.tar
+
 # Office temp files
 ~$*
 
