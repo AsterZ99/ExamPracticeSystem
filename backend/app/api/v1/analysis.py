@@ -35,13 +35,6 @@ def analysis_questions(
     if not q_ids:
         return []
 
-    # Count wrong entries per question
-    wrong_counts = dict(
-        db.query(Wrong.question_id, func.coalesce(func.sum(Wrong.wrong_count), 0))
-        .filter(Wrong.question_id.in_(q_ids))
-        .group_by(Wrong.question_id)
-        .all()
-    )
     unique_users_wrong = dict(
         db.query(Wrong.question_id, func.count(func.distinct(Wrong.user_id)))
         .filter(Wrong.question_id.in_(q_ids))
@@ -92,7 +85,7 @@ def analysis_questions(
         if tc < min_attempts:
             continue
         cc = correct_count.get(q.id, 0)
-        wc = wrong_counts.get(q.id, 0)
+        ic = tc - cc
         uuw = unique_users_wrong.get(q.id, 0)
         result.append({
             "question_id": q.id,
@@ -101,7 +94,7 @@ def analysis_questions(
             "total_attempts": tc,
             "correct_count": cc,
             "correct_rate": round(cc / tc, 4),
-            "wrong_count": wc,
+            "wrong_count": ic,
             "unique_users_wrong": uuw,
         })
 
@@ -136,13 +129,6 @@ def analysis_dashboard(
             "most_wrong_questions": [],
         }
 
-    # Wrong counts
-    wrong_counts = dict(
-        db.query(Wrong.question_id, func.coalesce(func.sum(Wrong.wrong_count), 0))
-        .filter(Wrong.question_id.in_(q_ids))
-        .group_by(Wrong.question_id)
-        .all()
-    )
     unique_users_wrong = dict(
         db.query(Wrong.question_id, func.count(func.distinct(Wrong.user_id)))
         .filter(Wrong.question_id.in_(q_ids))
@@ -207,7 +193,7 @@ def analysis_dashboard(
         if tc < 3:
             continue
         cc = correct_count.get(q.id, 0)
-        wc = wrong_counts.get(q.id, 0)
+        ic = tc - cc  # incorrect count derived from attempts (consistent with correct_rate)
         uuw = unique_users_wrong.get(q.id, 0)
         item = {
             "question_id": q.id,
@@ -215,10 +201,10 @@ def analysis_dashboard(
             "type": q.type,
             "total_attempts": tc,
             "correct_rate": round(cc / tc, 4),
-            "wrong_count": wc,
+            "wrong_count": ic,
             "unique_users_wrong": uuw,
         }
-        if wc > 0:
+        if ic > 0:
             worst.append(item)
             most_wrong.append(item)
 
