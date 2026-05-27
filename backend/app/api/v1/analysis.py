@@ -35,19 +35,13 @@ def analysis_questions(
     if not q_ids:
         return []
 
-    unique_users_wrong = dict(
-        db.query(Wrong.question_id, func.count(func.distinct(Wrong.user_id)))
-        .filter(Wrong.question_id.in_(q_ids))
-        .group_by(Wrong.question_id)
-        .all()
-    )
-
     q_answers = {q.id: q.answer.strip() for q in questions}
     q_type = {q.id: q.type for q in questions}
     q_content = {q.id: q.content for q in questions}
 
     correct_count: dict[int, int] = {}
     total_count: dict[int, int] = {}
+    wrong_users: dict[int, set[int]] = {}
 
     # Count exam attempts
     all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
@@ -63,6 +57,8 @@ def analysis_questions(
             total_count[qid] = total_count.get(qid, 0) + 1
             if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
+            else:
+                wrong_users.setdefault(qid, set()).add(att.user_id)
 
     # Count practice attempts
     all_practice = db.query(PracticeAttempt).all()
@@ -78,6 +74,8 @@ def analysis_questions(
             total_count[qid] = total_count.get(qid, 0) + 1
             if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
+            else:
+                wrong_users.setdefault(qid, set()).add(pa.user_id)
 
     result = []
     for q in questions:
@@ -86,7 +84,7 @@ def analysis_questions(
             continue
         cc = correct_count.get(q.id, 0)
         ic = tc - cc
-        uuw = unique_users_wrong.get(q.id, 0)
+        uuw = len(wrong_users.get(q.id, set()))
         result.append({
             "question_id": q.id,
             "content": q.content,
@@ -129,13 +127,6 @@ def analysis_dashboard(
             "most_wrong_questions": [],
         }
 
-    unique_users_wrong = dict(
-        db.query(Wrong.question_id, func.count(func.distinct(Wrong.user_id)))
-        .filter(Wrong.question_id.in_(q_ids))
-        .group_by(Wrong.question_id)
-        .all()
-    )
-
     q_answers = {q.id: q.answer.strip() for q in questions}
     q_type = {q.id: q.type for q in questions}
 
@@ -143,6 +134,7 @@ def analysis_dashboard(
     total_count: dict[int, int] = {}
     total_attempts = 0
     active_users = set()
+    wrong_users: dict[int, set[int]] = {}
 
     # Count exam attempts
     all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
@@ -162,6 +154,8 @@ def analysis_dashboard(
             total_count[qid] = total_count.get(qid, 0) + 1
             if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
+            else:
+                wrong_users.setdefault(qid, set()).add(att.user_id)
 
     # Count practice attempts
     all_practice = db.query(PracticeAttempt).all()
@@ -181,6 +175,8 @@ def analysis_dashboard(
             total_count[qid] = total_count.get(qid, 0) + 1
             if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
+            else:
+                wrong_users.setdefault(qid, set()).add(pa.user_id)
 
     total_correct = sum(correct_count.values())
     total_answered = sum(total_count.values())
@@ -194,7 +190,7 @@ def analysis_dashboard(
             continue
         cc = correct_count.get(q.id, 0)
         ic = tc - cc  # incorrect count derived from attempts (consistent with correct_rate)
-        uuw = unique_users_wrong.get(q.id, 0)
+        uuw = len(wrong_users.get(q.id, set()))
         item = {
             "question_id": q.id,
             "content": q.content[:80],
