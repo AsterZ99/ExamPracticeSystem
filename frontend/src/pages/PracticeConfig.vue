@@ -42,7 +42,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import http from '../services/http'
 import type { QuestionBank } from '../types'
@@ -81,16 +81,15 @@ async function onBankChange() {
 
 async function updateCount() {
   if (!bankId.value) return
-  const params: { bank_id: number; limit: number } = { bank_id: bankId.value, limit: 1 }
+  const params: Record<string, string | number> = { bank_id: bankId.value, limit: 1 }
+  if (selectedTypes.value.length > 0) params.types = selectedTypes.value.join(',')
   const res = await http.get('/questions', { params })
-  const total = parseInt(res.headers['x-total-count'] || res.headers['x-total'] || '0', 10)
-  if (total > 0) {
-    maxCount.value = total
-    count.value = total
-  } else {
-    maxCount.value = 50
-  }
+  const total = parseInt(String(res.headers['x-total-count'] || res.headers['x-total'] || '0'), 10)
+  maxCount.value = Math.max(total, 1)
+  count.value = maxCount.value
 }
+
+watch(selectedTypes, () => { updateCount() })
 
 function start() {
   router.push({

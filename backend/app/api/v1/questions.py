@@ -190,7 +190,8 @@ def _parse_ids(ids: str) -> list[int]:
 @router.get("", response_model=list[QuestionOut])
 def list_questions(
     response: Response,
-    type: str | None = Query(None),
+    type: str | None = Query(None, description="Single question type filter"),
+    types: str | None = Query(None, description="Comma-separated question types, e.g. 'single,multiple'"),
     tag: str | None = Query(None),
     bank_id: int | None = Query(None),
     ids: str | None = Query(None, description="Comma-separated question IDs"),
@@ -201,7 +202,10 @@ def list_questions(
     _user_id: int = Depends(get_current_user_id),
 ):
     q = db.query(Question)
-    if type:
+    if types:
+        type_list = [t.strip() for t in types.split(",") if t.strip()]
+        q = q.filter(Question.type.in_(type_list))
+    elif type:
         q = q.filter(Question.type == type)
     if tag:
         q = q.filter(Question.tags.contains(json.dumps(tag)))
@@ -221,7 +225,7 @@ def list_questions(
 def practice_questions(
     types: str = Query("", description="comma-separated question types, e.g. 'single,multiple'"),
     order: str = Query("sequential", pattern="^(sequential|random)$"),
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=10000),
     bank_id: int | None = Query(None),
     db: Session = Depends(get_db),
     _user_id: int = Depends(get_current_user_id),
