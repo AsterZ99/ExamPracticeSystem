@@ -243,7 +243,9 @@ function optionClass(opt: string): Record<string, boolean> {
   }
   const correctList = q.type === 'multiple' ? normalizeMultipleAnswer(q.answer) : [q.answer]
   const isCorrect = correctList.includes(opt)
-  const isSelected = currentUserAnswer.value.includes(opt)
+  const isSelected = q.type === 'multiple'
+    ? currentUserAnswer.value.split(/[，,]/).map(s => s.trim()).includes(opt)
+    : currentUserAnswer.value === opt
   return {
     'correct-option': isCorrect,
     'wrong-option': !isCorrect && isSelected,
