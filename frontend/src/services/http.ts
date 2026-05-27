@@ -52,7 +52,8 @@ http.interceptors.response.use(
       ElMessage.error(`请求失败 (${status})`)
     }
 
-    if (status === 401) {
+    // Don't redirect if already on login page (avoid swallowing error messages)
+    if (status === 401 && window.location.pathname !== '/login') {
       localStorage.removeItem('token')
       window.location.href = '/login'
     }

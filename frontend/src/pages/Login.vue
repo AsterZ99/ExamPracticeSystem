@@ -2,13 +2,18 @@
   <el-row justify="center" align="middle" class="login-page">
     <el-card style="width: 400px">
       <template #header><h2>{{ isRegister ? '注册' : '登录' }}</h2></template>
-      <el-form :model="form" label-width="80px">
+      <el-alert v-if="errorMsg" type="error" :closable="true" show-icon style="margin-bottom:12px" @close="errorMsg = ''">
+        {{ errorMsg }}
+      </el-alert>
+      <el-form :model="form" label-width="80px" @keyup.enter="handleSubmit">
         <el-form-item label="用户名">
           <el-input v-model="form.username" :disabled="resetMode" />
         </el-form-item>
+        <div v-if="isRegister" class="form-hint">用户名 3-20 个字符，字母开头，可含字母、数字、下划线</div>
         <el-form-item label="密码" v-if="!resetMode">
           <el-input v-model="form.password" type="password" show-password />
         </el-form-item>
+        <div v-if="isRegister" class="form-hint">密码至少 6 个字符</div>
         <el-form-item>
           <el-button type="primary" @click="handleSubmit" :loading="loading" style="width:100%">
             {{ resetMode ? '提交申请' : isRegister ? '注册' : '登录' }}
@@ -46,15 +51,19 @@ const loading = ref(false)
 const isRegister = ref(false)
 const resetMode = ref(false)
 const resetDone = ref(false)
+const errorMsg = ref('')
 const form = reactive({ username: '', password: '' })
 
 async function handleSubmit() {
+  errorMsg.value = ''
   if (resetMode.value) {
     if (!form.username.trim()) return
     loading.value = true
     try {
       await http.post('/users/forgot-password', { username: form.username.trim() })
       resetDone.value = true
+    } catch (e: unknown) {
+      errorMsg.value = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '提交失败'
     } finally {
       loading.value = false
     }
@@ -66,10 +75,14 @@ async function handleSubmit() {
       await store.register(form.username, form.password)
       ElMessage.success('注册成功，请登录')
       isRegister.value = false
+      errorMsg.value = ''
     } else {
       await store.login(form.username, form.password)
       router.push('/')
     }
+  } catch (e: unknown) {
+    const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    errorMsg.value = detail || (isRegister.value ? '注册失败' : '登录失败')
   } finally {
     loading.value = false
   }
@@ -78,4 +91,5 @@ async function handleSubmit() {
 
 <style scoped>
 .login-page { height: 100vh; }
+.form-hint { font-size: 12px; color: var(--el-text-color-placeholder); margin: -8px 0 12px 80px; line-height: 1.4; }
 </style>
