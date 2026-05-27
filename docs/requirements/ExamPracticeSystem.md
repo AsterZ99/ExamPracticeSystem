@@ -446,12 +446,14 @@
 | 2026-05-28 | 登录错误中文区分 + 非法访问检测 | L2 | backend/app/api/v1/users.py、frontend/src/App.vue、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 登录区分"用户不存在"/"密码错误"；fetchMe 失败自动登出跳转登录 | 无 |
 | 2026-05-27 | 修复迁移 010 down_revision | L2 | backend/alembic/versions/010_create_practice_attempts.py、docs/* | 后端 `compileall`：通过 | 修复 down_revision 指向（009_drop_difficulty_from_questions→009），解决容器启动崩溃 | 无 |
 | 2026-05-27 | 学情分析排序修复 | L2 | backend/app/api/v1/analysis.py、docs/* | 后端 `compileall`：通过 | 修复 worst_questions 按正确率升序、most_wrong_questions 按错误次数降序 | 无 |
+| 2026-05-27 | 错题重练页面样式统一 | L2 | frontend/src/pages/Wrongs.vue、docs/* | 前端 `type-check`：通过 | 重练模式改用侧边栏+题号网格+选项点击+即时反馈，与 PracticeSession/BrowseSession 风格一致 | 无 |
 
 ### 变更记录
 | 日期 | 变更内容 |
 |------|---------|
 | 2026-05-20 | 项目初始化，基础架构搭建 |
 | 2026-05-27 | 修复迁移 010 down_revision（009_drop_difficulty_from_questions→009）+ 分析排序（worst_questions 升序、most_wrong_questions 降序） |
+| 2026-05-27 | 错题重练页面样式统一（侧边栏题号网格+选项点击即时反馈，与练习/背题模式风格一致） |
 | 2026-05-20 | 登录注册页面修复，bcrypt 版本锁定 |
 | 2026-05-20 | 管理员功能（题库管理 + CSV/Excel 导入 + exam_name） |
 | 2026-05-21 | ExamDetail 交卷后结果回顾页面重写 |

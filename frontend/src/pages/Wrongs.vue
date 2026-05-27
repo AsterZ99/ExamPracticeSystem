@@ -36,35 +36,104 @@
     </div>
 
     <div v-else class="retry-layout">
-      <h2>错题重练</h2>
-      <p style="color:#909399">第 {{ retryIndex + 1 }} / {{ retryQuestions.length }} 题</p>
+      <div class="retry-sidebar">
+        <div class="sidebar-header">题目列表</div>
+        <div class="question-list">
+          <div
+            v-for="(q, i) in retryQuestions"
+            :key="q.id"
+            class="question-item"
+            :class="retryItemClass(i)"
+            @click="goToRetry(i)"
+          >
+            <span class="q-num">{{ i + 1 }}</span>
+            <span class="q-type-badge" :class="'badge-' + q.type">{{ typeLabel(q.type).charAt(0) }}</span>
+          </div>
+        </div>
+      </div>
 
-      <el-card class="retry-card">
-        <p class="q-content">{{ currentRetryQuestion.content }}</p>
-
-        <el-radio-group v-if="currentRetryQuestion.type === 'single'" v-model="retryAnswer" class="options-group">
-          <el-radio v-for="(opt, j) in currentRetryQuestion.options" :key="j" :label="opt" border>{{ String.fromCharCode(65 + j) }}. {{ opt }}</el-radio>
-        </el-radio-group>
-
-        <el-checkbox-group v-else-if="currentRetryQuestion.type === 'multiple'" v-model="retryArrAnswer" class="options-group">
-          <el-checkbox v-for="(opt, j) in currentRetryQuestion.options" :key="j" :label="opt" border>{{ String.fromCharCode(65 + j) }}. {{ opt }}</el-checkbox>
-        </el-checkbox-group>
-
-        <el-radio-group v-else-if="currentRetryQuestion.type === 'judge'" v-model="retryAnswer" class="options-group">
-          <el-radio label="正确" border>正确</el-radio>
-          <el-radio label="错误" border>错误</el-radio>
-        </el-radio-group>
-
-        <div v-else-if="currentRetryQuestion.type === 'fill' || currentRetryQuestion.type === 'essay'">
-          <el-input v-model="retryAnswer" type="textarea" :rows="3" placeholder="请输入答案" />
+      <div class="retry-main">
+        <div class="top-bar">
+          <div class="progress-info">
+            <span class="q-position">第 {{ retryIndex + 1 }} / {{ retryQuestions.length }} 题</span>
+            <el-tag>{{ typeLabel(currentRetryQuestion.type) }}</el-tag>
+          </div>
         </div>
 
-      </el-card>
+        <el-card class="question-card">
+          <div class="question-content">{{ currentRetryQuestion.content }}</div>
 
-      <div class="retry-nav">
-        <el-button @click="prevRetry" :disabled="retryIndex === 0">上一题</el-button>
-        <el-button v-if="retryIndex < retryQuestions.length - 1" type="primary" @click="nextRetry" :disabled="!retryAnswerGiven">下一题</el-button>
-        <el-button v-else type="success" @click="finishRetry" :disabled="!retryAnswerGiven" :loading="submitting">完成重练</el-button>
+          <div v-if="currentRetryQuestion.type === 'single'" class="options">
+            <div
+              v-for="(opt, j) in currentRetryQuestion.options"
+              :key="j"
+              class="option-item"
+              :class="retryOptionClass(opt)"
+              @click="answerRetrySingle(opt)"
+            >
+              <el-radio :value="opt" :model-value="retryAnswer === opt" class="option-radio">
+                {{ String.fromCharCode(65 + j) }}. {{ opt }}
+              </el-radio>
+            </div>
+          </div>
+
+          <div v-if="currentRetryQuestion.type === 'multiple'" class="options">
+            <div
+              v-for="(opt, j) in currentRetryQuestion.options"
+              :key="j"
+              class="option-item"
+              :class="retryOptionClass(opt)"
+            >
+              <el-checkbox
+                :label="opt"
+                :model-value="retryArrAnswer.includes(opt)"
+                @change="toggleMultipleRetry(opt)"
+                class="option-checkbox"
+              >
+                {{ String.fromCharCode(65 + j) }}. {{ opt }}
+              </el-checkbox>
+            </div>
+            <div class="multi-actions" v-if="currentRetryQuestion.type === 'multiple'">
+              <el-button type="primary" size="small" @click="confirmMultipleRetry" :disabled="!retryArrAnswer.length">确认选择</el-button>
+            </div>
+          </div>
+
+          <div v-if="currentRetryQuestion.type === 'judge'" class="options">
+            <div
+              v-for="val in ['正确', '错误']"
+              :key="val"
+              class="option-item"
+              :class="retryOptionClass(val)"
+              @click="answerRetrySingle(val)"
+            >
+              <el-radio :value="val" :model-value="retryAnswer === val" class="option-radio">
+                {{ val }}
+              </el-radio>
+            </div>
+          </div>
+
+          <div v-if="currentRetryQuestion.type === 'fill' || currentRetryQuestion.type === 'essay'" class="fill-area">
+            <el-input v-model="retryAnswer" type="textarea" :rows="3" placeholder="请输入答案" />
+            <el-button type="primary" size="small" class="fill-btn" @click="confirmFillRetry" :disabled="!retryAnswer.trim()">确认</el-button>
+          </div>
+
+          <div v-if="retryFeedback" class="feedback" :class="retryFeedback.correct ? 'correct' : 'wrong'">
+            <span class="feedback-icon">{{ retryFeedback.correct ? '✓' : '✗' }}</span>
+            <div class="feedback-text">
+              <span>{{ retryFeedback.correct ? '回答正确' : '回答错误' }}</span>
+              <span v-if="!retryFeedback.correct">正确答案：{{ formatRetryAnswer(currentRetryQuestion.answer, currentRetryQuestion.type) }}</span>
+            </div>
+          </div>
+        </el-card>
+
+        <div class="bottom-bar">
+          <el-button @click="$router.push('/wrongs')">返回错题本</el-button>
+          <div class="nav-buttons">
+            <el-button v-if="retryIndex > 0" @click="prevRetry">上一题</el-button>
+            <el-button v-if="retryIndex < retryQuestions.length - 1" type="primary" @click="nextRetry" :disabled="!retryAnswerGiven">下一题</el-button>
+            <el-button v-else type="success" @click="finishRetry" :disabled="!retryAnswerGiven" :loading="submitting">完成重练</el-button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -94,6 +163,10 @@ const retryAnswer = ref('')
 const retryArrAnswer = ref<string[]>([])
 const retryAnswers = ref<Record<string, string | string[]>>({})
 const submitting = ref(false)
+const retryFeedback = ref<{ correct: boolean } | null>(null)
+const answeredSet = ref<Set<number>>(new Set())
+const correctSet = ref<Set<number>>(new Set())
+const confirmMode = ref(false)
 
 const displayQuestions = computed(() => questions.value)
 
@@ -118,6 +191,113 @@ const retryAnswerGiven = computed(() => {
   if (q.type === 'multiple') return retryArrAnswer.value.length > 0
   return retryAnswer.value.trim() !== ''
 })
+
+function retryItemClass(i: number) {
+  const q = retryQuestions.value[i]
+  if (i === retryIndex.value) return 'item-current'
+  if (answeredSet.value.has(q.id)) {
+    return correctSet.value.has(q.id) ? 'item-correct' : 'item-wrong'
+  }
+  return 'item-unanswered'
+}
+
+function retryOptionClass(opt: string) {
+  const q = currentRetryQuestion.value
+  if (!answeredSet.value.has(q.id)) return ''
+  const isCorrect = checkRetryAnswer(opt)
+  const isSelected = retryAnswers.value[String(q.id)] !== undefined &&
+    (Array.isArray(retryAnswers.value[String(q.id)])
+      ? (retryAnswers.value[String(q.id)] as string[]).includes(opt)
+      : retryAnswers.value[String(q.id)] === opt)
+  if (isCorrect) return 'correct-option'
+  if (isSelected) return 'wrong-option'
+  return ''
+}
+
+function checkRetryAnswer(opt: string): boolean {
+  const q = currentRetryQuestion.value
+  const correctAnswer = q.answer
+  if (q.type === 'multiple') {
+    try {
+      const correctArr = JSON.parse(correctAnswer)
+      return correctArr.includes(opt)
+    } catch { return false }
+  }
+  if (q.type === 'judge') {
+    const n = (s: string) => s.replace(/[×✗xX]/g, '错').replace(/[✓✔√vV]/g, '对').trim()
+    return n(opt) === n(correctAnswer) || n(opt) === n(correctAnswer)
+  }
+  if (q.type === 'single') return opt === correctAnswer
+  return false
+}
+
+function formatRetryAnswer(answer: string, type: string): string {
+  if (!answer) return ''
+  if (type === 'single' || type === 'judge') return answer
+  if (type === 'multiple') {
+    try {
+      return JSON.parse(answer).join('; ')
+    } catch { return answer }
+  }
+  return answer
+}
+
+function answerRetrySingle(opt: string) {
+  if (answeredSet.value.has(currentRetryQuestion.value.id)) return
+  retryAnswer.value = opt
+  saveCurrentAnswer()
+  showRetryFeedback(opt)
+}
+
+function toggleMultipleRetry(opt: string) {
+  if (answeredSet.value.has(currentRetryQuestion.value.id)) return
+  const idx = retryArrAnswer.value.indexOf(opt)
+  if (idx >= 0) retryArrAnswer.value.splice(idx, 1)
+  else retryArrAnswer.value.push(opt)
+}
+
+function confirmMultipleRetry() {
+  if (answeredSet.value.has(currentRetryQuestion.value.id)) return
+  saveCurrentAnswer()
+  const q = currentRetryQuestion.value
+  const userAns = [...retryArrAnswer.value]
+  let correct = false
+  try {
+    const correctArr = JSON.parse(q.answer)
+    if (userAns.length === correctArr.length && userAns.every(a => correctArr.includes(a))) {
+      correct = true
+    }
+  } catch { /* ignore */ }
+  setRetryFeedback(correct)
+}
+
+function confirmFillRetry() {
+  if (answeredSet.value.has(currentRetryQuestion.value.id)) return
+  saveCurrentAnswer()
+  const q = currentRetryQuestion.value
+  const n = (s: string) => s.trim().toLowerCase()
+  const correct = n(retryAnswer.value) === n(q.answer)
+  setRetryFeedback(correct)
+}
+
+function showRetryFeedback(selected: string) {
+  const q = currentRetryQuestion.value
+  if (q.type === 'judge') {
+    const n = (s: string) => s.replace(/[×✗xX]/g, '错').replace(/[✓✔√vV]/g, '对').trim()
+    const correct = n(selected) === n(q.answer)
+    setRetryFeedback(correct)
+  } else {
+    const correct = selected === q.answer
+    setRetryFeedback(correct)
+  }
+}
+
+function setRetryFeedback(correct: boolean) {
+  const q = currentRetryQuestion.value
+  answeredSet.value.add(q.id)
+  if (correct) correctSet.value.add(q.id)
+  retryFeedback.value = { correct }
+}
 
 onMounted(async () => {
   if (!store.user) return
@@ -160,7 +340,26 @@ async function startRetry() {
   retryAnswer.value = ''
   retryArrAnswer.value = []
   retryAnswers.value = {}
+  retryFeedback.value = null
+  answeredSet.value = new Set()
+  correctSet.value = new Set()
+  confirmMode.value = false
   retrying.value = true
+}
+
+function goToRetry(i: number) {
+  if (i < 0 || i >= retryQuestions.value.length) return
+  saveCurrentAnswer()
+  retryIndex.value = i
+  loadCurrentAnswer()
+  const q = retryQuestions.value[i]
+  if (answeredSet.value.has(q.id)) {
+    retryFeedback.value = {
+      correct: correctSet.value.has(q.id)
+    }
+  } else {
+    retryFeedback.value = null
+  }
 }
 
 function prevRetry() {
@@ -168,6 +367,12 @@ function prevRetry() {
     saveCurrentAnswer()
     retryIndex.value--
     loadCurrentAnswer()
+    const q = currentRetryQuestion.value
+    if (answeredSet.value.has(q.id)) {
+      retryFeedback.value = { correct: correctSet.value.has(q.id) }
+    } else {
+      retryFeedback.value = null
+    }
   }
 }
 
@@ -176,6 +381,12 @@ function nextRetry() {
     saveCurrentAnswer()
     retryIndex.value++
     loadCurrentAnswer()
+    const q = currentRetryQuestion.value
+    if (answeredSet.value.has(q.id)) {
+      retryFeedback.value = { correct: correctSet.value.has(q.id) }
+    } else {
+      retryFeedback.value = null
+    }
   }
 }
 
@@ -243,11 +454,52 @@ async function finishRetry() {
 <style scoped>
 .wrongs-layout { max-width: 1000px; }
 .wrongs-actions { margin-bottom: 16px; }
-.retry-layout { max-width: 700px; margin: 0 auto; }
-.retry-card { margin-bottom: 16px; }
-.q-content { font-size: 15px; line-height: 1.7; margin-bottom: 20px; white-space: pre-wrap; }
-.options-group { display: flex; flex-direction: column; gap: 10px; }
-.retry-nav { display: flex; justify-content: space-between; }
-.result-correct { color: #67c23a; font-weight: 600; }
-.result-wrong { color: #f56c6c; font-weight: 600; }
+
+.retry-layout { display: flex; gap: 20px; align-items: flex-start; }
+.retry-sidebar { width: 160px; flex-shrink: 0; border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; background: var(--el-bg-color); }
+.retry-main { flex: 1; min-width: 0; }
+
+.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-light); flex-shrink: 0; color: var(--el-text-color-primary); }
+.question-list { padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; overflow-y: auto; flex: 1; align-content: flex-start; }
+.question-item { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; border: 2px solid transparent; transition: all 0.1s; color: var(--el-text-color-regular); }
+.question-item.item-unanswered { background: var(--el-fill-color-light); color: var(--el-text-color-placeholder); }
+.question-item.item-correct { background: var(--el-color-success-light-9); color: var(--el-color-success); border-color: var(--el-color-success); }
+.question-item.item-wrong { background: var(--el-color-danger-light-9); color: var(--el-color-danger); border-color: var(--el-color-danger); }
+.question-item.item-current { border-color: var(--el-color-primary); }
+.q-num { font-weight: 600; min-width: 16px; text-align: center; color: inherit; }
+.q-type-badge { font-size: 11px; opacity: 0.7; }
+.badge-single { color: #409eff; }
+.badge-multiple { color: #e6a23c; }
+.badge-judge { color: #67c23a; }
+.badge-fill { color: #909399; }
+.badge-essay { color: #9b59b6; }
+
+.top-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.progress-info { display: flex; align-items: center; gap: 12px; }
+.q-position { font-size: 16px; font-weight: 600; }
+
+.question-card { margin-bottom: 16px; }
+.question-content { font-size: 16px; line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap; }
+
+.options { display: flex; flex-direction: column; gap: 8px; }
+.option-item { border: 1px solid var(--el-border-color); border-radius: 6px; padding: 10px 16px; cursor: pointer; transition: all 0.15s; }
+.option-item:hover { border-color: var(--el-color-primary); background: var(--el-fill-color); }
+.option-item.correct-option { border-color: var(--el-color-success); background: var(--el-color-success-light-9); }
+.option-item.wrong-option { border-color: var(--el-color-danger); background: var(--el-color-danger-light-9); }
+.option-radio, .option-checkbox { width: 100%; }
+
+.multi-actions { margin-top: 8px; }
+
+.fill-area { display: flex; gap: 8px; }
+.fill-btn { flex-shrink: 0; }
+
+.feedback { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 6px; margin-top: 16px; }
+.feedback.correct { background: var(--el-color-success-light-9); color: var(--el-color-success); }
+.feedback.wrong { background: var(--el-color-danger-light-9); color: var(--el-color-danger); }
+.feedback-icon { font-size: 24px; font-weight: 700; }
+.feedback-text { font-size: 14px; }
+.feedback-text span { display: block; margin-top: 2px; color: var(--el-text-color-secondary); }
+
+.bottom-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
+.nav-buttons { display: flex; gap: 8px; }
 </style>
