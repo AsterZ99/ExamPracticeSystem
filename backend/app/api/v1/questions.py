@@ -28,6 +28,12 @@ TYPE_ALIASES = {
 }
 
 
+def _cell_text(value) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
 def _decode_text(raw: bytes) -> str:
     for enc in ("utf-8-sig", "utf-8", "gbk", "gb2312"):
         try:
@@ -51,9 +57,11 @@ def _parse_file(file: UploadFile, skip_rows: int = 0) -> tuple[list[dict], str]:
         wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
         ws = wb.active
         header_row = skip_rows + 1
-        headers = [c.value for c in next(ws.iter_rows(min_row=header_row, max_row=header_row))]
+        headers = [_cell_text(c.value) for c in next(ws.iter_rows(min_row=header_row, max_row=header_row))]
         for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
-            rows.append(dict(zip(headers, row)))
+            parsed = {header: value for header, value in zip(headers, row) if header}
+            if any(value is not None and _cell_text(value) for value in parsed.values()):
+                rows.append(parsed)
     elif ext == "txt":
         text = _decode_text(raw)
         for block in re.split(r"\n\s*\n", text.strip()):
@@ -81,26 +89,35 @@ def _parse_file(file: UploadFile, skip_rows: int = 0) -> tuple[list[dict], str]:
 
 
 def _normalize_type(raw: str) -> str:
-    return TYPE_ALIASES.get(raw.strip(), raw.strip())
+    normalized = _cell_text(raw)
+    return TYPE_ALIASES.get(normalized, normalized)
 
 
 def _get_options(r: dict) -> list[str] | None:
     """Extract options list from a row dict."""
     if r.get("options"):
+        raw_options = r["options"]
+        if isinstance(raw_options, list):
+            return [_cell_text(item) for item in raw_options if _cell_text(item)]
         try:
-            return json.loads(r["options"])
+            parsed = json.loads(_cell_text(raw_options))
         except json.JSONDecodeError:
             return None
+        if isinstance(parsed, list):
+            return [_cell_text(item) for item in parsed if _cell_text(item)]
+        return None
     opt_keys = sorted(k for k in r if k.startswith("option_") and r[k])
     if opt_keys:
-        return [r[k] for k in opt_keys]
+        return [_cell_text(r[k]) for k in opt_keys if _cell_text(r[k])]
     return None
 
 
 def _normalize_answer(r: dict) -> None:
     """Convert option-letter answers (A/B/C) to actual content, and judge symbols (√/×) to Chinese."""
-    answer = r.get("answer", "").strip()
-    qtype = r.get("type", "")
+    answer = _cell_text(r.get("answer"))
+    qtype = _cell_text(r.get("type"))
+    r["answer"] = answer
+    r["type"] = qtype
     if not answer or not qtype:
         return
 
@@ -136,14 +153,21 @@ def _normalize_answer(r: dict) -> None:
 
 def _validate_row(r: dict, index: int) -> list[str]:
     errors = []
+    for field in ("type", "content", "answer"):
+        if field in r:
+            r[field] = _cell_text(r.get(field))
     missing = [field for field in ("type", "content", "answer") if not r.get(field)]
     if missing:
         errors.append(f"缺少必填字段: {', '.join(missing)}")
     if r.get("type") and r["type"] not in VALID_TYPES:
         errors.append(f"非法题型: '{r['type']}'")
     if r.get("options"):
+        if isinstance(r["options"], list):
+            return errors
         try:
-            json.loads(r["options"])
+            parsed = json.loads(_cell_text(r["options"]))
+            if not isinstance(parsed, list):
+                errors.append("非法 options JSON")
         except json.JSONDecodeError:
             errors.append("非法 options JSON")
     return errors
@@ -274,7 +298,7 @@ def import_preview(
         wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
         ws = wb.active
         header_row = sk + 1
-        headers = [c.value for c in next(ws.iter_rows(min_row=header_row, max_row=header_row))]
+        headers = [_cell_text(c.value) for c in next(ws.iter_rows(min_row=header_row, max_row=header_row))]
         sample = []
         total = 0
         for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
@@ -282,8 +306,8 @@ def import_preview(
                 break
             total += 1
             if len(sample) < 5:
-                sample.append(dict(zip(headers, row)))
-        result = {"headers": headers, "sample": sample, "total": total}
+                sample.append({header: value for header, value in zip(headers, row) if header})
+        result = {"headers": [header for header in headers if header], "sample": sample, "total": total}
     elif ext == "txt":
         text = _decode_text(raw)
         blocks = re.split(r"\n\s*\n", text.strip())
@@ -383,7 +407,8 @@ def _apply_mapping(rows: list[dict], mapping: dict[str, str]) -> list[dict]:
         mapped = {}
         for k, v in r.items():
             target = mapping.get(k, k)
-            mapped[target] = v
+            if target:
+                mapped[target] = v
         result.append(mapped)
     return result
 
@@ -423,24 +448,29 @@ def import_questions(
             continue
         opts = None
         if r.get("options"):
-            opts = json.loads(r["options"])
+            if isinstance(r["options"], list):
+                opts = [_cell_text(item) for item in r["options"] if _cell_text(item)]
+            else:
+                opts = json.loads(_cell_text(r["options"]))
+                if isinstance(opts, list):
+                    opts = [_cell_text(item) for item in opts if _cell_text(item)]
         elif r.get("option_a"):
             opt_keys = sorted(k for k in r if k.startswith("option_") and r[k])
-            opts = [r[k] for k in opt_keys]
+            opts = [_cell_text(r[k]) for k in opt_keys if _cell_text(r[k])]
 
         tags = []
         if r.get("source"):
-            tags = r["source"].split(",")
+            tags = [tag.strip() for tag in _cell_text(r["source"]).split(",") if tag.strip()]
         elif r.get("tags"):
-            tags = r["tags"].split(",")
+            tags = [tag.strip() for tag in _cell_text(r["tags"]).split(",") if tag.strip()]
 
         q = Question(
             type=r["type"],
-            content=r["content"],
+            content=_cell_text(r["content"]),
             options=opts,
-            answer=r["answer"],
+            answer=_cell_text(r["answer"]),
             score=1,
-            explanation=r.get("explanation") or None,
+            explanation=_cell_text(r.get("explanation")) or None,
             tags=tags,
             bank_id=bank_id,
         )
