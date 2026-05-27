@@ -41,6 +41,54 @@ pnpm run dev
 
 > 手动启动需要 PostgreSQL。也可 `docker compose up -d db` 仅启动数据库容器。后端启动时会自动建表、补充迁移字段并种子默认管理员。
 
+## 离线部署与迁移
+
+### 生成迁移包（在可联网的开发机上执行）
+
+```bash
+# 1. 构建镜像 + 导出 tar + 打包源码
+.\scripts\export-images.ps1
+
+# 2. 备份数据库
+.\scripts\backup.ps1
+```
+
+产物在 `migration_package/` + 一个 `.sql` 备份文件，拷贝到目标离线机器。
+
+### 部署到离线机器
+
+```bash
+# 1. 加载镜像
+docker load -i migration_package/postgres-16-alpine.tar
+docker load -i migration_package/exam-backend.tar
+docker load -i migration_package/exam-frontend.tar
+
+# 2. 解压源码
+tar xf migration_package/exam-system-source.tar
+
+# 3. 启动服务（会自动建表+种子管理员）
+docker compose up -d
+
+# 4. 恢复数据（如有备份）
+.\scripts\restore.ps1 -InputPath backup_20260528_120000.sql
+```
+
+访问 `http://<服务器IP>:4074`，默认管理员 `admin / admin123`。
+
+### 数据备份与恢复
+
+```bash
+# 备份
+.\scripts\backup.ps1                         # Docker 模式（默认）
+.\scripts\backup.ps1 -Local                  # 本地 PostgreSQL
+
+# 恢复（⚠ 覆盖全部数据）
+.\scripts\restore.ps1 -InputPath backup.sql    # Docker 模式
+.\scripts\restore.ps1 -InputPath backup.sql -Local  # 本地模式
+```
+
+详见 `scripts/backup.ps1` 和 `scripts/restore.ps1` 的 `-Help` 信息。
+
 ## 功能
 
 - **用户系统** — 注册/登录/登出，JWT 鉴权，管理员用户管理
