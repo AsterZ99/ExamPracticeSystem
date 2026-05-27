@@ -6,9 +6,10 @@
       <div class="wrongs-actions">
         <el-button type="primary" @click="startRetry" :disabled="!unmasteredCount">重练错题 ({{ unmasteredCount }})</el-button>
         <el-button type="danger" @click="clearAll" :disabled="!questions.length" style="margin-left:12px">清空错题</el-button>
+        <el-button @click="removeMastered" :disabled="!hasMastered" style="margin-left:8px">一键移除已掌握</el-button>
       </div>
 
-      <el-table :data="displayQuestions" border stripe v-loading="loading">
+      <el-table :data="paginatedQuestions" border stripe v-loading="loading">
         <el-table-column prop="id" label="编号" width="60" />
         <el-table-column prop="content" label="题干" min-width="200" show-overflow-tooltip />
         <el-table-column label="题型" width="80">
@@ -32,7 +33,17 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="!displayQuestions.length" description="暂无错题，继续加油！" />
+      <el-pagination
+        v-if="questions.length > pageSize"
+        v-model:current-page="pageNum"
+        v-model:page-size="pageSize"
+        :total="questions.length"
+        :page-sizes="[10, 20, 50]"
+        layout="sizes, prev, pager, next"
+        background
+        style="margin-top:16px; justify-content:center"
+      />
+      <el-empty v-if="!questions.length" description="暂无错题，继续加油！" />
     </div>
 
     <div v-else class="retry-layout">
@@ -127,7 +138,7 @@
         </el-card>
 
         <div class="bottom-bar">
-          <el-button @click="$router.push('/wrongs')">返回错题本</el-button>
+          <el-button @click="exitRetry">返回错题本</el-button>
           <div class="nav-buttons">
             <el-button v-if="retryIndex > 0" @click="prevRetry">上一题</el-button>
             <el-button v-if="retryIndex < retryQuestions.length - 1" type="primary" @click="nextRetry" :disabled="!retryAnswerGiven">下一题</el-button>
@@ -168,7 +179,12 @@ const answeredSet = ref<Set<number>>(new Set())
 const correctSet = ref<Set<number>>(new Set())
 const confirmMode = ref(false)
 
-const displayQuestions = computed(() => questions.value)
+const pageNum = ref(1)
+const pageSize = ref(20)
+const paginatedQuestions = computed(() => {
+  const start = (pageNum.value - 1) * pageSize.value
+  return questions.value.slice(start, start + pageSize.value)
+})
 
 const typeLabels: Record<string, string> = {
   single: '单选题',
@@ -182,6 +198,7 @@ function typeLabel(t: string): string {
 }
 
 const unmasteredCount = computed(() => questions.value.filter(q => !q.mastered).length)
+const hasMastered = computed(() => questions.value.some(q => q.mastered))
 
 const currentRetryQuestion = computed(() => retryQuestions.value[retryIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], bank_id: null })
 
@@ -320,6 +337,23 @@ async function remove(questionId: number) {
   await http.delete(`/users/${store.user.id}/wrongs/${questionId}`)
   questions.value = questions.value.filter((q) => q.id !== questionId)
   ElMessage.success('已移除')
+}
+
+async function removeMastered() {
+  if (!store.user) return
+  try {
+    await ElMessageBox.confirm('确定一键移除所有已掌握错题吗？', '提示')
+  } catch { return }
+  for (const q of questions.value.filter(q => q.mastered)) {
+    await http.delete(`/users/${store.user.id}/wrongs/${q.id}`)
+  }
+  questions.value = questions.value.filter(q => !q.mastered)
+  ElMessage.success('已移除所有已掌握错题')
+}
+
+function exitRetry() {
+  retrying.value = false
+  fetchWrongs()
 }
 
 async function clearAll() {
