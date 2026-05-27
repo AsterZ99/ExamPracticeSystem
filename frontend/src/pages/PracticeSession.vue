@@ -448,10 +448,10 @@ onMounted(async () => {
 .question-content { font-size: 16px; line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap; }
 
 .options { display: flex; flex-direction: column; gap: 8px; }
-.option-item { border: 1px solid #dcdfe6; border-radius: 6px; padding: 10px 16px; cursor: pointer; transition: all 0.15s; }
-.option-item:hover { border-color: #409eff; background: #f5f7fa; }
-.option-item.correct-option { border-color: #67c23a; background: #f0f9eb; }
-.option-item.wrong-option { border-color: #f56c6c; background: #fef0f0; }
+.option-item { border: 1px solid var(--el-border-color); border-radius: 6px; padding: 10px 16px; cursor: pointer; transition: all 0.15s; }
+.option-item:hover { border-color: var(--el-color-primary); background: var(--el-fill-color); }
+.option-item.correct-option { border-color: var(--el-color-success); background: var(--el-color-success-light-9); }
+.option-item.wrong-option { border-color: var(--el-color-danger); background: var(--el-color-danger-light-9); }
 .option-radio, .option-checkbox { width: 100%; }
 
 .multi-actions { margin-top: 8px; }
@@ -460,16 +460,16 @@ onMounted(async () => {
 .fill-btn { flex-shrink: 0; }
 
 .feedback { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 6px; margin-top: 16px; }
-.feedback.correct { background: #f0f9eb; color: #67c23a; }
-.feedback.wrong { background: #fef0f0; color: #f56c6c; }
+.feedback.correct { background: var(--el-color-success-light-9); color: var(--el-color-success); }
+.feedback.wrong { background: var(--el-color-danger-light-9); color: var(--el-color-danger); }
 .feedback-icon { font-size: 24px; font-weight: 700; }
 .feedback-text { font-size: 14px; }
-.feedback-text span { display: block; margin-top: 2px; color: #606266; }
+.feedback-text span { display: block; margin-top: 2px; color: var(--el-text-color-secondary); }
 
 .bottom-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
 .nav-buttons { display: flex; gap: 8px; }
-.explanation-box { margin-top: 16px; padding: 12px 16px; background: #fdf6ec; border-left: 4px solid #e6a23c; border-radius: 4px; }
-.explanation-title { font-weight: 600; font-size: 14px; color: #e6a23c; margin-bottom: 6px; }
-.explanation-content { font-size: 14px; color: #606266; line-height: 1.6; white-space: pre-wrap; }
+.explanation-box { margin-top: 16px; padding: 12px 16px; background: var(--el-color-warning-light-9); border-left: 4px solid var(--el-color-warning); border-radius: 4px; }
+.explanation-title { font-weight: 600; font-size: 14px; color: var(--el-color-warning); margin-bottom: 6px; }
+.explanation-content { font-size: 14px; color: var(--el-text-color-regular); line-height: 1.6; white-space: pre-wrap; }
 .supplement-wrapper { margin-top: 8px; }
 </style>
