@@ -193,41 +193,41 @@ onUnmounted(() => {
 
 .hero { text-align: center; padding: 32px 0 28px; }
 .hero-title { font-size: 32px; font-weight: 700; margin: 0 0 8px; background: linear-gradient(135deg, #409eff, #9b59b6); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
-.hero-subtitle { font-size: 14px; color: #909399; margin: 0; }
+.hero-subtitle { font-size: 14px; color: var(--el-text-color-secondary); margin: 0; }
 
 .nav-row { margin-bottom: 24px; }
 .nav-card { cursor: pointer; transition: transform .15s; }
 .nav-card:hover { transform: translateY(-3px); }
 .nav-icon { font-size: 28px; margin-bottom: 8px; }
-.nav-label { font-size: 14px; font-weight: 600; color: #303133; }
+.nav-label { font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); }
 
 .stats-row { display: flex; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
-.stat-card { flex: 1; min-width: 140px; display: flex; align-items: center; gap: 14px; background: #fff; border: 1px solid #e4e7ed; border-radius: 8px; padding: 18px 20px; box-shadow: 0 1px 4px rgba(0,0,0,.04); }
+.stat-card { flex: 1; min-width: 140px; display: flex; align-items: center; gap: 14px; background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 8px; padding: 18px 20px; box-shadow: 0 1px 4px rgba(0,0,0,.04); }
 .stat-icon { width: 44px; height: 44px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 20px; flex-shrink: 0; }
 .stat-body { min-width: 0; }
-.stat-value { font-size: 24px; font-weight: 700; line-height: 1.2; }
-.stat-label { font-size: 12px; color: #909399; margin-top: 2px; }
+.stat-value { font-size: 24px; font-weight: 700; line-height: 1.2; color: var(--el-text-color-primary); }
+.stat-label { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 2px; }
 
 .section-card { margin-bottom: 20px; }
-.section-title { font-weight: 600; font-size: 16px; }
+.section-title { font-weight: 600; font-size: 16px; color: var(--el-text-color-primary); }
 
 .metric { margin-bottom: 16px; }
-.metric-header { display: flex; justify-content: space-between; font-size: 13px; color: #606266; margin-bottom: 4px; }
+.metric-header { display: flex; justify-content: space-between; font-size: 13px; color: var(--el-text-color-regular); margin-bottom: 4px; }
 
 .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.info-item { display: flex; justify-content: space-between; padding: 6px 0; font-size: 13px; border-bottom: 1px solid #f2f2f2; }
-.info-label { color: #909399; }
-.info-value { font-weight: 500; color: #303133; }
+.info-item { display: flex; justify-content: space-between; padding: 6px 0; font-size: 13px; border-bottom: 1px solid var(--el-border-color-extra-light); }
+.info-label { color: var(--el-text-color-secondary); }
+.info-value { font-weight: 500; color: var(--el-text-color-primary); }
 
 .stack-section { margin-bottom: 20px; }
 .stack-section:last-child { margin-bottom: 0; }
-.stack-category { font-size: 14px; font-weight: 600; color: #606266; margin: 0 0 10px; }
+.stack-category { font-size: 14px; font-weight: 600; color: var(--el-text-color-regular); margin: 0 0 10px; }
 .stack-items { display: flex; flex-wrap: wrap; gap: 8px; }
-.stack-badge { display: flex; align-items: center; gap: 6px; background: #f5f7fa; border: 1px solid #e4e7ed; border-radius: 20px; padding: 4px 14px; font-size: 13px; }
-.badge-name { color: #909399; text-transform: capitalize; }
-.badge-value { font-weight: 600; color: #303133; }
+.stack-badge { display: flex; align-items: center; gap: 6px; background: var(--el-fill-color-lighter); border: 1px solid var(--el-border-color-light); border-radius: 20px; padding: 4px 14px; font-size: 13px; }
+.badge-name { color: var(--el-text-color-secondary); text-transform: capitalize; }
+.badge-value { font-weight: 600; color: var(--el-text-color-primary); }
 
 .desc-card { margin-bottom: 20px; }
-.desc-card p { font-size: 14px; line-height: 1.8; color: #606266; margin: 0 0 8px; }
+.desc-card p { font-size: 14px; line-height: 1.8; color: var(--el-text-color-regular); margin: 0 0 8px; }
 .desc-card p:last-child { margin-bottom: 0; }
 </style>
