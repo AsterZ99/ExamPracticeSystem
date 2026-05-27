@@ -13,6 +13,7 @@
           得分: {{ result?.score }} / {{ result?.total }}
         </span>
         <span class="exam-progress">已答 {{ answeredCount }} / {{ questions.length }} 题</span>
+        <el-button v-if="!submitted" type="primary" size="small" @click="submit" :loading="submitting">提交答案</el-button>
       </div>
     </el-card>
 
@@ -104,10 +105,7 @@
       </el-card>
     </div>
 
-    <div v-if="!loading && !submitted" class="submit-bar">
-      <el-button type="primary" size="large" @click="submit" :loading="submitting" style="width:300px">提交答案</el-button>
-    </div>
-    <div v-else-if="!loading" class="submit-bar">
+    <div v-if="!loading && submitted" class="submit-bar">
       <el-button @click="$router.push('/exams')">返回考试列表</el-button>
       <el-button v-if="isAdmin" @click="exportResults" type="success">导出成绩 CSV</el-button>
     </div>
@@ -331,7 +329,7 @@ async function submit() {
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
 .loading-wrap { padding: 40px 0; }
 .exam-body { display: flex; gap: 16px; align-items: flex-start; }
-.nav-panel { width: 220px; flex-shrink: 0; }
+.nav-panel { width: 220px; flex-shrink: 0; max-height: calc(100vh - 160px); overflow-y: auto; position: sticky; top: 12px; }
 .nav-section { margin-bottom: 12px; }
 .nav-section-title { font-size: 12px; font-weight: 600; color: #606266; margin-bottom: 4px; padding-left: 2px; }
 .question-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }

@@ -97,6 +97,17 @@ def retry_submit_wrongs(
     return {"results": results}
 
 
+@router.delete("", status_code=status.HTTP_204_NO_CONTENT)
+def clear_wrongs(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    require_self_or_admin(user_id, current_user)
+    db.query(Wrong).filter(Wrong.user_id == user_id).delete()
+    db.commit()
+
+
 @router.delete("/{question_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_wrong(
     user_id: int,

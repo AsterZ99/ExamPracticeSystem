@@ -194,13 +194,20 @@ def submit_exam(
         raw_user_answer = body.answers.get(str(qid), "")
         ua = str(raw_user_answer).strip()
         correct = is_correct_answer(raw_user_answer, question.answer, question.type)
-        if correct:
-            score += per_q_score
-            wrong_record = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == qid).first()
-            update_wrong_on_correct(user_id, qid, wrong_record, db)
-        else:
-            wrong_record = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == qid).first()
-            update_wrong_on_incorrect(user_id, qid, wrong_record, db)
+
+        # Only record wrong/correct for questions the user actually answered
+        has_answer = bool(ua)
+        if question.type == "multiple":
+            has_answer = isinstance(raw_user_answer, list) and len(raw_user_answer) > 0
+
+        if has_answer:
+            if correct:
+                score += per_q_score
+                wrong_record = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == qid).first()
+                update_wrong_on_correct(user_id, qid, wrong_record, db)
+            else:
+                wrong_record = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == qid).first()
+                update_wrong_on_incorrect(user_id, qid, wrong_record, db)
 
         details.append(QuestionResult(
             question_id=qid, correct=correct,

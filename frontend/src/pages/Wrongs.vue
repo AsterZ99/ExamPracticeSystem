@@ -5,6 +5,7 @@
     <div v-if="!retrying" class="wrongs-layout">
       <div class="wrongs-actions">
         <el-button type="primary" @click="startRetry" :disabled="!unmasteredCount">重练错题 ({{ unmasteredCount }})</el-button>
+        <el-button type="danger" @click="clearAll" :disabled="!questions.length" style="margin-left:12px">清空错题</el-button>
       </div>
 
       <el-table :data="displayQuestions" border stripe v-loading="loading">
@@ -72,7 +73,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useUserStore } from '../store/user'
 import http from '../services/http'
 import type { Question } from '../types'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 interface WrongQuestion extends Question {
   wrong_count: number
@@ -126,6 +127,16 @@ async function remove(questionId: number) {
   await http.delete(`/users/${store.user.id}/wrongs/${questionId}`)
   questions.value = questions.value.filter((q) => q.id !== questionId)
   ElMessage.success('已移除')
+}
+
+async function clearAll() {
+  if (!store.user) return
+  try {
+    await ElMessageBox.confirm('确定清空所有错题吗？此操作不可恢复。', '提示')
+  } catch { return }
+  await http.delete(`/users/${store.user.id}/wrongs`)
+  questions.value = []
+  ElMessage.success('错题已清空')
 }
 
 async function startRetry() {

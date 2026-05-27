@@ -26,7 +26,14 @@ def normalize_answer(value: Any, question_type: str) -> Any:
         return [str(parsed).strip().upper()] if str(parsed).strip() else []
 
     text = str(value).strip()
-    if question_type in {"single", "judge"}:
+    if question_type == "judge":
+        normalized = text.upper()
+        if normalized in {"正确", "对", "√", "T"}:
+            return "正确"
+        if normalized in {"错误", "错", "×", "F"}:
+            return "错误"
+        return normalized
+    if question_type == "single":
         return text.upper()
     return text
 

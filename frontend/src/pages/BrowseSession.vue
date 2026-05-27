@@ -39,7 +39,7 @@
         <el-divider />
         <div class="answer-section">
           <div class="answer-label">正确答案：</div>
-          <div class="answer-value">{{ formatAnswer(currentQuestion.answer) }}</div>
+          <div class="answer-value">{{ formatAnswer(currentQuestion.answer, currentQuestion.options, currentQuestion.type) }}</div>
         </div>
 
         <div v-if="currentQuestion.explanation" class="explanation-box">
@@ -86,12 +86,24 @@ function typeLabel(t: string): string {
 
 const currentQuestion = computed(() => questions.value[currentIndex.value])
 
-function formatAnswer(answer: string): string {
+function formatAnswer(answer: string, options: string[] | null | undefined, type?: string): string {
+  if (!options || !options.length || type === 'fill' || type === 'essay') return answer
+
+  const toLabel = (val: string): string => {
+    const idx = options.indexOf(val)
+    if (idx >= 0) return `${String.fromCharCode(65 + idx)}. ${val}`
+    if (val.length === 1 && val >= 'A' && val <= 'F') {
+      const i = val.charCodeAt(0) - 65
+      if (options[i]) return `${val}. ${options[i]}`
+    }
+    return val
+  }
+
   try {
     const parsed: unknown = JSON.parse(answer)
-    if (Array.isArray(parsed)) return parsed.join('，')
+    if (Array.isArray(parsed)) return parsed.map(toLabel).join('；')
   } catch {}
-  return answer
+  return toLabel(answer)
 }
 
 function goTo(i: number) {
@@ -112,10 +124,10 @@ onMounted(async () => {
 <style scoped>
 .loading-container { max-width: 700px; margin: 40px auto; padding: 20px; }
 .browse-layout { display: flex; gap: 20px; align-items: flex-start; }
-.browse-sidebar { width: 160px; flex-shrink: 0; border: 1px solid #e4e7ed; border-radius: 6px; overflow: hidden; }
+.browse-sidebar { width: 160px; flex-shrink: 0; border: 1px solid #e4e7ed; border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; }
 .browse-main { flex: 1; min-width: 0; }
-.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: #f5f7fa; border-bottom: 1px solid #e4e7ed; }
-.question-list { padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: #f5f7fa; border-bottom: 1px solid #e4e7ed; flex-shrink: 0; }
+.question-list { padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; overflow-y: auto; flex: 1; align-content: flex-start; }
 .question-item { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; border: 2px solid transparent; background: #f5f7fa; color: #909399; }
 .question-item.item-current { border-color: #409eff; background: #ecf5ff; color: #409eff; }
 .q-num { font-weight: 600; min-width: 16px; text-align: center; }

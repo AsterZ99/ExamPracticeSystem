@@ -381,6 +381,12 @@
 | 知识补充 | 已实现 | 用户提交知识点补充（练习/考试/背题模式均可），管理员在「知识审批」页审批，批准后直接更新题目解析字段 |
 | 部署 | 已实现 | Docker Compose 部署，前端访问端口 4074 |
 | 自动初始化 | 已实现 | 后端启动时自动执行 Alembic 迁移（`alembic upgrade head`）+ 数据回填 + 种子管理员 `admin / admin123` |
+| 左侧导航栏滚动适配 | 已实现 | 考试/练习/背题模式左侧题目栏增加 max-height + overflow-y 滚动，sticky 定位 |
+| 交卷按钮位置优化 | 已实现 | 考试模式交卷按钮从页面底部移至顶部栏 |
+| 错题本一键清空 | 已实现 | 新增「清空错题」按钮 + 后端 DELETE /users/{id}/wrongs 批量删除 |
+| 错题记录机制优化 | 已实现 | 前端未作答题目（未选选项/未填空）不再计入错题本 |
+| 判断题答案归一比较 | 已实现 | 后端 `normalize_answer` 和前端 `checkAnswer`/`optionClass` 统一归一化 `×/错/错误/F` → `错误`，`√/对/正确/T` → `正确` |
+| 练习/背题模式答案显示优化 | 已实现 | 正确答案展示增加选项字母前缀（`A. 选项内容`），多选用分号分隔 |
 | 权限与数据隔离 | 已实现 | 题目/题库/试卷/错题/排行/看板/系统信息读取接口要求登录，用户私有数据限制本人或管理员访问 |
 | 试卷分享与发布机制 | 已实现 | visibility 字段（private/shared/official），用户可分享个人试卷，管理员可设为官方，列表/权限与可见性一致 |
 | 导入答案格式兼容 | 已实现 | 选项字母（A/B/C）自动转选项内容，√/× 转正确/错误；后端 `_normalize_answer()` 处理 |
@@ -456,8 +462,9 @@
 | 2026-05-27 | XLSX 导入防御：统一单元格文本化，忽略空表头列，跳过空数据行 | L2 | backend/app/api/v1/questions.py、docs/requirements/* | 后端 `compileall`：未执行（当前环境无 Python/uv/Docker 可用） | AC10；补充：答案/选项/标签为数字或日期单元格时不再触发 500，表格样式/空列不影响导入清洗 | 需在目标部署环境重启后端并用用户原始 XLSX 复测 |
 | 2026-05-27 | 修复422错误+默认全量：后端limit提升至10000、list_questions支持types筛选；前端练习/背题默认全部题目、按题型动态统计 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/PracticeConfig.vue、BrowseConfig.vue、docs/* | 后端 `compileall` 通过；前端 `type-check` 通过 | practice/browse默认滑动到所有题目数；题型切换时重新统计；limit超出不再422 | 无 |
 | 2026-05-28 | 注册机制完善：后端增加用户名密码相同校验(400)+中文错误提示；前端http.ts 422解析Pydantic字段错误展示具体原因 | L2 | backend/app/api/v1/users.py、frontend/src/services/http.ts、docs/* | 后端 `compileall` 通过；前端 `type-check` 通过 | 用户名已存在→"该用户名已被注册"；用户名=密码→"用户名和密码不能相同"；422显示字段级错误信息 | 无 |
+| 2026-05-28 | 左侧栏滚动+交卷按钮位置+错题本清空+错题记录优化 | L2 | frontend/src/pages/ExamDetail.vue、PracticeSession.vue、BrowseSession.vue、Wrongs.vue、backend/app/api/v1/exams.py、wrongs.py、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 左侧栏题目过多时可通过滚动条浏览而非长页面；交卷按钮在顶部栏可见；一键清空错题确认后删除全部；未作答题目不再计入错题 | 无 |
+| 2026-05-28 | 判断题答案归一 + 答案显示选项字母 | L2 | frontend/src/pages/PracticeSession.vue、BrowseSession.vue、backend/app/services/answers.py、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 判断题 `×`/`错`/`错误`/`F` 统一判对；答案展示带 `A. ` 前缀 | 无 |
 
-### 变更记录
 ### 变更记录
 | 日期 | 变更内容 |
 |------|---------|
@@ -509,6 +516,8 @@
 | 2026-05-27 | XLSX 导入防御增强：导入阶段统一单元格文本化，忽略空表头列并跳过空数据行，降低 Excel 数字/日期单元格导致服务器 500 的风险 |
 | 2026-05-27 | 修复practice/browse 422错误，默认全量题目：后端limit上限提升至10000，list_questions增加types筛选；前端练习/背题模式动态按题型统计题数、滑块自动拉满 |
 | 2026-05-28 | 完善注册机制：后端新增用户名密码相同校验；错误信息改为中文；前端http.ts 422解析Pydantic字段错误展示具体原因 |
+| 2026-05-28 | 左侧栏滚动+交卷按钮位置+错题本清空+错题记录优化 |
+| 2026-05-28 | 判断题答案归一 + 答案显示选项字母前缀 |
 
 ---
 

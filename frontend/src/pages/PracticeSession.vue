@@ -135,7 +135,7 @@
           <div class="feedback-icon">{{ lastCorrect ? '✓' : '✗' }}</div>
           <div class="feedback-text">
             <strong>{{ lastCorrect ? '正确!' : '错误!' }}</strong>
-            <span v-if="!lastCorrect">正确答案: {{ formatAnswer(currentQuestion.answer) }}</span>
+            <span v-if="!lastCorrect">正确答案: {{ formatAnswer(currentQuestion.answer, currentQuestion.options, currentQuestion.type) }}</span>
           </div>
         </div>
 
@@ -237,6 +237,10 @@ function normalizeMultipleAnswer(answer: string): string[] {
 function optionClass(opt: string): Record<string, boolean> {
   if (!answered.value) return {}
   const q = currentQuestion.value
+  if (q.type === 'judge') return {
+    'correct-option': normalizeJudgeAnswer(q.answer) === normalizeJudgeAnswer(opt),
+    'wrong-option': normalizeJudgeAnswer(q.answer) !== normalizeJudgeAnswer(opt) && normalizeJudgeAnswer(currentUserAnswer.value) === normalizeJudgeAnswer(opt),
+  }
   const correctList = q.type === 'multiple' ? normalizeMultipleAnswer(q.answer) : [q.answer]
   const isCorrect = correctList.includes(opt)
   const isSelected = currentUserAnswer.value.includes(opt)
@@ -246,12 +250,29 @@ function optionClass(opt: string): Record<string, boolean> {
   }
 }
 
-function formatAnswer(answer: string): string {
+function formatAnswer(answer: string, options: string[] | null | undefined, type?: string): string {
+  if (!options || !options.length || type === 'fill' || type === 'essay') return answer
+
+  const toLabel = (val: string): string => {
+    const idx = options.indexOf(val)
+    if (idx >= 0) return `${String.fromCharCode(65 + idx)}. ${val}`
+    if (val.length === 1 && val >= 'A' && val <= 'F') {
+      const i = val.charCodeAt(0) - 65
+      if (options[i]) return `${val}. ${options[i]}`
+    }
+    return val
+  }
+
   try {
     const parsed: unknown = JSON.parse(answer)
-    if (Array.isArray(parsed)) return parsed.join('，')
+    if (Array.isArray(parsed)) return parsed.map(toLabel).join('；')
   } catch {}
-  return answer
+  return toLabel(answer)
+}
+
+function normalizeJudgeAnswer(val: string): string {
+  const map: Record<string, string> = { '正确': '正确', '对': '正确', '√': '正确', 'T': '正确', 't': '正确', '错误': '错误', '错': '错误', '×': '错误', 'F': '错误', 'f': '错误' }
+  return map[val.trim()] || val.trim()
 }
 
 function checkAnswer(userAnswer: string): boolean {
@@ -262,6 +283,7 @@ function checkAnswer(userAnswer: string): boolean {
     return sortedUser.length === sortedCorrect.length &&
       sortedUser.every((v, i) => v === sortedCorrect[i])
   }
+  if (q.type === 'judge') return normalizeJudgeAnswer(userAnswer) === normalizeJudgeAnswer(q.answer)
   return userAnswer.trim() === q.answer.trim()
 }
 
@@ -385,11 +407,11 @@ onMounted(async () => {
 .summary-stat .lbl { font-size: 14px; color: #909399; }
 
 .practice-layout { display: flex; gap: 20px; align-items: flex-start; }
-.practice-sidebar { width: 160px; flex-shrink: 0; border: 1px solid #e4e7ed; border-radius: 6px; overflow: hidden; }
+.practice-sidebar { width: 160px; flex-shrink: 0; border: 1px solid #e4e7ed; border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; }
 .practice-main { flex: 1; min-width: 0; }
 
-.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: #f5f7fa; border-bottom: 1px solid #e4e7ed; }
-.question-list { padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: #f5f7fa; border-bottom: 1px solid #e4e7ed; flex-shrink: 0; }
+.question-list { padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; overflow-y: auto; flex: 1; align-content: flex-start; }
 .question-item { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; border: 2px solid transparent; transition: all 0.1s; }
 .question-item.item-unanswered { background: #f5f7fa; color: #909399; }
 .question-item.item-correct { background: #f0f9eb; color: #67c23a; border-color: #67c23a; }
