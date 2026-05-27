@@ -5,7 +5,7 @@
     <el-tabs v-model="activeTab">
       <el-tab-pane label="待审批" name="pending">
         <el-table :data="pendingItems" border stripe v-loading="loading" empty-text="暂无待审批的知识补充">
-          <el-table-column prop="id" label="ID" width="60" />
+          <el-table-column prop="id" label="编号" width="60" />
           <el-table-column prop="question_id" label="题目ID" width="80" />
           <el-table-column prop="username" label="用户" width="100" />
           <el-table-column prop="content" label="内容" min-width="300" show-overflow-tooltip />
@@ -22,7 +22,7 @@
       </el-tab-pane>
       <el-tab-pane label="已采纳" name="approved">
         <el-table :data="approvedItems" border stripe empty-text="暂无已采纳的知识补充">
-          <el-table-column prop="id" label="ID" width="60" />
+          <el-table-column prop="id" label="编号" width="60" />
           <el-table-column prop="question_id" label="题目ID" width="80" />
           <el-table-column prop="username" label="用户" width="100" />
           <el-table-column prop="content" label="内容" min-width="300" show-overflow-tooltip />
@@ -33,7 +33,7 @@
       </el-tab-pane>
       <el-tab-pane label="已驳回" name="rejected">
         <el-table :data="rejectedItems" border stripe empty-text="暂无已驳回的知识补充">
-          <el-table-column prop="id" label="ID" width="60" />
+          <el-table-column prop="id" label="编号" width="60" />
           <el-table-column prop="question_id" label="题目ID" width="80" />
           <el-table-column prop="username" label="用户" width="100" />
           <el-table-column prop="content" label="内容" min-width="300" show-overflow-tooltip />

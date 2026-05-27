@@ -42,7 +42,7 @@ content: 中国的首都是？
 options: ["北京","上海","广州","深圳"]
 answer: 北京
 tags: 地理</pre>
-          必填：type / content / answer；支持题型：single / multiple / judge / fill / essay
+          必填：题型(type) / 题干(content) / 答案(answer)；支持题型：单选题(single) / 多选题(multiple) / 判断题(judge) / 填空题(fill) / 简答题(essay)
         </el-alert>
       </el-collapse-transition>
     </el-card>
@@ -68,8 +68,10 @@ tags: 地理</pre>
           <el-table-column type="expand">
             <template #default="{ row }">
               <el-table :data="row" border size="small">
-                <el-table-column prop="id" label="ID" width="60" />
-                <el-table-column prop="type" label="题型" width="80" />
+                <el-table-column prop="id" label="编号" width="60" />
+                <el-table-column label="题型" width="80">
+                  <template #default="{ row }">{{ typeLabel(row.type) }}</template>
+                </el-table-column>
                 <el-table-column prop="content" label="题干" show-overflow-tooltip />
                 <el-table-column prop="answer" label="答案" width="150" show-overflow-tooltip />
               </el-table>
@@ -88,9 +90,11 @@ tags: 地理</pre>
     </el-dialog>
 
     <el-table :data="questions" border stripe v-loading="loading">
-      <el-table-column prop="id" label="ID" width="60" />
+      <el-table-column prop="id" label="编号" width="60" />
       <el-table-column prop="content" label="题干" min-width="300" show-overflow-tooltip />
-      <el-table-column prop="type" label="题型" width="100" />
+      <el-table-column label="题型" width="100">
+        <template #default="{ row }">{{ typeLabel(row.type) }}</template>
+      </el-table-column>
       <el-table-column label="操作" width="160">
         <template #default="{ row }">
           <el-button @click="openEdit(row)" size="small">编辑</el-button>
@@ -151,7 +155,7 @@ tags: 地理</pre>
         </el-table-column>
       </el-table>
       <div style="font-size:12px;color:#909399;margin-bottom:8px">
-        提示：题型 (type) 和题干 (content) 为必填字段。<code>type</code> 可选值：single / multiple / judge / fill / essay
+        提示：题型 (type) 和题干 (content) 为必填字段。<code>type</code> 可选值：单选题(single) / 多选题(multiple) / 判断题(judge) / 填空题(fill) / 简答题(essay)
       </div>
 
       <el-collapse-transition>
@@ -223,6 +227,17 @@ import { ElMessage } from 'element-plus'
 import * as XLSX from 'xlsx'
 
 const route = useRoute()
+const typeLabels: Record<string, string> = {
+  single: '单选题',
+  multiple: '多选题',
+  judge: '判断题',
+  fill: '填空题',
+  essay: '简答题',
+}
+function typeLabel(t: string): string {
+  return typeLabels[t] || t
+}
+
 const bankId = Number(route.params.bankId)
 
 const questions = ref<Question[]>([])

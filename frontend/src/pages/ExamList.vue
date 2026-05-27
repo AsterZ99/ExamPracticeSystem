@@ -10,7 +10,7 @@
 
     <el-divider content-position="left">官方试卷</el-divider>
     <el-table :data="officialExams" border stripe style="margin-bottom:24px">
-      <el-table-column prop="id" label="ID" width="60" />
+      <el-table-column prop="id" label="编号" width="60" />
       <el-table-column prop="name" label="名称" min-width="160" />
       <el-table-column label="题库" width="120">
         <template #default="{ row }">{{ bankName(row.bank_id) }}</template>
@@ -26,10 +26,12 @@
       <el-table-column label="创建时间">
         <template #default="{ row }">{{ formatTime(row.create_time) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="240">
+      <el-table-column label="操作" width="320">
         <template #default="{ row }">
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
           <el-button v-if="isAdmin" @click="exportResults(row.id)" size="small">导出成绩</el-button>
+          <el-button v-if="isAdmin" @click="openRename(row)" size="small" type="warning">重命名</el-button>
+          <el-button v-if="isAdmin" @click="handleDelete(row)" size="small" type="danger">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -37,7 +39,7 @@
     <template v-if="sharedExams.length">
       <el-divider content-position="left">共享试卷</el-divider>
       <el-table :data="sharedExams" border stripe style="margin-bottom:24px">
-        <el-table-column prop="id" label="ID" width="60" />
+        <el-table-column prop="id" label="编号" width="60" />
         <el-table-column prop="name" label="名称" min-width="160" />
         <el-table-column label="题库" width="120">
           <template #default="{ row }">{{ bankName(row.bank_id) }}</template>
@@ -55,9 +57,11 @@
       <el-table-column label="创建时间">
         <template #default="{ row }">{{ formatTime(row.create_time) }}</template>
       </el-table-column>
-        <el-table-column label="操作" width="160">
+        <el-table-column label="操作" width="260">
           <template #default="{ row }">
             <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
+            <el-button v-if="isAdmin" @click="openRename(row)" size="small" type="warning">重命名</el-button>
+            <el-button v-if="isAdmin" @click="handleDelete(row)" size="small" type="danger">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -65,7 +69,7 @@
 
     <el-divider content-position="left">我的组卷</el-divider>
     <el-table :data="personalExams" border stripe>
-      <el-table-column prop="id" label="ID" width="60" />
+      <el-table-column prop="id" label="编号" width="60" />
       <el-table-column prop="name" label="名称" min-width="160" />
       <el-table-column label="题库" width="120">
         <template #default="{ row }">{{ bankName(row.bank_id) }}</template>
@@ -87,12 +91,14 @@
       <el-table-column label="创建时间">
         <template #default="{ row }">{{ formatTime(row.create_time) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="320">
+      <el-table-column label="操作" width="430">
         <template #default="{ row }">
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
           <el-button v-if="row.visibility === 'private'" @click="changeVisibility(row, 'shared')" size="small" type="success">分享</el-button>
           <el-button v-if="row.visibility === 'shared'" @click="changeVisibility(row, 'private')" size="small" type="info">取消分享</el-button>
           <el-button v-if="isAdmin && row.visibility !== 'official'" @click="changeVisibility(row, 'official')" size="small" type="warning">设为官方</el-button>
+          <el-button @click="openRename(row)" size="small" type="warning">重命名</el-button>
+          <el-button @click="handleDelete(row)" size="small" type="danger">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -137,6 +143,18 @@
         <el-button type="primary" @click="createExam" :disabled="!canCreate" :loading="creating">创建</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="showRename" title="重命名试卷" width="400px">
+      <el-form @submit.prevent="doRename">
+        <el-form-item label="试卷名称">
+          <el-input v-model="renameForm.name" autofocus @keyup.enter="doRename" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="showRename = false">取消</el-button>
+        <el-button type="primary" @click="doRename" :loading="renaming">确认</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -145,7 +163,7 @@ import { ref, computed, onMounted } from 'vue'
 import http from '../services/http'
 import { useUserStore } from '../store/user'
 import type { Exam, QuestionBank } from '../types'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 const userStore = useUserStore()
 const isAdmin = computed(() => userStore.user?.role === 'admin')
@@ -276,6 +294,38 @@ async function createExam() {
   } finally {
     creating.value = false
   }
+}
+
+const showRename = ref(false)
+const renaming = ref(false)
+const renameForm = ref({ id: 0, name: '' })
+
+function openRename(exam: Exam) {
+  renameForm.value = { id: exam.id, name: exam.name }
+  showRename.value = true
+}
+
+async function doRename() {
+  if (!renameForm.value.name.trim()) return
+  renaming.value = true
+  try {
+    await http.put(`/exams/${renameForm.value.id}`, { name: renameForm.value.name.trim() })
+    ElMessage.success('重命名成功')
+    showRename.value = false
+    const res = await http.get('/exams')
+    exams.value = res.data
+  } finally {
+    renaming.value = false
+  }
+}
+
+async function handleDelete(exam: Exam) {
+  try {
+    await ElMessageBox.confirm(`确定删除试卷「${exam.name}」吗？关联的答题记录也将一并删除。`, '提示')
+  } catch { return }
+  await http.delete(`/exams/${exam.id}`)
+  exams.value = exams.value.filter((e) => e.id !== exam.id)
+  ElMessage.success('已删除')
 }
 </script>
 

@@ -80,7 +80,7 @@
           <template #header>📦 后端信息</template>
           <div class="db-info">
             <div class="db-row"><span class="db-label">版本</span><span class="db-value">{{ data?.backend?.version }}</span></div>
-            <div class="db-row"><span class="db-label">Python</span><span class="db-value">{{ data?.backend?.python_version }}</span></div>
+            <div class="db-row"><span class="db-label">Python 版本</span><span class="db-value">{{ data?.backend?.python_version }}</span></div>
             <div class="db-row"><span class="db-label">平台</span><span class="db-value">{{ data?.backend?.platform }}</span></div>
             <div class="db-row"><span class="db-label">主机名</span><span class="db-value">{{ data?.backend?.hostname }}</span></div>
             <div class="db-row"><span class="db-label">启动时间</span><span class="db-value">{{ data?.backend?.startup_time }}</span></div>

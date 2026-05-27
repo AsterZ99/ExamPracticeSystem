@@ -16,6 +16,11 @@ class ExamCreate(BaseModel):
     bank_id: int | None = None
 
 
+class ExamUpdate(BaseModel):
+    name: str | None = None
+    duration_minutes: int | None = Field(None, ge=1)
+
+
 class VisibilityUpdate(BaseModel):
     visibility: str = Field(..., pattern=r"^(private|shared|official)$")
 

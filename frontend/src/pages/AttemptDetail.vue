@@ -95,7 +95,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { AttemptDetail, QuestionDetail } from '../types'
@@ -174,6 +174,20 @@ function goTo(i: number) {
 
 function prev() { goTo(currentIndex.value - 1) }
 function next() { goTo(currentIndex.value + 1) }
+
+function onKeydown(e: KeyboardEvent) {
+  if (loading.value) return
+  if (e.key === 'ArrowLeft' && currentIndex.value > 0) {
+    e.preventDefault()
+    prev()
+  } else if (e.key === 'ArrowRight' && currentIndex.value < detail.value.details.length - 1) {
+    e.preventDefault()
+    next()
+  }
+}
+
+onMounted(() => document.addEventListener('keydown', onKeydown))
+onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 onMounted(async () => {
   const res = await http.get(`/attempts/${attemptId.value}`)

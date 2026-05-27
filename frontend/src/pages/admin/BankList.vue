@@ -4,7 +4,7 @@
     <el-button type="primary" style="margin-bottom:12px" @click="openCreate">新建题库</el-button>
 
     <el-table :data="banks" border stripe v-loading="loading">
-      <el-table-column prop="id" label="ID" width="60" />
+      <el-table-column prop="id" label="编号" width="60" />
       <el-table-column prop="name" label="题库名称" min-width="200" />
       <el-table-column prop="description" label="描述" min-width="300" show-overflow-tooltip />
       <el-table-column label="操作" width="240">

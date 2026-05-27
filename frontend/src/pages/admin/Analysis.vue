@@ -27,7 +27,9 @@
       <el-table :data="dash.worst_questions" border stripe v-loading="loading" empty-text="暂无数据（至少需要 3 次答题记录）">
         <el-table-column label="#" type="index" width="50" />
         <el-table-column prop="content" label="题干" min-width="300" show-overflow-tooltip />
-        <el-table-column prop="type" label="题型" width="80" />
+        <el-table-column label="题型" width="80">
+          <template #default="{ row }">{{ typeLabel(row.type) }}</template>
+        </el-table-column>
         <el-table-column label="正确率" width="120">
           <template #default="{ row }">
             <el-progress :percentage="+(row.correct_rate * 100).toFixed(1)" :color="rateColor(row.correct_rate)" />
@@ -45,7 +47,9 @@
       <el-table :data="dash.most_wrong_questions" border stripe v-loading="loading" empty-text="暂无数据">
         <el-table-column label="#" type="index" width="50" />
         <el-table-column prop="content" label="题干" min-width="300" show-overflow-tooltip />
-        <el-table-column prop="type" label="题型" width="80" />
+        <el-table-column label="题型" width="80">
+          <template #default="{ row }">{{ typeLabel(row.type) }}</template>
+        </el-table-column>
         <el-table-column prop="wrong_count" label="错误次数" width="100">
           <template #default="{ row }">
             <el-tag :type="row.wrong_count > 20 ? 'danger' : row.wrong_count > 10 ? 'warning' : 'info'">{{ row.wrong_count }}</el-tag>
@@ -96,6 +100,17 @@ import { useUserStore } from '../../store/user'
 import http from '../../services/http'
 import type { AnalysisDashboard, QuestionBank } from '../../types'
 import { ElMessage } from 'element-plus'
+
+const typeLabels: Record<string, string> = {
+  single: '单选题',
+  multiple: '多选题',
+  judge: '判断题',
+  fill: '填空题',
+  essay: '简答题',
+}
+function typeLabel(t: string): string {
+  return typeLabels[t] || t
+}
 
 const store = useUserStore()
 const loading = ref(false)

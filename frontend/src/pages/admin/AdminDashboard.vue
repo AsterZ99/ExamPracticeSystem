@@ -49,8 +49,8 @@
           <template #header>🕐 最近提交记录</template>
           <el-table :data="data.recent_submissions" border stripe v-loading="loading" size="small" empty-text="暂无提交" max-height="300">
             <el-table-column prop="username" label="用户" width="80" />
-            <el-table-column prop="attempt_id" label="ID" width="60" />
-            <el-table-column prop="exam_id" label="试卷ID" width="70" />
+            <el-table-column prop="attempt_id" label="编号" width="60" />
+            <el-table-column prop="exam_id" label="试卷编号" width="70" />
             <el-table-column prop="score" label="得分" width="70" sortable />
             <el-table-column prop="timestamp" label="时间" min-width="140">
               <template #default="{ row }">{{ formatTime(row.timestamp) }}</template>

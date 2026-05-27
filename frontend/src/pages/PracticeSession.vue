@@ -162,7 +162,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { Question } from '../types'
@@ -302,6 +302,20 @@ function goTo(index: number) {
   restoreQuestion(index)
 }
 
+function onKeydown(e: KeyboardEvent) {
+  if (loading.value || finished.value) return
+  if (e.key === 'ArrowLeft' && currentIndex.value > 0) {
+    e.preventDefault()
+    goTo(currentIndex.value - 1)
+  } else if (e.key === 'ArrowRight' && currentIndex.value < questions.value.length - 1 && answered.value) {
+    e.preventDefault()
+    goTo(currentIndex.value + 1)
+  }
+}
+
+onMounted(() => document.addEventListener('keydown', onKeydown))
+onUnmounted(() => document.removeEventListener('keydown', onKeydown))
+
 function restoreQuestion(index: number) {
   const state = answerStates.value[index]
   if (state) {
@@ -407,17 +421,17 @@ onMounted(async () => {
 .summary-stat .lbl { font-size: 14px; color: #909399; }
 
 .practice-layout { display: flex; gap: 20px; align-items: flex-start; }
-.practice-sidebar { width: 160px; flex-shrink: 0; border: 1px solid #e4e7ed; border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; }
+.practice-sidebar { width: 160px; flex-shrink: 0; border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; background: var(--el-bg-color); }
 .practice-main { flex: 1; min-width: 0; }
 
-.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: #f5f7fa; border-bottom: 1px solid #e4e7ed; flex-shrink: 0; }
+.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-light); flex-shrink: 0; color: var(--el-text-color-primary); }
 .question-list { padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; overflow-y: auto; flex: 1; align-content: flex-start; }
-.question-item { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; border: 2px solid transparent; transition: all 0.1s; }
-.question-item.item-unanswered { background: #f5f7fa; color: #909399; }
-.question-item.item-correct { background: #f0f9eb; color: #67c23a; border-color: #67c23a; }
-.question-item.item-wrong { background: #fef0f0; color: #f56c6c; border-color: #f56c6c; }
-.question-item.item-current { border-color: #409eff; }
-.q-num { font-weight: 600; min-width: 16px; text-align: center; }
+.question-item { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; border: 2px solid transparent; transition: all 0.1s; color: var(--el-text-color-regular); }
+.question-item.item-unanswered { background: var(--el-fill-color-light); color: var(--el-text-color-placeholder); }
+.question-item.item-correct { background: var(--el-color-success-light-9); color: var(--el-color-success); border-color: var(--el-color-success); }
+.question-item.item-wrong { background: var(--el-color-danger-light-9); color: var(--el-color-danger); border-color: var(--el-color-danger); }
+.question-item.item-current { border-color: var(--el-color-primary); }
+.q-num { font-weight: 600; min-width: 16px; text-align: center; color: inherit; }
 .q-type-badge { font-size: 11px; opacity: 0.7; }
 .badge-single { color: #409eff; }
 .badge-multiple { color: #e6a23c; }

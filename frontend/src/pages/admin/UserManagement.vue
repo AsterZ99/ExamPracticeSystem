@@ -8,11 +8,11 @@
         </div>
 
         <el-table :data="users" border stripe v-loading="loading">
-          <el-table-column prop="id" label="ID" width="60" />
+          <el-table-column prop="id" label="编号" width="60" />
           <el-table-column prop="username" label="用户名" min-width="160" />
           <el-table-column prop="role" label="角色" width="100">
             <template #default="{ row }">
-              <el-tag :type="row.role === 'admin' ? 'danger' : 'info'">{{ row.role }}</el-tag>
+              <el-tag :type="row.role === 'admin' ? 'danger' : 'info'">{{ roleLabels[row.role] || row.role }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column prop="create_time" label="注册时间" min-width="180" />
@@ -43,11 +43,11 @@
       <el-tab-pane label="重置申请" name="requests">
         <h1>密码重置申请</h1>
         <el-table :data="resetRequests" border stripe v-loading="loadingRequests" empty-text="暂无待处理的申请">
-          <el-table-column prop="id" label="ID" width="60" />
+          <el-table-column prop="id" label="编号" width="60" />
           <el-table-column prop="username" label="用户名" min-width="160" />
           <el-table-column prop="status" label="状态" width="100">
             <template #default="{ row }">
-              <el-tag :type="row.status === 'pending' ? 'warning' : 'success'">{{ row.status }}</el-tag>
+              <el-tag :type="row.status === 'pending' ? 'warning' : 'success'">{{ statusLabels[row.status] || row.status }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column prop="created_at" label="申请时间" min-width="180" />
@@ -112,6 +112,9 @@ interface ResetRequest {
   created_at: string
   reviewed_at: string | null
 }
+
+const roleLabels: Record<string, string> = { admin: '管理员', user: '普通用户' }
+const statusLabels: Record<string, string> = { pending: '待处理', approved: '已处理', rejected: '已驳回' }
 
 const store = useUserStore()
 const currentUserId = computed(() => store.user?.id)

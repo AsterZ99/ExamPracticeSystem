@@ -14,7 +14,7 @@ from app.models.question import Question
 from app.models.attempt import Attempt
 from app.models.wrong import Wrong
 from app.services.answers import update_wrong_on_correct, update_wrong_on_incorrect
-from app.schemas.exam import ExamCreate, ExamOut, VisibilityUpdate
+from app.schemas.exam import ExamCreate, ExamOut, ExamUpdate, VisibilityUpdate
 from app.schemas.question import QuestionOut
 from app.schemas.attempt import AttemptSubmit, AttemptOut, AttemptResult, QuestionResult
 from app.models.user import User
@@ -274,6 +274,46 @@ def update_visibility(
     db.commit()
     db.refresh(exam)
     return _exam_to_out(exam)
+
+
+@router.put("/{exam_id}", response_model=ExamOut)
+def update_exam(
+    exam_id: int,
+    body: ExamUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    exam = db.query(Exam).filter(Exam.id == exam_id).first()
+    if not exam:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
+    if current_user.role != "admin" and exam.creator_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to edit this exam")
+    if body.name is not None:
+        exam.name = body.name
+    if body.duration_minutes is not None:
+        exam.duration_minutes = body.duration_minutes
+    db.commit()
+    db.refresh(exam)
+    return _exam_to_out(exam)
+
+
+@router.delete("/{exam_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_exam(
+    exam_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    exam = db.query(Exam).filter(Exam.id == exam_id).first()
+    if not exam:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
+    if current_user.role != "admin" and exam.creator_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to delete this exam")
+    from app.models.attempt import Attempt
+    from app.models.exam_section import ExamSection
+    db.query(ExamSection).filter(ExamSection.exam_id == exam_id).delete()
+    db.query(Attempt).filter(Attempt.exam_id == exam_id).delete()
+    db.delete(exam)
+    db.commit()
 
 
 @router.get("/{exam_id}/export")

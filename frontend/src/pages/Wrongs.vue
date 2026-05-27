@@ -9,9 +9,11 @@
       </div>
 
       <el-table :data="displayQuestions" border stripe v-loading="loading">
-        <el-table-column prop="id" label="ID" width="60" />
+        <el-table-column prop="id" label="编号" width="60" />
         <el-table-column prop="content" label="题干" min-width="200" show-overflow-tooltip />
-        <el-table-column prop="type" label="题型" width="80" />
+        <el-table-column label="题型" width="80">
+          <template #default="{ row }">{{ typeLabel(row.type) }}</template>
+        </el-table-column>
         <el-table-column label="错误次数" width="90">
           <template #default="{ row }">{{ row.wrong_count }} 次</template>
         </el-table-column>
@@ -69,7 +71,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useUserStore } from '../store/user'
 import http from '../services/http'
 import type { Question } from '../types'
@@ -94,6 +96,17 @@ const retryAnswers = ref<Record<string, string | string[]>>({})
 const submitting = ref(false)
 
 const displayQuestions = computed(() => questions.value)
+
+const typeLabels: Record<string, string> = {
+  single: '单选题',
+  multiple: '多选题',
+  judge: '判断题',
+  fill: '填空题',
+  essay: '简答题',
+}
+function typeLabel(t: string): string {
+  return typeLabels[t] || t
+}
 
 const unmasteredCount = computed(() => questions.value.filter(q => !q.mastered).length)
 
@@ -191,6 +204,20 @@ function loadCurrentAnswer() {
     retryArrAnswer.value = []
   }
 }
+
+function onKeydown(e: KeyboardEvent) {
+  if (!retrying.value) return
+  if (e.key === 'ArrowLeft' && retryIndex.value > 0) {
+    e.preventDefault()
+    prevRetry()
+  } else if (e.key === 'ArrowRight' && retryIndex.value < retryQuestions.value.length - 1 && retryAnswerGiven.value) {
+    e.preventDefault()
+    nextRetry()
+  }
+}
+
+onMounted(() => document.addEventListener('keydown', onKeydown))
+onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 async function finishRetry() {
   saveCurrentAnswer()
