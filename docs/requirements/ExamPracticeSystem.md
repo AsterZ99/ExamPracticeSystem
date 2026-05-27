@@ -387,6 +387,7 @@
 | 错题记录机制优化 | 已实现 | 前端未作答题目（未选选项/未填空）不再计入错题本 |
 | 判断题答案归一比较 | 已实现 | 后端 `normalize_answer` 和前端 `checkAnswer`/`optionClass` 统一归一化 `×/错/错误/F` → `错误`，`√/对/正确/T` → `正确` |
 | 练习/背题模式答案显示优化 | 已实现 | 正确答案展示增加选项字母前缀（`A. 选项内容`），多选用分号分隔 |
+| 主题切换（亮/暗/护眼） | 已实现 | Pinia store + localStorage 持久化；亮色 Element Plus 默认，暗色内置 dark mode，护眼豆沙绿 CSS 变量覆盖 |
 | 权限与数据隔离 | 已实现 | 题目/题库/试卷/错题/排行/看板/系统信息读取接口要求登录，用户私有数据限制本人或管理员访问 |
 | 试卷分享与发布机制 | 已实现 | visibility 字段（private/shared/official），用户可分享个人试卷，管理员可设为官方，列表/权限与可见性一致 |
 | 导入答案格式兼容 | 已实现 | 选项字母（A/B/C）自动转选项内容，√/× 转正确/错误；后端 `_normalize_answer()` 处理 |
@@ -464,6 +465,7 @@
 | 2026-05-28 | 注册机制完善：后端增加用户名密码相同校验(400)+中文错误提示；前端http.ts 422解析Pydantic字段错误展示具体原因 | L2 | backend/app/api/v1/users.py、frontend/src/services/http.ts、docs/* | 后端 `compileall` 通过；前端 `type-check` 通过 | 用户名已存在→"该用户名已被注册"；用户名=密码→"用户名和密码不能相同"；422显示字段级错误信息 | 无 |
 | 2026-05-28 | 左侧栏滚动+交卷按钮位置+错题本清空+错题记录优化 | L2 | frontend/src/pages/ExamDetail.vue、PracticeSession.vue、BrowseSession.vue、Wrongs.vue、backend/app/api/v1/exams.py、wrongs.py、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 左侧栏题目过多时可通过滚动条浏览而非长页面；交卷按钮在顶部栏可见；一键清空错题确认后删除全部；未作答题目不再计入错题 | 无 |
 | 2026-05-28 | 判断题答案归一 + 答案显示选项字母 | L2 | frontend/src/pages/PracticeSession.vue、BrowseSession.vue、backend/app/services/answers.py、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 判断题 `×`/`错`/`错误`/`F` 统一判对；答案展示带 `A. ` 前缀 | 无 |
+| 2026-05-28 | 主题切换（亮/暗/护眼） | L2 | frontend/src/store/theme.ts、frontend/src/App.vue、docs/* | 前端 `type-check`：通过 | 顶部栏三按钮切换亮/暗/护眼模式；localStorage 持久化；护眼模式豆沙绿背景 | 无 |
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -518,6 +520,7 @@
 | 2026-05-28 | 完善注册机制：后端新增用户名密码相同校验；错误信息改为中文；前端http.ts 422解析Pydantic字段错误展示具体原因 |
 | 2026-05-28 | 左侧栏滚动+交卷按钮位置+错题本清空+错题记录优化 |
 | 2026-05-28 | 判断题答案归一 + 答案显示选项字母前缀 |
+| 2026-05-28 | 主题切换（亮/暗/护眼） |
 
 ---
 

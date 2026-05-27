@@ -21,6 +21,17 @@
                 <el-menu-item index="/admin/users">用户管理</el-menu-item>
               </el-sub-menu>
           </el-menu>
+          <div class="theme-switcher">
+            <el-tooltip content="亮色" placement="bottom">
+              <el-button :type="themeStore.theme === 'light' ? 'primary' : 'default'" size="small" circle @click="themeStore.setTheme('light')">☀</el-button>
+            </el-tooltip>
+            <el-tooltip content="暗色" placement="bottom">
+              <el-button :type="themeStore.theme === 'dark' ? 'primary' : 'default'" size="small" circle @click="themeStore.setTheme('dark')">🌙</el-button>
+            </el-tooltip>
+            <el-tooltip content="护眼" placement="bottom">
+              <el-button :type="themeStore.theme === 'eyecare' ? 'primary' : 'default'" size="small" circle @click="themeStore.setTheme('eyecare')">🌿</el-button>
+            </el-tooltip>
+          </div>
           <div class="user-info">
             <el-dropdown trigger="click">
               <span class="user-dropdown">
@@ -61,10 +72,12 @@
 import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from './store/user'
+import { useThemeStore } from './store/theme'
 import http from './services/http'
 import { ElMessage } from 'element-plus'
 
 const store = useUserStore()
+const themeStore = useThemeStore()
 const router = useRouter()
 
 const showPassword = ref(false)
@@ -100,9 +113,37 @@ function handleLogout() {
 </script>
 
 <style>
+@import 'element-plus/theme-chalk/dark/css-vars.css';
+
 .header-inner { display: flex; align-items: center; justify-content: space-between; height: 100%; }
 .nav-menu { flex: 1; border-bottom: none !important; }
-.user-info { flex-shrink: 0; margin-left: 16px; }
+.theme-switcher { display: flex; align-items: center; gap: 4px; margin: 0 12px; flex-shrink: 0; }
+.theme-switcher .el-button { font-size: 15px; }
+.user-info { flex-shrink: 0; margin-left: 4px; }
 .user-dropdown { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.username { font-size: 14px; color: #303133; }
+.username { font-size: 14px; color: var(--el-text-color-primary); }
+
+.theme-eyecare {
+  --el-bg-color: #d4e6d8;
+  --el-bg-color-overlay: #d4e6d8;
+  --el-bg-color-page: #c7edcc;
+  --el-text-color-primary: #2d4a2d;
+  --el-text-color-regular: #3a5a3a;
+  --el-text-color-secondary: #4a6a4a;
+  --el-border-color: #a8c9ab;
+  --el-border-color-light: #b8d4bb;
+  --el-border-color-lighter: #c8dfcb;
+  --el-border-color-extra-light: #d8eadb;
+  --el-fill-color: #d4e6d8;
+  --el-fill-color-light: #dbeedf;
+  --el-fill-color-lighter: #e2f0e5;
+  --el-fill-color-blank: #d4e6d8;
+  --el-fill-color-dark: #c0d6c4;
+}
+.theme-eyecare .el-card { --el-card-bg-color: #d4e6d8; }
+.theme-eyecare .el-table { --el-table-bg-color: #d4e6d8; --el-table-tr-bg-color: #d4e6d8; --el-table-header-bg-color: #c0d6c4; }
+.theme-eyecare .el-menu { --el-menu-bg-color: #c7edcc; --el-menu-hover-bg-color: #b8dabb; }
+.theme-eyecare .el-dialog { --el-dialog-bg-color: #d4e6d8; }
+.theme-eyecare .el-header { background: #c7edcc !important; }
+.theme-eyecare .el-main { background: var(--el-bg-color-page); }
 </style>
