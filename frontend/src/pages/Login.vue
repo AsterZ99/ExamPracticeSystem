@@ -13,7 +13,7 @@
         <el-form-item label="密码" v-if="!resetMode">
           <el-input v-model="form.password" type="password" show-password />
         </el-form-item>
-        <div v-if="isRegister" class="form-hint">密码至少 6 个字符</div>
+        <div v-if="isRegister" class="form-hint">密码至少 6 个字符，且不能与用户名相同</div>
         <el-form-item>
           <el-button type="primary" @click="handleSubmit" :loading="loading" style="width:100%">
             {{ resetMode ? '提交申请' : isRegister ? '注册' : '登录' }}
