@@ -14,6 +14,10 @@
         </span>
         <span class="exam-progress">已答 {{ answeredCount }} / {{ questions.length }} 题</span>
         <el-button v-if="!submitted" type="primary" size="small" @click="submit" :loading="submitting">提交答案</el-button>
+        <template v-if="submitted">
+          <el-button v-if="isAdmin" size="small" type="success" @click="exportResults">导出成绩 CSV</el-button>
+          <el-button size="small" @click="$router.push('/exams')">返回考试列表</el-button>
+        </template>
       </div>
     </el-card>
 
@@ -105,10 +109,6 @@
       </el-card>
     </div>
 
-    <div v-if="!loading && submitted" class="submit-bar">
-      <el-button @click="$router.push('/exams')">返回考试列表</el-button>
-      <el-button v-if="isAdmin" @click="exportResults" type="success">导出成绩 CSV</el-button>
-    </div>
   </div>
 </template>
 
@@ -367,12 +367,11 @@ async function submit() {
 .q-content { font-size: 15px; line-height: 1.7; margin-bottom: 20px; white-space: pre-wrap; }
 .options-group { display: flex; flex-direction: column; gap: 10px; }
 .option-item { margin: 0; width: 100%; }
-.option-item.correct-option { background: #e1f3d8; border-color: #67c23a; }
-.option-item.wrong-option { background: #fef0f0; border-color: #f56c6c; }
+.option-item.correct-option { background: var(--el-color-success-light-9); border-color: var(--el-color-success); }
+.option-item.wrong-option { background: var(--el-color-danger-light-9); border-color: var(--el-color-danger); }
 .nav-buttons { display: flex; justify-content: space-between; margin-top: 24px; }
-.submit-bar { display: flex; justify-content: center; padding: 12px 0; }
-.explanation-box { margin-top: 16px; padding: 12px 16px; background: #fdf6ec; border-left: 4px solid #e6a23c; border-radius: 4px; }
-.explanation-title { font-weight: 600; font-size: 14px; color: #e6a23c; margin-bottom: 6px; }
-.explanation-content { font-size: 14px; color: #606266; line-height: 1.6; white-space: pre-wrap; }
+.explanation-box { margin-top: 16px; padding: 12px 16px; background: var(--el-color-warning-light-9); border-left: 4px solid var(--el-color-warning); border-radius: 4px; }
+.explanation-title { font-weight: 600; font-size: 14px; color: var(--el-color-warning); margin-bottom: 6px; }
+.explanation-content { font-size: 14px; color: var(--el-text-color-regular); line-height: 1.6; white-space: pre-wrap; }
 .supplement-wrapper { margin-top: 8px; }
 </style>
