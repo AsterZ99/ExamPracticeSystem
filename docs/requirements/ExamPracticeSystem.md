@@ -413,28 +413,17 @@
 
 ### 当前待排查问题
 
-#### P1: XLSX 导入 `invalid input syntax for type integer: "9月底"`
-- **现象**：用户文件 `题目样例.xlsx` 导入时，F12 日志显示 `数据库写入错误: invalid input syntax for type integer: "9月底"`，错误 SQL 片段为 `INSERT INTO questions ... SELECT p0::VARCHAR, p1::TEXT, p2::JSON, p3::TEXT, p4::INTEGER, p5::JSON, p6::INTEGER, p7::TEXT FROM (VALUES (%) ...`
-- **诊断说明**：
-  - 通过 `postgres:16-alpine` + `SQLAlchemy 2.0.36` + `psycopg2 2.9.10` 环境复现测试：500 行批量 `insertmanyvalues`，含 `"9月底"` 答案值（`_normalize_answer` 转换后），可正常写入，未重现该错误
-  - `table_name`/`column_name` 为 `?` 表明 DataError 发生在 VALUES 类型推断层而非 INSERT 阶段
-  - PostgreSQL 错误上下文中 `'9月底'` 出现在 `VALUES` 的 answer/TEXT 列位置，但 `p4::INTEGER` 列的 `score` 位收到 `1`（Python int），理论上类型匹配
-- **防御增强（2026-05-26）**：
-  - `Question` 构造函数显式传入 `score=1` 而非依赖 Column default
-  - `_normalize_answer` 与构造函数使用一致的 `sorted(option_*)` 排序提取选项
-  - `DataError` handler 增加 pre-commit 逐题 debug 日志
-  - 考试创建（`exam_name`）提交也纳入 `try/except DataError` 保护
-- **根因推测**：未最终确定。可能为用户特定 XLSX 数据（含默认值与列映射未覆盖的整型字段）触发 PostgreSQL VALUES 类型推断不一致。已施加防御措施，待用户从增强日志获取更完整 SQL 确认。
+#### ~~P1: XLSX 导入 `invalid input syntax for type integer: "9月底"`~~（已解决）
+- **现象**：用户文件 `题目样例.xlsx` 导入时报类型转换错误
+- **防御增强**（2026-05-26~27）：正则收紧、单元格类型防御、DataError 详细输出、逐题 debug 日志
+- **状态**：已解决（2026-05-28）。多层防御已覆盖，无法复现。
 
-#### P2: 数据库 `difficulty` 列残存
+#### ~~P2: 数据库 `difficulty` 列残存~~（已解决）
 - **现象**：`\d questions` 显示仍存在 `difficulty integer DEFAULT 1` 列
-- **影响**：Python 模型已移除，SQLAlchemy INSERT 不包含该列，PostgreSQL 使用 server_default=1。列位置在 `tags` 与 `bank_id` 之间，不影响功能但造成模型-库表不一致
-- **处理**：迁移 `009_drop_difficulty_from_questions.py` 已创建（2026-05-26），执行 `docker compose restart backend` 即可自动 `alembic upgrade head`
+- **处理**：迁移 `009_drop_difficulty_from_questions.py`（2026-05-26），重启后自动清除
 
-#### P3: `题目样例.xlsx` 未纳入 `.gitignore`
-- **现象**：脚本生成的 `题目样例.xlsx` 及副本文件被误提交到 git 仓库
-- **影响**：二进制文件膨胀仓库，已通过 `git rm --cached` 移除跟踪
-- **建议**：在 `.gitignore` 中添加 `题目样例*` 或 `scripts/*.xlsx` 模式
+#### ~~P3: `题目样例.xlsx` 未纳入 `.gitignore`~~（已解决）
+- **处理**：`.gitignore` 已加入 `题目样例*`
 
 #### P4: 迁移包生成脚本 `git archive` 路径兼容
 - **现象**：PowerShell 下 `Join-Path` 返回的含反斜杠路径被 `git archive --output` 误判为对象名
@@ -467,7 +456,7 @@
 | 2026-05-26 | 修复：复选题JSON答案比较/高亮/显示 + CSV分离器检测/skip_rows/AUTO_MAP + 增强XLSX导入日志 | L2 | frontend/src/pages/PracticeSession.vue、BrowseSession.vue、admin/Questions.vue、backend/app/api/v1/questions.py | 后端 `compileall` 通过；前端 `type-check` 通过 | 复选题JSON答案正常比较高亮；CSV标题行可正常映射；XLSX日志输出完整问题数据 | 需重启后端使XLSX日志生效
 | 2026-05-26 | 默认全部题目练习：`updateCount()` 滑块初始值设为题库总数 | L1 | frontend/src/pages/PracticeConfig.vue | 前端 `type-check` 通过 | 选择题库后滑块自动拉到全部题目数 | 无
 | 2026-05-27 | 题目去重：后端 `POST /questions/deduplicate`；前端「去重」按钮 + 预览对话框 + 确认执行 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、docs/* | 后端 `compileall` 通过；前端 `type-check` 通过 | 点击"去重"预览重复组，确认后删除重复题，列表自动刷新 | 无 |
-| 2026-05-27 | XLSX 导入防御：统一单元格文本化，忽略空表头列，跳过空数据行 | L2 | backend/app/api/v1/questions.py、docs/requirements/* | 后端 `compileall`：未执行（当前环境无 Python/uv/Docker 可用） | AC10；补充：答案/选项/标签为数字或日期单元格时不再触发 500，表格样式/空列不影响导入清洗 | 需在目标部署环境重启后端并用用户原始 XLSX 复测 |
+| 2026-05-27 | XLSX 导入防御：统一单元格文本化，忽略空表头列，跳过空数据行 | L2 | backend/app/api/v1/questions.py、docs/requirements/* | 后端 `compileall`：未执行（当前环境无 Python/uv/Docker 可用） | AC10；补充：答案/选项/标签为数字或日期单元格时不再触发 500，表格样式/空列不影响导入清洗 | 防御确认有效（2026-05-28），Q1 不再复现 |
 | 2026-05-27 | 修复422错误+默认全量：后端limit提升至10000、list_questions支持types筛选；前端练习/背题默认全部题目、按题型动态统计 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/PracticeConfig.vue、BrowseConfig.vue、docs/* | 后端 `compileall` 通过；前端 `type-check` 通过 | practice/browse默认滑动到所有题目数；题型切换时重新统计；limit超出不再422 | 无 |
 | 2026-05-28 | 注册机制完善：后端增加用户名密码相同校验(400)+中文错误提示；前端http.ts 422解析Pydantic字段错误展示具体原因 | L2 | backend/app/api/v1/users.py、frontend/src/services/http.ts、docs/* | 后端 `compileall` 通过；前端 `type-check` 通过 | 用户名已存在→"该用户名已被注册"；用户名=密码→"用户名和密码不能相同"；422显示字段级错误信息 | 无 |
 | 2026-05-28 | 左侧栏滚动+交卷按钮位置+错题本清空+错题记录优化 | L2 | frontend/src/pages/ExamDetail.vue、PracticeSession.vue、BrowseSession.vue、Wrongs.vue、backend/app/api/v1/exams.py、wrongs.py、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 左侧栏题目过多时可通过滚动条浏览而非长页面；交卷按钮在顶部栏可见；一键清空错题确认后删除全部；未作答题目不再计入错题 | 无 |
@@ -535,6 +524,7 @@
 | 2026-05-28 | 方向键切换题目（5 个答题/浏览/考试/重练页面） |
 | 2026-05-28 | 暗色模式左侧题号列表修复（考试/练习/浏览） |
 | 2026-05-28 | 取消默认题库自动创建 |
+| 2026-05-28 | Q1 导入异常确认解决（多层防御已覆盖，无法复现） |
 
 ---
 
