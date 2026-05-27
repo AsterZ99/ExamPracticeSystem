@@ -163,19 +163,17 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { useRoute, onBeforeRouteLeave } from 'vue-router'
+import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { Question } from '../types'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 
 const route = useRoute()
-const API_BASE = import.meta.env.VITE_API_BASE || '/api/v1'
 
 const questions = ref<Question[]>([])
 const loading = ref(true)
 const currentIndex = ref(0)
 const finished = ref(false)
-const submitted = ref(false)
 
 const answered = ref(false)
 const lastCorrect = ref(false)
@@ -289,17 +287,7 @@ function checkAnswer(userAnswer: string): boolean {
   return userAnswer.trim() === q.answer.trim()
 }
 
-function saveCurrentState() {
-  answerStates.value[currentIndex.value] = {
-    correct: lastCorrect.value,
-    userAnswer: currentUserAnswer.value,
-  }
-}
-
 function goTo(index: number) {
-  if (answered.value) {
-    saveCurrentState()
-  }
   currentIndex.value = index
   restoreQuestion(index)
 }
@@ -337,11 +325,23 @@ function restoreQuestion(index: number) {
   }
 }
 
+function submitAnswer(userAnswer: string, correct: boolean) {
+  const q = currentQuestion.value
+  http.post('/analysis/record-practice-attempt', {
+    bank_id: Number(route.query.bank_id) || null,
+    answers: [{ question_id: q.id, user_answer: userAnswer, correct }],
+  }).catch(() => {})
+  if (!correct) {
+    http.post('/analysis/record-practice-mistakes', [{ question_id: q.id, user_answer: userAnswer }]).catch(() => {})
+  }
+}
+
 function recordAnswer(userAnswer: string) {
   const correct = checkAnswer(userAnswer)
   answerStates.value[currentIndex.value] = { correct, userAnswer }
   lastCorrect.value = correct
   answered.value = true
+  submitAnswer(userAnswer, correct)
 }
 
 function answerSingle(opt: string) {
@@ -379,79 +379,12 @@ function answerEssay() {
   recordAnswer(essayAnswer.value.trim())
 }
 
-function collectAnswers() {
-  if (answered.value) {
-    saveCurrentState()
-  }
-  const mistakes: { question_id: number; user_answer: string }[] = []
-  const allAnswers: { question_id: number; user_answer: string; correct: boolean }[] = []
-  for (let i = 0; i < questions.value.length; i++) {
-    const s = answerStates.value[i]
-    if (!s) continue
-    allAnswers.push({ question_id: questions.value[i].id, user_answer: s.userAnswer, correct: s.correct })
-    if (!s.correct) mistakes.push({ question_id: questions.value[i].id, user_answer: s.userAnswer })
-  }
-  return { allAnswers, mistakes }
-}
-
-async function doSubmit() {
-  if (submitted.value) return
-  submitted.value = true
-  const { allAnswers, mistakes } = collectAnswers()
-  if (allAnswers.length > 0) {
-    await http.post('/analysis/record-practice-attempt', { bank_id: Number(route.query.bank_id) || null, answers: allAnswers }).catch(() => {})
-  }
-  if (mistakes.length > 0) {
-    await http.post('/analysis/record-practice-mistakes', mistakes).catch(() => {})
-  }
-}
-
 function finish() {
-  doSubmit().finally(() => {
-    finished.value = true
-  })
+  finished.value = true
 }
 
-function autoSubmitOnExit() {
-  if (submitted.value || finished.value) return
-  submitted.value = true
-  const { allAnswers, mistakes } = collectAnswers()
-  const token = localStorage.getItem('token')
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (token) headers['Authorization'] = `Bearer ${token}`
-  if (allAnswers.length > 0) {
-    fetch(`${API_BASE}/analysis/record-practice-attempt`, {
-      method: 'POST', headers,
-      body: JSON.stringify({ bank_id: Number(route.query.bank_id) || null, answers: allAnswers }),
-      keepalive: true,
-    }).catch(() => {})
-  }
-  if (mistakes.length > 0) {
-    fetch(`${API_BASE}/analysis/record-practice-mistakes`, {
-      method: 'POST', headers,
-      body: JSON.stringify(mistakes),
-      keepalive: true,
-    }).catch(() => {})
-  }
-}
-
-onBeforeRouteLeave(() => {
-  autoSubmitOnExit()
-})
-
-function onBeforeUnload() {
-  autoSubmitOnExit()
-}
-
-onMounted(() => {
-  document.addEventListener('keydown', onKeydown)
-  window.addEventListener('beforeunload', onBeforeUnload)
-})
-
-onUnmounted(() => {
-  document.removeEventListener('keydown', onKeydown)
-  window.removeEventListener('beforeunload', onBeforeUnload)
-})
+onMounted(() => document.addEventListener('keydown', onKeydown))
+onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 onMounted(async () => {
   const params: Record<string, string> = {}
