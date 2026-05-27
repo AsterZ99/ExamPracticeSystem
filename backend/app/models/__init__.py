@@ -7,5 +7,6 @@ from app.models.attempt import Attempt
 from app.models.wrong import Wrong
 from app.models.knowledge_supplement import KnowledgeSupplement
 from app.models.password_reset_request import PasswordResetRequest
+from app.models.practice_attempt import PracticeAttempt
 
-__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest"]
+__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt"]

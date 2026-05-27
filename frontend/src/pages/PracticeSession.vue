@@ -384,13 +384,17 @@ function finish() {
   if (answered.value) {
     saveCurrentState()
   }
-  const mistakes = questions.value
-    .map((q, i) => {
-      const s = answerStates.value[i]
-      if (s && !s.correct) return { question_id: q.id, user_answer: s.userAnswer }
-      return null
-    })
-    .filter(Boolean)
+  const mistakes: { question_id: number; user_answer: string }[] = []
+  const allAnswers: { question_id: number; user_answer: string; correct: boolean }[] = []
+  for (let i = 0; i < questions.value.length; i++) {
+    const s = answerStates.value[i]
+    if (!s) continue
+    allAnswers.push({ question_id: questions.value[i].id, user_answer: s.userAnswer, correct: s.correct })
+    if (!s.correct) mistakes.push({ question_id: questions.value[i].id, user_answer: s.userAnswer })
+  }
+  if (allAnswers.length > 0) {
+    http.post('/analysis/record-practice-attempt', { bank_id: Number(route.query.bank_id) || null, answers: allAnswers }).catch(() => {})
+  }
   if (mistakes.length > 0) {
     http.post('/analysis/record-practice-mistakes', mistakes).catch(() => {})
   }

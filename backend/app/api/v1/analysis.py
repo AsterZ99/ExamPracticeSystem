@@ -7,6 +7,7 @@ from app.core.database import get_db
 from app.core.security import get_current_user_id, require_admin
 from app.models.question import Question
 from app.models.attempt import Attempt
+from app.models.practice_attempt import PracticeAttempt
 from app.models.wrong import Wrong
 from app.models.question_bank import QuestionBank
 from app.models.user import User
@@ -48,11 +49,6 @@ def analysis_questions(
         .all()
     )
 
-    # Reconstruct per-question stats from Attempt.answers
-    all_attempts = db.query(Attempt).filter(
-        Attempt.answers.isnot(None)
-    ).all()
-
     q_answers = {q.id: q.answer.strip() for q in questions}
     q_type = {q.id: q.type for q in questions}
     q_content = {q.id: q.content for q in questions}
@@ -60,8 +56,25 @@ def analysis_questions(
     correct_count: dict[int, int] = {}
     total_count: dict[int, int] = {}
 
+    # Count exam attempts
+    all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
     for att in all_attempts:
         answers = att.answers or {}
+        for str_qid, user_answer in answers.items():
+            try:
+                qid = int(str_qid)
+            except (ValueError, TypeError):
+                continue
+            if qid not in q_answers:
+                continue
+            total_count[qid] = total_count.get(qid, 0) + 1
+            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
+                correct_count[qid] = correct_count.get(qid, 0) + 1
+
+    # Count practice attempts
+    all_practice = db.query(PracticeAttempt).all()
+    for pa in all_practice:
+        answers = pa.answers or {}
         for str_qid, user_answer in answers.items():
             try:
                 qid = int(str_qid)
@@ -137,7 +150,6 @@ def analysis_dashboard(
         .all()
     )
 
-    all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
     q_answers = {q.id: q.answer.strip() for q in questions}
     q_type = {q.id: q.type for q in questions}
 
@@ -146,12 +158,33 @@ def analysis_dashboard(
     total_attempts = 0
     active_users = set()
 
+    # Count exam attempts
+    all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
     for att in all_attempts:
         answers = att.answers or {}
         if not answers:
             continue
         total_attempts += 1
         active_users.add(att.user_id)
+        for str_qid, user_answer in answers.items():
+            try:
+                qid = int(str_qid)
+            except (ValueError, TypeError):
+                continue
+            if qid not in q_answers:
+                continue
+            total_count[qid] = total_count.get(qid, 0) + 1
+            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
+                correct_count[qid] = correct_count.get(qid, 0) + 1
+
+    # Count practice attempts
+    all_practice = db.query(PracticeAttempt).all()
+    for pa in all_practice:
+        answers = pa.answers or {}
+        if not answers:
+            continue
+        total_attempts += 1
+        active_users.add(pa.user_id)
         for str_qid, user_answer in answers.items():
             try:
                 qid = int(str_qid)
@@ -390,9 +423,44 @@ def generate_mistake_bank(
 from pydantic import BaseModel
 
 
+class PracticeAnswerItem(BaseModel):
+    question_id: int
+    user_answer: str
+    correct: bool
+
+
+class PracticeRecord(BaseModel):
+    bank_id: int | None = None
+    answers: list[PracticeAnswerItem]
+
+
 class PracticeMistake(BaseModel):
     question_id: int
     user_answer: str
+
+
+@router.post("/record-practice-attempt", status_code=status.HTTP_204_NO_CONTENT)
+def record_practice_attempt(
+    body: PracticeRecord,
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Record a full practice attempt (all answers, correct + wrong)."""
+    answers_dict = {}
+    correct_count = 0
+    for a in body.answers:
+        answers_dict[str(a.question_id)] = a.user_answer
+        if a.correct:
+            correct_count += 1
+    pa = PracticeAttempt(
+        user_id=user_id,
+        bank_id=body.bank_id,
+        answers=answers_dict,
+        correct_count=correct_count,
+        total_count=len(body.answers),
+    )
+    db.add(pa)
+    db.commit()
 
 
 @router.post("/record-practice-mistakes", status_code=status.HTTP_204_NO_CONTENT)
