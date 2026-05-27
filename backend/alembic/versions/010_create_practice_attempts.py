@@ -1,7 +1,7 @@
 """create practice_attempts table
 
 Revision ID: 010
-Revises: 009_drop_difficulty_from_questions
+Revises: 009
 Create Date: 2026-05-28
 """
 from alembic import op
@@ -9,7 +9,7 @@ import sqlalchemy as sa
 
 
 revision = "010"
-down_revision = "009_drop_difficulty_from_questions"
+down_revision = "009"
 
 
 def upgrade():

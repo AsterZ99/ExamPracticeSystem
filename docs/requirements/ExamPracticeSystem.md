@@ -444,11 +444,14 @@
 | 2026-05-28 | 判断题答案归一 + 答案显示选项字母 | L2 | frontend/src/pages/PracticeSession.vue、BrowseSession.vue、backend/app/services/answers.py、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 判断题 `×`/`错`/`错误`/`F` 统一判对；答案展示带 `A. ` 前缀 | 无 |
 | 2026-05-28 | 主题切换（白天/黑夜/护眼） | L2 | frontend/src/store/theme.ts、frontend/src/App.vue、docs/* | 前端 `type-check`：通过 | 顶部栏三段式按钮切换白天/黑夜/护眼；localStorage 持久化；暗色模式文字可读性修复；护眼豆沙绿背景 | 无 |
 | 2026-05-28 | 登录错误中文区分 + 非法访问检测 | L2 | backend/app/api/v1/users.py、frontend/src/App.vue、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 登录区分"用户不存在"/"密码错误"；fetchMe 失败自动登出跳转登录 | 无 |
+| 2026-05-27 | 修复迁移 010 down_revision | L2 | backend/alembic/versions/010_create_practice_attempts.py、docs/* | 后端 `compileall`：通过 | 修复 down_revision 指向（009_drop_difficulty_from_questions→009），解决容器启动崩溃 | 无 |
+| 2026-05-27 | 学情分析排序修复 | L2 | backend/app/api/v1/analysis.py、docs/* | 后端 `compileall`：通过 | 修复 worst_questions 按正确率升序、most_wrong_questions 按错误次数降序 | 无 |
 
 ### 变更记录
 | 日期 | 变更内容 |
 |------|---------|
 | 2026-05-20 | 项目初始化，基础架构搭建 |
+| 2026-05-27 | 修复迁移 010 down_revision（009_drop_difficulty_from_questions→009）+ 分析排序（worst_questions 升序、most_wrong_questions 降序） |
 | 2026-05-20 | 登录注册页面修复，bcrypt 版本锁定 |
 | 2026-05-20 | 管理员功能（题库管理 + CSV/Excel 导入 + exam_name） |
 | 2026-05-21 | ExamDetail 交卷后结果回顾页面重写 |
@@ -500,6 +503,7 @@
 | 2026-05-28 | 判断题答案归一 + 答案显示选项字母前缀 |
 | 2026-05-28 | 主题切换（白天/黑夜/护眼） |
 | 2026-05-28 | 登录错误中文区分 + 非法访问检测 + 暗色适配修复 |
+| 2026-05-27 | 修复迁移 010 down_revision 错误（指向 009_drop_difficulty_from_questions→009）+ 学情分析排序修复（worst_questions 升序、most_wrong_questions 降序） |
 | 2026-05-28 | 试卷删除与重命名 |
 | 2026-05-28 | 前端中文本地化（题型映射/角色状态/ID→编号/格式提示） |
 | 2026-05-28 | 方向键切换题目（5 个答题/浏览/考试/重练页面） |
@@ -634,4 +638,4 @@
 
 ---
 
-最后更新：2026-05-28
+最后更新：2026-05-27
