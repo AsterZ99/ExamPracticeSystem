@@ -450,6 +450,7 @@
 | 2026-05-26 | 修复 CSV 编码兼容：新增 `_decode_text()` 支持 UTF-8-SIG/UTF-8/GBK/GB2312，替换 `raw.decode("utf-8-sig")` | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | GBK/GB2312/UTF-8/UTF-8-BOM CSV 文件均可正常解析 | 无
 | 2026-05-26 | 修复：复选题JSON答案比较/高亮/显示 + CSV分离器检测/skip_rows/AUTO_MAP + 增强XLSX导入日志 | L2 | frontend/src/pages/PracticeSession.vue、BrowseSession.vue、admin/Questions.vue、backend/app/api/v1/questions.py | 后端 `compileall` 通过；前端 `type-check` 通过 | 复选题JSON答案正常比较高亮；CSV标题行可正常映射；XLSX日志输出完整问题数据 | 需重启后端使XLSX日志生效
 | 2026-05-26 | 默认全部题目练习：`updateCount()` 滑块初始值设为题库总数 | L1 | frontend/src/pages/PracticeConfig.vue | 前端 `type-check` 通过 | 选择题库后滑块自动拉到全部题目数 | 无
+| 2026-05-27 | XLSX 导入防御：统一单元格文本化，忽略空表头列，跳过空数据行 | L2 | backend/app/api/v1/questions.py、docs/requirements/* | 后端 `compileall`：未执行（当前环境无 Python/uv/Docker 可用） | AC10；补充：答案/选项/标签为数字或日期单元格时不再触发 500，表格样式/空列不影响导入清洗 | 需在目标部署环境重启后端并用用户原始 XLSX 复测 |
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -498,6 +499,7 @@
 | 2026-05-26 | CSV 编码兼容：`_decode_text()` 支持 UTF-8-SIG/UTF-8/GBK/GB2312，替代 `raw.decode("utf-8-sig")` |
 | 2026-05-26 | 复选题JSON答案比较/高亮/显示 修复 + CSV分离器/映射增强 + XLSX日志增强 |
 | 2026-05-26 | 自由练习默认全部题目：滑块初始值=题库总数 |
+| 2026-05-27 | XLSX 导入防御增强：导入阶段统一单元格文本化，忽略空表头列并跳过空数据行，降低 Excel 数字/日期单元格导致服务器 500 的风险 |
 
 ---
 
@@ -626,4 +628,4 @@
 
 ---
 
-最后更新：2026-05-26
+最后更新：2026-05-27
