@@ -448,6 +448,8 @@
 | 2026-05-26 | 统一迁移脚本：重写 export-images.ps1 替代 build-migration-package.ps1，移除备份逻辑（移交 backup.ps1） | L2 | scripts/export-images.ps1、scripts/build-migration-package.ps1（删）、docs/* | 手动验证：脚本运行通过，镜像导出正常，源码归档正常 | 内网迁移：load tar → compose up → restore | 无
 | 2026-05-26 | 防御性修复：整型解析错误 — 统一选项排序、显式 score=1、考试创建 DataError 保护、pre-commit 日志 | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | 选项排序统一（sorted keys）、score 显式传入、exam 创建有保护 | 根因未完全确认，待增强日志提供更完整 SQL 后继续定位
 | 2026-05-26 | 修复 CSV 编码兼容：新增 `_decode_text()` 支持 UTF-8-SIG/UTF-8/GBK/GB2312，替换 `raw.decode("utf-8-sig")` | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | GBK/GB2312/UTF-8/UTF-8-BOM CSV 文件均可正常解析 | 无
+| 2026-05-26 | 修复：复选题JSON答案比较/高亮/显示 + CSV分离器检测/skip_rows/AUTO_MAP + 增强XLSX导入日志 | L2 | frontend/src/pages/PracticeSession.vue、BrowseSession.vue、admin/Questions.vue、backend/app/api/v1/questions.py | 后端 `compileall` 通过；前端 `type-check` 通过 | 复选题JSON答案正常比较高亮；CSV标题行可正常映射；XLSX日志输出完整问题数据 | 需重启后端使XLSX日志生效
+| 2026-05-26 | 默认全部题目练习：`updateCount()` 滑块初始值设为题库总数 | L1 | frontend/src/pages/PracticeConfig.vue | 前端 `type-check` 通过 | 选择题库后滑块自动拉到全部题目数 | 无
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -494,6 +496,8 @@
 | 2026-05-26 | 迁移脚本统一：删除 build-migration-package.ps1，重写 export-images.ps1（build + save + archive，备份移至 backup.ps1） |
 | 2026-05-26 | 修复 `_normalize_answer` multiple 正则过于宽松 + DataError 输出完整 SQL + Alembic 009 清理 difficulty 列 |
 | 2026-05-26 | CSV 编码兼容：`_decode_text()` 支持 UTF-8-SIG/UTF-8/GBK/GB2312，替代 `raw.decode("utf-8-sig")` |
+| 2026-05-26 | 复选题JSON答案比较/高亮/显示 修复 + CSV分离器/映射增强 + XLSX日志增强 |
+| 2026-05-26 | 自由练习默认全部题目：滑块初始值=题库总数 |
 
 ---
 

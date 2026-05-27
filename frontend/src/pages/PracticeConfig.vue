@@ -59,7 +59,7 @@ const allTypes = [
 
 const banks = ref<QuestionBank[]>([])
 const bankId = ref<number | null>(null)
-const selectedTypes = ref<string[]>(['single', 'multiple', 'judge'])
+const selectedTypes = ref<string[]>(allTypes.map(t => t.value))
 const order = ref<'sequential' | 'random'>('sequential')
 const count = ref(10)
 const maxCount = ref(0)
@@ -86,7 +86,7 @@ async function updateCount() {
   const total = parseInt(res.headers['x-total-count'] || res.headers['x-total'] || '0', 10)
   if (total > 0) {
     maxCount.value = total
-    count.value = Math.min(count.value, total)
+    count.value = total
   } else {
     maxCount.value = 50
   }
