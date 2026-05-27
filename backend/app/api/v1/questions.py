@@ -338,6 +338,34 @@ def import_preview(
     return result
 
 
+@router.post("/deduplicate")
+def deduplicate_questions(
+    bank_id: int = Form(...),
+    confirm: bool = Form(False),
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    """Find and optionally remove duplicate questions (same content) in a bank."""
+    questions = db.query(Question).filter(Question.bank_id == bank_id).order_by(Question.id).all()
+    groups: dict[str, list[dict]] = {}
+    for q in questions:
+        groups.setdefault(q.content, []).append({
+            "id": q.id, "type": q.type, "content": q.content, "answer": q.answer,
+        })
+    duplicates = [g for g in groups.values() if len(g) > 1]
+
+    if not confirm:
+        return {"duplicate_count": len(duplicates), "groups": duplicates}
+
+    deleted = []
+    for group in duplicates:
+        for dup in group[1:]:
+            db.query(Question).filter(Question.id == dup["id"]).delete()
+            deleted.append(dup["id"])
+    db.commit()
+    return {"deleted_count": len(deleted), "deleted_ids": deleted}
+
+
 @router.delete("/{question_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_question(question_id: int, db: Session = Depends(get_db), _=Depends(require_admin)):
     q = db.query(Question).filter(Question.id == question_id).first()

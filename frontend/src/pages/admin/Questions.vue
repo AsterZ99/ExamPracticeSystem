@@ -49,10 +49,43 @@ tags: 地理</pre>
 
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
       <el-button type="success" @click="openNew">新建题目</el-button>
+      <el-button @click="previewDedup">去重</el-button>
       <el-input v-model="searchQuery" placeholder="搜索题干..." clearable style="width:280px" @keyup.enter="doSearch" />
       <el-button @click="doSearch">搜索</el-button>
       <span style="font-size:13px;color:#909399">共 {{ totalCount }} 题</span>
     </div>
+
+    <el-dialog v-model="dedupVisible" title="题目去重" width="600px">
+      <template v-if="dedupLoading">
+        <el-skeleton :rows="3" animated />
+      </template>
+      <template v-else-if="dedupGroups.length === 0">
+        <el-empty description="没有发现重复题目" />
+      </template>
+      <template v-else>
+        <p style="margin-bottom:12px;color:#606266">发现 <strong>{{ dedupGroups.length }}</strong> 组重复题目，将保留每组第1题，删除其余 <strong>{{ dedupTotalDups }}</strong> 题。</p>
+        <el-table :data="dedupGroups" border stripe max-height="400">
+          <el-table-column type="expand">
+            <template #default="{ row }">
+              <el-table :data="row" border size="small">
+                <el-table-column prop="id" label="ID" width="60" />
+                <el-table-column prop="type" label="题型" width="80" />
+                <el-table-column prop="content" label="题干" show-overflow-tooltip />
+                <el-table-column prop="answer" label="答案" width="150" show-overflow-tooltip />
+              </el-table>
+            </template>
+          </el-table-column>
+          <el-table-column prop="0.content" label="题干" show-overflow-tooltip />
+          <el-table-column label="重复数" width="80">
+            <template #default="{ row }">{{ row.length }} 题</template>
+          </el-table-column>
+        </el-table>
+      </template>
+      <template #footer>
+        <el-button @click="dedupVisible = false">取消</el-button>
+        <el-button v-if="dedupGroups.length > 0" type="primary" :loading="dedupExecuting" @click="executeDedup">确认去重</el-button>
+      </template>
+    </el-dialog>
 
     <el-table :data="questions" border stripe v-loading="loading">
       <el-table-column prop="id" label="ID" width="60" />
@@ -216,6 +249,12 @@ const form = reactive({
 const importForm = reactive({ examName: '' })
 const showCsvHint = ref(false)
 const showTxtHint = ref(false)
+
+const dedupVisible = ref(false)
+const dedupLoading = ref(false)
+const dedupGroups = ref<{ id: number; type: string; content: string; answer: string }[][]>([])
+const dedupTotalDups = computed(() => dedupGroups.value.reduce((s, g) => s + g.length - 1, 0))
+const dedupExecuting = ref(false)
 
 // Mapping state
 const mappingVisible = ref(false)
@@ -549,6 +588,39 @@ async function save() {
     fetchQuestions()
   } finally {
     saving.value = false
+  }
+}
+
+async function previewDedup() {
+  dedupVisible.value = true
+  dedupLoading.value = true
+  dedupGroups.value = []
+  try {
+    const fd = new FormData()
+    fd.append('bank_id', String(bankId))
+    const res = await http.post('/questions/deduplicate', fd)
+    dedupGroups.value = res.data.groups || []
+  } catch {
+    ElMessage.error('去重检查失败')
+  } finally {
+    dedupLoading.value = false
+  }
+}
+
+async function executeDedup() {
+  dedupExecuting.value = true
+  try {
+    const fd = new FormData()
+    fd.append('bank_id', String(bankId))
+    fd.append('confirm', 'true')
+    const res = await http.post('/questions/deduplicate', fd)
+    ElMessage.success(`已删除 ${res.data.deleted_count} 条重复题目`)
+    dedupVisible.value = false
+    fetchQuestions()
+  } catch {
+    ElMessage.error('去重失败')
+  } finally {
+    dedupExecuting.value = false
   }
 }
 

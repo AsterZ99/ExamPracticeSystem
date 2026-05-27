@@ -228,6 +228,7 @@
 | PUT | /api/v1/questions/{id} | 编辑题目 | 管理员 |
 | DELETE | /api/v1/questions/{id} | 删除题目 | 管理员 |
 | POST | /api/v1/questions/import | CSV / Excel / TXT 导入 | 管理员 |
+| POST | /api/v1/questions/deduplicate | 查找并删除同题库内重复题目（相同题干） | 管理员 |
 
 ### 5.3 题库
 | 方法 | 路径 | 描述 | 认证 |
@@ -365,7 +366,7 @@
 | 模块 | 状态 | 说明 |
 |------|------|------|
 | 用户系统 | 已实现 | 注册/登录/JWT 认证、管理员用户管理 |
-| 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览；手动创建/编辑题目保留 bank_id |
+| 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览、题目去重；手动创建/编辑题目保留 bank_id |
 | 组卷与练习 | 已实现 | 题库归属、试卷组成规则、自动抽题、按题型分组导航、计时、交卷、结果回顾 |
 | 试卷创建 | 已实现 | 用户/管理员均可选择题库并配置题型、题数、分值，总分校验为 100 |
 | 错题本 | 已实现 | 自动记录、重复计数、筛选、删除、重练 |
@@ -450,6 +451,7 @@
 | 2026-05-26 | 修复 CSV 编码兼容：新增 `_decode_text()` 支持 UTF-8-SIG/UTF-8/GBK/GB2312，替换 `raw.decode("utf-8-sig")` | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | GBK/GB2312/UTF-8/UTF-8-BOM CSV 文件均可正常解析 | 无
 | 2026-05-26 | 修复：复选题JSON答案比较/高亮/显示 + CSV分离器检测/skip_rows/AUTO_MAP + 增强XLSX导入日志 | L2 | frontend/src/pages/PracticeSession.vue、BrowseSession.vue、admin/Questions.vue、backend/app/api/v1/questions.py | 后端 `compileall` 通过；前端 `type-check` 通过 | 复选题JSON答案正常比较高亮；CSV标题行可正常映射；XLSX日志输出完整问题数据 | 需重启后端使XLSX日志生效
 | 2026-05-26 | 默认全部题目练习：`updateCount()` 滑块初始值设为题库总数 | L1 | frontend/src/pages/PracticeConfig.vue | 前端 `type-check` 通过 | 选择题库后滑块自动拉到全部题目数 | 无
+| 2026-05-27 | 题目去重：后端 `POST /questions/deduplicate`；前端「去重」按钮 + 预览对话框 + 确认执行 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、docs/* | 后端 `compileall` 通过；前端 `type-check` 通过 | 点击"去重"预览重复组，确认后删除重复题，列表自动刷新 | 无 |
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -498,6 +500,7 @@
 | 2026-05-26 | CSV 编码兼容：`_decode_text()` 支持 UTF-8-SIG/UTF-8/GBK/GB2312，替代 `raw.decode("utf-8-sig")` |
 | 2026-05-26 | 复选题JSON答案比较/高亮/显示 修复 + CSV分离器/映射增强 + XLSX日志增强 |
 | 2026-05-26 | 自由练习默认全部题目：滑块初始值=题库总数 |
+| 2026-05-27 | 题目去重：后端 POST /questions/deduplicate 查找同题库内相同题干并批量删除；前端「去重」按钮 + 预览对话框 + 确认执行 |
 
 ---
 

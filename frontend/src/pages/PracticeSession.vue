@@ -81,7 +81,7 @@
             @click="toggleMultiple(opt)"
           >
             <el-checkbox
-              :checked="multiSelected.has(opt)"
+              :model-value="multiSelected.has(opt)"
               :disabled="answered"
               class="option-checkbox"
             >
