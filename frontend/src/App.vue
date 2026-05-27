@@ -22,15 +22,7 @@
               </el-sub-menu>
           </el-menu>
           <div class="theme-switcher">
-            <el-tooltip content="亮色" placement="bottom">
-              <el-button :type="themeStore.theme === 'light' ? 'primary' : 'default'" size="small" circle @click="themeStore.setTheme('light')">☀</el-button>
-            </el-tooltip>
-            <el-tooltip content="暗色" placement="bottom">
-              <el-button :type="themeStore.theme === 'dark' ? 'primary' : 'default'" size="small" circle @click="themeStore.setTheme('dark')">🌙</el-button>
-            </el-tooltip>
-            <el-tooltip content="护眼" placement="bottom">
-              <el-button :type="themeStore.theme === 'eyecare' ? 'primary' : 'default'" size="small" circle @click="themeStore.setTheme('eyecare')">🌿</el-button>
-            </el-tooltip>
+            <el-segmented :model-value="themeStore.theme" :options="themeOptions" @change="themeStore.setTheme" />
           </div>
           <div class="user-info">
             <el-dropdown trigger="click">
@@ -73,12 +65,19 @@ import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from './store/user'
 import { useThemeStore } from './store/theme'
+import type { Theme } from './store/theme'
 import http from './services/http'
 import { ElMessage } from 'element-plus'
 
 const store = useUserStore()
 const themeStore = useThemeStore()
 const router = useRouter()
+
+const themeOptions: { label: string; value: Theme }[] = [
+  { label: '白天', value: 'light' },
+  { label: '黑夜', value: 'dark' },
+  { label: '护眼', value: 'eyecare' },
+]
 
 const showPassword = ref(false)
 const pwLoading = ref(false)
@@ -102,7 +101,10 @@ async function changePassword() {
 
 onMounted(() => {
   if (store.token) {
-    store.fetchMe()
+    store.fetchMe().catch(() => {
+      store.logout()
+      router.push('/login')
+    })
   }
 })
 
@@ -117,12 +119,26 @@ function handleLogout() {
 
 .header-inner { display: flex; align-items: center; justify-content: space-between; height: 100%; }
 .nav-menu { flex: 1; border-bottom: none !important; }
-.theme-switcher { display: flex; align-items: center; gap: 4px; margin: 0 12px; flex-shrink: 0; }
-.theme-switcher .el-button { font-size: 15px; }
+.theme-switcher { flex-shrink: 0; margin: 0 12px; }
 .user-info { flex-shrink: 0; margin-left: 4px; }
 .user-dropdown { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .username { font-size: 14px; color: var(--el-text-color-primary); }
 
+/* dark mode text readability fixes */
+.theme-dark .el-menu-item { --el-menu-text-color: #cfd3dc; }
+.theme-dark .el-menu-item.is-active { --el-menu-active-color: #409eff; }
+.theme-dark .el-table th.el-table__cell { color: #cfd3dc; }
+.theme-dark .el-checkbox__label, .theme-dark .el-radio__label { color: var(--el-text-color-regular); }
+.theme-dark .el-table .cell { color: var(--el-text-color-regular); }
+.theme-dark .el-tag { --el-tag-text-color: #fff; }
+.theme-dark .el-tag.el-tag--success { --el-tag-text-color: #fff; }
+.theme-dark .el-tag.el-tag--danger { --el-tag-text-color: #fff; }
+.theme-dark .el-tag.el-tag--warning { --el-tag-text-color: #fff; }
+.theme-dark .el-tag.el-tag--info { --el-tag-text-color: #fff; }
+.theme-dark .el-alert__title { color: inherit; }
+.theme-dark .el-alert__description { color: inherit; }
+
+/* eyecare theme */
 .theme-eyecare {
   --el-bg-color: #d4e6d8;
   --el-bg-color-overlay: #d4e6d8;
@@ -143,7 +159,9 @@ function handleLogout() {
 .theme-eyecare .el-card { --el-card-bg-color: #d4e6d8; }
 .theme-eyecare .el-table { --el-table-bg-color: #d4e6d8; --el-table-tr-bg-color: #d4e6d8; --el-table-header-bg-color: #c0d6c4; }
 .theme-eyecare .el-menu { --el-menu-bg-color: #c7edcc; --el-menu-hover-bg-color: #b8dabb; }
+.theme-eyecare .el-menu-item { color: #2d4a2d; }
 .theme-eyecare .el-dialog { --el-dialog-bg-color: #d4e6d8; }
 .theme-eyecare .el-header { background: #c7edcc !important; }
 .theme-eyecare .el-main { background: var(--el-bg-color-page); }
+.theme-eyecare .el-checkbox__label, .theme-eyecare .el-radio__label { color: var(--el-text-color-regular); }
 </style>
