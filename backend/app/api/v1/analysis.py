@@ -218,11 +218,9 @@ def analysis_dashboard(
             "wrong_count": wc,
             "unique_users_wrong": uuw,
         }
-        worst.append(item)
-        most_wrong.append(item)
-
-    worst.sort(key=lambda r: r["correct_rate"])
-    most_wrong.sort(key=lambda r: -r["wrong_count"])
+        if wc > 0:
+            worst.append(item)
+            most_wrong.append(item)
 
     return {
         "total_questions_attempted": len([q for q in questions if total_count.get(q.id, 0) > 0]),
