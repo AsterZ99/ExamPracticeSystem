@@ -11,6 +11,9 @@ RUN uv sync --frozen --no-dev
 # 源码层
 COPY . .
 
+# 记录构建时间
+RUN date -Iseconds > /app/build_info.txt
+
 EXPOSE 8000
 
 CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

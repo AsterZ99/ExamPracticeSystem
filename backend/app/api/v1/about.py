@@ -19,10 +19,18 @@ router = APIRouter(prefix="/about", tags=["about"])
 _process_start_time = time.time()
 _BACKEND_VERSION = "1.0.0"
 
+_BUILD_TIME = "unknown"
+try:
+    with open("/app/build_info.txt") as f:
+        _BUILD_TIME = f.read().strip()
+except Exception:
+    _BUILD_TIME = "development"
+
 
 @router.get("")
 def get_about(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     base = {
+        "build_time": _BUILD_TIME,
         "stats": {
             "users": db.query(User).count(),
             "question_banks": db.query(QuestionBank).count(),
