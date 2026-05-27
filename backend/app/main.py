@@ -8,16 +8,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from alembic import command
 from alembic.config import Config
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.v1 import router as api_router
-from app.core.database import engine, SessionLocal
+from app.core.database import SessionLocal
 from app.core.security import hash_password
 from app.core.logging_config import setup_logging
 from app.models.user import User
-from app.models.question_bank import QuestionBank
 import app.models  # noqa: F401 - register models
 
 setup_logging()
@@ -28,25 +25,6 @@ def _run_alembic_migrations():
     alembic_cfg = Config(Path(__file__).resolve().parent.parent / "alembic.ini")
     command.upgrade(alembic_cfg, "head")
     logger.info("Alembic migrations up to head")
-
-
-def _backfill_default_bank():
-    db: Session = SessionLocal()
-    try:
-        default_bank = db.query(QuestionBank).filter(QuestionBank.name == "默认题库").first()
-        if not default_bank:
-            default_bank = QuestionBank(name="默认题库", description="系统自动创建的默认题库")
-            db.add(default_bank)
-            db.commit()
-            db.refresh(default_bank)
-        with engine.connect() as conn:
-            conn.execute(text("UPDATE questions SET bank_id = :bid WHERE bank_id IS NULL"), {"bid": default_bank.id})
-            conn.execute(text("UPDATE exams SET bank_id = :bid WHERE bank_id IS NULL"), {"bid": default_bank.id})
-            conn.commit()
-    except SQLAlchemyError:
-        logger.warning("Failed to backfill default question bank", exc_info=True)
-    finally:
-        db.close()
 
 
 def _seed_admin():
@@ -63,7 +41,6 @@ def _seed_admin():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _run_alembic_migrations()
-    _backfill_default_bank()
     _seed_admin()
     yield
 
