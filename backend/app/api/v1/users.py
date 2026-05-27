@@ -23,8 +23,10 @@ router = APIRouter(prefix="/users", tags=["users"])
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def register(body: UserCreate, db: Session = Depends(get_db)):
+    if body.username == body.password:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="用户名和密码不能相同")
     if db.query(User).filter(User.username == body.username).first():
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already exists")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该用户名已被注册")
     user = User(username=body.username, password_hash=hash_password(body.password))
     db.add(user)
     db.commit()
@@ -56,8 +58,10 @@ def list_users(db: Session = Depends(get_db), _=Depends(require_admin)):
 
 @router.post("/create", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def create_user_by_admin(body: AdminUserCreate, db: Session = Depends(get_db), _=Depends(require_admin)):
+    if body.username == body.password:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="用户名和密码不能相同")
     if db.query(User).filter(User.username == body.username).first():
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already exists")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该用户名已被注册")
     user = User(username=body.username, password_hash=hash_password(body.password), role=body.role)
     db.add(user)
     db.commit()

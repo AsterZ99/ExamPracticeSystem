@@ -33,11 +33,21 @@ http.interceptors.response.use(
     if (status === 0 || !status) {
       ElMessage.error('网络连接失败，请检查服务器是否运行')
     } else if (status === 422) {
-      ElMessage.error(`请求参数错误: ${detail || '请检查输入'}`)
+      const msgs: string[] = []
+      if (Array.isArray(detail)) {
+        for (const err of detail) {
+          const field = err.loc?.slice(1).join('.') || ''
+          const msg = err.msg || ''
+          msgs.push(field ? `${field}: ${msg}` : msg)
+        }
+      } else if (detail) {
+        msgs.push(String(detail))
+      }
+      ElMessage.error(msgs.length > 0 ? msgs.join('；') : '请求参数错误，请检查输入')
     } else if (status === 500) {
       ElMessage.error(detail || '服务器内部错误')
     } else if (detail) {
-      ElMessage.error(detail)
+      ElMessage.error(String(detail))
     } else {
       ElMessage.error(`请求失败 (${status})`)
     }

@@ -455,7 +455,9 @@
 | 2026-05-27 | 题目去重：后端 `POST /questions/deduplicate`；前端「去重」按钮 + 预览对话框 + 确认执行 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、docs/* | 后端 `compileall` 通过；前端 `type-check` 通过 | 点击"去重"预览重复组，确认后删除重复题，列表自动刷新 | 无 |
 | 2026-05-27 | XLSX 导入防御：统一单元格文本化，忽略空表头列，跳过空数据行 | L2 | backend/app/api/v1/questions.py、docs/requirements/* | 后端 `compileall`：未执行（当前环境无 Python/uv/Docker 可用） | AC10；补充：答案/选项/标签为数字或日期单元格时不再触发 500，表格样式/空列不影响导入清洗 | 需在目标部署环境重启后端并用用户原始 XLSX 复测 |
 | 2026-05-27 | 修复422错误+默认全量：后端limit提升至10000、list_questions支持types筛选；前端练习/背题默认全部题目、按题型动态统计 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/PracticeConfig.vue、BrowseConfig.vue、docs/* | 后端 `compileall` 通过；前端 `type-check` 通过 | practice/browse默认滑动到所有题目数；题型切换时重新统计；limit超出不再422 | 无 |
+| 2026-05-28 | 注册机制完善：后端增加用户名密码相同校验(400)+中文错误提示；前端http.ts 422解析Pydantic字段错误展示具体原因 | L2 | backend/app/api/v1/users.py、frontend/src/services/http.ts、docs/* | 后端 `compileall` 通过；前端 `type-check` 通过 | 用户名已存在→"该用户名已被注册"；用户名=密码→"用户名和密码不能相同"；422显示字段级错误信息 | 无 |
 
+### 变更记录
 ### 变更记录
 | 日期 | 变更内容 |
 |------|---------|
@@ -506,6 +508,7 @@
 | 2026-05-27 | 题目去重：后端 POST /questions/deduplicate 查找同题库内相同题干并批量删除；前端「去重」按钮 + 预览对话框 + 确认执行 |
 | 2026-05-27 | XLSX 导入防御增强：导入阶段统一单元格文本化，忽略空表头列并跳过空数据行，降低 Excel 数字/日期单元格导致服务器 500 的风险 |
 | 2026-05-27 | 修复practice/browse 422错误，默认全量题目：后端limit上限提升至10000，list_questions增加types筛选；前端练习/背题模式动态按题型统计题数、滑块自动拉满 |
+| 2026-05-28 | 完善注册机制：后端新增用户名密码相同校验；错误信息改为中文；前端http.ts 422解析Pydantic字段错误展示具体原因 |
 
 ---
 
