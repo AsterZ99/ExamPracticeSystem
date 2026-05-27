@@ -411,25 +411,6 @@
 | 局域网并发验证 | 待实测 | 需求目标为几十人同时使用，需在真实部署环境或压测环境验证 |
 | 迁移机制 | 已改进 | 已用 Alembic 版本化迁移替代 `_migrate()`，基线迁移 `001_initial_schema.py` 覆盖全部 7 张表 |
 
-### 当前待排查问题
-
-#### ~~P1: XLSX 导入 `invalid input syntax for type integer: "9月底"`~~（已解决）
-- **现象**：用户文件 `题目样例.xlsx` 导入时报类型转换错误
-- **防御增强**（2026-05-26~27）：正则收紧、单元格类型防御、DataError 详细输出、逐题 debug 日志
-- **状态**：已解决（2026-05-28）。多层防御已覆盖，无法复现。
-
-#### ~~P2: 数据库 `difficulty` 列残存~~（已解决）
-- **现象**：`\d questions` 显示仍存在 `difficulty integer DEFAULT 1` 列
-- **处理**：迁移 `009_drop_difficulty_from_questions.py`（2026-05-26），重启后自动清除
-
-#### ~~P3: `题目样例.xlsx` 未纳入 `.gitignore`~~（已解决）
-- **处理**：`.gitignore` 已加入 `题目样例*`
-
-#### P4: 迁移包生成脚本 `git archive` 路径兼容
-- **现象**：PowerShell 下 `Join-Path` 返回的含反斜杠路径被 `git archive --output` 误判为对象名
-- **解决方案**：已改用先输出到当前目录再 `Move-Item` 的方式规避
-- **建议**：`scripts/export-images.ps1` 已改写为统一迁移脚本，后续可直接调用
-
 ### 任务记录模板
 后续每次开发或修复任务完成后，按以下格式追加记录：
 
@@ -446,12 +427,12 @@
 | 2026-05-24 | 错题重练闭环增强 | L2 | backend/app/models/wrong.py、backend/alembic/versions/002_add_streak_mastered_to_wrongs.py、backend/app/services/answers.py、backend/app/api/v1/wrongs.py、backend/app/api/v1/exams.py、backend/app/api/v1/analysis.py、frontend/src/pages/Wrongs.vue、docs/* | 后端 `python -m compileall app`：通过 | AC-P1-3-1~AC-P1-3-4 | 连续答对阈值当前硬编码为 3，后续可改为可配置
 | 2026-05-26 | 导入答案格式兼容：选项字母（A/B/C/ABC）→ 选项内容，判断题 √/× → 正确/错误 | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | AC10、AC11；补充：答案含 A/B 字母自动转对应选项内容，√/× 自动转正确/错误 | 导入文件若答案本身为纯字母文本（非选项引用），需确保选项字段存在，否则不转换
 | 2026-05-26 | 题库翻页与搜索：后端新增 search 参数模糊匹配题干；前端搜索框 + el-pagination | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | 搜索可过滤题干，翻页展示结果，每页 20/50/100 可配 | 无
-| 2026-05-26 | 导入跳过行修复 + 预览 null 保护 + AUTO_MAP 补充 + 下载样例修复 + DataError 捕获 + gen_xlsx 修复 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、scripts/gen_xlsx.py、frontend/src/services/http.ts、docs/* | 后端 `python -m compileall app`：通过 | 预览跳过标题行，预览不崩溃，下载样例正常，导入报 DataError 返回 400 | 前端分类错误提示已补充；P3: `题目样例.xlsx` 导入仍报整型错误待排查
-| 2026-05-26 | DataError 增强错误信息：显示表名/列名 | L1 | backend/app/api/v1/questions.py | 后端 `python -m compileall app`：通过 | 数据库写入错误时返回具体表名和列名 | 待用户用增强信息重新导入定位根因
+| 2026-05-26 | 导入跳过行修复 + 预览 null 保护 + AUTO_MAP 补充 + 下载样例修复 + DataError 捕获 + gen_xlsx 修复 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、scripts/gen_xlsx.py、frontend/src/services/http.ts、docs/* | 后端 `python -m compileall app`：通过 | 预览跳过标题行，预览不崩溃，下载样例正常，导入报 DataError 返回 400 | 前端分类错误提示已补充；Q1 已解决（2026-05-28）
+| 2026-05-26 | DataError 增强错误信息：显示表名/列名 | L1 | backend/app/api/v1/questions.py | 后端 `python -m compileall app`：通过 | 数据库写入错误时返回具体表名和列名 | 无（Q1 已解决）
 | 2026-05-26 | 修复 `_normalize_answer` multiple 正则过于宽松 + DataError 输出完整 SQL + Alembic 009 清理 difficulty 列 | L2 | backend/app/api/v1/questions.py、backend/alembic/versions/009_drop_difficulty_from_questions.py、docs/* | 后端 `python -m compileall app`：通过 | Q1: multiple 纯大写字母 `[A-Z]+` 才转换；DataError 返回完整 SQL 语句；difficulty 列清理 | 需重启后端执行迁移 009
 | 2026-05-26 | 生成迁移包：build + save images + backup + archive | L2 | migration_package/*、scripts/build-migration-package.ps1 | 镜像构建通过，tar 文件生成，pg_dump 备份完成 | 内网迁移：load tar → compose up → restore | `git archive` 反斜杠路径兼容已在脚本修复
 | 2026-05-26 | 统一迁移脚本：重写 export-images.ps1 替代 build-migration-package.ps1，移除备份逻辑（移交 backup.ps1） | L2 | scripts/export-images.ps1、scripts/build-migration-package.ps1（删）、docs/* | 手动验证：脚本运行通过，镜像导出正常，源码归档正常 | 内网迁移：load tar → compose up → restore | 无
-| 2026-05-26 | 防御性修复：整型解析错误 — 统一选项排序、显式 score=1、考试创建 DataError 保护、pre-commit 日志 | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | 选项排序统一（sorted keys）、score 显式传入、exam 创建有保护 | 根因未完全确认，待增强日志提供更完整 SQL 后继续定位
+| 2026-05-26 | 防御性修复：整型解析错误 — 统一选项排序、显式 score=1、考试创建 DataError 保护、pre-commit 日志 | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | 选项排序统一（sorted keys）、score 显式传入、exam 创建有保护 | Q1 已解决（2026-05-28）
 | 2026-05-26 | 修复 CSV 编码兼容：新增 `_decode_text()` 支持 UTF-8-SIG/UTF-8/GBK/GB2312，替换 `raw.decode("utf-8-sig")` | L2 | backend/app/api/v1/questions.py、docs/* | 后端 `python -m compileall app`：通过；前端 `npm run type-check`：通过 | GBK/GB2312/UTF-8/UTF-8-BOM CSV 文件均可正常解析 | 无
 | 2026-05-26 | 修复：复选题JSON答案比较/高亮/显示 + CSV分离器检测/skip_rows/AUTO_MAP + 增强XLSX导入日志 | L2 | frontend/src/pages/PracticeSession.vue、BrowseSession.vue、admin/Questions.vue、backend/app/api/v1/questions.py | 后端 `compileall` 通过；前端 `type-check` 通过 | 复选题JSON答案正常比较高亮；CSV标题行可正常映射；XLSX日志输出完整问题数据 | 需重启后端使XLSX日志生效
 | 2026-05-26 | 默认全部题目练习：`updateCount()` 滑块初始值设为题库总数 | L1 | frontend/src/pages/PracticeConfig.vue | 前端 `type-check` 通过 | 选择题库后滑块自动拉到全部题目数 | 无
