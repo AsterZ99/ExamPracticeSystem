@@ -64,7 +64,6 @@
       <template #header><span class="section-title">📋 关于系统</span></template>
       <p>本系统为局域网考试练习平台，支持多用户同时在线使用。系统采用前后端分离架构，前端基于 Vue 3 + Element Plus 构建，后端使用 FastAPI + SQLAlchemy，数据库采用 PostgreSQL 16，通过 Docker Compose 一键部署。</p>
       <p>核心功能包括：多题库管理、智能组卷（按题型/题数/分值配置）、限时练习、自动批改、错题本、个人看板、全局/组卷排行榜、考试/练习/背题模式等。</p>
-      <p class="build-info" v-if="data?.build_time">系统构建时间：{{ data.build_time }}</p>
     </el-card>
   </div>
 </template>
@@ -162,6 +161,7 @@ const systemInfo = computed(() => {
     { label: '主机名', value: sys.hostname },
     { label: 'CPU 核心', value: `${sys.cpu.physical_cores} 物理 / ${sys.cpu.cores} 逻辑` },
     { label: '系统运行时间', value: fmtUptime(sys.uptime_seconds) },
+    { label: '系统构建时间', value: data.value?.build_time || 'unknown' },
   ]
 })
 
@@ -232,5 +232,4 @@ onUnmounted(() => {
 .desc-card { margin-bottom: 20px; }
 .desc-card p { font-size: 14px; line-height: 1.8; color: var(--el-text-color-regular); margin: 0 0 8px; }
 .desc-card p:last-child { margin-bottom: 0; }
-.build-info { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--el-border-color-extra-light); }
 </style>

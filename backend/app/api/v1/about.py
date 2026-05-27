@@ -1,5 +1,6 @@
 import time
 import platform
+from datetime import datetime, timezone, timedelta
 
 import psutil
 from fastapi import APIRouter, Depends
@@ -22,7 +23,10 @@ _BACKEND_VERSION = "1.0.0"
 _BUILD_TIME = "unknown"
 try:
     with open("/app/build_info.txt") as f:
-        _BUILD_TIME = f.read().strip()
+        raw = f.read().strip()
+    dt = datetime.fromisoformat(raw)
+    bjt = dt.astimezone(timezone(timedelta(hours=8)))
+    _BUILD_TIME = bjt.strftime("%Y-%m-%d %H:%M:%S")
 except Exception:
     _BUILD_TIME = "development"
 
