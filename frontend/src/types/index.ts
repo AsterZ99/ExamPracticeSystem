@@ -97,10 +97,8 @@ export interface AttemptDetail {
 
 export interface Ranking {
   rank: number
-  user_id: number
   username: string
-  score: number
-  time?: string
-  total_score?: number
-  attempts?: number
+  value: number
+  detail?: string
+  suffix: string
 }
