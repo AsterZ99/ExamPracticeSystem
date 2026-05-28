@@ -486,16 +486,16 @@ async function finishRetry() {
 </script>
 
 <style scoped>
-.wrongs-layout { max-width: 1000px; }
+.wrongs-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .wrongs-actions { margin-bottom: 16px; }
 
 .retry-layout { display: flex; gap: 20px; align-items: flex-start; }
-.retry-sidebar { width: 160px; flex-shrink: 0; border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; background: var(--el-bg-color); }
+.retry-sidebar { width: clamp(180px, 25vw, 400px); flex-shrink: 0; border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; background: var(--el-bg-color); }
 .retry-main { flex: 1; min-width: 0; }
 
 .sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-light); flex-shrink: 0; color: var(--el-text-color-primary); }
-.question-list { padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; overflow-y: auto; flex: 1; align-content: flex-start; }
-.question-item { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; border: 2px solid transparent; transition: all 0.1s; color: var(--el-text-color-regular); }
+.question-list { padding: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; overflow-y: auto; flex: 1; align-content: flex-start; }
+.question-item { display: flex; align-items: center; justify-content: center; gap: 4px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; border: 2px solid transparent; transition: all 0.1s; color: var(--el-text-color-regular); }
 .question-item.item-unanswered { background: var(--el-fill-color-light); color: var(--el-text-color-placeholder); }
 .question-item.item-correct { background: var(--el-color-success-light-9); color: var(--el-color-success); border-color: var(--el-color-success); }
 .question-item.item-wrong { background: var(--el-color-danger-light-9); color: var(--el-color-danger); border-color: var(--el-color-danger); }

@@ -1,6 +1,6 @@
 <template>
   <el-row justify="center" align="middle" class="login-page">
-    <el-card style="width: 400px">
+    <el-card class="login-card">
       <template #header><h2>{{ isRegister ? '注册' : '登录' }}</h2></template>
       <el-alert v-if="errorMsg" type="error" :closable="true" show-icon style="margin-bottom:12px" @close="errorMsg = ''">
         {{ errorMsg }}
@@ -91,5 +91,6 @@ async function handleSubmit() {
 
 <style scoped>
 .login-page { height: 100vh; }
+.login-card { width: min(400px, calc(100% - 32px)); }
 .form-hint { font-size: 12px; color: var(--el-text-color-placeholder); margin: -8px 0 12px 80px; line-height: 1.4; }
 </style>

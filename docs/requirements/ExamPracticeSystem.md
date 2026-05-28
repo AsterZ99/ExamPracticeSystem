@@ -410,6 +410,7 @@
 | README/开发文档一致性 | 已整理 | 2026-05-24 已统一启动端口、默认账号、自动建表说明和文档职责 |
 | 局域网并发验证 | 待实测 | 需求目标为几十人同时使用，需在真实部署环境或压测环境验证 |
 | 迁移机制 | 已改进 | 已用 Alembic 版本化迁移替代 `_migrate()`，基线迁移 `001_initial_schema.py` 覆盖全部 7 张表 |
+| 答题页布局自适应 | 已优化 | 2026-05-28 考试/练习/背题/历史详情页面侧栏宽度改用 `clamp()` 响应式，题号网格改用 `auto-fill`，充分利用横向空间 |
 
 ### 任务记录模板
 后续每次开发或修复任务完成后，按以下格式追加记录：
@@ -449,11 +450,22 @@
 | 2026-05-27 | 错题重练页面样式统一 | L2 | frontend/src/pages/Wrongs.vue、docs/* | 前端 `type-check`：通过 | 重练模式改用侧边栏+题号网格+选项点击+即时反馈，与 PracticeSession/BrowseSession 风格一致 | 无 |
 | 2026-05-27 | 错题本翻页 + 返回修复 + 一键移除已掌握 | L2 | frontend/src/pages/Wrongs.vue、docs/* | 前端 `type-check`：通过 | 列表分页（10/20/50）；重练返回改用 exitRetry() 修复同路由不重载；新增一键移除已掌握按钮 | 无 |
 | 2026-05-27 | 练习模式改为每题作答后立即提交 + 移除离开自动提交 | L2 | frontend/src/pages/PracticeSession.vue、docs/* | 前端 `type-check`：通过 | recordAnswer 立即 POST record-practice-attempt + mistakes；移除 beforeunload/onBeforeRouteLeave/autoSubmitOnExit/finish 批提交逻辑 | 无 |
+| 2026-05-28 | 答题页布局自适应优化 | L1 | frontend/src/pages/ExamDetail.vue、PracticeSession.vue、BrowseSession.vue、AttemptDetail.vue、Wrongs.vue、docs/* | 前端 `type-check`：通过 | 侧栏宽度改用 `clamp(180px, 25vw, 400px)` 随视口自动调整；题号网格改用 `auto-fill minmax(44px, 1fr)` 自动填充更多列 | 无 |
+| 2026-05-28 | 后端启动时间改为北京时间 | L1 | backend/app/api/v1/about.py、docs/* | 后端 `compileall`：通过 | 健康页 `startup_time` 从 UTC 改为北京时间（`datetime.fromtimestamp + tz=UTC+8`） | 无 |
+| 2026-05-28 | 首页系统资源对普通用户开放 | L1 | backend/app/api/v1/about.py、frontend/src/pages/Home.vue、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 移除 `about.py` 中 `if admin` 门控和 `Home.vue` 中 `v-if="isAdmin"` 条件渲染，所有登录用户可见系统资源和技术栈 | 无 |
+| 2026-05-28 | 首页布局横向空间利用 + 学情分析加入导航行 | L1 | frontend/src/pages/Home.vue、docs/* | 前端 `type-check`：通过 | max-width 1000px→1400px；导航改用 CSS grid `repeat(auto-fill, minmax(130px, 1fr))`，7个卡片自适应填充一行 | 无 |
+| 2026-05-28 | 全页面布局响应式改造 | L1 | frontend/src/pages/ExamDetail.vue、AttemptDetail.vue、Wrongs.vue、Login.vue、PracticeConfig.vue、BrowseConfig.vue、PracticeSession.vue、BrowseSession.vue、docs/* | 前端 `type-check`：通过 | 所有硬编码 max-width 改为 1400px 或 `min(px, calc(100% - 32px))`；Login 卡片固定 400px 改为响应式；新增 BrowseConfig scoped style | 无 |
+| 2026-05-28 | 补齐剩余页面响应式容器 | L1 | frontend/src/pages/Rankings.vue、ExamList.vue、admin/Questions.vue、AdminHealth.vue、BankList.vue、AdminDashboard.vue、AdminSupplements.vue、UserManagement.vue、Analysis.vue、BrowseSession.vue、PracticeSession.vue、docs/* | 前端 `type-check`：通过 | Rankings + 8个 admin 页面新增 `max-width: 1400px; margin: 0 auto; padding: 0 16px` 容器；BrowseSession/PracticeSession 主布局也补上同样容器 | 无 |
 
 ### 变更记录
 | 日期 | 变更内容 |
 |------|---------|
-| 2026-05-20 | 项目初始化，基础架构搭建 |
+| 2026-05-28 | 答题页布局自适应优化：侧栏宽度改为 `clamp()` 响应式（随视口宽度自动调整），题号导航网格改用 `auto-fill` 自动填充更多列，充分利用横向空间；涉及 ExamDetail/PracticeSession/BrowseSession/AttemptDetail/Wrongs 五个页面 |
+| 2026-05-28 | 后端健康页 startup_time 改为北京时间（`datetime.fromtimestamp + tz=UTC+8`） |
+| 2026-05-28 | 首页系统资源开放给所有用户（移除后端 `if admin` 门控 + 前端 `v-if="isAdmin"`） |
+| 2026-05-28 | 首页布局加宽（1000px→1400px）+ 导航行改用 CSS grid 自适应 + 学情分析加入导航行 + 系统资源/技术栈卡片等高对齐 |
+| 2026-05-28 | 全页面布局响应式改造：ExamDetail/AttemptDetail/Wrongs max-width 加宽至 1400px + padding；PracticeConfig/BrowseConfig/PracticeSession/BrowseSession 改用 `min(px, calc(100% - 32px))`；Login 固定 `width:400px` 改为 `min(400px, calc(100% - 32px))`；BrowseConfig 新增 `<style scoped>` |
+| 2026-05-28 | 补齐剩余页面响应式容器：Rankings + 8个 admin 页面 + ExamList + BrowseSession/PracticeSession 主布局统一 max-width: 1400px |
 | 2026-05-27 | 修复迁移 010 down_revision（009_drop_difficulty_from_questions→009）+ 分析排序（worst_questions 升序、most_wrong_questions 降序） |
 | 2026-05-27 | 错题重练页面样式统一（侧边栏题号网格+选项点击即时反馈，与练习/背题模式风格一致） |
 | 2026-05-27 | 错题本翻页 + 返回修复 + 一键移除已掌握 |

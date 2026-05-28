@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="analysis-page">
     <div class="page-header">
       <h1>学情分析</h1>
     </div>
@@ -176,6 +176,7 @@ onMounted(fetchData)
 <style scoped>
 .page-header h1 { font-size: 20px; }
 .stat-card { text-align: center; padding: 8px 0; }
+.analysis-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .stat-card .num { font-size: 28px; font-weight: bold; display: block; }
 .stat-card label { font-size: 13px; color: #909399; margin-top: 4px; display: block; }
 </style>

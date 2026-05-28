@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="rankings-page">
     <h1>排行榜</h1>
     <el-table :data="rankings" border stripe>
       <el-table-column prop="rank" label="排名" width="80" />
@@ -22,3 +22,7 @@ onMounted(async () => {
   rankings.value = res.data
 })
 </script>
+
+<style scoped>
+.rankings-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
+</style>

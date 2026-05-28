@@ -1,15 +1,13 @@
 <template>
-  <div>
+  <div class="dashboard-page">
     <h1>个人看板</h1>
 
-    <el-row :gutter="20" style="margin-bottom: 20px;">
-      <el-col :span="4" v-for="stat in statCards" :key="stat.label">
-        <el-card shadow="hover">
-          <div class="stat-value">{{ stat.value }}</div>
-          <div class="stat-label">{{ stat.label }}</div>
-        </el-card>
-      </el-col>
-    </el-row>
+    <div class="stat-row">
+      <el-card shadow="hover" v-for="stat in statCards" :key="stat.label">
+        <div class="stat-value">{{ stat.value }}</div>
+        <div class="stat-label">{{ stat.label }}</div>
+      </el-card>
+    </div>
 
     <el-row :gutter="20">
       <el-col :span="12">
@@ -118,6 +116,8 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.dashboard-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
+.stat-row { margin-bottom: 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px; }
 .stat-value { font-size: 28px; font-weight: 700; color: #409eff; text-align: center; }
 .stat-label { font-size: 13px; color: #909399; text-align: center; margin-top: 4px; }
 .type-stat-row { display: flex; align-items: center; margin-bottom: 12px; gap: 12px; }

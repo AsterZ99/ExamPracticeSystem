@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="bank-list-page">
     <h1>题库管理</h1>
     <el-button type="primary" style="margin-bottom:12px" @click="openCreate">新建题库</el-button>
 
@@ -92,3 +92,7 @@ async function remove(id: number) {
 
 onMounted(fetchBanks)
 </script>
+
+<style scoped>
+.bank-list-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
+</style>

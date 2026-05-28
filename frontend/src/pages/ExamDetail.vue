@@ -331,7 +331,7 @@ async function submit() {
 </script>
 
 <style scoped>
-.exam-layout { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.exam-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; flex-direction: column; gap: 12px; }
 .top-bar { border-radius: 8px; }
 .top-bar-inner { display: flex; align-items: center; gap: 20px; }
 .exam-title { font-size: 16px; font-weight: 600; flex: 1; }
@@ -343,10 +343,10 @@ async function submit() {
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
 .loading-wrap { padding: 40px 0; }
 .exam-body { display: flex; gap: 16px; align-items: flex-start; }
-.nav-panel { width: 220px; flex-shrink: 0; max-height: calc(100vh - 160px); overflow-y: auto; position: sticky; top: 12px; }
+.nav-panel { width: clamp(220px, 28vw, 420px); flex-shrink: 0; max-height: calc(100vh - 160px); overflow-y: auto; position: sticky; top: 12px; }
 .nav-section { margin-bottom: 12px; }
 .nav-section-title { font-size: 12px; font-weight: 600; color: var(--el-text-color-secondary); margin-bottom: 4px; padding-left: 2px; }
-.question-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.question-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 4px; }
 .q-cell { display: flex; align-items: center; justify-content: center; padding: 6px 4px; border-radius: 6px; cursor: pointer; font-size: 12px; transition: all 0.15s; border: 2px solid transparent; }
 .q-cell:hover { opacity: 0.8; }
 .q-cell.unanswered { background: var(--el-fill-color-light); color: var(--el-text-color-regular); }

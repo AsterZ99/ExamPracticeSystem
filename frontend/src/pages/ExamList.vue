@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="exam-list-page">
     <div class="page-header">
       <h1>组卷列表</h1>
       <div class="header-actions">
@@ -15,12 +15,9 @@
       <el-table-column label="题库" width="120">
         <template #default="{ row }">{{ bankName(row.bank_id) }}</template>
       </el-table-column>
-      <el-table-column label="组卷配置" min-width="200">
+      <el-table-column label="组卷配置" width="100">
         <template #default="{ row }">
-          <span v-for="s in row.sections" :key="s.id" class="section-tag">
-            {{ typeLabel(s.question_type) }}{{ s.question_count }}题({{ s.score_per_question }}分/题)
-          </span>
-          <span v-if="!row.sections?.length">固定题库</span>
+          <el-button size="small" @click="showDetail(row)">查看详情</el-button>
         </template>
       </el-table-column>
       <el-table-column label="创建时间">
@@ -44,11 +41,9 @@
         <el-table-column label="题库" width="120">
           <template #default="{ row }">{{ bankName(row.bank_id) }}</template>
         </el-table-column>
-        <el-table-column label="组卷配置" min-width="200">
+        <el-table-column label="组卷配置" width="100">
           <template #default="{ row }">
-            <span v-for="s in row.sections" :key="s.id" class="section-tag">
-              {{ typeLabel(s.question_type) }}{{ s.question_count }}题({{ s.score_per_question }}分/题)
-            </span>
+            <el-button size="small" @click="showDetail(row)">查看详情</el-button>
           </template>
         </el-table-column>
         <el-table-column label="创建者" width="100">
@@ -74,29 +69,27 @@
       <el-table-column label="题库" width="120">
         <template #default="{ row }">{{ bankName(row.bank_id) }}</template>
       </el-table-column>
-      <el-table-column label="组卷配置" min-width="200">
+      <el-table-column label="组卷配置" width="100">
         <template #default="{ row }">
-          <span v-for="s in row.sections" :key="s.id" class="section-tag">
-            {{ typeLabel(s.question_type) }}{{ s.question_count }}题({{ s.score_per_question }}分/题)
-          </span>
+          <el-button size="small" @click="showDetail(row)">查看详情</el-button>
         </template>
       </el-table-column>
-      <el-table-column label="可见性" width="120">
+      <el-table-column label="可见性" width="180">
         <template #default="{ row }">
           <el-tag :type="visibilityTagType(row.visibility)" size="small" effect="plain">
             {{ visibilityLabel(row.visibility) }}
           </el-tag>
+          <el-button v-if="isAdmin && row.visibility !== 'official'" @click="changeVisibility(row, 'official')" size="small" type="warning" style="margin-left:4px">设为官方</el-button>
         </template>
       </el-table-column>
       <el-table-column label="创建时间">
         <template #default="{ row }">{{ formatTime(row.create_time) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="430">
+      <el-table-column label="操作" width="360">
         <template #default="{ row }">
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
           <el-button v-if="row.visibility === 'private'" @click="changeVisibility(row, 'shared')" size="small" type="success">分享</el-button>
           <el-button v-if="row.visibility === 'shared'" @click="changeVisibility(row, 'private')" size="small" type="info">取消分享</el-button>
-          <el-button v-if="isAdmin && row.visibility !== 'official'" @click="changeVisibility(row, 'official')" size="small" type="warning">设为官方</el-button>
           <el-button @click="openRename(row)" size="small" type="warning">重命名</el-button>
           <el-button @click="handleDelete(row)" size="small" type="danger">删除</el-button>
         </template>
@@ -141,6 +134,37 @@
       <template #footer>
         <el-button @click="showCreate = false">取消</el-button>
         <el-button type="primary" @click="createExam" :disabled="!canCreate" :loading="creating">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="showDetailVisible" title="组卷详情" width="480px">
+      <template v-if="detailExam">
+        <div class="detail-info">
+          <span class="detail-label">试卷名称</span>
+          <span class="detail-value">{{ detailExam.name }}</span>
+        </div>
+        <div class="detail-info">
+          <span class="detail-label">所属题库</span>
+          <span class="detail-value">{{ bankName(detailExam.bank_id) }}</span>
+        </div>
+        <div class="detail-info">
+          <span class="detail-label">考试时长</span>
+          <span class="detail-value">{{ detailExam.duration_minutes || 30 }} 分钟</span>
+        </div>
+        <el-divider />
+        <div v-for="s in detailExam.sections" :key="s.id" class="detail-section-row">
+          <span class="detail-section-type">{{ typeLabel(s.question_type) }}</span>
+          <span class="detail-section-formula">{{ s.question_count }} 题 × {{ s.score_per_question }} 分/题</span>
+          <span class="detail-section-total">= {{ s.question_count * s.score_per_question }} 分</span>
+        </div>
+        <div v-if="!detailExam.sections?.length" class="detail-section-row" style="justify-content:center;color:var(--el-text-color-secondary)">
+          固定题库（无题型配置）
+        </div>
+        <el-divider />
+        <div class="detail-total">
+          <span>总分：{{ detailTotal }} 分</span>
+          <span>{{ detailExam.duration_minutes || 30 }} 分钟</span>
+        </div>
       </template>
     </el-dialog>
 
@@ -296,6 +320,19 @@ async function createExam() {
   }
 }
 
+const showDetailVisible = ref(false)
+const detailExam = ref<Exam | null>(null)
+
+const detailTotal = computed(() => {
+  if (!detailExam.value?.sections) return 0
+  return detailExam.value.sections.reduce((s, sec) => s + sec.question_count * sec.score_per_question, 0)
+})
+
+function showDetail(exam: Exam) {
+  detailExam.value = exam
+  showDetailVisible.value = true
+}
+
 const showRename = ref(false)
 const renaming = ref(false)
 const renameForm = ref({ id: 0, name: '' })
@@ -330,6 +367,7 @@ async function handleDelete(exam: Exam) {
 </script>
 
 <style scoped>
+.exam-list-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .header-actions { display: flex; gap: 8px; }
 .section-tag { display: inline-block; margin-right: 8px; font-size: 12px; color: #606266; }
@@ -339,4 +377,12 @@ async function handleDelete(exam: Exam) {
 .sep { margin: 0 4px; color: #909399; font-size: 13px; }
 .total-row { text-align: right; font-size: 15px; }
 .total-warning { color: #e6a23c; font-size: 13px; }
+.detail-info { display: flex; gap: 16px; margin-bottom: 8px; font-size: 14px; }
+.detail-label { color: var(--el-text-color-secondary); min-width: 80px; flex-shrink: 0; }
+.detail-value { font-weight: 500; color: var(--el-text-color-primary); }
+.detail-section-row { display: flex; align-items: center; gap: 12px; padding: 6px 0; font-size: 14px; }
+.detail-section-type { width: 80px; font-weight: 600; color: var(--el-color-primary); flex-shrink: 0; }
+.detail-section-formula { color: var(--el-text-color-regular); }
+.detail-section-total { margin-left: auto; font-weight: 600; color: var(--el-text-color-primary); }
+.detail-total { display: flex; justify-content: space-between; font-size: 16px; font-weight: 700; color: var(--el-color-primary); }
 </style>

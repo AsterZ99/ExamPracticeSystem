@@ -48,18 +48,17 @@ def get_about(db: Session = Depends(get_db), current_user: User = Depends(get_cu
             "infra": {"database": "PostgreSQL 16", "server": "Uvicorn", "proxy": "Nginx", "container": "Docker Compose", "package_backend": "uv", "package_frontend": "pnpm"},
         },
     }
-    if current_user.role == "admin":
-        mem = psutil.virtual_memory()
-        disk = psutil.disk_usage("/")
-        base["system"] = {
-            "platform": platform.platform(),
-            "python_version": platform.python_version(),
-            "hostname": platform.node(),
-            "uptime_seconds": int(time.time() - _process_start_time),
-            "cpu": {"percent": psutil.cpu_percent(interval=0.3), "cores": psutil.cpu_count(logical=True), "physical_cores": psutil.cpu_count(logical=False)},
-            "memory": {"total": mem.total, "available": mem.available, "percent": mem.percent, "used": mem.used},
-            "disk": {"total": disk.total, "free": disk.free, "percent": disk.percent, "used": disk.used},
-        }
+    mem = psutil.virtual_memory()
+    disk = psutil.disk_usage("/")
+    base["system"] = {
+        "platform": platform.platform(),
+        "python_version": platform.python_version(),
+        "hostname": platform.node(),
+        "uptime_seconds": int(time.time() - _process_start_time),
+        "cpu": {"percent": psutil.cpu_percent(interval=0.3), "cores": psutil.cpu_count(logical=True), "physical_cores": psutil.cpu_count(logical=False)},
+        "memory": {"total": mem.total, "available": mem.available, "percent": mem.percent, "used": mem.used},
+        "disk": {"total": disk.total, "free": disk.free, "percent": disk.percent, "used": disk.used},
+    }
     return base
 
 
@@ -89,7 +88,7 @@ def get_health(_=Depends(require_admin)):
             "platform": platform.platform(),
             "hostname": platform.node(),
             "uptime_seconds": uptime,
-            "startup_time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - uptime)),
+            "startup_time": datetime.fromtimestamp(_process_start_time, tz=timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S"),
         },
         "system": {
             "cpu": {"percent": psutil.cpu_percent(interval=0.3), "cores": psutil.cpu_count(logical=True), "physical_cores": psutil.cpu_count(logical=False)},

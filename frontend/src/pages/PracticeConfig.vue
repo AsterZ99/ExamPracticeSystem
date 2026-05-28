@@ -105,7 +105,7 @@ function start() {
 </script>
 
 <style scoped>
-.config-container { max-width: 600px; margin: 0 auto; }
+.config-container { max-width: min(600px, calc(100% - 32px)); margin: 0 auto; }
 .config-card { padding: 20px; }
 .count-row { display: flex; align-items: center; gap: 16px; }
 .count-label { font-size: 14px; color: #606266; white-space: nowrap; }

@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="user-management-page">
     <el-tabs v-model="activeTab">
       <el-tab-pane label="用户管理" name="users">
         <div class="page-header">
@@ -240,5 +240,6 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.user-management-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 </style>

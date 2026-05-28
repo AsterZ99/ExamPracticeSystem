@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="admin-dashboard-page">
     <div class="page-header"><h1>管理员数据看板</h1></div>
 
     <el-row :gutter="16" style="margin-bottom:20px">
@@ -107,6 +107,7 @@ onMounted(fetchData)
 .page-header h1 { font-size: 20px; }
 .type-list { display: flex; flex-direction: column; gap: 14px; }
 .type-row { display: flex; align-items: center; gap: 12px; }
+.admin-dashboard-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .type-label { width: 70px; font-weight: 600; font-size: 14px; flex-shrink: 0; }
 .type-stat { width: 80px; font-size: 13px; color: #909399; text-align: right; flex-shrink: 0; }
 </style>

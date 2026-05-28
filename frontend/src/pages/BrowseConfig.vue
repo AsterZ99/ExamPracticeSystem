@@ -1,26 +1,35 @@
 <template>
-  <el-card style="max-width:600px;margin:40px auto">
-    <template #header><h2>背题模式</h2></template>
-    <el-form label-width="100px">
-      <el-form-item label="题库">
-        <el-select v-model="bankId" placeholder="全部题库" clearable style="width:100%" @change="updateCount">
-          <el-option v-for="b in banks" :key="b.id" :label="b.name" :value="b.id" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="题型">
-        <el-checkbox-group v-model="selectedTypes" @change="updateCount">
-          <el-checkbox v-for="t in allTypes" :key="t.value" :label="t.value">{{ t.label }}</el-checkbox>
-        </el-checkbox-group>
-      </el-form-item>
-      <el-form-item label="题目数">
-        <el-slider v-model="limit" :min="1" :max="maxCount" style="width:300px" />
-        <span style="margin-left:12px;font-size:13px;color:#909399">{{ limit }} / {{ maxCount }} 题</span>
-      </el-form-item>
-      <el-form-item>
-        <el-button type="primary" @click="start" :disabled="selectedTypes.length === 0" style="width:100%">开始背题</el-button>
-      </el-form-item>
-    </el-form>
-  </el-card>
+  <div class="config-container">
+    <h1>背题模式</h1>
+    <el-card class="config-card">
+      <el-form label-width="100px">
+        <el-form-item label="选择题库">
+          <el-select v-model="bankId" placeholder="全部题库" clearable style="width:300px" @change="updateCount">
+            <el-option v-for="b in banks" :key="b.id" :label="b.name" :value="b.id" />
+          </el-select>
+        </el-form-item>
+
+        <el-form-item label="题型选择">
+          <el-checkbox-group v-model="selectedTypes" @change="updateCount">
+            <el-checkbox v-for="t in allTypes" :key="t.value" :label="t.value">{{ t.label }}</el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+
+        <el-form-item label="题目数量">
+          <div class="count-row">
+            <el-slider v-model="limit" :min="1" :max="maxCount" style="width:300px" />
+            <span class="count-label">{{ limit }} / {{ maxCount }} 题</span>
+          </div>
+        </el-form-item>
+      </el-form>
+
+      <div class="actions">
+        <el-button type="primary" size="large" @click="start" :disabled="selectedTypes.length === 0">
+          开始背题
+        </el-button>
+      </div>
+    </el-card>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -68,3 +77,11 @@ function start() {
   router.push({ path: '/browse/session', query: params })
 }
 </script>
+
+<style scoped>
+.config-container { max-width: min(600px, calc(100% - 32px)); margin: 0 auto; }
+.config-card { padding: 20px; }
+.count-row { display: flex; align-items: center; gap: 16px; }
+.count-label { font-size: 14px; color: #606266; white-space: nowrap; }
+.actions { text-align: center; margin-top: 24px; }
+</style>

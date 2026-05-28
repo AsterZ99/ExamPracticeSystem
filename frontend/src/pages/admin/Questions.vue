@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="questions-page">
     <div class="page-header">
       <h1>
         <el-button text @click="$router.push('/admin')">题库管理</el-button>
@@ -649,5 +649,6 @@ onMounted(fetchQuestions)
 </script>
 
 <style scoped>
+.questions-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .page-header h1 { display: flex; align-items: center; gap: 4px; font-size: 20px; }
 </style>

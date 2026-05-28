@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="admin-health-page">
     <div class="page-header"><h1>系统健康</h1></div>
 
     <el-row :gutter="16" style="margin-bottom:20px">
@@ -162,6 +162,7 @@ onMounted(fetchData)
 .metric-header { display: flex; justify-content: space-between; font-size: 13px; color: #606266; margin-bottom: 4px; }
 .db-info { display: flex; flex-direction: column; gap: 10px; }
 .db-row { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
+.admin-health-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .db-label { color: #909399; }
 .db-value { font-weight: 500; }
 </style>

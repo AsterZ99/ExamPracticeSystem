@@ -5,14 +5,12 @@
       <p class="hero-subtitle">局域网在线练习平台 · 多题库支持 · 智能组卷 · 实时排行</p>
     </div>
 
-    <el-row :gutter="20" class="nav-row">
-      <el-col :span="4" v-for="item in menu" :key="item.path">
-        <el-card shadow="hover" :body-style="{ padding: '24px 12px', textAlign: 'center' }" @click="$router.push(item.path)" class="nav-card">
-          <div class="nav-icon">{{ item.icon }}</div>
-          <div class="nav-label">{{ item.label }}</div>
-        </el-card>
-      </el-col>
-    </el-row>
+    <div class="nav-row">
+      <el-card shadow="hover" :body-style="{ padding: '24px 12px', textAlign: 'center' }" v-for="item in menu" :key="item.path" @click="$router.push(item.path)" class="nav-card">
+        <div class="nav-icon">{{ item.icon }}</div>
+        <div class="nav-label">{{ item.label }}</div>
+      </el-card>
+    </div>
 
     <div class="stats-row">
       <div class="stat-card" v-for="s in statCards" :key="s.label">
@@ -24,8 +22,8 @@
       </div>
     </div>
 
-    <el-row :gutter="20">
-      <el-col :span="12" v-if="isAdmin">
+    <el-row :gutter="20" class="section-row">
+      <el-col :span="12" class="section-col">
         <el-card class="section-card">
           <template #header><span class="section-title">🖥 系统资源</span></template>
           <div class="metric" v-for="m in systemMetrics" :key="m.label">
@@ -44,7 +42,7 @@
           </div>
         </el-card>
       </el-col>
-      <el-col :span="isAdmin ? 12 : 24">
+      <el-col :span="12" class="section-col">
         <el-card class="section-card">
           <template #header><span class="section-title">⚙ 技术栈</span></template>
           <div class="stack-section" v-for="section in techStack" :key="section.title">
@@ -70,12 +68,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { useUserStore } from '../store/user'
 import http from '../services/http'
-
-const userStore = useUserStore()
-const isAdmin = computed(() => userStore.user?.role === 'admin')
-
 const menu = [
   { path: '/exams', label: '考试模式', icon: '📋' },
   { path: '/practice', label: '练习模式', icon: '✏️' },
@@ -83,6 +76,7 @@ const menu = [
   { path: '/dashboard', label: '个人看板', icon: '📊' },
   { path: '/wrongs', label: '错题本', icon: '❌' },
   { path: '/rankings', label: '排行榜', icon: '🏆' },
+  { path: '/analysis', label: '学情分析', icon: '📈' },
 ]
 
 interface AboutData {
@@ -191,13 +185,13 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.home-page { max-width: 1000px; margin: 0 auto; }
+.home-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 
 .hero { text-align: center; padding: 32px 0 28px; }
 .hero-title { font-size: 32px; font-weight: 700; margin: 0 0 8px; background: linear-gradient(135deg, #409eff, #9b59b6); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
 .hero-subtitle { font-size: 14px; color: var(--el-text-color-secondary); margin: 0; }
 
-.nav-row { margin-bottom: 24px; }
+.nav-row { margin-bottom: 24px; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 16px; }
 .nav-card { cursor: pointer; transition: transform .15s; }
 .nav-card:hover { transform: translateY(-3px); }
 .nav-icon { font-size: 28px; margin-bottom: 8px; }
@@ -210,7 +204,9 @@ onUnmounted(() => {
 .stat-value { font-size: 24px; font-weight: 700; line-height: 1.2; color: var(--el-text-color-primary); }
 .stat-label { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 2px; }
 
-.section-card { margin-bottom: 20px; }
+.section-row { display: flex; align-items: stretch; }
+.section-col { display: flex; }
+.section-card { margin-bottom: 20px; flex: 1; }
 .section-title { font-weight: 600; font-size: 16px; color: var(--el-text-color-primary); }
 
 .metric { margin-bottom: 16px; }

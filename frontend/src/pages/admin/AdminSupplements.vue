@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div class="admin-supplements-page">
     <h1>知识补充审批</h1>
 
     <el-tabs v-model="activeTab">
@@ -150,3 +150,7 @@ async function reject(id: number) {
 
 onMounted(fetchAll)
 </script>
+
+<style scoped>
+.admin-supplements-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
+</style>

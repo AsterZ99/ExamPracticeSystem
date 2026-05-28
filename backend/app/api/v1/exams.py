@@ -3,7 +3,7 @@ import io
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import func
 
 from app.core.database import get_db
@@ -50,18 +50,13 @@ def list_exams(
     db: Session = Depends(get_db),
 ):
     user = db.query(User).filter(User.id == user_id).first()
-    if user and user.role == "admin":
-        exams = db.query(Exam).order_by(Exam.create_time.desc()).all()
-    else:
-        exams = (
-            db.query(Exam)
-            .filter(
-                (Exam.visibility.in_(["official", "shared"]))
-                | (Exam.creator_id == user_id)
-            )
-            .order_by(Exam.create_time.desc())
-            .all()
+    q = db.query(Exam).options(selectinload(Exam.sections))
+    if not user or user.role != "admin":
+        q = q.filter(
+            (Exam.visibility.in_(["official", "shared"]))
+            | (Exam.creator_id == user_id)
         )
+    exams = q.order_by(Exam.create_time.desc()).all()
     return [_exam_to_out(e) for e in exams]
 
 
