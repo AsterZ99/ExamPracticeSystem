@@ -181,8 +181,6 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
     from app.models.question import Question
     attempts = db.query(Attempt).filter(Attempt.user_id == user_id).order_by(Attempt.timestamp.desc()).all()
     total = len(attempts)
-    correct_attempts = sum(1 for a in attempts if a.score > 0)
-    accuracy = round(correct_attempts / total * 100, 1) if total else 0.0
     wrong_count = db.query(Wrong).filter(Wrong.user_id == user_id).count()
 
     scores = [a.score for a in attempts]
@@ -210,6 +208,10 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
                 type_stats[q.type]["total"] += 1
                 if is_correct_answer(ua, q.answer, q.type):
                     type_stats[q.type]["correct"] += 1
+
+    total_correct = sum(s["correct"] for s in type_stats.values())
+    total_questions = sum(s["total"] for s in type_stats.values())
+    accuracy = round(total_correct / total_questions * 100, 1) if total_questions else 0.0
 
     return {
         "total_attempts": total,
