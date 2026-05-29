@@ -8,8 +8,8 @@ from app.models.attempt import Attempt
 from app.models.practice_attempt import PracticeAttempt
 from app.models.knowledge_supplement import KnowledgeSupplement
 from app.models.user import User
-from app.models.exam import Exam
-from app.models.exam_section import ExamSection
+from app.models.question import Question
+from app.services.answers import is_correct_answer
 
 router = APIRouter(prefix="/pk", tags=["rankings"])
 
@@ -53,65 +53,45 @@ def global_rankings(
             .group_by(PracticeAttempt.user_id, User.username)
             .all()
         )
-        practice_map = {r.user_id: {"username": r.username, "correct": r.correct, "total": r.total} for r in practice_rows}
+        user_map: dict[int, dict] = {}
+        for r in practice_rows:
+            user_map[r.user_id] = {"username": r.username, "correct": r.correct, "total": r.total}
 
-        exam_total_sub = (
-            db.query(
-                ExamSection.exam_id,
-                func.sum(ExamSection.question_count * ExamSection.score_per_question).label("total_possible"),
-                func.sum(ExamSection.question_count).label("total_questions"),
-            )
-            .group_by(ExamSection.exam_id)
-            .subquery()
-        )
-        exam_rows = (
-            db.query(
-                Attempt.user_id, Attempt.score, User.username,
-                exam_total_sub.c.total_possible,
-                exam_total_sub.c.total_questions,
-            )
-            .join(exam_total_sub, Attempt.exam_id == exam_total_sub.c.exam_id)
-            .join(User, Attempt.user_id == User.id)
-            .all()
-        )
-        exam_user: dict[int, dict] = {}
-        username_map: dict[int, str] = {}
-        for r in exam_rows:
-            username_map[r.user_id] = r.username
-            if r.user_id not in exam_user:
-                exam_user[r.user_id] = {"correct": 0.0, "total": 0}
-            if r.total_possible and r.total_possible > 0:
-                estimated_correct = r.score * r.total_questions / r.total_possible
-                exam_user[r.user_id]["correct"] += estimated_correct
-                exam_user[r.user_id]["total"] += r.total_questions
+        exam_attempts = db.query(Attempt.user_id, Attempt.answers, User.username).join(User, Attempt.user_id == User.id).all()
+        if exam_attempts:
+            all_qids = set()
+            for a in exam_attempts:
+                for k in a.answers.keys():
+                    try:
+                        all_qids.add(int(k))
+                    except (ValueError, TypeError):
+                        pass
+            questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(list(all_qids))).all()}
+            for a in exam_attempts:
+                if a.user_id not in user_map:
+                    user_map[a.user_id] = {"username": a.username, "correct": 0, "total": 0}
+                elif "username" not in user_map[a.user_id] or not user_map[a.user_id]["username"]:
+                    user_map[a.user_id]["username"] = a.username
+                for qid_str, ua in a.answers.items():
+                    q = questions.get(int(qid_str))
+                    if not q:
+                        continue
+                    user_map[a.user_id]["total"] += 1
+                    if is_correct_answer(ua, q.answer, q.type):
+                        user_map[a.user_id]["correct"] += 1
 
-        for uid, d in practice_map.items():
-            if uid not in username_map:
-                username_map[uid] = d["username"]
-
-        all_ids = set(practice_map.keys()) | set(exam_user.keys())
         combined = []
-        for uid in all_ids:
-            pc = practice_map.get(uid, {}).get("correct", 0)
-            pt = practice_map.get(uid, {}).get("total", 0)
-            ec = exam_user.get(uid, {}).get("correct", 0.0)
-            et = exam_user.get(uid, {}).get("total", 0)
-            total_correct = pc + ec
-            total_questions = pt + et
+        for uid, d in user_map.items():
+            total_correct = d["correct"]
+            total_questions = d["total"]
             if total_questions < 10:
                 continue
-            username = username_map.get(uid, f"用户{uid}")
-            combined.append((uid, username, total_correct, total_questions, pt, et))
+            combined.append((uid, d["username"], total_correct, total_questions))
 
         combined.sort(key=lambda x: (-x[2] / x[3], x[0]))
         data = [
-            {
-                "rank": i + 1, "username": username,
-                "value": round(correct / total * 100, 1),
-                "detail": f"练习{pt}题+考试{int(et)}题" if pt and et else (f"练习{pt}题" if pt else f"考试{int(et)}题"),
-                "suffix": "%",
-            }
-            for i, (_, username, correct, total, pt, et) in enumerate(combined)
+            {"rank": i + 1, "username": username, "value": round(correct / total * 100, 1), "detail": f"共{total}题", "suffix": "%"}
+            for i, (_, username, correct, total) in enumerate(combined)
         ]
         return data[:10]
 
