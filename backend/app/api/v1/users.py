@@ -177,6 +177,7 @@ def change_password(
 def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     require_self_or_admin(user_id, current_user)
     from app.models.attempt import Attempt
+    from app.models.practice_attempt import PracticeAttempt
     from app.models.wrong import Wrong
     from app.models.question import Question
     attempts = db.query(Attempt).filter(Attempt.user_id == user_id).order_by(Attempt.timestamp.desc()).all()
@@ -211,6 +212,13 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
 
     total_correct = sum(s["correct"] for s in type_stats.values())
     total_questions = sum(s["total"] for s in type_stats.values())
+
+    practice_attempts = db.query(PracticeAttempt).filter(PracticeAttempt.user_id == user_id).all()
+    practice_correct = sum(p.correct_count for p in practice_attempts)
+    practice_total = sum(p.total_count for p in practice_attempts)
+    total_correct += practice_correct
+    total_questions += practice_total
+
     accuracy = round(total_correct / total_questions * 100, 1) if total_questions else 0.0
 
     return {

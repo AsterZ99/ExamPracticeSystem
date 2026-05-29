@@ -43,51 +43,30 @@ def global_rankings(
         return data[:10]
 
     if type == "accuracy":
-        practice_rows = (
-            db.query(
-                PracticeAttempt.user_id, User.username,
-                func.sum(PracticeAttempt.correct_count).label("correct"),
-                func.sum(PracticeAttempt.total_count).label("total"),
-            )
-            .join(User, PracticeAttempt.user_id == User.id)
-            .group_by(PracticeAttempt.user_id, User.username)
-            .all()
-        )
-        user_map: dict[int, dict] = {}
-        for r in practice_rows:
-            user_map[r.user_id] = {"username": r.username, "correct": r.correct, "total": r.total}
-
         exam_attempts = db.query(Attempt.user_id, Attempt.answers, User.username).join(User, Attempt.user_id == User.id).all()
-        if exam_attempts:
-            all_qids = set()
-            for a in exam_attempts:
-                for k in a.answers.keys():
-                    try:
-                        all_qids.add(int(k))
-                    except (ValueError, TypeError):
-                        pass
-            questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(list(all_qids))).all()}
-            for a in exam_attempts:
-                if a.user_id not in user_map:
-                    user_map[a.user_id] = {"username": a.username, "correct": 0, "total": 0}
-                elif "username" not in user_map[a.user_id] or not user_map[a.user_id]["username"]:
-                    user_map[a.user_id]["username"] = a.username
-                for qid_str, ua in a.answers.items():
-                    q = questions.get(int(qid_str))
-                    if not q:
-                        continue
-                    user_map[a.user_id]["total"] += 1
-                    if is_correct_answer(ua, q.answer, q.type):
-                        user_map[a.user_id]["correct"] += 1
+        if not exam_attempts:
+            return []
+        all_qids = set()
+        for a in exam_attempts:
+            for k in a.answers.keys():
+                try:
+                    all_qids.add(int(k))
+                except (ValueError, TypeError):
+                    pass
+        questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(list(all_qids))).all()}
+        user_map: dict[int, dict] = {}
+        for a in exam_attempts:
+            if a.user_id not in user_map:
+                user_map[a.user_id] = {"username": a.username, "correct": 0, "total": 0}
+            for qid_str, ua in a.answers.items():
+                q = questions.get(int(qid_str))
+                if not q:
+                    continue
+                user_map[a.user_id]["total"] += 1
+                if is_correct_answer(ua, q.answer, q.type):
+                    user_map[a.user_id]["correct"] += 1
 
-        combined = []
-        for uid, d in user_map.items():
-            total_correct = d["correct"]
-            total_questions = d["total"]
-            if total_questions < 10:
-                continue
-            combined.append((uid, d["username"], total_correct, total_questions))
-
+        combined = [(uid, d["username"], d["correct"], d["total"]) for uid, d in user_map.items() if d["total"] >= 10]
         combined.sort(key=lambda x: (-x[2] / x[3], x[0]))
         data = [
             {"rank": i + 1, "username": username, "value": round(correct / total * 100, 1), "detail": f"共{total}题", "suffix": "%"}
