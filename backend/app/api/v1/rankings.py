@@ -108,7 +108,7 @@ def global_rankings(
             .order_by((func.coalesce(exam_sub.c.cnt, 0) + func.coalesce(practice_sub.c.cnt, 0)).desc(), User.id)
             .all()
         )
-        data = [{"rank": i + 1, "username": r.username, "value": r.value, "detail": f"考试{r.exam_cnt}次+练习{r.practice_cnt}次", "suffix": "次"} for i, r in enumerate(rows)]
+        data = [{"rank": i + 1, "username": r.username, "value": r.value, "detail": f"考试{r.exam_cnt}次+练习{r.practice_cnt}题", "suffix": "题"} for i, r in enumerate(rows)]
         return data[:10]
 
     return []
