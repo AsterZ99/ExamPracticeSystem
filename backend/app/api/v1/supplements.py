@@ -26,7 +26,6 @@ def create_supplement(
     existing = db.query(KnowledgeSupplement).filter(
         KnowledgeSupplement.question_id == question_id,
         KnowledgeSupplement.user_id == current_user.id,
-        KnowledgeSupplement.status != "approved",
     ).first()
 
     if existing:

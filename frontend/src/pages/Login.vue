@@ -1,5 +1,6 @@
 <template>
   <el-row justify="center" align="middle" class="login-page">
+    <div class="theme-switcher"><el-segmented :model-value="themeStore.theme" :options="themeOptions" @change="themeStore.setTheme" /></div>
     <el-card class="login-card">
       <template #header><h2>{{ isRegister ? '注册' : '登录' }}</h2></template>
       <el-alert v-if="errorMsg" type="error" :closable="true" show-icon style="margin-bottom:12px" @close="errorMsg = ''">
@@ -42,11 +43,19 @@
 import { ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '../store/user'
+import { useThemeStore } from '../store/theme'
+import type { Theme } from '../store/theme'
 import http from '../services/http'
 import { ElMessage } from 'element-plus'
 
 const router = useRouter()
 const store = useUserStore()
+const themeStore = useThemeStore()
+const themeOptions: { label: string; value: Theme }[] = [
+  { label: '白天', value: 'light' },
+  { label: '黑夜', value: 'dark' },
+  { label: '护眼', value: 'eyecare' },
+]
 const loading = ref(false)
 const isRegister = ref(false)
 const resetMode = ref(false)
@@ -90,7 +99,8 @@ async function handleSubmit() {
 </script>
 
 <style scoped>
-.login-page { height: 100vh; }
+.login-page { height: 100vh; position: relative; }
 .login-card { width: min(400px, calc(100% - 32px)); }
 .form-hint { font-size: 12px; color: var(--el-text-color-placeholder); margin: -8px 0 12px 80px; line-height: 1.4; }
+.theme-switcher { position: absolute; top: 16px; right: 16px; }
 </style>
