@@ -141,7 +141,7 @@
 
         <div v-if="answered && currentQuestion.explanation" class="explanation-box">
           <div class="explanation-title">解析</div>
-          <div class="explanation-content">{{ currentQuestion.explanation }}</div>
+          <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" /></div>
         </div>
 
         <div v-if="answered" class="supplement-wrapper">
@@ -167,6 +167,8 @@ import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { Question } from '../types'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
+import { MdPreview } from 'md-editor-v3'
+import 'md-editor-v3/lib/style.css'
 
 const route = useRoute()
 
@@ -461,6 +463,6 @@ onMounted(async () => {
 .nav-buttons { display: flex; gap: 8px; }
 .explanation-box { margin-top: 16px; padding: 12px 16px; background: var(--el-color-warning-light-9); border-left: 4px solid var(--el-color-warning); border-radius: 4px; }
 .explanation-title { font-weight: 600; font-size: 14px; color: var(--el-color-warning); margin-bottom: 6px; }
-.explanation-content { font-size: 14px; color: var(--el-text-color-regular); line-height: 1.6; white-space: pre-wrap; }
+.explanation-content { margin-top: 6px; }
 .supplement-wrapper { margin-top: 8px; }
 </style>

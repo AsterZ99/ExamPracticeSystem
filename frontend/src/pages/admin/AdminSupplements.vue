@@ -44,10 +44,10 @@
     <el-dialog v-model="approveDialog" title="采纳知识补充" width="700px">
       <el-form label-position="top">
         <el-form-item label="当前解析（只读）">
-          <el-input :model-value="currentExplanation" type="textarea" :rows="3" disabled />
+          <MdPreview :modelValue="currentExplanation" />
         </el-form-item>
         <el-form-item label="用户提交内容（可编辑）">
-          <el-input v-model="approveContent" type="textarea" :rows="4" />
+          <MdEditor v-model="approveContent" :style="{ minHeight: '200px' }" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -62,6 +62,8 @@
 import { ref, computed, onMounted } from 'vue'
 import http from '../../services/http'
 import { ElMessage } from 'element-plus'
+import { MdEditor, MdPreview } from 'md-editor-v3'
+import 'md-editor-v3/lib/style.css'
 
 interface Supplement {
   id: number

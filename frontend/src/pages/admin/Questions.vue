@@ -204,7 +204,7 @@ tags: 地理</pre>
           <el-input v-model="form.answer" type="textarea" :rows="2" />
         </el-form-item>
         <el-form-item label="解析">
-          <el-input v-model="form.explanation" type="textarea" :rows="3" placeholder="答案解析，选填" />
+          <MdEditor v-model="form.explanation" :style="{ minHeight: '150px' }" />
         </el-form-item>
         <el-form-item label="标签">
           <el-input v-model="form.tagsText" placeholder="逗号分隔" />
@@ -225,6 +225,8 @@ import http from '../../services/http'
 import type { Question } from '../../types'
 import { ElMessage } from 'element-plus'
 import * as XLSX from 'xlsx'
+import { MdEditor } from 'md-editor-v3'
+import 'md-editor-v3/lib/style.css'
 
 const route = useRoute()
 const typeLabels: Record<string, string> = {

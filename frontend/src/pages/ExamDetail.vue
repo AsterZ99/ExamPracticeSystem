@@ -95,7 +95,7 @@
 
         <div v-if="submitted && question.explanation" class="explanation-box">
           <div class="explanation-title">解析</div>
-          <div class="explanation-content">{{ question.explanation }}</div>
+          <div class="explanation-content"><MdPreview :modelValue="question.explanation" /></div>
         </div>
 
         <div v-if="submitted" class="supplement-wrapper">
@@ -120,6 +120,8 @@ import { useUserStore } from '../store/user'
 import type { Exam, Question } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
+import { MdPreview } from 'md-editor-v3'
+import 'md-editor-v3/lib/style.css'
 
 interface Detail {
   question_id: number
@@ -372,6 +374,6 @@ async function submit() {
 .nav-buttons { display: flex; justify-content: space-between; margin-top: 24px; }
 .explanation-box { margin-top: 16px; padding: 12px 16px; background: var(--el-color-warning-light-9); border-left: 4px solid var(--el-color-warning); border-radius: 4px; }
 .explanation-title { font-weight: 600; font-size: 14px; color: var(--el-color-warning); margin-bottom: 6px; }
-.explanation-content { font-size: 14px; color: var(--el-text-color-regular); line-height: 1.6; white-space: pre-wrap; }
+.explanation-content { margin-top: 6px; }
 .supplement-wrapper { margin-top: 8px; }
 </style>

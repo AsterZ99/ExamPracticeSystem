@@ -10,13 +10,8 @@
       </el-tooltip>
     </div>
     <div v-if="showForm" class="supplement-form">
-      <el-input
-        v-model="content"
-        type="textarea"
-        :rows="3"
-        placeholder="输入知识点补充内容..."
-        :disabled="submitting"
-      />
+      <div class="supplement-hint">请尽量标明原文，支持 Markdown 格式</div>
+      <MdEditor v-model="content" :style="{ minHeight: '180px' }" />
       <div class="supplement-form-actions">
         <el-button type="primary" size="small" @click="submit" :loading="submitting" :disabled="!content.trim()">提交</el-button>
       </div>
@@ -29,6 +24,8 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import { MdEditor } from 'md-editor-v3'
+import 'md-editor-v3/lib/style.css'
 import http from '../services/http'
 
 const props = defineProps<{ questionId: number }>()
@@ -55,7 +52,8 @@ async function submit() {
 <style scoped>
 .supplement-submit { margin-top: 16px; }
 .supplement-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-.supplement-title { font-size: 14px; font-weight: 600; color: #303133; }
+.supplement-title { font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); }
+.supplement-hint { font-size: 12px; color: var(--el-text-color-placeholder); margin-bottom: 6px; }
 .supplement-form { margin-bottom: 8px; }
 .supplement-form-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
 .supplement-success { margin-top: 8px; }

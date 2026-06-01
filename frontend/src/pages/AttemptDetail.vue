@@ -78,7 +78,7 @@
 
         <div v-if="currentQuestion.explanation" class="explanation-box">
           <div class="explanation-title">解析</div>
-          <div class="explanation-content">{{ currentQuestion.explanation }}</div>
+          <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" /></div>
         </div>
 
         <div class="nav-buttons">
@@ -99,6 +99,8 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { AttemptDetail, QuestionDetail } from '../types'
+import { MdPreview } from 'md-editor-v3'
+import 'md-editor-v3/lib/style.css'
 
 const route = useRoute()
 const attemptId = computed(() => Number(route.params.id))
@@ -231,5 +233,5 @@ onMounted(async () => {
 .submit-bar { display: flex; justify-content: center; padding: 12px 0; }
 .explanation-box { margin-top: 16px; padding: 12px 16px; background: #fdf6ec; border-left: 4px solid #e6a23c; border-radius: 4px; }
 .explanation-title { font-weight: 600; font-size: 14px; color: #e6a23c; margin-bottom: 6px; }
-.explanation-content { font-size: 14px; color: #606266; line-height: 1.6; white-space: pre-wrap; }
+.explanation-content { margin-top: 6px; }
 </style>
