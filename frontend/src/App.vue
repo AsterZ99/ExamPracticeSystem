@@ -190,4 +190,9 @@ html.theme-eyecare, html.theme-eyecare body, .theme-eyecare #app { background: #
 .theme-eyecare .el-message { --el-message-bg-color: #d4e6d8; }
 .theme-eyecare .el-notification { --el-notification-bg-color: #d4e6d8; }
 .theme-eyecare .el-breadcrumb__inner { color: var(--el-text-color-regular); }
+
+/* md-editor-v3 transparent background for all themes */
+.md-editor, .md-editor-toolbar, .md-editor-content, .md-preview { background: transparent !important; }
+.md-editor-toolbar { border-bottom-color: var(--el-border-color-light) !important; }
+.md-preview { color: var(--el-text-color-primary); }
 </style>

@@ -45,10 +45,10 @@
     <el-dialog v-model="approveDialog" title="采纳知识补充" width="700px">
       <el-form label-position="top">
         <el-form-item label="当前解析（只读）">
-          <MdPreview :modelValue="currentExplanation" :theme="editorTheme" />
+          <MdPreview :modelValue="currentExplanation"  />
         </el-form-item>
         <el-form-item label="用户提交内容（可编辑）">
-          <MdEditor v-model="approveContent" :theme="editorTheme" :style="{ minHeight: '200px' }" />
+          <MdEditor v-model="approveContent"  :style="{ minHeight: '200px' }" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -67,7 +67,7 @@
         </div>
         <div class="qp-field"><label>正确答案</label><div>{{ questionDetail.answer }}</div></div>
         <div class="qp-field"><label>当前解析</label>
-          <MdPreview :modelValue="questionDetail.explanation || ''" :theme="editorTheme" />
+          <MdPreview :modelValue="questionDetail.explanation || ''"  />
         </div>
       </div>
     </el-dialog>
@@ -80,10 +80,6 @@ import http from '../../services/http'
 import { ElMessage } from 'element-plus'
 import { MdEditor, MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
-import { useThemeStore } from '../../store/theme'
-
-const themeStore = useThemeStore()
-const editorTheme = computed(() => themeStore.theme === 'dark' ? 'dark' : 'light')
 
 interface Supplement {
   id: number

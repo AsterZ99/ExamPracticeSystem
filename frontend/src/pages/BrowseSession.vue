@@ -44,7 +44,7 @@
 
         <div v-if="currentQuestion.explanation" class="explanation-box">
           <div class="explanation-title">解析</div>
-          <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" :theme="editorTheme" /></div>
+          <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" /></div>
         </div>
 
         <div class="supplement-wrapper">
@@ -72,10 +72,6 @@ import type { Question } from '../types'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
-import { useThemeStore } from '../store/theme'
-
-const themeStore = useThemeStore()
-const editorTheme = computed(() => themeStore.theme === 'dark' ? 'dark' : 'light')
 
 const route = useRoute()
 const questions = ref<Question[]>([])
