@@ -145,8 +145,7 @@ def analysis_dashboard(
         answers = att.answers or {}
         if not answers:
             continue
-        exam_attempts += 1
-        active_users.add(att.user_id)
+        has_match = False
         for str_qid, user_answer in answers.items():
             try:
                 qid = int(str_qid)
@@ -154,6 +153,7 @@ def analysis_dashboard(
                 continue
             if qid not in q_answers:
                 continue
+            has_match = True
             qt = q_type[qid]
             if qt not in type_stats:
                 type_stats[qt] = {"total": 0, "correct": 0}
@@ -164,6 +164,9 @@ def analysis_dashboard(
                 type_stats[qt]["correct"] += 1
             else:
                 wrong_users.setdefault(qid, set()).add(att.user_id)
+        if has_match:
+            exam_attempts += 1
+            active_users.add(att.user_id)
 
     # Count practice attempts
     all_practice = db.query(PracticeAttempt).all()
@@ -172,7 +175,7 @@ def analysis_dashboard(
         answers = pa.answers or {}
         if not answers:
             continue
-        active_users.add(pa.user_id)
+        has_match = False
         for str_qid, user_answer in answers.items():
             try:
                 qid = int(str_qid)
@@ -180,6 +183,7 @@ def analysis_dashboard(
                 continue
             if qid not in q_answers:
                 continue
+            has_match = True
             qt = q_type[qid]
             if qt not in type_stats:
                 type_stats[qt] = {"total": 0, "correct": 0}
@@ -191,6 +195,8 @@ def analysis_dashboard(
                 type_stats[qt]["correct"] += 1
             else:
                 wrong_users.setdefault(qid, set()).add(pa.user_id)
+        if has_match:
+            active_users.add(pa.user_id)
 
     total_correct = sum(correct_count.values())
     total_answered = sum(total_count.values())
