@@ -141,7 +141,7 @@
 
         <div v-if="answered && currentQuestion.explanation" class="explanation-box">
           <div class="explanation-title">解析</div>
-          <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" /></div>
+          <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" :theme="editorTheme" /></div>
         </div>
 
         <div v-if="answered" class="supplement-wrapper">
@@ -169,6 +169,10 @@ import type { Question } from '../types'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
+import { useThemeStore } from '../store/theme'
+
+const themeStore = useThemeStore()
+const editorTheme = computed(() => themeStore.theme === 'dark' ? 'dark' : 'light')
 
 const route = useRoute()
 
@@ -298,6 +302,8 @@ function goTo(index: number) {
 
 function onKeydown(e: KeyboardEvent) {
   if (loading.value || finished.value) return
+  const tag = (e.target as HTMLElement)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable) return
   if (e.key === 'ArrowLeft' && currentIndex.value > 0) {
     e.preventDefault()
     goTo(currentIndex.value - 1)

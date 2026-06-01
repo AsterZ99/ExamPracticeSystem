@@ -204,7 +204,7 @@ tags: 地理</pre>
           <el-input v-model="form.answer" type="textarea" :rows="2" />
         </el-form-item>
         <el-form-item label="解析">
-          <MdEditor v-model="form.explanation" :style="{ minHeight: '150px' }" />
+          <MdEditor v-model="form.explanation" :theme="editorTheme" :style="{ minHeight: '150px' }" />
         </el-form-item>
         <el-form-item label="标签">
           <el-input v-model="form.tagsText" placeholder="逗号分隔" />
@@ -227,6 +227,10 @@ import { ElMessage } from 'element-plus'
 import * as XLSX from 'xlsx'
 import { MdEditor } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
+import { useThemeStore } from '../../store/theme'
+
+const themeStore = useThemeStore()
+const editorTheme = computed(() => themeStore.theme === 'dark' ? 'dark' : 'light')
 
 const route = useRoute()
 const typeLabels: Record<string, string> = {

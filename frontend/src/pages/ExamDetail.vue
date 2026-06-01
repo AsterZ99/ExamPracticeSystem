@@ -95,7 +95,7 @@
 
         <div v-if="submitted && question.explanation" class="explanation-box">
           <div class="explanation-title">解析</div>
-          <div class="explanation-content"><MdPreview :modelValue="question.explanation" /></div>
+          <div class="explanation-content"><MdPreview :modelValue="question.explanation" :theme="editorTheme" /></div>
         </div>
 
         <div v-if="submitted" class="supplement-wrapper">
@@ -122,6 +122,10 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
+import { useThemeStore } from '../store/theme'
+
+const themeStore = useThemeStore()
+const editorTheme = computed(() => themeStore.theme === 'dark' ? 'dark' : 'light')
 
 interface Detail {
   question_id: number

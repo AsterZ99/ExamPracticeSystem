@@ -11,7 +11,7 @@
     </div>
     <div v-if="showForm" class="supplement-form">
       <div class="supplement-hint">请尽量标明原文，支持 Markdown 格式</div>
-      <MdEditor v-model="content" :style="{ minHeight: '180px' }" />
+      <MdEditor v-model="content" :theme="editorTheme" :style="{ minHeight: '180px' }" />
       <div class="supplement-form-actions">
         <el-button type="primary" size="small" @click="submit" :loading="submitting" :disabled="!content.trim()">提交</el-button>
       </div>
@@ -23,10 +23,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { MdEditor } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
 import http from '../services/http'
+import { useThemeStore } from '../store/theme'
+
+const themeStore = useThemeStore()
+const editorTheme = computed(() => themeStore.theme === 'dark' ? 'dark' : 'light')
 
 const props = defineProps<{ questionId: number }>()
 

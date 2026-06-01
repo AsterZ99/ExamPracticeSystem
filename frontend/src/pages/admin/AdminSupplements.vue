@@ -12,8 +12,9 @@
           <el-table-column prop="created_at" label="提交时间" width="160">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="180">
+          <el-table-column label="操作" width="260">
             <template #default="{ row }">
+              <el-button size="small" @click="viewQuestion(row.question_id)">查看原题</el-button>
               <el-button size="small" type="success" @click="openApprove(row)">采纳</el-button>
               <el-button size="small" type="danger" @click="reject(row.id)" :loading="loadingAction === row.id">驳回</el-button>
             </template>
@@ -44,16 +45,31 @@
     <el-dialog v-model="approveDialog" title="采纳知识补充" width="700px">
       <el-form label-position="top">
         <el-form-item label="当前解析（只读）">
-          <MdPreview :modelValue="currentExplanation" />
+          <MdPreview :modelValue="currentExplanation" :theme="editorTheme" />
         </el-form-item>
         <el-form-item label="用户提交内容（可编辑）">
-          <MdEditor v-model="approveContent" :style="{ minHeight: '200px' }" />
+          <MdEditor v-model="approveContent" :theme="editorTheme" :style="{ minHeight: '200px' }" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="approveDialog = false">取消</el-button>
         <el-button type="primary" @click="confirmApprove" :loading="approving">采纳并更新解析</el-button>
       </template>
+    </el-dialog>
+
+    <el-dialog v-model="questionDialog" title="原题内容" width="700px">
+      <div v-if="questionLoading" style="text-align:center;padding:20px">加载中...</div>
+      <div v-else-if="questionDetail" class="question-preview">
+        <div class="qp-field"><label>题目内容</label><div>{{ questionDetail.content }}</div></div>
+        <div class="qp-field"><label>题型</label><div>{{ typeLabel(questionDetail.type) }}</div></div>
+        <div v-if="optionsList" class="qp-field"><label>选项</label>
+          <div v-for="(opt, idx) in optionsList" :key="idx">{{ letterLabel(idx) }}. {{ opt }}</div>
+        </div>
+        <div class="qp-field"><label>正确答案</label><div>{{ questionDetail.answer }}</div></div>
+        <div class="qp-field"><label>当前解析</label>
+          <MdPreview :modelValue="questionDetail.explanation || ''" :theme="editorTheme" />
+        </div>
+      </div>
     </el-dialog>
   </div>
 </template>
@@ -64,6 +80,10 @@ import http from '../../services/http'
 import { ElMessage } from 'element-plus'
 import { MdEditor, MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
+import { useThemeStore } from '../../store/theme'
+
+const themeStore = useThemeStore()
+const editorTheme = computed(() => themeStore.theme === 'dark' ? 'dark' : 'light')
 
 interface Supplement {
   id: number
@@ -91,6 +111,38 @@ const approving = ref(false)
 const currentSupplement = ref<Supplement | null>(null)
 const currentExplanation = ref('')
 const approveContent = ref('')
+
+// Question preview dialog
+const questionDialog = ref(false)
+const questionLoading = ref(false)
+const questionDetail = ref<any>(null)
+
+const optionsList = computed(() => {
+  if (!questionDetail.value?.options) return null
+  if (Array.isArray(questionDetail.value.options)) return questionDetail.value.options
+  try {
+    const parsed = JSON.parse(questionDetail.value.options)
+    return Array.isArray(parsed) ? parsed : null
+  } catch { return null }
+})
+
+const typeLabels: Record<string, string> = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题' }
+function typeLabel(t: string) { return typeLabels[t] || t }
+
+function letterLabel(idx: string | number) { return String.fromCharCode(65 + Number(idx)) }
+
+async function viewQuestion(qid: number) {
+  questionLoading.value = true
+  questionDialog.value = true
+  try {
+    const res = await http.get(`/questions/${qid}`)
+    questionDetail.value = res.data
+  } catch {
+    questionDetail.value = null
+  } finally {
+    questionLoading.value = false
+  }
+}
 
 function formatTime(ts: string | null): string {
   if (!ts) return '-'
@@ -155,4 +207,7 @@ onMounted(fetchAll)
 
 <style scoped>
 .admin-supplements-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
+.qp-field { margin-bottom: 12px; }
+.qp-field label { font-weight: 600; display: block; margin-bottom: 4px; font-size: 13px; color: var(--el-text-color-secondary); }
+.qp-field > div { font-size: 14px; color: var(--el-text-color-primary); line-height: 1.6; }
 </style>

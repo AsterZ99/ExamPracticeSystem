@@ -78,7 +78,7 @@
 
         <div v-if="currentQuestion.explanation" class="explanation-box">
           <div class="explanation-title">解析</div>
-          <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" /></div>
+          <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" :theme="editorTheme" /></div>
         </div>
 
         <div class="nav-buttons">
@@ -101,6 +101,10 @@ import http from '../services/http'
 import type { AttemptDetail, QuestionDetail } from '../types'
 import { MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
+import { useThemeStore } from '../store/theme'
+
+const themeStore = useThemeStore()
+const editorTheme = computed(() => themeStore.theme === 'dark' ? 'dark' : 'light')
 
 const route = useRoute()
 const attemptId = computed(() => Number(route.params.id))
