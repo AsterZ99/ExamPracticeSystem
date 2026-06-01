@@ -34,7 +34,7 @@ const cards = ref<RankCard[]>([
   { type: 'avg_score', label: '平均分排行榜', data: [], loading: true },
   { type: 'accuracy', label: '正确率排行榜', data: [], loading: true },
   { type: 'supplements', label: '贡献榜', data: [], loading: true },
-  { type: 'attempts', label: '练习次数排行榜', data: [], loading: true },
+  { type: 'attempts', label: '练习题数排行榜', data: [], loading: true },
 ])
 
 function rankBadge(rank: number) {
