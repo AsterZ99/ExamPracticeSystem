@@ -133,6 +133,7 @@ def analysis_dashboard(
 
     correct_count: dict[int, int] = {}
     total_count: dict[int, int] = {}
+    type_stats: dict[str, dict[str, int]] = {}
     exam_attempts = 0
     practice_questions = 0
     active_users = set()
@@ -153,9 +154,14 @@ def analysis_dashboard(
                 continue
             if qid not in q_answers:
                 continue
+            qt = q_type[qid]
+            if qt not in type_stats:
+                type_stats[qt] = {"total": 0, "correct": 0}
+            type_stats[qt]["total"] += 1
             total_count[qid] = total_count.get(qid, 0) + 1
-            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
+            if is_correct_answer(user_answer, q_answers[qid], qt):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
+                type_stats[qt]["correct"] += 1
             else:
                 wrong_users.setdefault(qid, set()).add(att.user_id)
 
@@ -174,10 +180,15 @@ def analysis_dashboard(
                 continue
             if qid not in q_answers:
                 continue
+            qt = q_type[qid]
+            if qt not in type_stats:
+                type_stats[qt] = {"total": 0, "correct": 0}
+            type_stats[qt]["total"] += 1
             practice_questions += 1
             total_count[qid] = total_count.get(qid, 0) + 1
-            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
+            if is_correct_answer(user_answer, q_answers[qid], qt):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
+                type_stats[qt]["correct"] += 1
             else:
                 wrong_users.setdefault(qid, set()).add(pa.user_id)
 
@@ -210,12 +221,25 @@ def analysis_dashboard(
     worst.sort(key=lambda x: x["correct_rate"])
     most_wrong.sort(key=lambda x: -x["wrong_count"])
 
+    type_labels = {"single": "单选题", "multiple": "多选题", "judge": "判断题", "fill": "填空题", "essay": "简答题"}
+    type_accuracy = [
+        {
+            "type": t,
+            "label": type_labels.get(t, t),
+            "total": s["total"],
+            "correct": s["correct"],
+            "correct_rate": round(s["correct"] / s["total"], 4) if s["total"] else 0,
+        }
+        for t, s in sorted(type_stats.items())
+    ]
+
     return {
         "total_questions_attempted": len([q for q in questions if total_count.get(q.id, 0) > 0]),
         "exam_attempts": exam_attempts,
         "practice_questions": practice_questions,
         "total_users_active": len(active_users),
         "overall_correct_rate": round(total_correct / total_answered, 4) if total_answered else 0,
+        "type_accuracy": type_accuracy,
         "worst_questions": worst[:10],
         "most_wrong_questions": most_wrong[:10],
     }
@@ -264,39 +288,7 @@ def admin_dashboard(
                         continue
         bank_usage.append({"bank_id": bank.id, "bank_name": bank.name, "attempt_count": count})
 
-    # 3. Per-type accuracy
-    all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
-    type_stats: dict[str, dict[str, int]] = {}
-    for att in all_attempts:
-        answers = att.answers or {}
-        for str_qid, user_answer in answers.items():
-            try:
-                qid = int(str_qid)
-            except (ValueError, TypeError):
-                continue
-            q = db.query(Question).filter(Question.id == qid).first()
-            if not q:
-                continue
-            t = q.type
-            if t not in type_stats:
-                type_stats[t] = {"total": 0, "correct": 0}
-            type_stats[t]["total"] += 1
-            if is_correct_answer(user_answer, q.answer.strip(), t):
-                type_stats[t]["correct"] += 1
-
-    type_labels = {"single": "单选题", "multiple": "多选题", "judge": "判断题", "fill": "填空题", "essay": "简答题"}
-    type_accuracy = [
-        {
-            "type": t,
-            "label": type_labels.get(t, t),
-            "total": stats["total"],
-            "correct": stats["correct"],
-            "correct_rate": round(stats["correct"] / stats["total"], 4) if stats["total"] else 0,
-        }
-        for t, stats in sorted(type_stats.items())
-    ]
-
-    # 4. Recent submissions (latest 20)
+    # 3. Recent submissions (latest 20)
     recent_attempts = (
         db.query(Attempt, User.username)
         .join(User, Attempt.user_id == User.id)
@@ -322,7 +314,6 @@ def admin_dashboard(
             for u in user_activity
         ],
         "bank_usage": bank_usage,
-        "type_accuracy": type_accuracy,
         "recent_submissions": recent_submissions,
     }
 

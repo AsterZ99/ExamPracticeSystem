@@ -42,6 +42,7 @@ export interface AnalysisDashboard {
   practice_questions: number
   total_users_active: number
   overall_correct_rate: number
+  type_accuracy: { type: string; label: string; total: number; correct: number; correct_rate: number }[]
   worst_questions: AnalysisQuestion[]
   most_wrong_questions: AnalysisQuestion[]
 }

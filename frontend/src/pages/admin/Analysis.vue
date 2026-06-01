@@ -13,6 +13,24 @@
       <el-col :span="4"><el-card><div class="stat-card"><span class="num" :class="rateColor(dash.overall_correct_rate)">{{ (dash.overall_correct_rate * 100).toFixed(1) }}%</span><label>整体正确率</label></div></el-card></el-col>
     </el-row>
 
+    <!-- Type accuracy -->
+    <el-card style="margin-bottom:20px">
+      <template #header>📊 各题型正确率</template>
+      <div v-if="dash.type_accuracy?.length" class="type-list">
+        <div v-for="t in dash.type_accuracy" :key="t.type" class="type-row">
+          <span class="type-label">{{ t.label }}</span>
+          <span class="type-stat">{{ t.correct }}/{{ t.total }}</span>
+          <el-progress
+            :percentage="+(t.correct_rate * 100).toFixed(1)"
+            :color="rateColor(t.correct_rate)"
+            :stroke-width="20"
+            style="flex:1; min-width:120px"
+          />
+        </div>
+      </div>
+      <el-empty v-else description="暂无数据" />
+    </el-card>
+
     <!-- Bank filter -->
     <el-row :gutter="16" style="margin-bottom:16px">
       <el-col :span="6">
@@ -124,6 +142,7 @@ const dash = ref<AnalysisDashboard>({
   total_users_active: 0,
   total_questions_attempted: 0,
   overall_correct_rate: 0,
+  type_accuracy: [],
   worst_questions: [],
   most_wrong_questions: [],
 })
@@ -181,4 +200,8 @@ onMounted(fetchData)
 .analysis-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .stat-card .num { font-size: 28px; font-weight: bold; display: block; }
 .stat-card label { font-size: 13px; color: #909399; margin-top: 4px; display: block; }
+.type-list { display: flex; flex-direction: column; gap: 14px; }
+.type-row { display: flex; align-items: center; gap: 12px; }
+.type-label { width: 70px; font-weight: 600; font-size: 14px; flex-shrink: 0; }
+.type-stat { width: 80px; font-size: 13px; color: #909399; text-align: right; flex-shrink: 0; }
 </style>

@@ -26,25 +26,7 @@
     </el-row>
 
     <el-row :gutter="16" style="margin-bottom:20px">
-      <el-col :span="12">
-        <el-card>
-          <template #header>📊 各题型正确率</template>
-          <div v-if="data.type_accuracy.length" class="type-list">
-            <div v-for="t in data.type_accuracy" :key="t.type" class="type-row">
-              <span class="type-label">{{ t.label }}</span>
-              <span class="type-stat">{{ t.correct }}/{{ t.total }}</span>
-              <el-progress
-                :percentage="+(t.correct_rate * 100).toFixed(1)"
-                :color="rateColor(t.correct_rate)"
-                :stroke-width="20"
-                style="flex:1; min-width:120px"
-              />
-            </div>
-          </div>
-          <el-empty v-else description="暂无数据" />
-        </el-card>
-      </el-col>
-      <el-col :span="12">
+      <el-col :span="24">
         <el-card>
           <template #header>🕐 最近提交记录</template>
           <el-table :data="data.recent_submissions" border stripe v-loading="loading" size="small" empty-text="暂无提交" max-height="300">
@@ -69,7 +51,6 @@ import http from '../../services/http'
 interface AdminDashboard {
   user_activity: { user_id: number; username: string; attempt_count: number; total_score: number }[]
   bank_usage: { bank_id: number; bank_name: string; attempt_count: number }[]
-  type_accuracy: { type: string; label: string; total: number; correct: number; correct_rate: number }[]
   recent_submissions: { attempt_id: number; user_id: number; username: string; exam_id: number; score: number; timestamp: string | null }[]
 }
 
@@ -77,13 +58,8 @@ const loading = ref(false)
 const data = ref<AdminDashboard>({
   user_activity: [],
   bank_usage: [],
-  type_accuracy: [],
   recent_submissions: [],
 })
-
-function rateColor(rate: number): string {
-  return rate >= 0.6 ? '#67c23a' : rate >= 0.3 ? '#e6a23c' : '#f56c6c'
-}
 
 function formatTime(ts: string | null): string {
   if (!ts) return '-'
@@ -105,9 +81,5 @@ onMounted(fetchData)
 
 <style scoped>
 .page-header h1 { font-size: 20px; }
-.type-list { display: flex; flex-direction: column; gap: 14px; }
-.type-row { display: flex; align-items: center; gap: 12px; }
 .admin-dashboard-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
-.type-label { width: 70px; font-weight: 600; font-size: 14px; flex-shrink: 0; }
-.type-stat { width: 80px; font-size: 13px; color: #909399; text-align: right; flex-shrink: 0; }
 </style>
