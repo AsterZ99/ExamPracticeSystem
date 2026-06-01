@@ -31,6 +31,11 @@
           <el-table-column prop="reviewed_at" label="审批时间" width="160">
             <template #default="{ row }">{{ formatTime(row.reviewed_at) }}</template>
           </el-table-column>
+          <el-table-column label="操作" width="100">
+            <template #default="{ row }">
+              <el-button size="small" @click="viewQuestion(row.question_id)">查看原题</el-button>
+            </template>
+          </el-table-column>
         </el-table>
       </el-tab-pane>
       <el-tab-pane label="已驳回" name="rejected">
@@ -39,6 +44,11 @@
           <el-table-column prop="question_id" label="题目ID" width="80" />
           <el-table-column prop="username" label="用户" width="100" />
           <el-table-column prop="content" label="内容" min-width="300" show-overflow-tooltip />
+          <el-table-column label="操作" width="100">
+            <template #default="{ row }">
+              <el-button size="small" @click="viewQuestion(row.question_id)">查看原题</el-button>
+            </template>
+          </el-table-column>
         </el-table>
       </el-tab-pane>
     </el-tabs>
@@ -46,10 +56,17 @@
     <el-dialog v-model="supplementDialog" title="知识补充内容" width="700px">
       <div v-if="viewSupplementItem" class="supplement-review">
         <div class="sr-field"><label>提交用户</label><div>{{ viewSupplementItem.username }}</div></div>
-        <div class="sr-field"><label>补充内容</label>
-          <MdPreview :modelValue="viewSupplementItem.content"  />
+        <div class="sr-field"><label>当前解析（只读）</label>
+          <MdPreview :modelValue="currentExplanation"  />
+        </div>
+        <div class="sr-field"><label>补充内容（可编辑）</label>
+          <MdEditor v-model="supplementEditContent"  :style="{ minHeight: '200px' }" />
         </div>
       </div>
+      <template #footer>
+        <el-button @click="supplementDialog = false">取消</el-button>
+        <el-button type="primary" @click="confirmApproveFromDialog" :loading="supplementApproving">采纳并更新解析</el-button>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="questionDialog" title="原题内容" width="700px">
@@ -73,7 +90,7 @@
 import { ref, computed, onMounted } from 'vue'
 import http from '../../services/http'
 import { ElMessage } from 'element-plus'
-import { MdPreview } from 'md-editor-v3'
+import { MdEditor, MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
 
 interface Supplement {
@@ -96,11 +113,12 @@ const pendingItems = computed(() => items.value.filter(s => s.status === 'pendin
 const approvedItems = computed(() => items.value.filter(s => s.status === 'approved'))
 const rejectedItems = computed(() => items.value.filter(s => s.status === 'rejected'))
 
-// View supplement dialog
 const supplementDialog = ref(false)
+const supplementApproving = ref(false)
 const viewSupplementItem = ref<Supplement | null>(null)
+const supplementEditContent = ref('')
+const currentExplanation = ref('')
 
-// Question preview dialog
 const questionDialog = ref(false)
 const questionLoading = ref(false)
 const questionDetail = ref<any>(null)
@@ -132,6 +150,34 @@ async function viewQuestion(qid: number) {
   }
 }
 
+function viewSupplement(row: Supplement) {
+  viewSupplementItem.value = row
+  supplementEditContent.value = row.content
+  currentExplanation.value = ''
+  supplementDialog.value = true
+  http.get(`/questions/${row.question_id}`).then(res => {
+    currentExplanation.value = res.data.explanation || ''
+  }).catch(() => {
+    currentExplanation.value = ''
+  })
+}
+
+async function confirmApproveFromDialog() {
+  if (!viewSupplementItem.value) return
+  supplementApproving.value = true
+  try {
+    await http.patch(`/supplements/${viewSupplementItem.value.id}`, {
+      status: 'approved',
+      content: supplementEditContent.value,
+    })
+    ElMessage.success('已采纳并更新解析')
+    supplementDialog.value = false
+    await fetchAll()
+  } finally {
+    supplementApproving.value = false
+  }
+}
+
 function formatTime(ts: string | null): string {
   if (!ts) return '-'
   try { return new Date(ts).toLocaleString('zh-CN') } catch { return ts }
@@ -149,11 +195,6 @@ async function fetchAll() {
   } finally {
     loading.value = false
   }
-}
-
-function viewSupplement(row: Supplement) {
-  viewSupplementItem.value = row
-  supplementDialog.value = true
 }
 
 async function approve(id: number) {
