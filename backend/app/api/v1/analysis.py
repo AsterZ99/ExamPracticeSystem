@@ -17,6 +17,14 @@ from app.services.answers import is_correct_answer, update_wrong_on_incorrect
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
 
+def _iter_answer_items(answers: dict | None):
+    for qid_str, user_answer in (answers or {}).items():
+        try:
+            yield int(qid_str), user_answer
+        except (ValueError, TypeError):
+            continue
+
+
 @router.get("/questions")
 def analysis_questions(
     bank_id: int | None = Query(None),
@@ -258,26 +266,40 @@ def admin_dashboard(
 ):
     """Admin operational dashboard: user activity, bank usage, type accuracy, recent submissions."""
 
-    # 1. User activity ranking (top 20)
-    user_activity = (
-        db.query(
-            User.id,
-            User.username,
-            func.count(Attempt.id).label("attempt_count"),
-            func.coalesce(func.sum(Attempt.score), 0).label("total_score"),
-        )
-        .join(Attempt, Attempt.user_id == User.id, isouter=True)
-        .group_by(User.id, User.username)
-        .order_by(desc("attempt_count"))
-        .limit(20)
+    # 1. User activity ranking (top 20), counted by answered questions.
+    users = db.query(User).all()
+    exam_rows = (
+        db.query(Attempt.user_id, Attempt.answers, Attempt.score)
+        .filter(Attempt.answers.isnot(None))
         .all()
     )
+    practice_rows = db.query(PracticeAttempt.user_id, PracticeAttempt.total_count).all()
+
+    activity_map = {
+        user.id: {"user_id": user.id, "username": user.username, "attempt_count": 0, "total_score": 0}
+        for user in users
+    }
+    for row in exam_rows:
+        if row.user_id not in activity_map:
+            continue
+        activity_map[row.user_id]["attempt_count"] += len(row.answers or {})
+        activity_map[row.user_id]["total_score"] += row.score or 0
+    for row in practice_rows:
+        if row.user_id not in activity_map:
+            continue
+        activity_map[row.user_id]["attempt_count"] += row.total_count or 0
+
+    user_activity = sorted(
+        activity_map.values(),
+        key=lambda item: (-item["attempt_count"], item["user_id"]),
+    )[:20]
 
     # 2. Bank usage
     banks = db.query(QuestionBank).all()
     bank_usage = []
     for bank in banks:
         q_ids = [q.id for q in db.query(Question.id).filter(Question.bank_id == bank.id).all()]
+        q_id_set = set(q_ids)
         count = 0
         if q_ids:
             attempts_with_bank = db.query(Attempt).filter(
@@ -287,11 +309,13 @@ def admin_dashboard(
                 answers = att.answers or {}
                 for str_qid in answers:
                     try:
-                        if int(str_qid) in q_ids:
+                        if int(str_qid) in q_id_set:
                             count += 1
-                            break
                     except (ValueError, TypeError):
                         continue
+            count += db.query(func.coalesce(func.sum(PracticeAttempt.total_count), 0)).filter(
+                PracticeAttempt.bank_id == bank.id
+            ).scalar() or 0
         bank_usage.append({"bank_id": bank.id, "bank_name": bank.name, "attempt_count": count})
 
     # 3. Recent submissions (latest 20)
@@ -315,10 +339,7 @@ def admin_dashboard(
     ]
 
     return {
-        "user_activity": [
-            {"user_id": u.id, "username": u.username, "attempt_count": u.attempt_count, "total_score": u.total_score}
-            for u in user_activity
-        ],
+        "user_activity": user_activity,
         "bank_usage": bank_usage,
         "recent_submissions": recent_submissions,
     }
@@ -352,6 +373,7 @@ def generate_mistake_bank(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No questions found in source bank")
 
     all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
+    all_practice = db.query(PracticeAttempt).all()
     q_answers = {q.id: q.answer.strip() for q in questions}
     q_type = {q.id: q.type for q in questions}
 
@@ -359,12 +381,14 @@ def generate_mistake_bank(
     total_count: dict[int, int] = {}
 
     for att in all_attempts:
-        answers = att.answers or {}
-        for str_qid, user_answer in answers.items():
-            try:
-                qid = int(str_qid)
-            except (ValueError, TypeError):
+        for qid, user_answer in _iter_answer_items(att.answers):
+            if qid not in q_answers:
                 continue
+            total_count[qid] = total_count.get(qid, 0) + 1
+            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
+                correct_count[qid] = correct_count.get(qid, 0) + 1
+    for pa in all_practice:
+        for qid, user_answer in _iter_answer_items(pa.answers):
             if qid not in q_answers:
                 continue
             total_count[qid] = total_count.get(qid, 0) + 1

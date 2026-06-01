@@ -375,12 +375,12 @@
 | 暗色模式左侧栏修复 | 已实现 | 考试/练习/浏览左侧题号列表颜色改用 CSS 变量，适配黑夜/护眼模式 |
 | 取消默认题库 | 已实现 | 删除启动时自动创建"默认题库"逻辑，不再自动回填 NULL bank_id |
 | 错题本 | 已实现 | 自动记录、重复计数、筛选、删除、重练 |
-| 排行榜 | 已实现 | 全局排名、组卷排名 |
-| 个人看板 | 已实现 | 练习次数、正确率、错题数、平均分、最高分、累计总分、各题型正确率、得分历史 |
+| 排行榜 | 已实现 | 全局排名、组卷排名；正确率榜合并考试与练习已作答题，练习题数榜仅统计自由练习题数 |
+| 个人看板 | 已实现 | 练习次数、正确率、错题数、平均分、最高分、累计总分、各题型正确率（考试+练习）、得分历史 |
 | 自由练习 | 已实现 | 选择题库、按题型筛选（默认全量）、顺序/乱序、逐题即时反馈、左栏题目列表回溯、总结页 |
 | 背题模式 | 已实现 | 选择题库、按题型筛选（默认全量）、逐题浏览查看答案与解析、知识补充 |
-| 学情分析 | 已实现 | 分析仪表盘、每题分析、生成易错题题库、自由练习错题记录；高频错题按 wrong_count 累加统计 |
-| 管理员数据看板 | 已实现 | 用户活跃排行、题库使用统计、题型正确率进度条、最近提交记录，导航栏「数据看板」入口 |
+| 学情分析 | 已实现 | 分析仪表盘、每题分析、生成易错题题库、自由练习错题记录；正确率/易错题生成合并考试与练习已作答题 |
+| 管理员数据看板 | 已实现 | 用户答题题数排行、题库答题题数统计、最近提交记录，导航栏「数据看板」入口 |
 | 管理员健康页 | 已实现 | 系统健康状态、数据库连接探测、后端信息、系统资源，导航栏「系统健康」入口；首页系统资源仅管理员可见 |
 | 背题模式 | 已实现 | 用户可浏览题库查看题目/答案/解析，无需作答；可提交知识补充，管理员审批后对全员可见 |
 | 知识补充 | 已实现 | 用户提交知识点补充（练习/考试/背题模式均可），管理员在「知识审批」页审批，批准后直接更新题目解析字段；支持用户编辑已有补充后重新提交审批；审批页一键采纳（不打开编辑对话框）+查看补充弹窗
@@ -458,6 +458,7 @@
 | 2026-05-28 | 补齐剩余页面响应式容器 | L1 | frontend/src/pages/Rankings.vue、ExamList.vue、admin/Questions.vue、AdminHealth.vue、BankList.vue、AdminDashboard.vue、AdminSupplements.vue、UserManagement.vue、Analysis.vue、BrowseSession.vue、PracticeSession.vue、docs/* | 前端 `type-check`：通过 | Rankings + 8个 admin 页面新增 `max-width: 1400px; margin: 0 auto; padding: 0 16px` 容器；BrowseSession/PracticeSession 主布局也补上同样容器 | 无 |
 | 2026-05-28 | 排行榜区分多类型 + 正确率算法修复 + 每榜限10人 | L2 | backend/app/api/v1/rankings.py、frontend/src/pages/Rankings.vue、frontend/src/types/index.ts、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 新增5种排行榜 tab：总分、平均分、正确率（练习+考试合并）、贡献榜（知识补充）、练习次数；每个榜单限10人；正确率最低10题门槛 | 无 |
 | 2026-05-29 | 知识补充支持 Markdown 格式 | L2 | frontend/package.json、SupplementSubmit.vue、AdminSupplements.vue、Questions.vue、PracticeSession.vue、BrowseSession.vue、ExamDetail.vue、AttemptDetail.vue、docs/* | 前端 `type-check`：通过 | 引入 md-editor-v3；补充输入改为 MdEditor；补充提示改为"请尽量标明原文，支持 Markdown 格式"；4个页面解析改用 MdPreview 渲染；管理端题目编辑解析字段改用 MdEditor；审批对话框使用 MdEditor+MdPreview | 无 |
+| 2026-06-01 | 统计口径修复：排行榜/个人看板/学情生成/管理员看板统一已作答题统计 | L2 | backend/app/api/v1/rankings.py、analysis.py、users.py、frontend/src/pages/admin/AdminDashboard.vue、docs/* | 后端 `uv run python -m compileall app`：通过；前端 `pnpm run type-check`：通过；`git diff --check`：通过 | 排行榜练习题数仅统计自由练习题数；正确率榜合并考试+练习；个人看板各题型合并考试+练习；易错题生成合并考试+练习；管理员看板改为答题题数口径 | 未作答题按需求不计入正确率分母 |
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -476,6 +477,7 @@
 | 2026-05-27 | 错题本翻页 + 返回修复 + 一键移除已掌握 |
 | 2026-05-27 | unique_users_wrong 同源计算 |
 | 2026-05-27 | 练习改为每题作答即提交，移除离开自动提交 |
+| 2026-06-01 | 统计口径修复：排行榜练习题数仅统计自由练习题数；正确率榜、个人看板各题型、生成易错题合并考试与练习已作答题；管理员数据看板改为答题题数口径 |
 | 2026-05-20 | 登录注册页面修复，bcrypt 版本锁定 |
 | 2026-05-20 | 管理员功能（题库管理 + CSV/Excel 导入 + exam_name） |
 | 2026-05-21 | ExamDetail 交卷后结果回顾页面重写 |
@@ -662,4 +664,4 @@
 
 ---
 
-最后更新：2026-05-27
+最后更新：2026-06-01

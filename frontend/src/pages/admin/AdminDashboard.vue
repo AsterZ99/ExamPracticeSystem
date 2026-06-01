@@ -9,7 +9,7 @@
           <el-table :data="data.user_activity" border stripe v-loading="loading" size="small" empty-text="暂无数据">
             <el-table-column label="#" type="index" width="50" />
             <el-table-column prop="username" label="用户名" min-width="100" />
-            <el-table-column prop="attempt_count" label="练习次数" width="100" sortable />
+            <el-table-column prop="attempt_count" label="答题题数" width="100" sortable />
             <el-table-column prop="total_score" label="总分" width="100" sortable />
           </el-table>
         </el-card>
@@ -19,7 +19,7 @@
           <template #header>📚 题库使用统计</template>
           <el-table :data="data.bank_usage" border stripe v-loading="loading" size="small" empty-text="暂无数据">
             <el-table-column prop="bank_name" label="题库名称" min-width="140" />
-            <el-table-column prop="attempt_count" label="练习次数" width="100" sortable />
+            <el-table-column prop="attempt_count" label="答题题数" width="100" sortable />
           </el-table>
         </el-card>
       </el-col>

@@ -180,6 +180,14 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
     from app.models.practice_attempt import PracticeAttempt
     from app.models.wrong import Wrong
     from app.models.question import Question
+
+    def iter_answer_items(answers: dict | None):
+        for qid_str, user_answer in (answers or {}).items():
+            try:
+                yield int(qid_str), user_answer
+            except (ValueError, TypeError):
+                continue
+
     attempts = db.query(Attempt).filter(Attempt.user_id == user_id).order_by(Attempt.timestamp.desc()).all()
     total = len(attempts)
     wrong_count = db.query(Wrong).filter(Wrong.user_id == user_id).count()
@@ -189,19 +197,17 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
     highest_score = max(scores) if scores else 0
     total_score = sum(scores)
 
+    practice_attempts = db.query(PracticeAttempt).filter(PracticeAttempt.user_id == user_id).all()
     all_qids = set()
-    for a in attempts:
-        for k in a.answers.keys():
-            try:
-                all_qids.add(int(k))
-            except (ValueError, TypeError):
-                pass
+    for record in [*attempts, *practice_attempts]:
+        for qid, _ in iter_answer_items(record.answers):
+            all_qids.add(qid)
     type_stats = {}
     if all_qids:
         questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(list(all_qids))).all()}
-        for a in attempts:
-            for qid_str, ua in a.answers.items():
-                q = questions.get(int(qid_str))
+        for record in [*attempts, *practice_attempts]:
+            for qid, ua in iter_answer_items(record.answers):
+                q = questions.get(qid)
                 if not q:
                     continue
                 if q.type not in type_stats:
@@ -213,11 +219,7 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
     total_correct = sum(s["correct"] for s in type_stats.values())
     total_questions = sum(s["total"] for s in type_stats.values())
 
-    practice_attempts = db.query(PracticeAttempt).filter(PracticeAttempt.user_id == user_id).all()
-    practice_correct = sum(p.correct_count for p in practice_attempts)
     practice_total = sum(p.total_count for p in practice_attempts)
-    total_correct += practice_correct
-    total_questions += practice_total
 
     accuracy = round(total_correct / total_questions * 100, 1) if total_questions else 0.0
 

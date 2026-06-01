@@ -14,6 +14,14 @@ from app.services.answers import is_correct_answer
 router = APIRouter(prefix="/pk", tags=["rankings"])
 
 
+def _iter_answer_items(answers: dict | None):
+    for qid_str, user_answer in (answers or {}).items():
+        try:
+            yield int(qid_str), user_answer
+        except (ValueError, TypeError):
+            continue
+
+
 @router.get("/rankings")
 def global_rankings(
     type: str = Query("total_score"),
@@ -44,27 +52,28 @@ def global_rankings(
 
     if type == "accuracy":
         exam_attempts = db.query(Attempt.user_id, Attempt.answers, User.username).join(User, Attempt.user_id == User.id).all()
-        if not exam_attempts:
+        practice_attempts = db.query(PracticeAttempt.user_id, PracticeAttempt.answers, User.username).join(User, PracticeAttempt.user_id == User.id).all()
+        if not exam_attempts and not practice_attempts:
             return []
         all_qids = set()
         for a in exam_attempts:
-            for k in a.answers.keys():
-                try:
-                    all_qids.add(int(k))
-                except (ValueError, TypeError):
-                    pass
+            for qid, _ in _iter_answer_items(a.answers):
+                all_qids.add(qid)
+        for p in practice_attempts:
+            for qid, _ in _iter_answer_items(p.answers):
+                all_qids.add(qid)
         questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(list(all_qids))).all()}
         user_map: dict[int, dict] = {}
-        for a in exam_attempts:
-            if a.user_id not in user_map:
-                user_map[a.user_id] = {"username": a.username, "correct": 0, "total": 0}
-            for qid_str, ua in a.answers.items():
-                q = questions.get(int(qid_str))
+        for record in [*exam_attempts, *practice_attempts]:
+            if record.user_id not in user_map:
+                user_map[record.user_id] = {"username": record.username, "correct": 0, "total": 0}
+            for qid, ua in _iter_answer_items(record.answers):
+                q = questions.get(qid)
                 if not q:
                     continue
-                user_map[a.user_id]["total"] += 1
+                user_map[record.user_id]["total"] += 1
                 if is_correct_answer(ua, q.answer, q.type):
-                    user_map[a.user_id]["correct"] += 1
+                    user_map[record.user_id]["correct"] += 1
 
         combined = [(uid, d["username"], d["correct"], d["total"]) for uid, d in user_map.items() if d["total"] >= 10]
         combined.sort(key=lambda x: (-x[2] / x[3], x[0]))
@@ -86,29 +95,21 @@ def global_rankings(
         return data[:10]
 
     if type == "attempts":
-        exam_sub = (
-            db.query(Attempt.user_id, func.count(Attempt.id).label("cnt"))
-            .group_by(Attempt.user_id)
-            .subquery()
-        )
         practice_sub = (
-            db.query(PracticeAttempt.user_id, func.count(PracticeAttempt.id).label("cnt"))
+            db.query(PracticeAttempt.user_id, func.coalesce(func.sum(PracticeAttempt.total_count), 0).label("cnt"))
             .group_by(PracticeAttempt.user_id)
             .subquery()
         )
         rows = (
             db.query(
                 User.id, User.username,
-                (func.coalesce(exam_sub.c.cnt, 0) + func.coalesce(practice_sub.c.cnt, 0)).label("value"),
-                func.coalesce(exam_sub.c.cnt, 0).label("exam_cnt"),
                 func.coalesce(practice_sub.c.cnt, 0).label("practice_cnt"),
             )
-            .outerjoin(exam_sub, User.id == exam_sub.c.user_id)
             .outerjoin(practice_sub, User.id == practice_sub.c.user_id)
-            .order_by((func.coalesce(exam_sub.c.cnt, 0) + func.coalesce(practice_sub.c.cnt, 0)).desc(), User.id)
+            .order_by(func.coalesce(practice_sub.c.cnt, 0).desc(), User.id)
             .all()
         )
-        data = [{"rank": i + 1, "username": r.username, "value": r.value, "detail": f"考试{r.exam_cnt}次+练习{r.practice_cnt}题", "suffix": "题"} for i, r in enumerate(rows)]
+        data = [{"rank": i + 1, "username": r.username, "value": r.practice_cnt, "detail": f"练习{r.practice_cnt}题", "suffix": "题"} for i, r in enumerate(rows)]
         return data[:10]
 
     return []
