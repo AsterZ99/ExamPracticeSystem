@@ -237,14 +237,14 @@ function checkRetryAnswer(opt: string): boolean {
   if (q.type === 'multiple') {
     try {
       const correctArr = JSON.parse(correctAnswer)
-      return correctArr.includes(opt)
+      return correctArr.map((s: string) => String(s).trim().toUpperCase()).includes(opt.trim().toUpperCase())
     } catch { return false }
   }
   if (q.type === 'judge') {
     const n = (s: string) => s.replace(/[×✗xX]/g, '错').replace(/[✓✔√vV]/g, '对').trim()
-    return n(opt) === n(correctAnswer) || n(opt) === n(correctAnswer)
+    return n(opt) === n(correctAnswer)
   }
-  if (q.type === 'single') return opt === correctAnswer
+  if (q.type === 'single') return opt.trim().toUpperCase() === correctAnswer.trim().toUpperCase()
   return false
 }
 

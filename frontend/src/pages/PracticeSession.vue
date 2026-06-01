@@ -228,13 +228,14 @@ function normalizeMultipleAnswer(answer: string): string[] {
   try {
     const parsed: unknown = JSON.parse(answer)
     if (Array.isArray(parsed)) {
-      return parsed.map((item) => String(item).trim()).filter(Boolean)
+      return parsed.map((item) => String(item).trim().toUpperCase()).filter(Boolean)
     }
   } catch {
     // Plain comma-separated answers are also supported.
   }
-  return answer.split(/[，,]/).map((item) => item.trim()).filter(Boolean)
+  return answer.split(/[，,]/).map((item) => item.trim().toUpperCase()).filter(Boolean)
 }
+
 
 function optionClass(opt: string): Record<string, boolean> {
   if (!answered.value) return {}
@@ -243,11 +244,11 @@ function optionClass(opt: string): Record<string, boolean> {
     'correct-option': normalizeJudgeAnswer(q.answer) === normalizeJudgeAnswer(opt),
     'wrong-option': normalizeJudgeAnswer(q.answer) !== normalizeJudgeAnswer(opt) && normalizeJudgeAnswer(currentUserAnswer.value) === normalizeJudgeAnswer(opt),
   }
-  const correctList = q.type === 'multiple' ? normalizeMultipleAnswer(q.answer) : [q.answer]
-  const isCorrect = correctList.includes(opt)
+  const correctList = q.type === 'multiple' ? normalizeMultipleAnswer(q.answer) : [q.answer.toUpperCase()]
+  const isCorrect = correctList.includes(opt.toUpperCase())
   const isSelected = q.type === 'multiple'
-    ? currentUserAnswer.value.split(/[，,]/).map(s => s.trim()).includes(opt)
-    : currentUserAnswer.value === opt
+    ? currentUserAnswer.value.split(/[，,]/).map(s => s.trim().toUpperCase()).includes(opt.toUpperCase())
+    : currentUserAnswer.value.toUpperCase() === opt.toUpperCase()
   return {
     'correct-option': isCorrect,
     'wrong-option': !isCorrect && isSelected,
@@ -288,6 +289,7 @@ function checkAnswer(userAnswer: string): boolean {
       sortedUser.every((v, i) => v === sortedCorrect[i])
   }
   if (q.type === 'judge') return normalizeJudgeAnswer(userAnswer) === normalizeJudgeAnswer(q.answer)
+  if (q.type === 'single') return userAnswer.trim().toUpperCase() === q.answer.trim().toUpperCase()
   return userAnswer.trim() === q.answer.trim()
 }
 

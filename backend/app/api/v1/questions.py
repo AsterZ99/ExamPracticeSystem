@@ -254,7 +254,9 @@ def get_question(question_id: int, db: Session = Depends(get_db), _user_id: int 
 @router.post("", response_model=QuestionOut, status_code=status.HTTP_201_CREATED)
 def create_question(body: QuestionCreate, db: Session = Depends(get_db), _=Depends(require_admin)):
     _ensure_bank_exists(db, body.bank_id)
-    q = Question(**body.model_dump())
+    qdict = body.model_dump()
+    _normalize_answer(qdict)
+    q = Question(**qdict)
     db.add(q)
     db.commit()
     db.refresh(q)
@@ -267,7 +269,9 @@ def update_question(question_id: int, body: QuestionCreate, db: Session = Depend
     q = db.query(Question).filter(Question.id == question_id).first()
     if not q:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
-    for k, v in body.model_dump().items():
+    qdict = body.model_dump()
+    _normalize_answer(qdict)
+    for k, v in qdict.items():
         setattr(q, k, v)
     db.commit()
     db.refresh(q)
