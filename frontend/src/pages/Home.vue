@@ -132,7 +132,7 @@ const statCards = computed(() => {
     { icon: '📚', value: s.question_banks, label: '题库数量', color: '#67c23a' },
     { icon: '📝', value: s.questions, label: '题目总数', color: '#e6a23c' },
     { icon: '📋', value: s.exams, label: '组卷总数', color: '#9b59b6' },
-    { icon: '🏆', value: s.attempts, label: '练习次数', color: '#f56c6c' },
+    { icon: '🏆', value: s.attempts, label: '考试次数', color: '#f56c6c' },
   ]
 })
 
