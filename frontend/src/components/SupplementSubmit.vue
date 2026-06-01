@@ -10,6 +10,7 @@
       </el-tooltip>
     </div>
     <div v-if="showForm" class="supplement-form">
+      <div v-if="isEditing" class="supplement-editing-hint">正在编辑已有知识补充，提交后将重新进入审批</div>
       <div class="supplement-hint">请尽量标明原文，支持 Markdown 格式</div>
       <MdEditor v-model="content" :style="{ minHeight: '180px' }" />
       <div class="supplement-form-actions">
@@ -23,7 +24,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { MdEditor } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
 import http from '../services/http'
@@ -34,6 +35,24 @@ const content = ref('')
 const submitting = ref(false)
 const showForm = ref(false)
 const submitted = ref(false)
+const isEditing = ref(false)
+
+watch(showForm, async (val) => {
+  if (val) {
+    submitted.value = false
+    try {
+      const res = await http.get(`/questions/${props.questionId}/my-supplement`)
+      if (res.data && res.data.content) {
+        content.value = res.data.content
+        isEditing.value = true
+      } else {
+        isEditing.value = false
+      }
+    } catch {
+      isEditing.value = false
+    }
+  }
+})
 
 async function submit() {
   if (!content.value.trim()) return
@@ -43,6 +62,7 @@ async function submit() {
     content.value = ''
     showForm.value = false
     submitted.value = true
+    isEditing.value = false
   } finally {
     submitting.value = false
   }
@@ -54,6 +74,7 @@ async function submit() {
 .supplement-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .supplement-title { font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); }
 .supplement-hint { font-size: 12px; color: var(--el-text-color-placeholder); margin-bottom: 6px; }
+.supplement-editing-hint { font-size: 12px; color: var(--el-color-warning); margin-bottom: 4px; }
 .supplement-form { margin-bottom: 8px; }
 .supplement-form-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
 .supplement-success { margin-top: 8px; }

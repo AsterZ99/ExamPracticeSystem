@@ -23,17 +23,54 @@ def create_supplement(
     if not q:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
 
-    sup = KnowledgeSupplement(
-        question_id=question_id, user_id=current_user.id,
-        content=body.content, status="pending",
-    )
-    db.add(sup)
-    db.commit()
-    db.refresh(sup)
+    existing = db.query(KnowledgeSupplement).filter(
+        KnowledgeSupplement.question_id == question_id,
+        KnowledgeSupplement.user_id == current_user.id,
+        KnowledgeSupplement.status != "approved",
+    ).first()
+
+    if existing:
+        existing.content = body.content
+        existing.status = "pending"
+        existing.reviewed_at = None
+        existing.reviewer_id = None
+        db.commit()
+        db.refresh(existing)
+        sup = existing
+    else:
+        sup = KnowledgeSupplement(
+            question_id=question_id, user_id=current_user.id,
+            content=body.content, status="pending",
+        )
+        db.add(sup)
+        db.commit()
+        db.refresh(sup)
+
     return SupplementOut(
         id=sup.id, question_id=sup.question_id, user_id=sup.user_id,
         username=current_user.username, content=sup.content,
         status=sup.status, created_at=sup.created_at, reviewed_at=sup.reviewed_at,
+    )
+
+
+@router.get("/questions/{question_id}/my-supplement")
+def get_my_supplement(
+    question_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    sup = db.query(KnowledgeSupplement).filter(
+        KnowledgeSupplement.question_id == question_id,
+        KnowledgeSupplement.user_id == current_user.id,
+    ).first()
+    if not sup:
+        return None
+    user = db.query(User).filter(User.id == sup.user_id).first()
+    return SupplementOut(
+        id=sup.id, question_id=sup.question_id, user_id=sup.user_id,
+        username=user.username if user else "Unknown",
+        content=sup.content, status=sup.status,
+        created_at=sup.created_at, reviewed_at=sup.reviewed_at,
     )
 
 

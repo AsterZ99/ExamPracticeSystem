@@ -12,10 +12,11 @@
           <el-table-column prop="created_at" label="提交时间" width="160">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="260">
+          <el-table-column label="操作" width="300">
             <template #default="{ row }">
               <el-button size="small" @click="viewQuestion(row.question_id)">查看原题</el-button>
-              <el-button size="small" type="success" @click="openApprove(row)">采纳</el-button>
+              <el-button size="small" @click="viewSupplement(row)">查看补充</el-button>
+              <el-button size="small" type="success" @click="approve(row.id)" :loading="loadingAction === row.id">采纳</el-button>
               <el-button size="small" type="danger" @click="reject(row.id)" :loading="loadingAction === row.id">驳回</el-button>
             </template>
           </el-table-column>
@@ -42,19 +43,13 @@
       </el-tab-pane>
     </el-tabs>
 
-    <el-dialog v-model="approveDialog" title="采纳知识补充" width="700px">
-      <el-form label-position="top">
-        <el-form-item label="当前解析（只读）">
-          <MdPreview :modelValue="currentExplanation"  />
-        </el-form-item>
-        <el-form-item label="用户提交内容（可编辑）">
-          <MdEditor v-model="approveContent"  :style="{ minHeight: '200px' }" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="approveDialog = false">取消</el-button>
-        <el-button type="primary" @click="confirmApprove" :loading="approving">采纳并更新解析</el-button>
-      </template>
+    <el-dialog v-model="supplementDialog" title="知识补充内容" width="700px">
+      <div v-if="viewSupplementItem" class="supplement-review">
+        <div class="sr-field"><label>提交用户</label><div>{{ viewSupplementItem.username }}</div></div>
+        <div class="sr-field"><label>补充内容</label>
+          <MdPreview :modelValue="viewSupplementItem.content"  />
+        </div>
+      </div>
     </el-dialog>
 
     <el-dialog v-model="questionDialog" title="原题内容" width="700px">
@@ -78,7 +73,7 @@
 import { ref, computed, onMounted } from 'vue'
 import http from '../../services/http'
 import { ElMessage } from 'element-plus'
-import { MdEditor, MdPreview } from 'md-editor-v3'
+import { MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
 
 interface Supplement {
@@ -101,12 +96,9 @@ const pendingItems = computed(() => items.value.filter(s => s.status === 'pendin
 const approvedItems = computed(() => items.value.filter(s => s.status === 'approved'))
 const rejectedItems = computed(() => items.value.filter(s => s.status === 'rejected'))
 
-// Approve dialog
-const approveDialog = ref(false)
-const approving = ref(false)
-const currentSupplement = ref<Supplement | null>(null)
-const currentExplanation = ref('')
-const approveContent = ref('')
+// View supplement dialog
+const supplementDialog = ref(false)
+const viewSupplementItem = ref<Supplement | null>(null)
 
 // Question preview dialog
 const questionDialog = ref(false)
@@ -159,31 +151,19 @@ async function fetchAll() {
   }
 }
 
-async function openApprove(row: Supplement) {
-  currentSupplement.value = row
-  approveContent.value = row.content
-  try {
-    const res = await http.get(`/questions/${row.question_id}`)
-    currentExplanation.value = res.data.explanation || ''
-  } catch {
-    currentExplanation.value = ''
-  }
-  approveDialog.value = true
+function viewSupplement(row: Supplement) {
+  viewSupplementItem.value = row
+  supplementDialog.value = true
 }
 
-async function confirmApprove() {
-  if (!currentSupplement.value) return
-  approving.value = true
+async function approve(id: number) {
+  loadingAction.value = id
   try {
-    await http.patch(`/supplements/${currentSupplement.value.id}`, {
-      status: 'approved',
-      content: approveContent.value,
-    })
-    ElMessage.success('已采纳并更新解析')
-    approveDialog.value = false
+    await http.patch(`/supplements/${id}`, { status: 'approved' })
+    ElMessage.success('已采纳')
     await fetchAll()
   } finally {
-    approving.value = false
+    loadingAction.value = null
   }
 }
 
@@ -206,4 +186,6 @@ onMounted(fetchAll)
 .qp-field { margin-bottom: 12px; }
 .qp-field label { font-weight: 600; display: block; margin-bottom: 4px; font-size: 13px; color: var(--el-text-color-secondary); }
 .qp-field > div { font-size: 14px; color: var(--el-text-color-primary); line-height: 1.6; }
+.sr-field { margin-bottom: 12px; }
+.sr-field label { font-weight: 600; display: block; margin-bottom: 4px; font-size: 13px; color: var(--el-text-color-secondary); }
 </style>
