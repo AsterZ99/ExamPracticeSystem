@@ -14,6 +14,8 @@ from app.models.question_bank import QuestionBank
 from app.models.question import Question
 from app.models.exam import Exam
 from app.models.attempt import Attempt
+from app.models.practice_attempt import PracticeAttempt
+from sqlalchemy import func
 
 router = APIRouter(prefix="/about", tags=["about"])
 
@@ -41,6 +43,7 @@ def get_about(db: Session = Depends(get_db), current_user: User = Depends(get_cu
             "questions": db.query(Question).count(),
             "exams": db.query(Exam).count(),
             "attempts": db.query(Attempt).count(),
+            "practice_questions": db.query(func.coalesce(func.sum(PracticeAttempt.total_count), 0)).scalar(),
         },
         "tech_stack": {
             "backend": {"language": "Python", "version": platform.python_version(), "framework": "FastAPI", "orm": "SQLAlchemy", "auth": "JWT + bcrypt"},

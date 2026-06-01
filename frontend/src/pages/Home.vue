@@ -96,6 +96,7 @@ interface AboutData {
     questions: number
     exams: number
     attempts: number
+    practice_questions: number
   }
   tech_stack: Record<string, Record<string, string>>
 }
@@ -133,6 +134,7 @@ const statCards = computed(() => {
     { icon: '📝', value: s.questions, label: '题目总数', color: '#e6a23c' },
     { icon: '📋', value: s.exams, label: '组卷总数', color: '#9b59b6' },
     { icon: '🏆', value: s.attempts, label: '考试次数', color: '#f56c6c' },
+    { icon: '📖', value: s.practice_questions, label: '练习题数', color: '#2ecc71' },
   ]
 })
 
