@@ -120,7 +120,8 @@ def analysis_dashboard(
     if not q_ids:
         return {
             "total_questions_attempted": 0,
-            "total_attempts": 0,
+            "exam_attempts": 0,
+            "practice_attempts": 0,
             "total_users_active": 0,
             "overall_correct_rate": 0,
             "worst_questions": [],
@@ -132,7 +133,8 @@ def analysis_dashboard(
 
     correct_count: dict[int, int] = {}
     total_count: dict[int, int] = {}
-    total_attempts = 0
+    exam_attempts = 0
+    practice_attempts = 0
     active_users = set()
     wrong_users: dict[int, set[int]] = {}
 
@@ -142,7 +144,7 @@ def analysis_dashboard(
         answers = att.answers or {}
         if not answers:
             continue
-        total_attempts += 1
+        exam_attempts += 1
         active_users.add(att.user_id)
         for str_qid, user_answer in answers.items():
             try:
@@ -163,7 +165,7 @@ def analysis_dashboard(
         answers = pa.answers or {}
         if not answers:
             continue
-        total_attempts += 1
+        practice_attempts += 1
         active_users.add(pa.user_id)
         for str_qid, user_answer in answers.items():
             try:
@@ -209,7 +211,8 @@ def analysis_dashboard(
 
     return {
         "total_questions_attempted": len([q for q in questions if total_count.get(q.id, 0) > 0]),
-        "total_attempts": total_attempts,
+        "exam_attempts": exam_attempts,
+        "practice_attempts": practice_attempts,
         "total_users_active": len(active_users),
         "overall_correct_rate": round(total_correct / total_answered, 4) if total_answered else 0,
         "worst_questions": worst[:10],

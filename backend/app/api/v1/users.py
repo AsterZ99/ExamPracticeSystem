@@ -223,6 +223,7 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
 
     return {
         "total_attempts": total,
+        "total_practice_attempts": len(practice_attempts),
         "accuracy": accuracy,
         "wrong_count": wrong_count,
         "avg_score": avg_score,

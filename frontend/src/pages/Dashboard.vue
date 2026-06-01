@@ -66,6 +66,7 @@ interface ScoreHistoryItem {
 
 const data = reactive({
   total_attempts: 0,
+  total_practice_attempts: 0,
   accuracy: 0,
   wrong_count: 0,
   avg_score: 0,
@@ -84,7 +85,9 @@ function typeLabel(t: string): string {
 }
 
 const statCards = computed(() => [
-  { value: data.total_attempts, label: '总练习次数' },
+  { value: data.total_attempts, label: '考试次数' },
+  { value: data.total_practice_attempts, label: '练习次数' },
+  { value: `${data.accuracy}%`, label: '正确率' },
   { value: `${data.accuracy}%`, label: '正确率' },
   { value: data.wrong_count, label: '错题数' },
   { value: data.avg_score, label: '平均分' },
