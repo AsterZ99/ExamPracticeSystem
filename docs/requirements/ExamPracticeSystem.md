@@ -457,12 +457,14 @@
 | 2026-05-28 | 全页面布局响应式改造 | L1 | frontend/src/pages/ExamDetail.vue、AttemptDetail.vue、Wrongs.vue、Login.vue、PracticeConfig.vue、BrowseConfig.vue、PracticeSession.vue、BrowseSession.vue、docs/* | 前端 `type-check`：通过 | 所有硬编码 max-width 改为 1400px 或 `min(px, calc(100% - 32px))`；Login 卡片固定 400px 改为响应式；新增 BrowseConfig scoped style | 无 |
 | 2026-05-28 | 补齐剩余页面响应式容器 | L1 | frontend/src/pages/Rankings.vue、ExamList.vue、admin/Questions.vue、AdminHealth.vue、BankList.vue、AdminDashboard.vue、AdminSupplements.vue、UserManagement.vue、Analysis.vue、BrowseSession.vue、PracticeSession.vue、docs/* | 前端 `type-check`：通过 | Rankings + 8个 admin 页面新增 `max-width: 1400px; margin: 0 auto; padding: 0 16px` 容器；BrowseSession/PracticeSession 主布局也补上同样容器 | 无 |
 | 2026-05-28 | 排行榜区分多类型 + 正确率算法修复 + 每榜限10人 | L2 | backend/app/api/v1/rankings.py、frontend/src/pages/Rankings.vue、frontend/src/types/index.ts、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 新增5种排行榜 tab：总分、平均分、正确率（练习+考试合并）、贡献榜（知识补充）、练习次数；每个榜单限10人；正确率最低10题门槛 | 无 |
+| 2026-05-29 | 知识补充支持 Markdown 格式 | L2 | frontend/package.json、SupplementSubmit.vue、AdminSupplements.vue、Questions.vue、PracticeSession.vue、BrowseSession.vue、ExamDetail.vue、AttemptDetail.vue、docs/* | 前端 `type-check`：通过 | 引入 md-editor-v3；补充输入改为 MdEditor；补充提示改为"请尽量标明原文，支持 Markdown 格式"；4个页面解析改用 MdPreview 渲染；管理端题目编辑解析字段改用 MdEditor；审批对话框使用 MdEditor+MdPreview | 无 |
 
 ### 变更记录
 | 日期 | 变更内容 |
 |------|---------|
 | 2026-05-28 | 答题页布局自适应优化：侧栏宽度改为 `clamp()` 响应式（随视口宽度自动调整），题号导航网格改用 `auto-fill` 自动填充更多列，充分利用横向空间；涉及 ExamDetail/PracticeSession/BrowseSession/AttemptDetail/Wrongs 五个页面 |
-| 2026-05-28 | 排行榜区分多类型：新增总分/平均分/正确率/贡献榜/练习次数 5 种排行榜 tab，后端统一 GET /pk/rankings?type=xxx；正确率改为练习+考试合并计算，最低10题门槛；所有榜单限10人 |
+| 2026-05-28 | 排行榜区分多类型：新增总分/平均分/正确率/贡献榜/练习次数 5 种排行榜 tab，后端统一 GET /pk/rankings?type=xxx；正确率改为练习+考试合并计算，最低10题门槛；所有榜单限10人；正确率互换算 |
+| 2026-05-29 | 引入 md-editor-v3，知识补充和解析全面支持 Markdown 格式 |
 | 2026-05-28 | 后端健康页 startup_time 改为北京时间（`datetime.fromtimestamp + tz=UTC+8`） |
 | 2026-05-28 | 首页系统资源开放给所有用户（移除后端 `if admin` 门控 + 前端 `v-if="isAdmin"`） |
 | 2026-05-28 | 首页布局加宽（1000px→1400px）+ 导航行改用 CSS grid 自适应 + 学情分析加入导航行 + 系统资源/技术栈卡片等高对齐 |
