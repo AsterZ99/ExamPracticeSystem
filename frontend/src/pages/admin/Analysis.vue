@@ -7,7 +7,7 @@
     <!-- Summary cards -->
     <el-row :gutter="16" style="margin-bottom:20px">
       <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.exam_attempts }}</span><label>考试次数</label></div></el-card></el-col>
-      <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.practice_attempts }}</span><label>练习次数</label></div></el-card></el-col>
+      <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.practice_questions }}</span><label>练习题数</label></div></el-card></el-col>
       <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.total_users_active }}</span><label>活跃用户数</label></div></el-card></el-col>
       <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.total_questions_attempted }}</span><label>被答题数</label></div></el-card></el-col>
       <el-col :span="4"><el-card><div class="stat-card"><span class="num" :class="rateColor(dash.overall_correct_rate)">{{ (dash.overall_correct_rate * 100).toFixed(1) }}%</span><label>整体正确率</label></div></el-card></el-col>
@@ -120,7 +120,7 @@ const banks = ref<QuestionBank[]>([])
 const bankFilter = ref<number | null>(null)
 const dash = ref<AnalysisDashboard>({
   exam_attempts: 0,
-  practice_attempts: 0,
+  practice_questions: 0,
   total_users_active: 0,
   total_questions_attempted: 0,
   overall_correct_rate: 0,

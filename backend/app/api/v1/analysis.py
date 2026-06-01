@@ -121,7 +121,7 @@ def analysis_dashboard(
         return {
             "total_questions_attempted": 0,
             "exam_attempts": 0,
-            "practice_attempts": 0,
+            "practice_questions": 0,
             "total_users_active": 0,
             "overall_correct_rate": 0,
             "worst_questions": [],
@@ -134,7 +134,7 @@ def analysis_dashboard(
     correct_count: dict[int, int] = {}
     total_count: dict[int, int] = {}
     exam_attempts = 0
-    practice_attempts = 0
+    practice_questions = 0
     active_users = set()
     wrong_users: dict[int, set[int]] = {}
 
@@ -161,11 +161,11 @@ def analysis_dashboard(
 
     # Count practice attempts
     all_practice = db.query(PracticeAttempt).all()
+    practice_questions = 0
     for pa in all_practice:
         answers = pa.answers or {}
         if not answers:
             continue
-        practice_attempts += 1
         active_users.add(pa.user_id)
         for str_qid, user_answer in answers.items():
             try:
@@ -174,6 +174,7 @@ def analysis_dashboard(
                 continue
             if qid not in q_answers:
                 continue
+            practice_questions += 1
             total_count[qid] = total_count.get(qid, 0) + 1
             if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
@@ -212,7 +213,7 @@ def analysis_dashboard(
     return {
         "total_questions_attempted": len([q for q in questions if total_count.get(q.id, 0) > 0]),
         "exam_attempts": exam_attempts,
-        "practice_attempts": practice_attempts,
+        "practice_questions": practice_questions,
         "total_users_active": len(active_users),
         "overall_correct_rate": round(total_correct / total_answered, 4) if total_answered else 0,
         "worst_questions": worst[:10],

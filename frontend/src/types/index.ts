@@ -39,7 +39,7 @@ export interface AnalysisQuestion {
 export interface AnalysisDashboard {
   total_questions_attempted: number
   exam_attempts: number
-  practice_attempts: number
+  practice_questions: number
   total_users_active: number
   overall_correct_rate: number
   worst_questions: AnalysisQuestion[]
