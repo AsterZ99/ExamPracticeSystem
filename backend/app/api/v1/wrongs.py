@@ -22,13 +22,17 @@ def list_wrongs(
     user_id: int,
     type: str | None = Query(None),
     tag: str | None = Query(None),
+    bank_id: int | None = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     require_self_or_admin(user_id, current_user)
     wrongs = db.query(Wrong).filter(Wrong.user_id == user_id).all()
     qids = [w.question_id for w in wrongs]
-    questions = db.query(Question).filter(Question.id.in_(qids)).all()
+    query = db.query(Question).filter(Question.id.in_(qids))
+    if bank_id is not None:
+        query = query.filter(Question.bank_id == bank_id)
+    questions = query.all()
     if type:
         questions = [q for q in questions if q.type == type]
     if tag:

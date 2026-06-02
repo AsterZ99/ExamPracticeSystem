@@ -9,6 +9,7 @@ from app.models.practice_attempt import PracticeAttempt
 from app.models.knowledge_supplement import KnowledgeSupplement
 from app.models.user import User
 from app.models.question import Question
+from app.models.exam import Exam
 from app.services.answers import is_correct_answer
 
 router = APIRouter(prefix="/pk", tags=["rankings"])
@@ -25,34 +26,40 @@ def _iter_answer_items(answers: dict | None):
 @router.get("/rankings")
 def global_rankings(
     type: str = Query("total_score"),
+    bank_id: int | None = Query(None),
     db: Session = Depends(get_db),
     _user_id: int = Depends(get_current_user_id),
 ):
     if type == "total_score":
-        rows = (
+        base = (
             db.query(Attempt.user_id, User.username, func.sum(Attempt.score).label("value"), func.count(Attempt.id).label("cnt"))
             .join(User, Attempt.user_id == User.id)
-            .group_by(Attempt.user_id, User.username)
-            .order_by(func.sum(Attempt.score).desc(), Attempt.user_id)
-            .all()
         )
+        if bank_id is not None:
+            base = base.join(Exam, Attempt.exam_id == Exam.id).filter(Exam.bank_id == bank_id)
+        rows = base.group_by(Attempt.user_id, User.username).order_by(func.sum(Attempt.score).desc(), Attempt.user_id).all()
         data = [{"rank": i + 1, "username": r.username, "value": r.value, "detail": f"共{r.cnt}次考试", "suffix": "分"} for i, r in enumerate(rows)]
         return data[:10]
 
     if type == "avg_score":
-        rows = (
+        base = (
             db.query(Attempt.user_id, User.username, func.avg(Attempt.score).label("value"), func.count(Attempt.id).label("cnt"))
             .join(User, Attempt.user_id == User.id)
-            .group_by(Attempt.user_id, User.username)
-            .order_by(func.avg(Attempt.score).desc(), Attempt.user_id)
-            .all()
         )
+        if bank_id is not None:
+            base = base.join(Exam, Attempt.exam_id == Exam.id).filter(Exam.bank_id == bank_id)
+        rows = base.group_by(Attempt.user_id, User.username).order_by(func.avg(Attempt.score).desc(), Attempt.user_id).all()
         data = [{"rank": i + 1, "username": r.username, "value": round(float(r.value), 1), "detail": f"共{r.cnt}次考试", "suffix": "分"} for i, r in enumerate(rows)]
         return data[:10]
 
     if type == "accuracy":
-        exam_attempts = db.query(Attempt.user_id, Attempt.answers, User.username).join(User, Attempt.user_id == User.id).all()
-        practice_attempts = db.query(PracticeAttempt.user_id, PracticeAttempt.answers, User.username).join(User, PracticeAttempt.user_id == User.id).all()
+        exam_q = db.query(Attempt.user_id, Attempt.answers, User.username).join(User, Attempt.user_id == User.id)
+        practice_q = db.query(PracticeAttempt.user_id, PracticeAttempt.answers, User.username).join(User, PracticeAttempt.user_id == User.id)
+        if bank_id is not None:
+            exam_q = exam_q.join(Exam, Attempt.exam_id == Exam.id).filter(Exam.bank_id == bank_id)
+            practice_q = practice_q.filter(PracticeAttempt.bank_id == bank_id)
+        exam_attempts = exam_q.all()
+        practice_attempts = practice_q.all()
         if not exam_attempts and not practice_attempts:
             return []
         all_qids = set()
@@ -95,11 +102,10 @@ def global_rankings(
         return data[:10]
 
     if type == "attempts":
-        practice_sub = (
-            db.query(PracticeAttempt.user_id, func.coalesce(func.sum(PracticeAttempt.total_count), 0).label("cnt"))
-            .group_by(PracticeAttempt.user_id)
-            .subquery()
-        )
+        practice_q = db.query(PracticeAttempt.user_id, func.coalesce(func.sum(PracticeAttempt.total_count), 0).label("cnt"))
+        if bank_id is not None:
+            practice_q = practice_q.filter(PracticeAttempt.bank_id == bank_id)
+        practice_sub = practice_q.group_by(PracticeAttempt.user_id).subquery()
         rows = (
             db.query(
                 User.id, User.username,
@@ -110,6 +116,23 @@ def global_rankings(
             .all()
         )
         data = [{"rank": i + 1, "username": r.username, "value": r.practice_cnt, "detail": f"练习{r.practice_cnt}题", "suffix": "题"} for i, r in enumerate(rows)]
+        return data[:10]
+
+    if type == "activity":
+        exam_q = db.query(Attempt.user_id, Attempt.answers, User.username).join(User, Attempt.user_id == User.id).all()
+        practice_q = db.query(PracticeAttempt.user_id, PracticeAttempt.total_count, User.username).join(User, PracticeAttempt.user_id == User.id).all()
+        user_map: dict[int, dict] = {}
+        for r in exam_q:
+            if r.user_id not in user_map:
+                user_map[r.user_id] = {"username": r.username, "total": 0}
+            user_map[r.user_id]["total"] += len(r.answers or {})
+        for r in practice_q:
+            if r.user_id not in user_map:
+                user_map[r.user_id] = {"username": r.username, "total": 0}
+            user_map[r.user_id]["total"] += r.total_count or 0
+        combined = [(uid, d["username"], d["total"]) for uid, d in user_map.items() if d["total"] > 0]
+        combined.sort(key=lambda x: (-x[2], x[0]))
+        data = [{"rank": i + 1, "username": username, "value": total, "detail": f"共{total}题", "suffix": "题"} for i, (_, username, total) in enumerate(combined)]
         return data[:10]
 
     return []

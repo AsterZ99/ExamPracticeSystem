@@ -3,47 +3,104 @@
     <h1>个人看板</h1>
 
     <div class="stat-row">
-      <el-card shadow="hover" v-for="stat in statCards" :key="stat.label">
-        <div class="stat-value">{{ stat.value }}</div>
-        <div class="stat-label">{{ stat.label }}</div>
+      <el-card shadow="hover">
+        <div class="stat-value">{{ data.global.practice_questions }}</div>
+        <div class="stat-label">练习题数</div>
+      </el-card>
+      <el-card shadow="hover">
+        <div class="stat-value">{{ data.global.total_attempts }}</div>
+        <div class="stat-label">考试次数</div>
+      </el-card>
+      <el-card shadow="hover">
+        <div class="stat-value">{{ data.global.accuracy }}%</div>
+        <div class="stat-label">正确率</div>
+      </el-card>
+      <el-card shadow="hover">
+        <div class="stat-value">{{ data.global.wrong_count }}</div>
+        <div class="stat-label">错题数</div>
+      </el-card>
+      <el-card shadow="hover">
+        <div class="stat-value">{{ data.global.avg_score }}</div>
+        <div class="stat-label">平均分</div>
+      </el-card>
+      <el-card shadow="hover">
+        <div class="stat-value">{{ data.global.highest_score }}</div>
+        <div class="stat-label">最高分</div>
       </el-card>
     </div>
 
-    <el-row :gutter="20">
-      <el-col :span="12">
-        <el-card>
-          <template #header>各题型正确率</template>
-          <div v-for="item in typeStatsArray" :key="item.type" class="type-stat-row">
-            <span class="type-label">{{ typeLabel(item.type) }}</span>
-            <el-progress :percentage="item.accuracy" :color="item.accuracy >= 60 ? '#67c23a' : item.accuracy >= 30 ? '#e6a23c' : '#f56c6c'" />
-            <span class="type-count">{{ item.correct }}/{{ item.total }}</span>
-          </div>
-          <el-empty v-if="!typeStatsArray.length" description="暂无数据" />
+    <div class="bank-select-row">
+      <span class="filter-label">按题库查看：</span>
+      <el-select v-model="selectedBankId" placeholder="选择题库" clearable style="width: 220px" @change="onBankChange">
+        <el-option v-for="bank in data.banks" :key="bank.bank_id" :label="bank.bank_name" :value="bank.bank_id" />
+      </el-select>
+    </div>
+
+    <template v-if="currentBank">
+      <div class="stat-row">
+        <el-card shadow="hover">
+          <div class="stat-value">{{ currentBank.practice_questions }}</div>
+          <div class="stat-label">练习题数</div>
         </el-card>
-      </el-col>
-      <el-col :span="12">
-        <el-card>
-          <template #header>最近成绩</template>
-          <el-table :data="data.score_history" border stripe size="small" v-if="data.score_history.length" @row-click="goAttempt">
-            <el-table-column prop="exam_id" label="组卷ID" width="80" />
-            <el-table-column label="得分" width="100">
-              <template #default="{ row }">
-                <el-tag :type="row.score >= 80 ? 'success' : row.score >= 60 ? 'warning' : 'danger'" effect="dark">
-                  {{ row.score }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="time" label="时间" min-width="180" />
-          </el-table>
-          <el-empty v-else description="暂无练习记录" />
+        <el-card shadow="hover">
+          <div class="stat-value">{{ currentBank.total_attempts }}</div>
+          <div class="stat-label">考试次数</div>
         </el-card>
-      </el-col>
-    </el-row>
+        <el-card shadow="hover">
+          <div class="stat-value">{{ currentBank.accuracy }}%</div>
+          <div class="stat-label">正确率</div>
+        </el-card>
+        <el-card shadow="hover">
+          <div class="stat-value">{{ currentBank.wrong_count }}</div>
+          <div class="stat-label">错题数</div>
+        </el-card>
+        <el-card shadow="hover">
+          <div class="stat-value">{{ currentBank.avg_score }}</div>
+          <div class="stat-label">平均分</div>
+        </el-card>
+        <el-card shadow="hover">
+          <div class="stat-value">{{ currentBank.highest_score }}</div>
+          <div class="stat-label">最高分</div>
+        </el-card>
+      </div>
+
+      <el-row :gutter="20">
+        <el-col :span="12">
+          <el-card>
+            <template #header>{{ currentBank.bank_name }} — 各题型正确率</template>
+            <div v-for="item in typeStatsArray" :key="item.type" class="type-stat-row">
+              <span class="type-label">{{ typeLabel(item.type) }}</span>
+              <el-progress :percentage="item.accuracy" :color="item.accuracy >= 60 ? '#67c23a' : item.accuracy >= 30 ? '#e6a23c' : '#f56c6c'" />
+              <span class="type-count">{{ item.correct }}/{{ item.total }}</span>
+            </div>
+            <el-empty v-if="!typeStatsArray.length" description="暂无数据" />
+          </el-card>
+        </el-col>
+        <el-col :span="12">
+          <el-card>
+            <template #header>{{ currentBank.bank_name }} — 最近成绩</template>
+            <el-table :data="currentBank.score_history" border stripe size="small" v-if="currentBank.score_history.length" @row-click="goAttempt">
+              <el-table-column prop="exam_id" label="组卷ID" width="80" />
+              <el-table-column label="得分" width="100">
+                <template #default="{ row }">
+                  <el-tag :type="row.score >= 80 ? 'success' : row.score >= 60 ? 'warning' : 'danger'" effect="dark">
+                    {{ row.score }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="time" label="时间" min-width="180" />
+            </el-table>
+            <el-empty v-else description="暂无练习记录" />
+          </el-card>
+        </el-col>
+      </el-row>
+    </template>
+    <el-empty v-if="!currentBank && data.banks.length" description="请在下方选择题库查看详细数据" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { reactive, computed, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '../store/user'
 import http from '../services/http'
@@ -51,29 +108,36 @@ import http from '../services/http'
 const store = useUserStore()
 const router = useRouter()
 
-interface TypeStat {
-  type: string
-  correct: number
-  total: number
+interface BankStats {
+  bank_id: number
+  bank_name: string
+  practice_questions: number
+  total_attempts: number
+  wrong_count: number
   accuracy: number
+  avg_score: number
+  highest_score: number
+  total_score: number
+  type_stats: Record<string, { correct: number; total: number }>
+  score_history: { attempt_id: number; exam_id: number; score: number; time: string }[]
 }
 
-interface ScoreHistoryItem {
-  exam_id: number
-  score: number
-  time: string
+interface DashboardData {
+  practice_questions: number
+  global: Omit<BankStats, 'bank_id' | 'bank_name'>
+  banks: BankStats[]
 }
 
-const data = reactive({
-  total_attempts: 0,
+const data = ref<DashboardData>({
   practice_questions: 0,
-  accuracy: 0,
-  wrong_count: 0,
-  avg_score: 0,
-  highest_score: 0,
-  total_score: 0,
-  type_stats: {} as Record<string, { correct: number; total: number }>,
-  score_history: [] as ScoreHistoryItem[],
+  global: { practice_questions: 0, total_attempts: 0, wrong_count: 0, accuracy: 0, avg_score: 0, highest_score: 0, total_score: 0, type_stats: {}, score_history: [] },
+  banks: [],
+})
+const selectedBankId = ref<number | null>(null)
+
+const currentBank = computed(() => {
+  if (selectedBankId.value === null) return null
+  return data.value.banks.find((b) => b.bank_id === selectedBankId.value) || null
 })
 
 const typeLabels: Record<string, string> = {
@@ -84,17 +148,10 @@ function typeLabel(t: string): string {
   return typeLabels[t] || t
 }
 
-const statCards = computed(() => [
-  { value: data.total_attempts, label: '考试次数' },
-  { value: data.practice_questions, label: '练习题数' },
-  { value: `${data.accuracy}%`, label: '正确率' },
-  { value: data.wrong_count, label: '错题数' },
-  { value: data.avg_score, label: '平均分' },
-  { value: data.highest_score, label: '最高分' },
-])
-
-const typeStatsArray = computed<TypeStat[]>(() => {
-  return Object.entries(data.type_stats)
+const typeStatsArray = computed(() => {
+  const bank = currentBank.value
+  if (!bank) return []
+  return Object.entries(bank.type_stats)
     .map(([type, st]) => ({
       type,
       correct: st.correct,
@@ -110,16 +167,21 @@ function goAttempt(row: { attempt_id?: number }) {
   }
 }
 
+function onBankChange() {
+}
+
 onMounted(async () => {
   if (!store.user) return
   const res = await http.get(`/users/${store.user.id}/dashboard`)
-  Object.assign(data, res.data)
+  data.value = res.data as DashboardData
 })
 </script>
 
 <style scoped>
 .dashboard-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .stat-row { margin-bottom: 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px; }
+.bank-select-row { margin-bottom: 20px; display: flex; align-items: center; gap: 8px; }
+.filter-label { font-size: 14px; color: var(--el-text-color-secondary); white-space: nowrap; }
 .stat-value { font-size: 28px; font-weight: 700; color: #409eff; text-align: center; }
 .stat-label { font-size: 13px; color: #909399; text-align: center; margin-top: 4px; }
 .type-stat-row { display: flex; align-items: center; margin-bottom: 12px; gap: 12px; }

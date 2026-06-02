@@ -1,12 +1,20 @@
 <template>
-  <div>
+  <div class="wrongs-page">
     <h1>错题本</h1>
 
     <div v-if="!retrying" class="wrongs-layout">
       <div class="wrongs-actions">
-        <el-button type="primary" @click="startRetry" :disabled="!unmasteredCount">重练错题 ({{ unmasteredCount }})</el-button>
-        <el-button type="danger" @click="clearAll" :disabled="!questions.length" style="margin-left:12px">清空错题</el-button>
-        <el-button @click="removeMastered" :disabled="!hasMastered" style="margin-left:8px">一键移除已掌握</el-button>
+        <div class="wrongs-toolbar">
+          <span class="filter-label">按题库筛选：</span>
+          <el-select v-model="bankId" placeholder="全部题库" clearable style="width: 200px" @change="fetchWrongs">
+            <el-option v-for="b in banks" :key="b.id" :label="b.name" :value="b.id" />
+          </el-select>
+        </div>
+        <div class="wrongs-buttons">
+          <el-button type="primary" @click="startRetry" :disabled="!unmasteredCount">重练错题 ({{ unmasteredCount }})</el-button>
+          <el-button type="danger" @click="clearAll" :disabled="!questions.length">清空错题</el-button>
+          <el-button @click="removeMastered" :disabled="!hasMastered">一键移除已掌握</el-button>
+        </div>
       </div>
 
       <el-table :data="paginatedQuestions" border stripe v-loading="loading">
@@ -154,7 +162,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useUserStore } from '../store/user'
 import http from '../services/http'
-import type { Question } from '../types'
+import type { Question, QuestionBank } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 interface WrongQuestion extends Question {
@@ -167,6 +175,8 @@ interface WrongQuestion extends Question {
 const store = useUserStore()
 const loading = ref(false)
 const questions = ref<WrongQuestion[]>([])
+const banks = ref<QuestionBank[]>([])
+const bankId = ref<number | null>(null)
 const retrying = ref(false)
 const retryQuestions = ref<Question[]>([])
 const retryIndex = ref(0)
@@ -318,6 +328,8 @@ function setRetryFeedback(correct: boolean) {
 
 onMounted(async () => {
   if (!store.user) return
+  const bankRes = await http.get('/banks')
+  banks.value = bankRes.data
   await fetchWrongs()
 })
 
@@ -325,7 +337,9 @@ async function fetchWrongs() {
   if (!store.user) return
   loading.value = true
   try {
-    const res = await http.get(`/users/${store.user.id}/wrongs`)
+    const params: Record<string, string | number> = {}
+    if (bankId.value !== null) params.bank_id = bankId.value
+    const res = await http.get(`/users/${store.user.id}/wrongs`, { params })
     questions.value = res.data
   } finally {
     loading.value = false
@@ -486,8 +500,12 @@ async function finishRetry() {
 </script>
 
 <style scoped>
-.wrongs-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
-.wrongs-actions { margin-bottom: 16px; }
+.wrongs-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
+.wrongs-layout { }
+.wrongs-actions { margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+.wrongs-toolbar { display: flex; align-items: center; gap: 8px; }
+.wrongs-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.filter-label { font-size: 14px; color: var(--el-text-color-secondary); white-space: nowrap; }
 
 .retry-layout { display: flex; gap: 20px; align-items: flex-start; }
 .retry-sidebar { width: clamp(180px, 25vw, 400px); flex-shrink: 0; border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; background: var(--el-bg-color); }

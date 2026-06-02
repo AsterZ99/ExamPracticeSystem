@@ -264,7 +264,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **POST /api/v1/users/register** – 注册新用户（201）
 - **POST /api/v1/users/login** – 登录，返回 JWT token
 - **GET /api/v1/users/me** – 获取当前用户信息
-- **GET /api/v1/users/{id}/dashboard** – 个人看板数据（总练习数、正确率、错题数、得分历史；仅本人或管理员）
+- **GET /api/v1/users/{id}/dashboard** – 个人看板数据（按题库划分的统计数据：考试次数/正确率/错题数/平均分/最高分/题型正确率/得分历史；全局练习题数；仅本人或管理员）
 
 ### 4.2 题库管理（管理员）
 - **GET /api/v1/questions** – 查询题目（可选 type/tag/difficulty 筛选，skip/limit 分页）
@@ -312,14 +312,14 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/attempts/{attempt_id}** – 获取单次提交的完整答题详情（含题干、选项、用户答案、正确答案、每题得分和正误；仅本人或管理员）
 
 ### 4.7 错题本
-- **GET /api/v1/users/{id}/wrongs** – 获取错题列表（可选 type/tag 筛选）
+- **GET /api/v1/users/{id}/wrongs** – 获取错题列表（可选 type/tag/bank_id 筛选）
 - **POST /api/v1/users/{id}/wrongs/retry** – 返回所有错题用于重练
 - **DELETE /api/v1/users/{id}/wrongs/{question_id}** – 删除错题记录（204）
 
 用户私有资源（个人看板、错题本）必须校验本人或管理员权限；试卷详情、抽题、提交、结果、组卷排行榜需校验当前用户可见性（管理员可见全部，普通用户可见官方试卷和本人创建的试卷）。
 
 ### 4.8 排行榜
-- **GET /api/v1/pk/rankings** – 全局排行榜（汇总所有attempt）
+- **GET /api/v1/pk/rankings** – 排行榜（`type`: total_score/avg_score/accuracy/supplements/attempts/activity；可选 `bank_id` 参数筛选题库，对 total_score/avg_score/accuracy/attempts 生效；supplements/activity 始终全局统计）
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜
 
 ### 4.9 知识补充
@@ -520,4 +520,4 @@ python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 
 ---
 
-最后更新：2026-05-26
+最后更新：2026-06-02
