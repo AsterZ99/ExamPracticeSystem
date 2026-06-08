@@ -451,9 +451,16 @@ def bank_summary(
         type_counts[q.type] = type_counts.get(q.type, 0) + 1
 
         if q.type == "single":
-            ans = q.answer.strip().upper() if q.answer else ""
-            if ans in single_opts:
-                single_opts[ans] += 1
+            opts = q.options or []
+            ans = q.answer.strip() if q.answer else ""
+            if opts and ans:
+                try:
+                    idx = opts.index(ans)
+                    letter = chr(65 + idx)
+                    if letter in single_opts:
+                        single_opts[letter] += 1
+                except ValueError:
+                    pass
 
         elif q.type == "judge":
             norm = q.answer.strip() if q.answer else ""
