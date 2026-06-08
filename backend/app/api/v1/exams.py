@@ -319,8 +319,10 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
 
-    sections = db.query(ExamSection).filter(ExamSection.exam_id == exam_id).all()
-    attempts = db.query(Attempt).filter(Attempt.exam_id == exam_id).order_by(Attempt.score.desc(), Attempt.timestamp.asc()).all()
+    from app.services.answers import is_correct_answer
+    from app.models.question import Question
+
+    attempts = db.query(Attempt).filter(Attempt.exam_id == exam_id).order_by(Attempt.timestamp.asc()).all()
     if not attempts:
         output = io.StringIO()
         output.write("\uFEFF")
@@ -330,60 +332,45 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
     user_ids = list(set(a.user_id for a in attempts))
     users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
 
-    section_map = {s.question_type: s for s in sections}
-
     question_ids = set()
     for a in attempts:
         if a.answers:
             question_ids.update(int(k) for k in a.answers)
     questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(question_ids)).all()}
 
-    ranked = sorted(attempts, key=lambda a: (-a.score, a.timestamp))
+    scores_by_user: dict[int, list[int]] = {}
+    accuracy_by_user: dict[int, dict] = {}
+    for a in attempts:
+        scores_by_user.setdefault(a.user_id, []).append(a.score)
+        if a.answers not in accuracy_by_user:
+            accuracy_by_user.setdefault(a.user_id, {"correct": 0, "total": 0})
+        if a.answers:
+            for qid_str, ua in a.answers.items():
+                qid = int(qid_str)
+                q = questions.get(qid)
+                if q:
+                    accuracy_by_user[a.user_id]["total"] += 1
+                    if is_correct_answer(str(ua).strip(), q.answer, q.type):
+                        accuracy_by_user[a.user_id]["correct"] += 1
+
+    all_scores = [a.score for a in attempts]
+    exam_avg = round(sum(all_scores) / len(all_scores), 1)
 
     output = io.StringIO()
     output.write("\uFEFF")
     writer = csv.writer(output)
+    writer.writerow(["试卷平均分", exam_avg])
+    writer.writerow([])
+    writer.writerow(["用户名", "总分", "平均分", "正确率"])
 
-    headers = ["排名", "用户名", "得分", "总分", "提交时间"]
-    q_headers = []
-    seen_ids = []
-    for a in ranked:
-        if a.answers:
-            for qid_str in a.answers:
-                qid = int(qid_str)
-                if qid not in seen_ids:
-                    seen_ids.append(qid)
-                    q = questions.get(qid)
-                    label = f"题{qid}"
-                    q_headers.append(f"{label}(用户答案)")
-                    q_headers.append(f"{label}(正确答案)")
-                    q_headers.append(f"{label}(是否正确)")
-    headers.extend(q_headers)
-    writer.writerow(headers)
-
-    for rank, a in enumerate(ranked, 1):
-        user = users.get(a.user_id, None)
+    for a in attempts:
+        user = users.get(a.user_id)
         username = user.username if user else str(a.user_id)
-        total = 0
-        if a.answers:
-            for qid_str in a.answers:
-                qid = int(qid_str)
-                q = questions.get(qid)
-                if q:
-                    section = section_map.get(q.type)
-                    total += section.score_per_question if section else (q.score or 1)
-        row = [rank, username, a.score, total, a.timestamp.strftime("%Y-%m-%d %H:%M:%S")]
-        for qid in seen_ids:
-            q = questions.get(qid)
-            if q and a.answers:
-                ua = str(a.answers.get(str(qid), "")).strip()
-                correct = is_correct_answer(ua, q.answer, q.type)
-                row.append(ua)
-                row.append(q.answer)
-                row.append("正确" if correct else "错误")
-            else:
-                row.extend(["", "", ""])
-        writer.writerow(row)
+        user_scores = scores_by_user.get(a.user_id, [])
+        user_avg = round(sum(user_scores) / len(user_scores), 1) if user_scores else 0.0
+        acc = accuracy_by_user.get(a.user_id)
+        rate = f"{round(acc['correct'] / acc['total'] * 100, 1)}%" if acc and acc["total"] else "0%"
+        writer.writerow([username, a.score, user_avg, rate])
 
     return StreamingResponse(
         iter([output.getvalue()]),

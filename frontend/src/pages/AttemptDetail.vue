@@ -226,7 +226,7 @@ onMounted(async () => {
 .q-header { display: flex; align-items: center; gap: 10px; }
 .q-content { font-size: 15px; line-height: 1.7; margin-bottom: 20px; white-space: pre-wrap; }
 .options-group { display: flex; flex-direction: column; gap: 10px; }
-.option-item { margin: 0; width: 100%; }
+.option-item { margin: 0; width: 100%; word-break: break-word; white-space: pre-wrap; }
 .option-item.correct-option { background: #e1f3d8; border-color: #67c23a; }
 .option-item.wrong-option { background: #fef0f0; border-color: #f56c6c; }
 .nav-buttons { display: flex; justify-content: space-between; margin-top: 24px; }

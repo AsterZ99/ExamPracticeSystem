@@ -191,8 +191,8 @@ html.theme-eyecare, html.theme-eyecare body, .theme-eyecare #app { background: #
 .theme-eyecare .el-notification { --el-notification-bg-color: #d4e6d8; }
 .theme-eyecare .el-breadcrumb__inner { color: var(--el-text-color-regular); }
 
-.theme-eyecare .el-tooltip__popper { background: #c0d4c3; color: #2d4a2d; }
-.theme-eyecare .el-tooltip__popper .el-tooltip__arrow::before { background: #c0d4c3; }
+.theme-eyecare .el-tooltip__popper { background: #c0d4c3 !important; color: #2d4a2d !important; }
+.theme-eyecare .el-tooltip__popper .el-tooltip__arrow::before { background: #c0d4c3 !important; }
 
 /* md-editor-v3 transparent background for all themes */
 .md-editor, .md-editor-toolbar, .md-editor-content, .md-preview { background: transparent !important; }

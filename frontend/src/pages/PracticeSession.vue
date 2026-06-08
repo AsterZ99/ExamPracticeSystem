@@ -445,7 +445,7 @@ onMounted(async () => {
 .question-content { font-size: 16px; line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap; }
 
 .options { display: flex; flex-direction: column; gap: 8px; }
-.option-item { border: 1px solid var(--el-border-color); border-radius: 6px; padding: 10px 16px; cursor: pointer; transition: all 0.15s; }
+.option-item { border: 1px solid var(--el-border-color); border-radius: 6px; padding: 10px 16px; cursor: pointer; transition: all 0.15s; word-break: break-word; white-space: pre-wrap; }
 .option-item:hover { border-color: var(--el-color-primary); background: var(--el-fill-color); }
 .option-item.correct-option { border-color: var(--el-color-success); background: var(--el-color-success-light-9); }
 .option-item.wrong-option { border-color: var(--el-color-danger); background: var(--el-color-danger-light-9); }

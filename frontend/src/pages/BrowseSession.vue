@@ -160,7 +160,7 @@ onMounted(async () => {
 .question-card { margin-bottom: 16px; }
 .question-content { font-size: 16px; line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap; }
 .options { display: flex; flex-direction: column; gap: 8px; padding: 0; }
-.option-item { border: 1px solid var(--el-border-color); border-radius: 6px; padding: 10px 16px; background: var(--el-fill-color-light); display: flex; gap: 8px; }
+.option-item { border: 1px solid var(--el-border-color); border-radius: 6px; padding: 10px 16px; background: var(--el-fill-color-light); display: flex; gap: 8px; word-break: break-word; white-space: pre-wrap; }
 .option-label { font-weight: 600; color: var(--el-text-color-regular); }
 .answer-section { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 .answer-label { font-weight: 600; color: var(--el-color-primary); font-size: 15px; }
