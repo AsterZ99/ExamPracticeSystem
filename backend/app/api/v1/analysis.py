@@ -426,6 +426,8 @@ def generate_mistake_bank(
     )
     db.add(bank)
     db.commit()
+    db.refresh(bank)
+    return bank
 
 
 @router.get("/bank-summary")
@@ -489,6 +491,15 @@ def bank_summary(
         "multiple_all_select": multiple_all_select,
         "multiple_all_select_percentage": multiple_all_pct,
     }
+
+
+from pydantic import BaseModel
+
+
+class PracticeAnswerItem(BaseModel):
+    question_id: int
+    user_answer: str
+    correct: bool
 
 
 class PracticeRecord(BaseModel):
