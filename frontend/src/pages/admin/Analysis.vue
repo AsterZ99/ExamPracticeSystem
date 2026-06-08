@@ -40,6 +40,45 @@
       </el-col>
     </el-row>
 
+    <!-- Bank structure analysis -->
+    <el-card style="margin-bottom:20px">
+      <template #header>📋 题库结构分析</template>
+      <el-row :gutter="24">
+        <el-col :span="8">
+          <h4 style="margin:0 0 8px">各类题型数目</h4>
+          <el-table :data="structTypeRows" border stripe size="small" v-if="structTypeRows.length" empty-text="暂无数据">
+            <el-table-column prop="label" label="题型" />
+            <el-table-column prop="count" label="题数" width="70" />
+            <el-table-column prop="pct" label="占比" width="80" />
+          </el-table>
+        </el-col>
+        <el-col :span="8">
+          <h4 style="margin:0 0 8px">单选题选项分布</h4>
+          <el-table :data="structSingleRows" border stripe size="small" v-if="structSingleRows.length" empty-text="无单选题">
+            <el-table-column prop="option" label="选项" width="60" />
+            <el-table-column prop="count" label="题数" width="70" />
+            <el-table-column prop="pct" label="占单选" width="80" />
+          </el-table>
+        </el-col>
+        <el-col :span="4">
+          <h4 style="margin:0 0 8px">判断题分布</h4>
+          <el-table :data="structJudgeRows" border stripe size="small" v-if="structJudgeRows.length" empty-text="无判断题">
+            <el-table-column prop="label" label="答案" width="60" />
+            <el-table-column prop="count" label="题数" width="70" />
+            <el-table-column prop="pct" label="占比" width="80" />
+          </el-table>
+        </el-col>
+        <el-col :span="4">
+          <h4 style="margin:0 0 8px">多选题全选</h4>
+          <div v-if="struct.multiple_total > 0" class="multi-stat">
+            <div class="multi-num">{{ struct.multiple_all_select }} / {{ struct.multiple_total }}</div>
+            <div class="multi-pct">{{ struct.multiple_all_select_percentage }}%</div>
+          </div>
+          <el-empty v-else description="无多选题" />
+        </el-col>
+      </el-row>
+    </el-card>
+
     <!-- Worst questions -->
     <el-card style="margin-bottom:20px">
       <template #header>🔴 难题排行榜（正确率最低）</template>
@@ -114,7 +153,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useUserStore } from '../../store/user'
 import http from '../../services/http'
 import type { AnalysisDashboard, QuestionBank } from '../../types'
@@ -154,6 +193,52 @@ const genForm = reactive({
   maxQuestions: 50,
 })
 
+interface BankSummary {
+  type_counts: Record<string, number>
+  type_percentages: Record<string, number>
+  single_option_counts: Record<string, number>
+  single_option_percentages: Record<string, number>
+  judge_counts: Record<string, number>
+  judge_percentages: Record<string, number>
+  multiple_total: number
+  multiple_all_select: number
+  multiple_all_select_percentage: number
+}
+
+const struct = ref<BankSummary>({
+  type_counts: {},
+  type_percentages: {},
+  single_option_counts: {},
+  single_option_percentages: {},
+  judge_counts: {},
+  judge_percentages: {},
+  multiple_total: 0,
+  multiple_all_select: 0,
+  multiple_all_select_percentage: 0,
+})
+
+const typeOrder: Record<string, string> = {
+  single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题',
+}
+
+const structTypeRows = computed(() =>
+  Object.entries(struct.value.type_counts)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([t, c]) => ({ label: typeOrder[t] || t, count: c, pct: struct.value.type_percentages[t] + '%' }))
+)
+
+const structSingleRows = computed(() =>
+  ['A', 'B', 'C', 'D']
+    .filter((k) => struct.value.single_option_counts[k] !== undefined)
+    .map((k) => ({ option: k, count: struct.value.single_option_counts[k], pct: struct.value.single_option_percentages[k] + '%' }))
+)
+
+const structJudgeRows = computed(() =>
+  ['正确', '错误']
+    .filter((k) => struct.value.judge_counts[k] !== undefined)
+    .map((k) => ({ label: k, count: struct.value.judge_counts[k], pct: struct.value.judge_percentages[k] + '%' }))
+)
+
 function rateColor(rate: number): string {
   return rate >= 0.6 ? '#67c23a' : rate >= 0.3 ? '#e6a23c' : '#f56c6c'
 }
@@ -161,12 +246,15 @@ function rateColor(rate: number): string {
 async function fetchData() {
   loading.value = true
   try {
-    const [dashRes, bankRes] = await Promise.all([
-      http.get('/analysis/dashboard', { params: { bank_id: bankFilter.value } }),
+    const params = { bank_id: bankFilter.value }
+    const [dashRes, bankRes, structRes] = await Promise.all([
+      http.get('/analysis/dashboard', { params }),
       http.get('/banks'),
+      http.get('/analysis/bank-summary', { params }),
     ])
     dash.value = dashRes.data
     banks.value = bankRes.data
+    struct.value = structRes.data
   } finally {
     loading.value = false
   }
@@ -204,4 +292,7 @@ onMounted(fetchData)
 .type-row { display: flex; align-items: center; gap: 12px; }
 .type-label { width: 70px; font-weight: 600; font-size: 14px; flex-shrink: 0; }
 .type-stat { width: 80px; font-size: 13px; color: #909399; text-align: right; flex-shrink: 0; }
+.multi-stat { text-align: center; padding-top: 16px; }
+.multi-num { font-size: 28px; font-weight: bold; color: #409eff; }
+.multi-pct { font-size: 14px; color: #909399; margin-top: 4px; }
 </style>

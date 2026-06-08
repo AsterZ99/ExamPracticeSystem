@@ -1,3 +1,5 @@
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc
@@ -424,17 +426,69 @@ def generate_mistake_bank(
     )
     db.add(bank)
     db.commit()
-    db.refresh(bank)
-    return bank
 
 
-from pydantic import BaseModel
+@router.get("/bank-summary")
+def bank_summary(
+    bank_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+    _=Depends(get_current_user_id),
+):
+    q_filter = []
+    if bank_id:
+        q_filter.append(Question.bank_id == bank_id)
+    questions = db.query(Question).filter(*q_filter).all()
 
+    type_counts: dict[str, int] = {}
+    single_opts: dict[str, int] = {"A": 0, "B": 0, "C": 0, "D": 0}
+    judge_answers: dict[str, int] = {"正确": 0, "错误": 0}
+    multiple_total = 0
+    multiple_all_select = 0
 
-class PracticeAnswerItem(BaseModel):
-    question_id: int
-    user_answer: str
-    correct: bool
+    for q in questions:
+        type_counts[q.type] = type_counts.get(q.type, 0) + 1
+
+        if q.type == "single":
+            ans = q.answer.strip().upper() if q.answer else ""
+            if ans in single_opts:
+                single_opts[ans] += 1
+
+        elif q.type == "judge":
+            norm = q.answer.strip() if q.answer else ""
+            if norm in ("正确", "对", "√"):
+                judge_answers["正确"] += 1
+            elif norm in ("错误", "错", "×"):
+                judge_answers["错误"] += 1
+
+        elif q.type == "multiple":
+            multiple_total += 1
+            try:
+                correct_set = set(json.loads(q.answer))
+            except (json.JSONDecodeError, TypeError):
+                continue
+            opt_count = len(q.options) if q.options else 0
+            if opt_count > 0 and len(correct_set) == opt_count:
+                multiple_all_select += 1
+
+    total = len(questions)
+    type_pct = {t: round(c / total * 100, 1) for t, c in type_counts.items()} if total else {}
+    single_total = type_counts.get("single", 0)
+    single_pct = {k: round(v / single_total * 100, 1) for k, v in single_opts.items()} if single_total else {}
+    judge_total = type_counts.get("judge", 0)
+    judge_pct = {k: round(v / judge_total * 100, 1) for k, v in judge_answers.items()} if judge_total else {}
+    multiple_all_pct = round(multiple_all_select / multiple_total * 100, 1) if multiple_total else 0.0
+
+    return {
+        "type_counts": type_counts,
+        "type_percentages": type_pct,
+        "single_option_counts": single_opts,
+        "single_option_percentages": single_pct,
+        "judge_counts": judge_answers,
+        "judge_percentages": judge_pct,
+        "multiple_total": multiple_total,
+        "multiple_all_select": multiple_all_select,
+        "multiple_all_select_percentage": multiple_all_pct,
+    }
 
 
 class PracticeRecord(BaseModel):
