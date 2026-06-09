@@ -89,6 +89,7 @@
             </el-checkbox>
           </div>
           <div v-if="!answered" class="multi-actions">
+            <el-button size="small" @click="selectAllMultiple">全选</el-button>
             <el-button type="primary" size="small" @click="answerMultiple" :disabled="multiSelected.size === 0">确认选择</el-button>
           </div>
         </div>
@@ -360,6 +361,12 @@ function answerSingle(opt: string) {
 function answerJudge(val: string) {
   if (answered.value) return
   recordAnswer(val)
+}
+
+function selectAllMultiple() {
+  if (answered.value || !currentQuestion.value) return
+  const all = currentQuestion.value.options || []
+  multiSelected.value = new Set(all)
 }
 
 function toggleMultiple(opt: string) {

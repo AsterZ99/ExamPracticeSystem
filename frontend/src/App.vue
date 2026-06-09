@@ -137,6 +137,7 @@ function handleLogout() {
 .theme-dark .el-tag.el-tag--info { --el-tag-text-color: #fff; }
 .theme-dark .el-alert__title { color: inherit; }
 .theme-dark .el-alert__description { color: inherit; }
+.theme-dark .el-divider__text { background-color: var(--el-card-bg-color, var(--el-bg-color-overlay)); }
 
 /* eyecare theme */
 .theme-eyecare {

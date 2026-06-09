@@ -79,6 +79,9 @@
             {{ String.fromCharCode(65 + j) }}. {{ opt }}
           </el-checkbox>
         </el-checkbox-group>
+        <div v-if="!submitted && question.type === 'multiple'" style="margin-top:8px">
+          <el-button size="small" @click="selectAllMultiple(question)" :disabled="question.options?.length === getArrAnswer(question.id).length">全选</el-button>
+        </div>
 
         <el-radio-group v-else-if="question.type === 'judge'" :model-value="getAnswer(question.id)" class="options-group" :disabled="submitted" @update:model-value="setAnswer(question.id, $event)">
           <el-radio label="正确" class="option-item" :class="{ 'correct-option': submitted && question.answer === '正确', 'wrong-option': submitted && getAnswer(question.id) === '正确' && question.answer !== '正确' }" border>正确</el-radio>
@@ -199,6 +202,11 @@ function getArrAnswer(qid: number): string[] {
 
 function setArrAnswer(qid: number, val: string[]) {
   answers.value[String(qid)] = val
+}
+
+function selectAllMultiple(q: Question) {
+  if (submitted.value) return
+  answers.value[String(q.id)] = [...(q.options || [])]
 }
 
 function normalizeMultipleAnswer(answer: string): string[] {
