@@ -25,9 +25,9 @@
         <el-divider content-position="left">专项过滤（可选）</el-divider>
 
         <el-form-item label="单选题答案">
-          <el-select v-model="singleAnswer" clearable placeholder="不限" style="width:120px">
-            <el-option v-for="o in ['A','B','C','D']" :key="o" :label="o" :value="o" />
-          </el-select>
+          <el-checkbox-group v-model="singleAnswer">
+            <el-checkbox v-for="o in answerOptions" :key="o" :label="o" :value="o" />
+          </el-checkbox-group>
         </el-form-item>
 
         <el-form-item label="多选题">
@@ -64,19 +64,20 @@ const allTypes = [
   { value: 'fill', label: '填空题' },
   { value: 'essay', label: '简答题' },
 ]
+const answerOptions = ['A', 'B', 'C', 'D', 'E', 'F']
 const banks = ref<{ id: number; name: string }[]>([])
 const bankId = ref<number | undefined>()
 const selectedTypes = ref<string[]>(['single', 'multiple', 'judge', 'fill', 'essay'])
 const limit = ref(100)
 const maxCount = ref(100)
-const singleAnswer = ref('')
+const singleAnswer = ref<string[]>([])
 const excludeAllCorrect = ref(false)
 const judgeAnswer = ref('')
 
-function filterParams(): Record<string, string | boolean> {
-  const p: Record<string, string | boolean> = {}
-  if (singleAnswer.value) p.single_answer = singleAnswer.value
-  if (excludeAllCorrect.value) p.exclude_all_correct_multi = true
+function filterParams(): Record<string, string> {
+  const p: Record<string, string> = {}
+  if (singleAnswer.value.length > 0) p.single_answer = singleAnswer.value.join(',')
+  if (excludeAllCorrect.value) p.exclude_all_correct_multi = 'true'
   if (judgeAnswer.value) p.judge_answer = judgeAnswer.value
   return p
 }

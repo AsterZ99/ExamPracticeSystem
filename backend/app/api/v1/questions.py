@@ -198,11 +198,17 @@ def _matches_answer_filters(
         ans = q.answer.strip() if q.answer else ""
         if not opts or not ans:
             return False
-        try:
-            idx = ord(single_answer) - 65
-            if idx < 0 or idx >= len(opts) or opts[idx] != ans:
-                return False
-        except (IndexError, TypeError):
+        letters = [a.strip().upper() for a in single_answer.split(",") if a.strip()]
+        matched = False
+        for letter in letters:
+            try:
+                idx = ord(letter) - 65
+                if 0 <= idx < len(opts) and opts[idx] == ans:
+                    matched = True
+                    break
+            except (IndexError, TypeError):
+                continue
+        if not matched:
             return False
 
     if q.type == "multiple" and exclude_all_correct_multi:
@@ -236,7 +242,7 @@ def list_questions(
     bank_id: int | None = Query(None),
     ids: str | None = Query(None, description="Comma-separated question IDs"),
     search: str | None = Query(None, description="Search in question content"),
-    single_answer: str | None = Query(None, description="Filter single-choice by answer option (A/B/C/D)"),
+    single_answer: str | None = Query(None, description="Filter single-choice by answer option(s), comma-separated for multiple e.g. A,B,C"),
     exclude_all_correct_multi: bool = Query(False, description="Exclude multiple-choice where all options are correct"),
     judge_answer: str | None = Query(None, description="Filter judge by answer (正确/错误)"),
     skip: int = Query(0, ge=0),
@@ -273,7 +279,7 @@ def practice_questions(
     order: str = Query("sequential", pattern="^(sequential|random)$"),
     limit: int = Query(50, ge=1, le=10000),
     bank_id: int | None = Query(None),
-    single_answer: str | None = Query(None, description="Filter single-choice by answer option (A/B/C/D)"),
+    single_answer: str | None = Query(None, description="Filter single-choice by answer option(s), comma-separated for multiple e.g. A,B,C"),
     exclude_all_correct_multi: bool = Query(False, description="Exclude multiple-choice where all options are correct"),
     judge_answer: str | None = Query(None, description="Filter judge by answer (正确/错误)"),
     db: Session = Depends(get_db),

@@ -380,8 +380,8 @@
 | 错题本 | 已实现 | 自动记录、重复计数、按题库筛选、删除、重练 |
 | 排行榜 | 已实现 | 左栏（按题库筛选）：总分/平均分/正确率/练习题数；右栏（全局）：贡献榜/活跃度榜；正确率合并考试+练习，最低10题门槛 |
 | 个人看板 | 已实现 | 上排全局总览统计卡片（含练习题数）+ 下方题库筛选器 + 选中题库统计卡片（含练习题数）+ 题型正确率 + 得分历史 |
-| 自由练习 | 已实现 | 选择题库、按题型筛选（默认全量）、顺序/乱序、逐题即时反馈、左栏题目列表回溯、总结页 |
-| 背题模式 | 已实现 | 选择题库、按题型筛选（默认全量）、逐题浏览查看答案与解析、知识补充 |
+| 自由练习 | 已实现 | 选择题库、按题型筛选（默认全量）、按答案选项筛选（单选题支持多选）、顺序/乱序、逐题即时反馈、左栏题目列表回溯、总结页 |
+| 背题模式 | 已实现 | 选择题库、按题型筛选（默认全量）、按答案选项筛选（单选题支持多选）、逐题浏览查看答案与解析、知识补充 |
 | 学情分析 | 已实现 | 分析仪表盘、每题分析、生成易错题题库、自由练习错题记录；正确率/易错题生成合并考试与练习已作答题 |
 | 管理员数据看板 | 已实现 | 用户答题题数排行、题库答题题数统计、最近提交记录，导航栏「数据看板」入口 |
 | 管理员健康页 | 已实现 | 系统健康状态、数据库连接探测、后端信息、系统资源，导航栏「系统健康」入口；首页系统资源仅管理员可见 |
@@ -463,6 +463,7 @@
 | 2026-05-29 | 知识补充支持 Markdown 格式 | L2 | frontend/package.json、SupplementSubmit.vue、AdminSupplements.vue、Questions.vue、PracticeSession.vue、BrowseSession.vue、ExamDetail.vue、AttemptDetail.vue、docs/* | 前端 `type-check`：通过 | 引入 md-editor-v3；补充输入改为 MdEditor；补充提示改为"请尽量标明原文，支持 Markdown 格式"；4个页面解析改用 MdPreview 渲染；管理端题目编辑解析字段改用 MdEditor；审批对话框使用 MdEditor+MdPreview | 无 |
 | 2026-06-01 | 统计口径修复：排行榜/个人看板/学情生成/管理员看板统一已作答题统计 | L2 | backend/app/api/v1/rankings.py、analysis.py、users.py、frontend/src/pages/admin/AdminDashboard.vue、docs/* | 后端 `uv run python -m compileall app`：通过；前端 `pnpm run type-check`：通过；`git diff --check`：通过 | 排行榜练习题数仅统计自由练习题数；正确率榜合并考试+练习；个人看板各题型合并考试+练习；易错题生成合并考试+练习；管理员看板改为答题题数口径 | 未作答题按需求不计入正确率分母 |
 | 2026-06-02 | 个人看板+排行榜+错题本重构 | L2 | backend/app/api/v1/users.py、rankings.py、wrongs.py、frontend/src/pages/Dashboard.vue、Rankings.vue、Wrongs.vue、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | Dashboard 全局/分题库均含练习题数卡片；排行榜左栏(题库筛选)+右栏(全局贡献/活跃度)；错题本按题库筛选 | 无 |
+| 2026-06-09 | 练习/背题模式单选题答案筛选支持多选 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/PracticeConfig.vue、BrowseConfig.vue、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 单选题答案筛选改为checkbox多选组件，支持同时筛选A/B/C等选项 | 无 |
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -670,4 +671,7 @@
 
 ---
 
-最后更新：2026-06-02
+| 2026-06-09 | 练习/背题模式单选题答案筛选支持多选：后端 `single_answer` 参数支持逗号分隔（如 `A,B,C`），前端改为 checkbox-group 多选组件 |
+| 2026-06-09 | 后端 `filterParams` 返回类型改为 `Record<string, string>` 保证路由 query 兼容 |
+
+最后更新：2026-06-09
