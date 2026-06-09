@@ -90,6 +90,7 @@
           </div>
           <div v-if="!answered" class="multi-actions">
             <el-button size="small" @click="selectAllMultiple">全选</el-button>
+            <el-button size="small" @click="clearMultiple" :disabled="multiSelected.size === 0">清除</el-button>
             <el-button type="primary" size="small" @click="answerMultiple" :disabled="multiSelected.size === 0">确认选择</el-button>
           </div>
         </div>
@@ -367,6 +368,11 @@ function selectAllMultiple() {
   if (answered.value || !currentQuestion.value) return
   const all = currentQuestion.value.options || []
   multiSelected.value = new Set(all)
+}
+
+function clearMultiple() {
+  if (answered.value) return
+  multiSelected.value = new Set()
 }
 
 function toggleMultiple(opt: string) {

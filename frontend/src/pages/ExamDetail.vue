@@ -81,6 +81,7 @@
         </el-checkbox-group>
         <div v-if="!submitted && question.type === 'multiple'" style="margin-top:8px">
           <el-button size="small" @click="selectAllMultiple(question)" :disabled="question.options?.length === getArrAnswer(question.id).length">全选</el-button>
+          <el-button size="small" @click="clearMultiple(question)" :disabled="getArrAnswer(question.id).length === 0">清除</el-button>
         </div>
 
         <el-radio-group v-else-if="question.type === 'judge'" :model-value="getAnswer(question.id)" class="options-group" :disabled="submitted" @update:model-value="setAnswer(question.id, $event)">
@@ -207,6 +208,11 @@ function setArrAnswer(qid: number, val: string[]) {
 function selectAllMultiple(q: Question) {
   if (submitted.value) return
   answers.value[String(q.id)] = [...(q.options || [])]
+}
+
+function clearMultiple(q: Question) {
+  if (submitted.value) return
+  answers.value[String(q.id)] = []
 }
 
 function normalizeMultipleAnswer(answer: string): string[] {
