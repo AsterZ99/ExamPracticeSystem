@@ -30,6 +30,25 @@
             <span class="count-label">{{ count }} 题（题库共 {{ maxCount }} 题）</span>
           </div>
         </el-form-item>
+
+        <el-divider content-position="left">专项过滤（可选）</el-divider>
+
+        <el-form-item label="单选题答案">
+          <el-select v-model="singleAnswer" clearable placeholder="不限" style="width:120px">
+            <el-option v-for="o in ['A','B','C','D']" :key="o" :label="o" :value="o" />
+          </el-select>
+        </el-form-item>
+
+        <el-form-item label="多选题">
+          <el-checkbox v-model="excludeAllCorrect" label="排除全选题" />
+        </el-form-item>
+
+        <el-form-item label="判断题答案">
+          <el-select v-model="judgeAnswer" clearable placeholder="不限" style="width:120px">
+            <el-option label="正确" value="正确" />
+            <el-option label="错误" value="错误" />
+          </el-select>
+        </el-form-item>
       </el-form>
 
       <div class="actions">
@@ -63,8 +82,19 @@ const selectedTypes = ref<string[]>(allTypes.map(t => t.value))
 const order = ref<'sequential' | 'random'>('sequential')
 const count = ref(10)
 const maxCount = ref(0)
+const singleAnswer = ref('')
+const excludeAllCorrect = ref(false)
+const judgeAnswer = ref('')
 
 const canStart = computed(() => bankId.value && selectedTypes.value.length > 0 && count.value > 0)
+
+function filterParams(): Record<string, string | number | boolean> {
+  const p: Record<string, string | number | boolean> = {}
+  if (singleAnswer.value) p.single_answer = singleAnswer.value
+  if (excludeAllCorrect.value) p.exclude_all_correct_multi = true
+  if (judgeAnswer.value) p.judge_answer = judgeAnswer.value
+  return p
+}
 
 onMounted(async () => {
   const res = await http.get('/banks')
@@ -81,15 +111,16 @@ async function onBankChange() {
 
 async function updateCount() {
   if (!bankId.value) return
-  const params: Record<string, string | number> = { bank_id: bankId.value, limit: 1 }
+  const params: Record<string, string | number | boolean> = { bank_id: bankId.value, limit: 1 }
   if (selectedTypes.value.length > 0) params.types = selectedTypes.value.join(',')
+  Object.assign(params, filterParams())
   const res = await http.get('/questions', { params })
   const total = parseInt(String(res.headers['x-total-count'] || res.headers['x-total'] || '0'), 10)
   maxCount.value = Math.max(total, 1)
   count.value = maxCount.value
 }
 
-watch(selectedTypes, () => { updateCount() })
+watch([selectedTypes, singleAnswer, excludeAllCorrect, judgeAnswer], () => { updateCount() })
 
 function start() {
   router.push({
@@ -99,6 +130,7 @@ function start() {
       types: selectedTypes.value.join(','),
       order: order.value,
       limit: String(count.value),
+      ...filterParams(),
     },
   })
 }

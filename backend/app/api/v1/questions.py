@@ -187,6 +187,46 @@ def _parse_ids(ids: str) -> list[int]:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid question IDs")
 
 
+def _matches_answer_filters(
+    q: Question,
+    single_answer: str | None,
+    exclude_all_correct_multi: bool,
+    judge_answer: str | None,
+) -> bool:
+    if q.type == "single" and single_answer:
+        opts = q.options or []
+        ans = q.answer.strip() if q.answer else ""
+        if not opts or not ans:
+            return False
+        try:
+            idx = ord(single_answer) - 65
+            if idx < 0 or idx >= len(opts) or opts[idx] != ans:
+                return False
+        except (IndexError, TypeError):
+            return False
+
+    if q.type == "multiple" and exclude_all_correct_multi:
+        try:
+            correct_set = set(json.loads(q.answer))
+        except (json.JSONDecodeError, TypeError):
+            return False
+        opt_count = len(q.options) if q.options else 0
+        if opt_count > 0 and len(correct_set) == opt_count:
+            return False
+
+    if q.type == "judge" and judge_answer:
+        norm = q.answer.strip() if q.answer else ""
+        expected = judge_answer.strip()
+        is_correct = norm in ("正确", "对", "√")
+        is_wrong = norm in ("错误", "错", "×")
+        if expected == "正确" and not is_correct:
+            return False
+        if expected == "错误" and not is_wrong:
+            return False
+
+    return True
+
+
 @router.get("", response_model=list[QuestionOut])
 def list_questions(
     response: Response,
@@ -196,6 +236,9 @@ def list_questions(
     bank_id: int | None = Query(None),
     ids: str | None = Query(None, description="Comma-separated question IDs"),
     search: str | None = Query(None, description="Search in question content"),
+    single_answer: str | None = Query(None, description="Filter single-choice by answer option (A/B/C/D)"),
+    exclude_all_correct_multi: bool = Query(False, description="Exclude multiple-choice where all options are correct"),
+    judge_answer: str | None = Query(None, description="Filter judge by answer (正确/错误)"),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
@@ -217,8 +260,11 @@ def list_questions(
             q = q.filter(Question.id.in_(id_list))
     if search:
         q = q.filter(Question.content.ilike(f"%{search}%"))
-    response.headers["X-Total-Count"] = str(q.count())
-    return q.offset(skip).limit(limit).all()
+    all_qs = q.all()
+    if any([single_answer, exclude_all_correct_multi, judge_answer]):
+        all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
+    response.headers["X-Total-Count"] = str(len(all_qs))
+    return all_qs[skip : skip + limit]
 
 
 @router.get("/practice", response_model=list[QuestionOut])
@@ -227,6 +273,9 @@ def practice_questions(
     order: str = Query("sequential", pattern="^(sequential|random)$"),
     limit: int = Query(50, ge=1, le=10000),
     bank_id: int | None = Query(None),
+    single_answer: str | None = Query(None, description="Filter single-choice by answer option (A/B/C/D)"),
+    exclude_all_correct_multi: bool = Query(False, description="Exclude multiple-choice where all options are correct"),
+    judge_answer: str | None = Query(None, description="Filter judge by answer (正确/错误)"),
     db: Session = Depends(get_db),
     _user_id: int = Depends(get_current_user_id),
 ):
@@ -236,11 +285,15 @@ def practice_questions(
         q = q.filter(Question.type.in_(type_list))
     if bank_id:
         q = q.filter(Question.bank_id == bank_id)
+    all_qs = q.all()
+    if any([single_answer, exclude_all_correct_multi, judge_answer]):
+        all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
     if order == "random":
-        q = q.order_by(func.random())
+        import random as _random
+        _random.shuffle(all_qs)
     else:
-        q = q.order_by(Question.id)
-    return q.limit(limit).all()
+        all_qs.sort(key=lambda x: x.id)
+    return all_qs[:limit]
 
 
 @router.get("/{question_id}", response_model=QuestionOut)
