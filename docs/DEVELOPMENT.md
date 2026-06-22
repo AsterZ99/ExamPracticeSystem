@@ -274,6 +274,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **DELETE /api/v1/questions/{id}** – 删除题目（204）
 - **POST /api/v1/questions/import** – 批量导入 CSV / Excel / TXT（支持 `exam_name` 表单参数自动创建组卷，支持 `column_mapping` JSON 参数映射列名）
 - **POST /api/v1/questions/import/preview** – 预览文件内容，返回 headers + 前 5 条样本 + 总条数
+- **POST /api/v1/questions/convert-word** – 解析 .docx 文件，返回结构化题目行 + 未解析文本（管理员）
 
 ### 4.3 组卷与练习
 - **GET /api/v1/exams** – 获取所有组卷列表（含 sections 配置；用户可见 official + shared + 本人创建）
@@ -302,7 +303,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ```
 
 ### 4.5 学情分析
-- **GET /api/v1/analysis/dashboard** – 分析仪表盘：整体正确率、活跃用户数、难题Top10、高频错题Top10（可选 `bank_id`）
+
+- **GET /api/v1/analysis/dashboard** – 分析仪表盘：整体正确率、活跃用户数、难题Top10、高频错题Top10（可选 `bank_id`）；返回 `practice_items`（练习答题次数）、`exam_attempts`（考试提交次数）
 - **GET /api/v1/analysis/questions** – 每题分析：正确率、错题次数（累加 wrong_count，可选 `bank_id`/`min_attempts`/`sort`/`limit`）
 - **GET /api/v1/analysis/admin-dashboard** – 管理员数据看板：用户活跃排行、题库使用统计、题型正确率、最近提交记录（仅管理员）
 - **POST /api/v1/analysis/generate-bank** – 生成易错题题库（`name`/`threshold`/`max_questions`/`source_bank_id`），`source_config` 记录分析源

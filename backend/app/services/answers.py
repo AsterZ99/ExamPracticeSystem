@@ -45,7 +45,7 @@ def is_correct_answer(user_answer: Any, correct_answer: Any, question_type: str)
 STREAK_THRESHOLD = 3
 
 
-def update_wrong_on_correct(user_id: int, question_id: int, wrong_record, db_session):
+def update_wrong_on_correct(user_id: int, question_id: int, wrong_record, _db_session):
     if wrong_record:
         wrong_record.streak += 1
         if wrong_record.streak >= STREAK_THRESHOLD:

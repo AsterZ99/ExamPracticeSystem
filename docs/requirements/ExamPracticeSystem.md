@@ -369,7 +369,7 @@
 | 模块 | 状态 | 说明 |
 |------|------|------|
 | 用户系统 | 已实现 | 注册/登录/JWT 认证、管理员用户管理 |
-| 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览、题目去重；手动创建/编辑题目保留 bank_id |
+| 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览、题目去重、Word → CSV 半自动转换；手动创建/编辑题目保留 bank_id |
 | 组卷与练习 | 已实现 | 题库归属、试卷组成规则、自动抽题、按题型分组导航、计时、交卷、结果回顾 |
 | 试卷创建 | 已实现 | 用户/管理员均可选择题库并配置题型、题数、分值，总分校验为 100 |
 | 试卷删除与重命名 | 已实现 | 用户可删除/重命名自己的试卷；管理员可删除/重命名任意试卷；删除时级联清除 exam_sections + attempts |
@@ -464,6 +464,8 @@
 | 2026-06-01 | 统计口径修复：排行榜/个人看板/学情生成/管理员看板统一已作答题统计 | L2 | backend/app/api/v1/rankings.py、analysis.py、users.py、frontend/src/pages/admin/AdminDashboard.vue、docs/* | 后端 `uv run python -m compileall app`：通过；前端 `pnpm run type-check`：通过；`git diff --check`：通过 | 排行榜练习题数仅统计自由练习题数；正确率榜合并考试+练习；个人看板各题型合并考试+练习；易错题生成合并考试+练习；管理员看板改为答题题数口径 | 未作答题按需求不计入正确率分母 |
 | 2026-06-02 | 个人看板+排行榜+错题本重构 | L2 | backend/app/api/v1/users.py、rankings.py、wrongs.py、frontend/src/pages/Dashboard.vue、Rankings.vue、Wrongs.vue、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | Dashboard 全局/分题库均含练习题数卡片；排行榜左栏(题库筛选)+右栏(全局贡献/活跃度)；错题本按题库筛选 | 无 |
 | 2026-06-09 | 练习/背题模式单选题答案筛选支持多选 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/PracticeConfig.vue、BrowseConfig.vue、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 单选题答案筛选改为checkbox多选组件，支持同时筛选A/B/C等选项 | 无 |
+| 2026-06-18 | Word → CSV 转换器 | L2 | backend/pyproject.toml、backend/app/utils/word_parser.py、backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 上传 .docx 自动解析题目结构，支持编号列表/表格/键值对三种格式；可编辑表格修正后导出标准 CSV | 识别率依赖 Word 排版规范性，复杂格式需人工修正 |
+| 2026-06-22 | 代码审计与多项修复 | L2 | 见变更记录 | 后端 `compileall`：通过；前端 `type-check`：通过 | 路由守卫竞态修复、Word 解析器 3 个 bug 修复、Attempt/Wrong/PracticeAttempt 添加外键约束、导入事务一致性修复、401 全页刷新改为 SPA 导航、save/remove 缺 catch 修复、学情分析性能优化与逻辑修正 | 分析 API 字段 `practice_questions` 更名为 `practice_items`；新增迁移 011_add_foreign_keys |
 
 ### 变更记录
 | 日期 | 变更内容 |
@@ -674,4 +676,15 @@
 | 2026-06-09 | 练习/背题模式单选题答案筛选支持多选：后端 `single_answer` 参数支持逗号分隔（如 `A,B,C`），前端改为 checkbox-group 多选组件 |
 | 2026-06-09 | 后端 `filterParams` 返回类型改为 `Record<string, string>` 保证路由 query 兼容 |
 
-最后更新：2026-06-09
+| 2026-06-18 | Word → CSV 转换器：上传 .docx 自动解析为可编辑表格，支持编号列表/表格/键值对三种格式，导出标准 CSV 后可走现有导入流程 |
+
+| 2026-06-22 | 前端路由守卫竞态条件修复：`beforeEach` 改为 async，admin 检查前先 await fetchMe() |
+| 2026-06-22 | Word 解析器修复：全角冒号 KV 解析失效、填空正则过宽、表格 `row.index(cell)` 列错位 |
+| 2026-06-22 | Attempt/Wrong/PracticeAttempt 添加外键约束 + 迁移 011_add_foreign_keys |
+| 2026-06-22 | 导入题目事务修复：flush + 统一 commit，避免"有题无卷"不一致状态 |
+| 2026-06-22 | 401 拦截器改用动态 import router 实现 SPA 导航，消除全页刷新 |
+| 2026-06-22 | 学情分析修复：sort 死代码、N+1 查询、practice_questions 更名为 practice_items、题干截断移除、空状态修复、generateBank 重复提示移除 |
+| 2026-06-22 | `AnalysisQuestion.correct_count` 改为可选字段，匹配 dashboard 响应 |
+| 2026-06-22 | `update_wrong_on_correct` 未用参数标记为 `_db_session` |
+
+最后更新：2026-06-22

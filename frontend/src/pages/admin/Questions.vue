@@ -9,42 +9,119 @@
 
     <el-card style="margin-bottom:20px">
       <template #header>导入题目（到 {{ bankName }}）</template>
-      <el-form :model="importForm" inline>
-        <el-form-item label="组卷名称">
-          <el-input v-model="importForm.examName" placeholder="留空仅导入题目" />
-        </el-form-item>
-        <el-form-item>
-          <el-upload accept=".csv,.xlsx,.txt" :show-file-list="false" :before-upload="beforePreview">
-            <el-button type="primary">选择文件（CSV / Excel / TXT）</el-button>
-          </el-upload>
-        </el-form-item>
-      </el-form>
-      <el-space style="margin-top:4px">
-        <el-button text size="small" @click="showCsvHint = !showCsvHint">CSV/Excel 格式参考</el-button>
-        <el-button text size="small" @click="showTxtHint = !showTxtHint">TXT 格式参考</el-button>
-        <el-button text size="small" @click="downloadSample('csv')">下载 CSV 样例</el-button>
-        <el-button text size="small" @click="downloadSample('xlsx')">下载 Excel 样例</el-button>
-        <el-button text size="small" @click="downloadSample('txt')">下载 TXT 样例</el-button>
-      </el-space>
-      <el-collapse-transition>
-        <el-alert v-if="showCsvHint" type="info" :closable="false" style="margin-top:8px">
-          <template #title>CSV/Excel 必填列：type, content, answer（列名可自定义，上传后可映射）</template>
-          <pre style="margin:4px 0 0;font-size:12px">type,content,options,answer,tags
+      <el-tabs v-model="importTab">
+        <el-tab-pane label="直接导入" name="direct">
+          <el-form :model="importForm" inline>
+            <el-form-item label="组卷名称">
+              <el-input v-model="importForm.examName" placeholder="留空仅导入题目" />
+            </el-form-item>
+            <el-form-item>
+              <el-upload accept=".csv,.xlsx,.txt" :show-file-list="false" :before-upload="beforePreview">
+                <el-button type="primary">选择文件（CSV / Excel / TXT）</el-button>
+              </el-upload>
+            </el-form-item>
+          </el-form>
+          <el-space style="margin-top:4px">
+            <el-button text size="small" @click="showCsvHint = !showCsvHint">CSV/Excel 格式参考</el-button>
+            <el-button text size="small" @click="showTxtHint = !showTxtHint">TXT 格式参考</el-button>
+            <el-button text size="small" @click="downloadSample('csv')">下载 CSV 样例</el-button>
+            <el-button text size="small" @click="downloadSample('xlsx')">下载 Excel 样例</el-button>
+            <el-button text size="small" @click="downloadSample('txt')">下载 TXT 样例</el-button>
+          </el-space>
+          <el-collapse-transition>
+            <el-alert v-if="showCsvHint" type="info" :closable="false" style="margin-top:8px">
+              <template #title>CSV/Excel 必填列：type, content, answer（列名可自定义，上传后可映射）</template>
+              <pre style="margin:4px 0 0;font-size:12px">type,content,options,answer,tags
 single,中国的首都是？,"[""北京"",""上海"",""广州"",""深圳""]",北京,地理</pre>
-          注：多选项用 JSON 数组格式；也可用 <code>option_a,option_b,option_c,option_d</code> 多列代替 <code>options</code>
-        </el-alert>
-      </el-collapse-transition>
-      <el-collapse-transition>
-        <el-alert v-if="showTxtHint" type="info" :closable="false" style="margin-top:8px">
-          <template #title>TXT 格式（题目之间用空行分隔，key: value 或 key=value）</template>
-          <pre style="margin:4px 0 0;font-size:12px">type: single
+              注：多选项用 JSON 数组格式；也可用 <code>option_a,option_b,option_c,option_d</code> 多列代替 <code>options</code>
+            </el-alert>
+          </el-collapse-transition>
+          <el-collapse-transition>
+            <el-alert v-if="showTxtHint" type="info" :closable="false" style="margin-top:8px">
+              <template #title>TXT 格式（题目之间用空行分隔，key: value 或 key=value）</template>
+              <pre style="margin:4px 0 0;font-size:12px">type: single
 content: 中国的首都是？
 options: ["北京","上海","广州","深圳"]
 answer: 北京
 tags: 地理</pre>
-          必填：题型(type) / 题干(content) / 答案(answer)；支持题型：单选题(single) / 多选题(multiple) / 判断题(judge) / 填空题(fill) / 简答题(essay)
-        </el-alert>
-      </el-collapse-transition>
+              必填：题型(type) / 题干(content) / 答案(answer)；支持题型：单选题(single) / 多选题(multiple) / 判断题(judge) / 填空题(fill) / 简答题(essay)
+            </el-alert>
+          </el-collapse-transition>
+        </el-tab-pane>
+        <el-tab-pane label="Word 转 CSV" name="word">
+          <div v-if="!wordParsed">
+            <el-upload accept=".docx" :show-file-list="false" :before-upload="beforeWordConvert">
+              <el-button type="primary">选择 Word 文件（.docx）</el-button>
+            </el-upload>
+            <p style="font-size:13px;color:#909399;margin-top:8px">
+              上传 Word 文档，系统将尝试自动提取题目结构。提取结果可在下方编辑后导出为 CSV 文件。
+            </p>
+          </div>
+          <div v-else>
+            <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+              <el-button type="primary" @click="exportCsv">导出 CSV</el-button>
+              <el-button @click="resetWordConvert">重新选择文件</el-button>
+              <span style="font-size:13px;color:#909399">共 {{ wordRows.length }} 题</span>
+              <el-tag v-if="unparsedText.length" type="warning" size="small">
+                {{ unparsedText.length }} 段文本无法自动识别
+              </el-tag>
+            </div>
+            <el-alert v-if="unparsedText.length" type="warning" :closable="false" style="margin-bottom:12px">
+              <template #title>
+                以下文本未能自动解析为题目，已作为备注保留。你可忽略或参照格式手动添加到表格中。
+              </template>
+              <pre style="margin:4px 0 0;font-size:12px;white-space:pre-wrap">{{ unparsedText.join('\n\n') }}</pre>
+            </el-alert>
+            <el-table :data="wordRows" border stripe max-height="500" size="small" style="margin-bottom:12px">
+              <el-table-column label="#" width="40" type="index" />
+              <el-table-column label="置信度" width="70">
+                <template #default="{ row }">
+                  <el-tag v-if="row.confidence === 'high'" size="small" type="success">高</el-tag>
+                  <el-tag v-else-if="row.confidence === 'medium'" size="small" type="warning">中</el-tag>
+                  <el-tag v-else size="small" type="danger">低</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="题型" width="100">
+                <template #default="{ row }">
+                  <el-select v-model="row.type" size="small" style="width:88px">
+                    <el-option label="单选" value="single" />
+                    <el-option label="多选" value="multiple" />
+                    <el-option label="判断" value="judge" />
+                    <el-option label="填空" value="fill" />
+                    <el-option label="简答" value="essay" />
+                  </el-select>
+                </template>
+              </el-table-column>
+              <el-table-column label="题干" min-width="200">
+                <template #default="{ row }">
+                  <el-input v-model="row.content" type="textarea" :rows="2" size="small" />
+                </template>
+              </el-table-column>
+              <el-table-column label="选项" width="180">
+                <template #default="{ row }">
+                  <el-input v-model="row.optionsText" type="textarea" :rows="2" size="small" placeholder="每行一个选项" />
+                </template>
+              </el-table-column>
+              <el-table-column label="答案" width="140">
+                <template #default="{ row }">
+                  <el-input v-model="row.answer" size="small" />
+                </template>
+              </el-table-column>
+              <el-table-column label="解析" width="140">
+                <template #default="{ row }">
+                  <el-input v-model="row.explanation" size="small" />
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="60">
+                <template #default="{ $index }">
+                  <el-button text type="danger" size="small" @click="removeWordRow($index)">删除</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+            <el-button size="small" @click="addWordRow">+ 添加空行</el-button>
+          </div>
+        </el-tab-pane>
+      </el-tabs>
     </el-card>
 
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
@@ -266,6 +343,22 @@ const form = reactive({
 const importForm = reactive({ examName: '' })
 const showCsvHint = ref(false)
 const showTxtHint = ref(false)
+const importTab = ref('direct')
+
+// Word -> CSV state
+interface WordRow {
+  type: string
+  content: string
+  optionsText: string
+  answer: string
+  explanation: string
+  tags: string
+  confidence: 'high' | 'medium' | 'low'
+}
+const wordParsed = ref(false)
+const wordLoading = ref(false)
+const wordRows = ref<WordRow[]>([])
+const unparsedText = ref<string[]>([])
 
 const dedupVisible = ref(false)
 const dedupLoading = ref(false)
@@ -547,6 +640,110 @@ async function confirmImport() {
   }
 }
 
+async function beforeWordConvert(file: File): Promise<boolean> {
+  wordLoading.value = true
+  try {
+    const fd = new FormData()
+    fd.append('file', file)
+    const res = await http.post('/questions/convert-word', fd)
+    const data = res.data
+    wordRows.value = (data.rows || []).map((r: Record<string, unknown>) => ({
+      type: r.type || 'single',
+      content: r.content || '',
+      optionsText: _optionsToText(r.options),
+      answer: r.answer || '',
+      explanation: r.explanation || '',
+      tags: r.tags || '',
+      confidence: r.confidence || 'low',
+    }))
+    unparsedText.value = data.unparsed || []
+    wordParsed.value = true
+  } catch (e: unknown) {
+    ElMessage.error('Word 文件解析失败')
+  } finally {
+    wordLoading.value = false
+  }
+  return false
+}
+
+function _optionsToText(options: unknown): string {
+  if (!options) return ''
+  if (Array.isArray(options)) return options.join('\n')
+  if (typeof options === 'string') {
+    try {
+      const parsed = JSON.parse(options)
+      if (Array.isArray(parsed)) return parsed.join('\n')
+    } catch { /* ignore */ }
+    return options
+  }
+  return String(options)
+}
+
+function _optionsToJson(text: string): string {
+  const lines = text.split('\n').map(s => s.trim()).filter(Boolean)
+  if (!lines.length) return ''
+  return JSON.stringify(lines)
+}
+
+function addWordRow() {
+  wordRows.value.push({
+    type: 'single',
+    content: '',
+    optionsText: '',
+    answer: '',
+    explanation: '',
+    tags: '',
+    confidence: 'low',
+  })
+}
+
+function removeWordRow(index: number) {
+  wordRows.value.splice(index, 1)
+}
+
+function resetWordConvert() {
+  wordParsed.value = false
+  wordRows.value = []
+  unparsedText.value = []
+}
+
+function exportCsv() {
+  const hasContent = wordRows.value.some(r => r.content.trim())
+  if (!hasContent) {
+    ElMessage.warning('没有可导出的题目')
+    return
+  }
+  const header = 'type,content,options,answer,explanation,tags'
+  const rows = wordRows.value
+    .filter(r => r.content.trim())
+    .map(r => {
+      const type = r.type || 'single'
+      const content = _csvEscape(r.content)
+      const options = _optionsToJson(r.optionsText)
+      const answer = _csvEscape(r.answer)
+      const explanation = _csvEscape(r.explanation)
+      const tags = _csvEscape(r.tags)
+      return `${type},${content},${options},${answer},${explanation},${tags}`
+    })
+  const csv = '\uFEFF' + header + '\n' + rows.join('\n')
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = 'word-export.csv'
+  a.click()
+  URL.revokeObjectURL(a.href)
+  ElMessage.success(`已导出 ${rows.length} 条题目到 word-export.csv`)
+}
+
+function _csvEscape(val: string): string {
+  if (!val) return ''
+  const escaped = val.replace(/"/g, '""')
+  if (escaped.includes(',') || escaped.includes('"') || escaped.includes('\n')) {
+    return `"${escaped}"`
+  }
+  return escaped
+}
+
 async function downloadSample(type: string) {
   const map: Record<string, string> = {
     csv: '/scripts/sample-questions.csv',
@@ -603,6 +800,8 @@ async function save() {
     dialogVisible.value = false
     ElMessage.success('已保存')
     fetchQuestions()
+  } catch {
+    // 错误由 http.ts 拦截器统一处理，此处无需额外操作
   } finally {
     saving.value = false
   }
@@ -642,9 +841,13 @@ async function executeDedup() {
 }
 
 async function remove(id: number) {
-  await http.delete(`/questions/${id}`)
-  ElMessage.success('已删除')
-  fetchQuestions()
+  try {
+    await http.delete(`/questions/${id}`)
+    ElMessage.success('已删除')
+    fetchQuestions()
+  } catch {
+    // 错误由 http.ts 拦截器统一处理
+  }
 }
 
 onMounted(fetchQuestions)

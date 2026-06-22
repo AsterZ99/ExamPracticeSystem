@@ -15,6 +15,8 @@ from app.models.exam import Exam
 from app.models.question_bank import QuestionBank
 from app.schemas.question import QuestionCreate, QuestionOut
 
+from app.utils.word_parser import parse_word
+
 router = APIRouter(prefix="/questions", tags=["questions"])
 
 VALID_TYPES = {"single", "multiple", "judge", "fill", "essay"}
@@ -337,6 +339,26 @@ def update_question(question_id: int, body: QuestionCreate, db: Session = Depend
     return q
 
 
+@router.post("/convert-word")
+def convert_word(
+    file: UploadFile = File(...),
+    _=Depends(require_admin),
+):
+    """Parse a .docx file and return structured question rows for editing."""
+    if not file.filename or not file.filename.lower().endswith(".docx"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only .docx files are supported")
+    raw = file.file.read()
+    try:
+        result = parse_word(raw)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"无法解析 Word 文件: {e}",
+        )
+    file.file.seek(0)
+    return result
+
+
 @router.post("/import/preview")
 def import_preview(
     file: UploadFile = File(...),
@@ -547,9 +569,15 @@ def import_questions(
         import logging
         logger = logging.getLogger(__name__)
         for i, q in enumerate(questions):
-            logger.info("Pre-commit Q%s: type=%s answer=%s score=%s options=%s tags=%s bank_id=%s expl=%s",
+            logger.info("Pre-flush Q%s: type=%s answer=%s score=%s options=%s tags=%s bank_id=%s expl=%s",
                         i, q.type, q.answer, q.score, q.options, q.tags, q.bank_id, q.explanation)
-        db.commit()
+        db.flush()  # 先 flush 拿到题目 ID
+        for q in questions:
+            db.refresh(q)
+        if exam_name:
+            exam = Exam(name=exam_name, question_ids=[q.id for q in questions], visibility="official")
+            db.add(exam)
+        db.commit()  # 题目和组卷在同一个事务中提交
     except DataError as e:
         db.rollback()
         diag = getattr(e.orig, 'diag', None)
@@ -568,19 +596,5 @@ def import_questions(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"数据库写入错误 (表={tb}, 列={col}, 语句={stmt[:200]}): {e.orig}",
         )
-    for q in questions:
-        db.refresh(q)
-
-    if exam_name:
-        try:
-            exam = Exam(name=exam_name, question_ids=[q.id for q in questions], visibility="official")
-            db.add(exam)
-            db.commit()
-        except DataError as e:
-            db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"创建考试失败: {e.orig}",
-            )
 
     return {"imported": len(questions), "skipped": skipped, "questions": questions}

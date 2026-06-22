@@ -32,7 +32,7 @@ def analysis_questions(
     bank_id: int | None = Query(None),
     min_attempts: int = Query(3, ge=1),
     limit: int = Query(50, ge=1, le=200),
-    sort: str = Query("wrongs", pattern="^(wrongs)$"),
+    sort: str = Query("wrongs", pattern="^(wrongs|difficulty)$"),
     db: Session = Depends(get_db),
     _=Depends(get_current_user_id),
 ):
@@ -131,7 +131,7 @@ def analysis_dashboard(
         return {
             "total_questions_attempted": 0,
             "exam_attempts": 0,
-            "practice_questions": 0,
+            "practice_items": 0,
             "total_users_active": 0,
             "overall_correct_rate": 0,
             "worst_questions": [],
@@ -145,7 +145,7 @@ def analysis_dashboard(
     total_count: dict[int, int] = {}
     type_stats: dict[str, dict[str, int]] = {}
     exam_attempts = 0
-    practice_questions = 0
+    practice_items = 0
     active_users = set()
     wrong_users: dict[int, set[int]] = {}
 
@@ -180,12 +180,10 @@ def analysis_dashboard(
 
     # Count practice attempts
     all_practice = db.query(PracticeAttempt).all()
-    practice_questions = 0
     for pa in all_practice:
         answers = pa.answers or {}
         if not answers:
             continue
-        has_match = False
         for str_qid, user_answer in answers.items():
             try:
                 qid = int(str_qid)
@@ -193,20 +191,18 @@ def analysis_dashboard(
                 continue
             if qid not in q_answers:
                 continue
-            has_match = True
             qt = q_type[qid]
+            practice_items += 1
             if qt not in type_stats:
                 type_stats[qt] = {"total": 0, "correct": 0}
             type_stats[qt]["total"] += 1
-            practice_questions += 1
             total_count[qid] = total_count.get(qid, 0) + 1
             if is_correct_answer(user_answer, q_answers[qid], qt):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
                 type_stats[qt]["correct"] += 1
             else:
                 wrong_users.setdefault(qid, set()).add(pa.user_id)
-        if has_match:
-            active_users.add(pa.user_id)
+        active_users.add(pa.user_id)
 
     total_correct = sum(correct_count.values())
     total_answered = sum(total_count.values())
@@ -223,7 +219,7 @@ def analysis_dashboard(
         uuw = len(wrong_users.get(q.id, set()))
         item = {
             "question_id": q.id,
-            "content": q.content[:80],
+            "content": q.content,
             "type": q.type,
             "total_attempts": tc,
             "correct_rate": round(cc / tc, 4),
@@ -250,9 +246,9 @@ def analysis_dashboard(
     ]
 
     return {
-        "total_questions_attempted": len([q for q in questions if total_count.get(q.id, 0) > 0]),
+        "total_questions_attempted": sum(total_count.values()),
         "exam_attempts": exam_attempts,
-        "practice_questions": practice_questions,
+        "practice_items": practice_items,
         "total_users_active": len(active_users),
         "overall_correct_rate": round(total_correct / total_answered, 4) if total_answered else 0,
         "type_accuracy": type_accuracy,
@@ -299,15 +295,18 @@ def admin_dashboard(
     # 2. Bank usage
     banks = db.query(QuestionBank).all()
     bank_usage = []
+
+    # Pre-fetch all attempts once (avoid N+1)
+    all_attempts_for_bank = db.query(Attempt).filter(
+        Attempt.answers.isnot(None)
+    ).all()
+
     for bank in banks:
         q_ids = [q.id for q in db.query(Question.id).filter(Question.bank_id == bank.id).all()]
         q_id_set = set(q_ids)
         count = 0
         if q_ids:
-            attempts_with_bank = db.query(Attempt).filter(
-                Attempt.answers.isnot(None)
-            ).all()
-            for att in attempts_with_bank:
+            for att in all_attempts_for_bank:
                 answers = att.answers or {}
                 for str_qid in answers:
                     try:

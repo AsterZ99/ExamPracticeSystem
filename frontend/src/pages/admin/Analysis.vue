@@ -11,9 +11,9 @@
       <!-- Summary cards -->
       <el-row :gutter="16" style="margin-bottom:20px">
         <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.exam_attempts }}</span><label>考试次数</label></div></el-card></el-col>
-        <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.practice_questions }}</span><label>练习题数</label></div></el-card></el-col>
+        <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.practice_items }}</span><label>练习答题数</label></div></el-card></el-col>
         <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.total_users_active }}</span><label>活跃用户数</label></div></el-card></el-col>
-        <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.total_questions_attempted }}</span><label>被答题数</label></div></el-card></el-col>
+        <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.total_questions_attempted }}</span><label>答题总数</label></div></el-card></el-col>
         <el-col :span="4"><el-card><div class="stat-card"><span class="num" :class="rateColor(dash.overall_correct_rate)">{{ (dash.overall_correct_rate * 100).toFixed(1) }}%</span><label>整体正确率</label></div></el-card></el-col>
       </el-row>
 
@@ -175,7 +175,7 @@ const banks = ref<QuestionBank[]>([])
 const bankFilter = ref<number | null>(null)
 const dash = ref<AnalysisDashboard>({
   exam_attempts: 0,
-  practice_questions: 0,
+  practice_items: 0,
   total_users_active: 0,
   total_questions_attempted: 0,
   overall_correct_rate: 0,
@@ -225,17 +225,19 @@ const structTypeRows = computed(() =>
     .map(([t, c]) => ({ label: typeOrder[t] || t, count: c, pct: struct.value.type_percentages[t] + '%' }))
 )
 
-const structSingleRows = computed(() =>
-  ['A', 'B', 'C', 'D']
+const structSingleRows = computed(() => {
+  if (!struct.value.type_counts.single) return []
+  return ['A', 'B', 'C', 'D']
     .filter((k) => struct.value.single_option_counts[k] !== undefined)
     .map((k) => ({ option: k, count: struct.value.single_option_counts[k], pct: struct.value.single_option_percentages[k] + '%' }))
-)
+})
 
-const structJudgeRows = computed(() =>
-  ['正确', '错误']
+const structJudgeRows = computed(() => {
+  if (!struct.value.type_counts.judge) return []
+  return ['正确', '错误']
     .filter((k) => struct.value.judge_counts[k] !== undefined)
     .map((k) => ({ label: k, count: struct.value.judge_counts[k], pct: struct.value.judge_percentages[k] + '%' }))
-)
+})
 
 function rateColor(rate: number): string {
   return rate >= 0.6 ? '#67c23a' : rate >= 0.3 ? '#e6a23c' : '#f56c6c'
@@ -270,8 +272,8 @@ async function generateBank() {
       },
     })
     ElMessage.success('易错题题库已生成')
-  } catch (e: unknown) {
-    ElMessage.error('生成失败')
+  } catch {
+    // 错误由 http.ts 拦截器统一显示
   } finally {
     generating.value = false
   }

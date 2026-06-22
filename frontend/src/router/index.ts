@@ -65,10 +65,14 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const store = useUserStore()
   if (to.meta.requiresAuth && !store.token) {
     return '/login'
+  }
+  // 确保用户信息已加载，避免管理员刷新页面时被重定向到首页
+  if (to.meta.requiresAdmin && !store.user) {
+    await store.fetchMe()
   }
   if (to.meta.requiresAdmin && store.user?.role !== 'admin') {
     return '/'

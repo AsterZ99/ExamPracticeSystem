@@ -30,7 +30,7 @@ export interface AnalysisQuestion {
   content: string
   type: string
   total_attempts: number
-  correct_count: number
+  correct_count?: number
   correct_rate: number
   wrong_count: number
   unique_users_wrong: number
@@ -39,7 +39,7 @@ export interface AnalysisQuestion {
 export interface AnalysisDashboard {
   total_questions_attempted: number
   exam_attempts: number
-  practice_questions: number
+  practice_items: number
   total_users_active: number
   overall_correct_rate: number
   type_accuracy: { type: string; label: string; total: number; correct: number; correct_rate: number }[]

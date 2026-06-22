@@ -16,7 +16,7 @@ http.interceptors.request.use((config) => {
 
 http.interceptors.response.use(
   (res) => res,
-  (error) => {
+  async (error) => {
     const status = error.response?.status
     const detail = error.response?.data?.detail
     const url = error.config?.url
@@ -55,7 +55,9 @@ http.interceptors.response.use(
     // Don't redirect if already on login page (avoid swallowing error messages)
     if (status === 401 && window.location.pathname !== '/login') {
       localStorage.removeItem('token')
-      window.location.href = '/login'
+      // 使用 SPA 导航避免全页刷新丢失状态；动态 import 避免循环依赖
+      const router = (await import('../router')).default
+      router.push('/login')
     }
     return Promise.reject(error)
   },
