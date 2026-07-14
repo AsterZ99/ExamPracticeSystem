@@ -15,7 +15,7 @@ from app.models.exam import Exam
 from app.models.question_bank import QuestionBank
 from app.schemas.question import QuestionCreate, QuestionOut
 
-from app.utils.word_parser import parse_word
+from app.utils.word_parser import parse_word, reparse_single_question
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
@@ -342,20 +342,47 @@ def update_question(question_id: int, body: QuestionCreate, db: Session = Depend
 @router.post("/convert-word")
 def convert_word(
     file: UploadFile = File(...),
+    default_type: str | None = Form(None, description="Override question type for all rows (single/multiple/judge/fill/essay)"),
     _=Depends(require_admin),
 ):
-    """Parse a .docx file and return structured question rows for editing."""
+    """Parse a .docx file and return structured question rows for editing.
+    
+    If default_type is provided, all parsed rows will use that type as a hint
+    (overrides auto-detection if set).
+    """
     if not file.filename or not file.filename.lower().endswith(".docx"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only .docx files are supported")
     raw = file.file.read()
     try:
-        result = parse_word(raw)
+        result = parse_word(raw, default_type=default_type)
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"无法解析 Word 文件: {e}",
         )
     file.file.seek(0)
+    return result
+
+
+@router.post("/reparse-single")
+def reparse_single(
+    content: str = Form(...),
+    options_text: str | None = Form(None),
+    answer: str | None = Form(None),
+    default_type: str | None = Form(None, description="Question type hint"),
+    _=Depends(require_admin),
+):
+    """Re-parse a single question's content and return updated fields.
+    
+    Used when user manually edits a question in the Word import table
+    and clicks "re-parse" to re-extract options, re-detect type, and normalize answer.
+    """
+    result = reparse_single_question(
+        content=content,
+        options_text=options_text,
+        answer=answer,
+        default_type=default_type,
+    )
     return result
 
 
