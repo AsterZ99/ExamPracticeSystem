@@ -50,11 +50,25 @@ tags: 地理</pre>
         </el-tab-pane>
         <el-tab-pane label="Word 转 CSV" name="word">
           <div v-if="!wordParsed">
-            <el-upload accept=".docx" :show-file-list="false" :before-upload="beforeWordConvert">
-              <el-button type="primary">选择 Word 文件（.docx）</el-button>
-            </el-upload>
+            <el-form :model="wordImportForm" inline>
+              <el-form-item label="题型（留空为自动解析）">
+                <el-select v-model="wordImportForm.defaultType" placeholder="自动解析" clearable style="width:140px">
+                  <el-option label="自动解析" value="" />
+                  <el-option label="单选题" value="single" />
+                  <el-option label="多选题" value="multiple" />
+                  <el-option label="判断题" value="judge" />
+                  <el-option label="填空题" value="fill" />
+                  <el-option label="简答题" value="essay" />
+                </el-select>
+              </el-form-item>
+              <el-form-item>
+                <el-upload accept=".docx" :show-file-list="false" :before-upload="beforeWordConvert">
+                  <el-button type="primary">选择 Word 文件（.docx）</el-button>
+                </el-upload>
+              </el-form-item>
+            </el-form>
             <p style="font-size:13px;color:#909399;margin-top:8px">
-              上传 Word 文档，系统将尝试自动提取题目结构。提取结果可在下方编辑后导出为 CSV 文件。
+              上传 Word 文档，系统将尝试自动提取题目结构。指定题型可提高解析准确率。提取结果可在下方编辑后导出为 CSV 文件。
             </p>
           </div>
           <div v-else>
@@ -112,8 +126,9 @@ tags: 地理</pre>
                   <el-input v-model="row.explanation" size="small" />
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="60">
+              <el-table-column label="操作" width="140">
                 <template #default="{ $index }">
+                  <el-button text size="small" @click="reparseRow($index)">重新解析</el-button>
                   <el-button text type="danger" size="small" @click="removeWordRow($index)">删除</el-button>
                 </template>
               </el-table-column>
@@ -341,6 +356,7 @@ const form = reactive({
 })
 
 const importForm = reactive({ examName: '' })
+const wordImportForm = reactive({ defaultType: '' })
 const showCsvHint = ref(false)
 const showTxtHint = ref(false)
 const importTab = ref('direct')
@@ -645,6 +661,9 @@ async function beforeWordConvert(file: File): Promise<boolean> {
   try {
     const fd = new FormData()
     fd.append('file', file)
+    if (wordImportForm.defaultType) {
+      fd.append('default_type', wordImportForm.defaultType)
+    }
     const res = await http.post('/questions/convert-word', fd)
     const data = res.data
     wordRows.value = (data.rows || []).map((r: Record<string, unknown>) => ({
@@ -679,12 +698,6 @@ function _optionsToText(options: unknown): string {
   return String(options)
 }
 
-function _optionsToJson(text: string): string {
-  const lines = text.split('\n').map(s => s.trim()).filter(Boolean)
-  if (!lines.length) return ''
-  return JSON.stringify(lines)
-}
-
 function addWordRow() {
   wordRows.value.push({
     type: 'single',
@@ -705,6 +718,29 @@ function resetWordConvert() {
   wordParsed.value = false
   wordRows.value = []
   unparsedText.value = []
+  wordImportForm.defaultType = ''
+}
+
+async function reparseRow(index: number) {
+  const row = wordRows.value[index]
+  if (!row) return
+  try {
+    const fd = new FormData()
+    fd.append('content', row.content)
+    fd.append('options_text', row.optionsText)
+    fd.append('answer', row.answer)
+    if (row.type) fd.append('default_type', row.type)
+    const res = await http.post('/questions/reparse-single', fd)
+    const data = res.data
+    row.type = data.type || 'single'
+    row.content = data.content || row.content
+    row.optionsText = data.optionsText || row.optionsText
+    row.answer = data.answer || ''
+    row.confidence = data.confidence || 'low'
+    ElMessage.success('重新解析完成')
+  } catch {
+    ElMessage.error('重新解析失败')
+  }
 }
 
 function exportCsv() {
@@ -713,17 +749,36 @@ function exportCsv() {
     ElMessage.warning('没有可导出的题目')
     return
   }
-  const header = 'type,content,options,answer,explanation,tags'
+
+  // 获取所有选项列，按列数对齐
+  let maxOptions = 0
+  for (const r of wordRows.value) {
+    if (!r.content.trim()) continue
+    const opts = r.optionsText.split('\n').map(s => s.trim()).filter(Boolean)
+    if (opts.length > maxOptions) maxOptions = opts.length
+  }
+  if (maxOptions < 1) maxOptions = 1
+
+  const optionHeaders: string[] = []
+  for (let i = 0; i < maxOptions; i++) {
+    optionHeaders.push(`选项${String.fromCharCode(65 + i)}`) // 选项A, 选项B, ...
+  }
+
+  const header = ['type', 'content', ...optionHeaders, 'answer', 'explanation', 'tags'].join(',')
   const rows = wordRows.value
     .filter(r => r.content.trim())
     .map(r => {
       const type = r.type || 'single'
       const content = _csvEscape(r.content)
-      const options = _optionsToJson(r.optionsText)
+      const opts = r.optionsText.split('\n').map(s => s.trim()).filter(Boolean)
+      const optionCells: string[] = []
+      for (let i = 0; i < maxOptions; i++) {
+        optionCells.push(_csvEscape(opts[i] || ''))
+      }
       const answer = _csvEscape(r.answer)
       const explanation = _csvEscape(r.explanation)
       const tags = _csvEscape(r.tags)
-      return `${type},${content},${options},${answer},${explanation},${tags}`
+      return [type, content, ...optionCells, answer, explanation, tags].join(',')
     })
   const csv = '\uFEFF' + header + '\n' + rows.join('\n')
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
