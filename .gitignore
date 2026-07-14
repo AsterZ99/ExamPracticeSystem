@@ -28,6 +28,9 @@ scripts/*.xlsx
 # Migration package output
 migration_package/
 
+# OpenCode agent workspace
+.omo/
+
 # OS
 .DS_Store
 Thumbs.db
