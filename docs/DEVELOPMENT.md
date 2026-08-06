@@ -437,7 +437,7 @@ uv run alembic revision --autogenerate -m "描述变更"
 
 # 本地 PostgreSQL
 .\scripts\backup.ps1 -Local                   # 连接 localhost:5432
-.\scripts\backup.ps1 -Local -Host 192.168.1.5 -Port 5432 -User myuser
+.\scripts\backup.ps1 -Local -DbHost 192.168.1.5 -Port 5432 -User myuser
 
 # Linux/Mac
 ./scripts/backup.sh

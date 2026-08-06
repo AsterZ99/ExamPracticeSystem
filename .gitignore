@@ -28,6 +28,9 @@ scripts/*.xlsx
 # Migration package output
 migration_package/
 
+# Database backups (runtime artifacts with sensitive data)
+backup_*.sql
+
 # OpenCode agent workspace
 .omo/
 
