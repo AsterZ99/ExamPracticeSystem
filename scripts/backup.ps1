@@ -8,7 +8,7 @@
     Path to save the backup file. Default: backup_YYYYMMDD_HHmmss.sql
 .PARAMETER Local
     Use local PostgreSQL instead of Docker.
-.PARAMETER Host
+.PARAMETER DbHost
     PostgreSQL host (local mode only). Default: localhost
 .PARAMETER Port
     PostgreSQL port (local mode only). Default: 5432
@@ -26,7 +26,7 @@
 param(
     [string]$OutputPath = "backup_$(Get-Date -Format 'yyyyMMdd_HHmmss').sql",
     [switch]$Local,
-    [string]$Host = "localhost",
+    [string]$DbHost = "localhost",
     [int]$Port = 5432,
     [string]$User = "postgres",
     [string]$Database = "exam_system"
@@ -41,8 +41,8 @@ if (-not $Local) {
         exit $LASTEXITCODE
     }
 } else {
-    Write-Host "[backup] Using local PostgreSQL mode ($User@$Host`:$Port / $Database)..."
-    pg_dump --clean -h $Host -p $Port -U $User -d $Database > $OutputPath
+    Write-Host "[backup] Using local PostgreSQL mode ($User@$DbHost`:$Port / $Database)..."
+    pg_dump --clean -h $DbHost -p $Port -U $User -d $Database > $OutputPath
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[backup] FAILED - pg_dump exited with code $LASTEXITCODE"
         exit $LASTEXITCODE

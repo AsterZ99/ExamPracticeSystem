@@ -29,7 +29,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$InputPath,
     [switch]$Local,
-    [string]$Host = "localhost",
+    [string]$DbHost = "localhost",
     [int]$Port = 5432,
     [string]$User = "postgres",
     [string]$Database = "exam_system"
@@ -53,8 +53,8 @@ if (-not $Local) {
         exit $LASTEXITCODE
     }
 } else {
-    Write-Host "[restore] Using local PostgreSQL mode ($User@$Host`:$Port / $Database)..."
-    psql -h $Host -p $Port -U $User -d $Database -f $InputPath
+    Write-Host "[restore] Using local PostgreSQL mode ($User@$DbHost`:$Port / $Database)..."
+    psql -h $DbHost -p $Port -U $User -d $Database -f $InputPath
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[restore] FAILED - psql exited with code $LASTEXITCODE"
         exit $LASTEXITCODE
