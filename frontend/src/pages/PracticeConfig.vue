@@ -24,6 +24,10 @@
           </el-radio-group>
         </el-form-item>
 
+        <el-form-item label="打乱选项顺序">
+          <el-checkbox v-model="shuffleOptions">随机打乱单选题/多选题的选项顺序</el-checkbox>
+        </el-form-item>
+
         <el-form-item label="题目数量">
           <div class="count-row">
             <el-slider v-model="count" :min="1" :max="maxCount" style="width:300px" />
@@ -82,6 +86,7 @@ const banks = ref<QuestionBank[]>([])
 const bankId = ref<number | null>(null)
 const selectedTypes = ref<string[]>(allTypes.map(t => t.value))
 const order = ref<'sequential' | 'random'>('sequential')
+const shuffleOptions = ref(false)
 const count = ref(10)
 const maxCount = ref(0)
 const singleAnswer = ref<string[]>([])
@@ -95,6 +100,7 @@ function filterParams(): Record<string, string> {
   if (singleAnswer.value.length > 0) p.single_answer = singleAnswer.value.join(',')
   if (excludeAllCorrect.value) p.exclude_all_correct_multi = 'true'
   if (judgeAnswer.value) p.judge_answer = judgeAnswer.value
+  if (shuffleOptions.value) p.shuffle_options = 'true'
   return p
 }
 

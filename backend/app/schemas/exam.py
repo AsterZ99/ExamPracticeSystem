@@ -14,6 +14,7 @@ class ExamCreate(BaseModel):
     sections: list[ExamSectionCreate] = Field(..., min_length=1)
     visibility: str = "private"
     bank_id: int | None = None
+    shuffle_options: bool = False
 
 
 class ExamUpdate(BaseModel):
@@ -40,7 +41,9 @@ class ExamOut(BaseModel):
     name: str
     duration_minutes: int
     creator_id: int | None = None
+    creator_name: str | None = None
     visibility: str = "private"
+    shuffle_options: bool = False
     bank_id: int | None = None
     create_time: datetime
     sections: list[ExamSectionOut] = Field(default_factory=list)

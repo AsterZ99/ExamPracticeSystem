@@ -405,6 +405,9 @@
 | DataError 捕获 | 已实现 | 后端 import/update 端点捕获 `DataError` 返回 400 + 具体错误信息；可显示表名/列名 |
 | 迁移包生成 | 已实现 | `scripts/export-images.ps1` 一键构建镜像 + 导出源码 + 保存 tar（数据库备份请使用 `scripts/backup.ps1`） |
 | CSV 编码兼容 | 已实现 | `_decode_text()` 支持 UTF-8-SIG / UTF-8 / GBK / GB2312 编码 |
+| 打乱选项顺序 | 已实现 | 考试模式创建试卷时可开启「打乱选项顺序」，练习模式配置页可勾选；后端抽题时随机打乱单选/多选选项顺序，判分基于选项文本不受影响 |
+| 创建试卷题数保护 | 已实现 | 创建试卷对话框显示所选题库各题型可用题数，配置题数超限时红色警告并禁止创建（后端 `create_exam` 原有 400 校验兜底） |
+| 官方试卷成绩查看 | 已实现 | 组卷列表官方试卷段新增「成绩」按钮（仅管理员），弹窗展示参与人数、平均分和全员成绩排名（复用 GET /exams/{id}/rankings） |
 
 ### 待验收与风险
 | 项目 | 状态 | 说明 |
@@ -466,10 +469,17 @@
 | 2026-06-09 | 练习/背题模式单选题答案筛选支持多选 | L2 | backend/app/api/v1/questions.py、frontend/src/pages/PracticeConfig.vue、BrowseConfig.vue、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 单选题答案筛选改为checkbox多选组件，支持同时筛选A/B/C等选项 | 无 |
 | 2026-06-18 | Word → CSV 转换器 | L2 | backend/pyproject.toml、backend/app/utils/word_parser.py、backend/app/api/v1/questions.py、frontend/src/pages/admin/Questions.vue、docs/* | 后端 `compileall`：通过；前端 `type-check`：通过 | 上传 .docx 自动解析题目结构，支持编号列表/表格/键值对三种格式；可编辑表格修正后导出标准 CSV | 识别率依赖 Word 排版规范性，复杂格式需人工修正 |
 | 2026-06-22 | 代码审计与多项修复 | L2 | 见变更记录 | 后端 `compileall`：通过；前端 `type-check`：通过 | 路由守卫竞态修复、Word 解析器 3 个 bug 修复、Attempt/Wrong/PracticeAttempt 添加外键约束、导入事务一致性修复、401 全页刷新改为 SPA 导航、save/remove 缺 catch 修复、学情分析性能优化与逻辑修正 | 分析 API 字段 `practice_questions` 更名为 `practice_items`；新增迁移 011_add_foreign_keys |
+| 2026-08-06 | 考试/练习模式支持打乱选项顺序 | L3 | backend/app/models/exam.py、backend/alembic/versions/012_add_shuffle_options_to_exams.py、backend/app/schemas/exam.py、backend/app/api/v1/exams.py、backend/app/api/v1/questions.py、frontend/src/types/index.ts、frontend/src/pages/ExamList.vue、PracticeConfig.vue、PracticeSession.vue、ExamDetail.vue、docs/* | 后端 compileall：通过；前端 type-check：通过；alembic heads=012；shuffle 单元断言 7 项通过 | 手工验证：创建试卷勾选打乱后 GET /exams/{id}/questions 选项顺序变化且判分正确；练习模式勾选后 /questions/practice?shuffle_options=true 选项打乱 | 回顾页（AttemptDetail）仍显示题库原始顺序（未做快照）；需重启后端执行迁移 012 |
+| 2026-08-06 | 考试列表创建者显示修复：ExamOut 新增 creator_name（Exam.creator relationship），共享试卷表创建者列显示用户名而非用户编号 | L2 | backend/app/models/exam.py、backend/app/schemas/exam.py、backend/app/api/v1/exams.py、frontend/src/types/index.ts、frontend/src/pages/ExamList.vue、ExamDetail.vue、docs/* | 后端 compileall：通过；前端 type-check：通过 | 手工验证：共享试卷列表创建者列显示用户名 | 无 |
+| 2026-08-06 | 创建试卷题数保护 + 官方试卷成绩查看：创建对话框按题型显示题库可用题数、超限红色警告并禁止创建（后端原有 400 校验兜底）；官方试卷段新增「成绩」按钮（管理员）弹窗展示参与人数/平均分/全员排名 | L2 | frontend/src/pages/ExamList.vue、docs/* | 前端 type-check：通过；后端 compileall：通过（后端未改动，回归确认） | 手工验证：题库不足题数时前端即时拦截且提交后端 400 兜底；管理员点击官方试卷「成绩」查看全员排名 | 无 |
+| 2026-08-06 | 导出接口 500 修复 + 导出按钮移入成绩弹窗：`export_exam_results` 误用 `a.answers not in accuracy_by_user`（dict 不可哈希触发 TypeError），改为 `a.user_id not in accuracy_by_user`；官方试卷操作列移除「导出成绩」按钮，移至「成绩」弹窗 footer | L2 | backend/app/api/v1/exams.py、frontend/src/pages/ExamList.vue、docs/* | 后端 compileall：通过；前端 type-check：通过；API 实测 GET /exams/10/export 返回 200 且 CSV 内容正确 | 手工验证：成绩弹窗内导出 CSV 下载正常；操作列按钮布局正常 | 无 |
 
 ### 变更记录
 | 日期 | 变更内容 |
 |------|---------|
+| 2026-08-06 | 创建试卷题数保护：创建对话框实时显示所选题库各题型可用题数（GET /questions 的 X-Total-Count），配置题数超限时输入框红框 + 红色警告并禁止创建；后端 `create_exam` 题数不足 400 校验保持兜底 |
+| 2026-08-06 | 官方试卷成绩查看：组卷列表官方试卷段新增「成绩」按钮（仅管理员），弹窗展示参与人数、平均分与全员成绩排名（复用 GET /exams/{id}/rankings） |
+| 2026-08-06 | 导出成绩按钮移入「成绩」弹窗 footer；修复 `GET /exams/{id}/export` 对有提交记录的考试导出时 500（`a.answers not in accuracy_by_user` 对 dict 哈希触发 TypeError，改为按 `user_id` 判断） |
 | 2026-06-02 | 个人看板按题库划分统计：上排全局概览卡片 + 下方题库筛选 + 选中题库统计卡片 + 各题型正确率 + 最近成绩 |
 | 2026-06-02 | 排行榜总分/平均分/正确率支持 `bank_id` 筛选题库；贡献榜和练习题数榜保持全局统计 |
 | 2026-06-02 | 错题本新增按题库筛选功能 |
@@ -686,5 +696,7 @@
 | 2026-06-22 | 学情分析修复：sort 死代码、N+1 查询、practice_questions 更名为 practice_items、题干截断移除、空状态修复、generateBank 重复提示移除 |
 | 2026-06-22 | `AnalysisQuestion.correct_count` 改为可选字段，匹配 dashboard 响应 |
 | 2026-06-22 | `update_wrong_on_correct` 未用参数标记为 `_db_session` |
+| 2026-08-06 | 考试/练习模式支持打乱选项顺序：Exam 新增 shuffle_options 字段（迁移 012）；GET /exams/{id}/questions 在 exam.shuffle_options=true 时打乱单选/多选选项；GET /questions/practice 新增 shuffle_options 参数；练习配置页与创建试卷对话框新增「打乱选项顺序」开关；判分基于选项文本不受顺序影响 |
+| 2026-08-06 | 考试列表创建者显示用户名：ExamOut 新增 creator_name 字段（Exam.creator relationship 解析），前端创建者列由 `#编号` 改为显示用户名 |
 
-最后更新：2026-06-22
+最后更新：2026-08-06

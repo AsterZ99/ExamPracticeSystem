@@ -278,14 +278,15 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 ### 4.3 组卷与练习
 - **GET /api/v1/exams** – 获取所有组卷列表（含 sections 配置；用户可见 official + shared + 本人创建）
-- **POST /api/v1/exams** – 创建组卷（sections 定义题型/题数/每题分值，总分必须=100；支持 `visibility` 字段）
+- **POST /api/v1/exams** – 创建组卷（sections 定义题型/题数/每题分值，总分必须=100；支持 `visibility` 字段）；支持 `shuffle_options` 字段（打乱选项顺序）
 - **GET /api/v1/exams/{id}** – 获取组卷信息（含 sections）
-- **GET /api/v1/exams/{id}/questions** – 根据 sections 从题库中随机抽取题目（按题型分组返回）
+- **GET /api/v1/exams/{id}/questions** – 根据 sections 从题库中随机抽取题目（按题型分组返回）；当试卷 `shuffle_options=true` 时，单选题/多选题选项顺序随机打乱
 - **PATCH /api/v1/exams/{id}/visibility** – 更新试卷可见性（创建者可切换 private↔shared，管理员可设 official）
 - **POST /api/v1/exams/{id}/submit** – 提交答案，返回 `AttemptResult`（含每题正确/错误详情）
 - **GET /api/v1/exams/{id}/results** – 获取组卷所有提交记录
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜（得分降序）
 - **GET /api/v1/exams/{id}/export** – 导出组卷所有提交记录为 CSV（管理员，返回文件下载）
+- **GET /api/v1/questions/practice**：自由练习抽题（types/order/limit/bank_id 过滤；order=random 打乱题目顺序；shuffle_options=true 打乱单选/多选选项顺序）
 
 答题判分统一走后端答案判定逻辑：单选/判断去除空白并忽略大小写；多选题按选项集合比较，用户提交顺序不影响正确性；填空/简答去除首尾空白后比较。
 
@@ -522,4 +523,4 @@ python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 
 ---
 
-最后更新：2026-06-02
+最后更新：2026-08-06

@@ -1,5 +1,6 @@
 import csv
 import io
+import random
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
@@ -29,11 +30,23 @@ def _exam_to_out(exam: Exam) -> ExamOut:
         name=exam.name,
         duration_minutes=exam.duration_minutes,
         creator_id=exam.creator_id,
+        creator_name=exam.creator.username if exam.creator else None,
         visibility=exam.visibility,
+        shuffle_options=exam.shuffle_options,
         create_time=exam.create_time,
         bank_id=exam.bank_id,
         sections=exam.sections if hasattr(exam, "sections") and exam.sections else [],
     )
+
+
+def _shuffled_question_out(q: Question) -> QuestionOut:
+    """返回选项已打乱的 QuestionOut（仅 single/multiple 且选项数 > 2 时打乱）。"""
+    out = QuestionOut.model_validate(q)
+    if q.type in ("single", "multiple") and q.options and len(q.options) > 2:
+        shuffled = list(q.options)
+        random.shuffle(shuffled)
+        out.options = shuffled
+    return out
 
 
 def _ensure_exam_visible(exam: Exam, user: User) -> None:
@@ -92,6 +105,7 @@ def create_exam(
         creator_id=user_id,
         visibility=visibility,
         bank_id=body.bank_id,
+        shuffle_options=body.shuffle_options,
     )
     db.add(exam)
     db.flush()
@@ -139,15 +153,16 @@ def get_exam_questions(exam_id: int, db: Session = Depends(get_db), current_user
                 .all()
             )
             questions.extend(qs)
-        return questions
-
-    if exam.question_ids:
+    elif exam.question_ids:
         questions = db.query(Question).filter(Question.id.in_(exam.question_ids)).all()
         id_order = {qid: i for i, qid in enumerate(exam.question_ids)}
         questions.sort(key=lambda q: id_order.get(q.id, 0))
-        return questions
+    else:
+        return []
 
-    return []
+    if exam.shuffle_options:
+        return [_shuffled_question_out(q) for q in questions]
+    return questions
 
 
 @router.post("/{exam_id}/submit", response_model=AttemptResult)
@@ -342,7 +357,7 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
     accuracy_by_user: dict[int, dict] = {}
     for a in attempts:
         scores_by_user.setdefault(a.user_id, []).append(a.score)
-        if a.answers not in accuracy_by_user:
+        if a.user_id not in accuracy_by_user:
             accuracy_by_user.setdefault(a.user_id, {"correct": 0, "total": 0})
         if a.answers:
             for qid_str, ua in a.answers.items():

@@ -416,6 +416,7 @@ onMounted(async () => {
     if (route.query.single_answer) params.single_answer = route.query.single_answer as string
     if (route.query.exclude_all_correct_multi) params.exclude_all_correct_multi = route.query.exclude_all_correct_multi as string
     if (route.query.judge_answer) params.judge_answer = route.query.judge_answer as string
+    if (route.query.shuffle_options) params.shuffle_options = route.query.shuffle_options as string
   const res = await http.get('/questions/practice', { params })
   questions.value = res.data
   loading.value = false

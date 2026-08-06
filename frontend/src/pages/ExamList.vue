@@ -26,7 +26,7 @@
       <el-table-column label="操作" width="320">
         <template #default="{ row }">
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
-          <el-button v-if="isAdmin" @click="exportResults(row.id)" size="small">导出成绩</el-button>
+          <el-button v-if="isAdmin" type="success" size="small" @click="showRankings(row)">成绩</el-button>
           <el-button v-if="isAdmin" @click="openRename(row)" size="small" type="warning">重命名</el-button>
           <el-button v-if="isAdmin" @click="handleDelete(row)" size="small" type="danger">删除</el-button>
         </template>
@@ -47,7 +47,7 @@
           </template>
         </el-table-column>
         <el-table-column label="创建者" width="100">
-          <template #default="{ row }">{{ row.creator_id ? `#${row.creator_id}` : '-' }}</template>
+          <template #default="{ row }">{{ row.creator_name || '-' }}</template>
         </el-table-column>
       <el-table-column label="创建时间">
         <template #default="{ row }">{{ formatTime(row.create_time) }}</template>
@@ -111,16 +111,31 @@
         <el-form-item label="考试时长（分）">
           <el-input-number v-model="form.durationMinutes" :min="1" :max="180" />
         </el-form-item>
+        <el-form-item label="打乱选项顺序">
+          <el-checkbox v-model="form.shuffleOptions">答题时随机打乱单选题/多选题的选项顺序</el-checkbox>
+        </el-form-item>
 
         <el-divider content-position="left">题型配置</el-divider>
 
         <div v-for="sec in form.sections" :key="sec.type" class="section-row">
-          <span class="section-label">{{ typeLabel(sec.type) }}</span>
+          <span class="section-label">
+            {{ typeLabel(sec.type) }}<span class="bank-hint">（题库 {{ bankStats[sec.type] ?? '-' }} 题）</span>
+          </span>
           <span class="section-fields">
-            <el-input-number v-model="sec.count" :min="0" :max="999" size="small" style="width:100px" />
+            <el-input-number
+              v-model="sec.count"
+              :min="0"
+              :max="999"
+              size="small"
+              style="width:100px"
+              :class="{ 'over-limit-input': bankStats[sec.type] !== undefined && sec.count > bankStats[sec.type] }"
+            />
             <span class="sep">题 × </span>
             <el-input-number v-model="sec.score" :min="1" :max="999" size="small" style="width:100px" />
             <span class="sep">分/题 = {{ sec.count * sec.score }}分</span>
+            <span v-if="bankStats[sec.type] !== undefined && sec.count > bankStats[sec.type]" class="over-limit-warning">
+              超限，题库仅 {{ bankStats[sec.type] }} 题
+            </span>
           </span>
         </div>
 
@@ -179,11 +194,34 @@
         <el-button type="primary" @click="doRename" :loading="renaming">确认</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="showRankingsVisible" :title="`成绩情况 - ${rankingsExam?.name || ''}`" width="600px">
+      <template v-if="rankingsExam">
+        <div v-if="rankings.length > 0" class="rankings-summary">
+          参与人数 <strong>{{ rankings.length }}</strong> 人 · 平均分 <strong>{{ rankingsAvgScore }}</strong> 分
+        </div>
+        <el-table :data="rankings" border stripe v-loading="rankingsLoading" style="width:100%">
+          <el-table-column prop="rank" label="排名" width="70" />
+          <el-table-column prop="username" label="用户名" />
+          <el-table-column prop="score" label="分数" width="90" />
+          <el-table-column label="提交时间">
+            <template #default="{ row }">{{ formatTime(row.time) }}</template>
+          </el-table-column>
+        </el-table>
+        <el-empty v-if="!rankingsLoading && rankings.length === 0" description="暂无成绩记录" />
+      </template>
+      <template #footer>
+        <template v-if="rankingsExam">
+          <el-button type="warning" @click="exportResults(rankingsExam.id)">导出成绩</el-button>
+        </template>
+        <el-button @click="showRankingsVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import http from '../services/http'
 import { useUserStore } from '../store/user'
 import type { Exam, QuestionBank } from '../types'
@@ -212,6 +250,71 @@ const visibilityTagTypes: Record<string, string> = {
 
 const types = ['single', 'multiple', 'judge', 'fill', 'essay']
 
+// --- Feature A: Bank stats for question count protection ---
+const bankStats = ref<Record<string, number>>({})
+const statsLoading = ref(false)
+
+async function loadBankStats(bankId: number) {
+  statsLoading.value = true
+  bankStats.value = {}
+  try {
+    const results = await Promise.all(
+      types.map(async (t) => {
+        try {
+          const res = await http.get('/questions', { params: { bank_id: bankId, types: t, limit: 1 } })
+          const total = parseInt(res.headers['x-total-count'] as string, 10)
+          if (!isNaN(total)) return { type: t, total }
+        } catch {
+          // silent — http interceptor already shows error
+        }
+        return null
+      }),
+    )
+    const stats: Record<string, number> = {}
+    for (const r of results) {
+      if (r) stats[r.type] = r.total
+    }
+    bankStats.value = stats
+  } finally {
+    statsLoading.value = false
+  }
+}
+
+// --- Feature B: Rankings dialog ---
+interface RankingsItem {
+  rank: number
+  user_id: number
+  username: string
+  score: number
+  time: string
+}
+
+const showRankingsVisible = ref(false)
+const rankingsExam = ref<Exam | null>(null)
+const rankings = ref<RankingsItem[]>([])
+const rankingsLoading = ref(false)
+
+const rankingsAvgScore = computed(() => {
+  if (rankings.value.length === 0) return '0.0'
+  const sum = rankings.value.reduce((acc, r) => acc + r.score, 0)
+  return (sum / rankings.value.length).toFixed(1)
+})
+
+async function showRankings(exam: Exam) {
+  rankingsExam.value = exam
+  showRankingsVisible.value = true
+  rankingsLoading.value = true
+  rankings.value = []
+  try {
+    const res = await http.get(`/exams/${exam.id}/rankings`)
+    rankings.value = res.data as RankingsItem[]
+  } catch {
+    // http interceptor handles error display
+  } finally {
+    rankingsLoading.value = false
+  }
+}
+
 const officialExams = computed(() => exams.value.filter((e) => e.visibility === 'official'))
 const sharedExams = computed(() => exams.value.filter((e) => e.visibility === 'shared' && e.creator_id !== userStore.user?.id))
 const personalExams = computed(() => exams.value.filter((e) => e.creator_id === userStore.user?.id))
@@ -219,6 +322,7 @@ const personalExams = computed(() => exams.value.filter((e) => e.creator_id === 
 const form = ref({
   name: '',
   durationMinutes: 30,
+  shuffleOptions: false,
   bank_id: null as number | null,
   sections: types.map((t) => ({ type: t, count: 0, score: 2 })),
 })
@@ -229,7 +333,21 @@ const canCreate = computed(() => {
   if (!form.value.bank_id) return false
   if (!form.value.name.trim()) return false
   if (totalScore.value !== 100) return false
+  // Block if any section exceeds available bank questions
+  for (const sec of form.value.sections) {
+    const available = bankStats.value[sec.type]
+    if (available !== undefined && sec.count > available) return false
+  }
   return form.value.sections.some((s) => s.count > 0)
+})
+
+// Load bank stats when bank_id changes
+watch(() => form.value.bank_id, (newBankId) => {
+  if (newBankId) {
+    loadBankStats(newBankId)
+  } else {
+    bankStats.value = {}
+  }
 })
 
 function formatTime(ts: string | null): string {
@@ -262,9 +380,14 @@ function openCreate(official: boolean) {
   createMode.value = official ? 'official' : 'personal'
   form.value.name = ''
   form.value.durationMinutes = 30
+  form.value.shuffleOptions = false
   form.value.bank_id = banks.value.length > 0 ? banks.value[0].id : null
   form.value.sections = types.map((t) => ({ type: t, count: 0, score: 2 }))
   showCreate.value = true
+  // Load bank stats for the default bank
+  if (form.value.bank_id) {
+    loadBankStats(form.value.bank_id)
+  }
 }
 
 async function changeVisibility(exam: Exam, target: string) {
@@ -310,6 +433,7 @@ async function createExam() {
       bank_id: form.value.bank_id,
       sections,
       visibility: createMode.value === 'official' ? 'official' : 'private',
+      shuffle_options: form.value.shuffleOptions,
     })
     ElMessage.success(createMode.value === 'official' ? '官方试卷创建成功' : '个人试卷创建成功')
     showCreate.value = false
@@ -385,4 +509,8 @@ async function handleDelete(exam: Exam) {
 .detail-section-formula { color: var(--el-text-color-regular); }
 .detail-section-total { margin-left: auto; font-weight: 600; color: var(--el-text-color-primary); }
 .detail-total { display: flex; justify-content: space-between; font-size: 16px; font-weight: 700; color: var(--el-color-primary); }
+.bank-hint { font-size: 12px; color: var(--el-text-color-secondary); font-weight: 400; margin-left: 4px; }
+.over-limit-input :deep(.el-input__wrapper) { box-shadow: 0 0 0 1px var(--el-color-danger) inset; }
+.over-limit-warning { color: var(--el-color-danger); font-size: 12px; margin-left: 8px; white-space: nowrap; }
+.rankings-summary { margin-bottom: 16px; font-size: 14px; color: var(--el-text-color-regular); }
 </style>

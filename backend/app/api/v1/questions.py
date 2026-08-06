@@ -6,6 +6,7 @@ import openpyxl
 import csv
 import io
 import json
+import random
 import re
 
 from app.core.database import get_db
@@ -275,6 +276,16 @@ def list_questions(
     return all_qs[skip : skip + limit]
 
 
+def _shuffled_question_out(q: Question) -> QuestionOut:
+    """返回选项已打乱的 QuestionOut（仅 single/multiple 且选项数 > 2 时打乱）。"""
+    out = QuestionOut.model_validate(q)
+    if q.type in ("single", "multiple") and q.options and len(q.options) > 2:
+        shuffled = list(q.options)
+        random.shuffle(shuffled)
+        out.options = shuffled
+    return out
+
+
 @router.get("/practice", response_model=list[QuestionOut])
 def practice_questions(
     types: str = Query("", description="comma-separated question types, e.g. 'single,multiple'"),
@@ -284,6 +295,7 @@ def practice_questions(
     single_answer: str | None = Query(None, description="Filter single-choice by answer option(s), comma-separated for multiple e.g. A,B,C"),
     exclude_all_correct_multi: bool = Query(False, description="Exclude multiple-choice where all options are correct"),
     judge_answer: str | None = Query(None, description="Filter judge by answer (正确/错误)"),
+    shuffle_options: bool = Query(False, description="Shuffle the order of options for single/multiple questions"),
     db: Session = Depends(get_db),
     _user_id: int = Depends(get_current_user_id),
 ):
@@ -297,11 +309,13 @@ def practice_questions(
     if any([single_answer, exclude_all_correct_multi, judge_answer]):
         all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
     if order == "random":
-        import random as _random
-        _random.shuffle(all_qs)
+        random.shuffle(all_qs)
     else:
         all_qs.sort(key=lambda x: x.id)
-    return all_qs[:limit]
+    result = all_qs[:limit]
+    if shuffle_options:
+        return [_shuffled_question_out(q) for q in result]
+    return result
 
 
 @router.get("/{question_id}", response_model=QuestionOut)
