@@ -278,7 +278,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 ### 4.3 组卷与练习
 - **GET /api/v1/exams** – 获取所有组卷列表（含 sections 配置；用户可见 official + shared + 本人创建）
-- **POST /api/v1/exams** – 创建组卷（sections 定义题型/题数/每题分值，总分必须=100；支持 `visibility` 字段）；支持 `shuffle_options` 字段（打乱选项顺序）
+- **POST /api/v1/exams** – 创建组卷（sections 定义题型/题数/每题分值，总分必须=100；`question_type` 不允许重复，重复返回 400；支持 `visibility` 字段）；支持 `shuffle_options` 字段（打乱选项顺序）
 - **GET /api/v1/exams/{id}** – 获取组卷信息（含 sections）
 - **GET /api/v1/exams/{id}/questions** – 根据 sections 从题库中随机抽取题目（按题型分组返回）；当试卷 `shuffle_options=true` 时，单选题/多选题选项顺序随机打乱
 - **PATCH /api/v1/exams/{id}/visibility** – 更新试卷可见性（创建者可切换 private↔shared，管理员可设 official）
@@ -308,7 +308,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/analysis/dashboard** – 分析仪表盘：整体正确率、活跃用户数、难题Top10、高频错题Top10（可选 `bank_id`）；返回 `practice_items`（练习答题次数）、`exam_attempts`（考试提交次数）
 - **GET /api/v1/analysis/questions** – 每题分析：正确率、错题次数（累加 wrong_count，可选 `bank_id`/`min_attempts`/`sort`/`limit`）
 - **GET /api/v1/analysis/admin-dashboard** – 管理员数据看板：用户活跃排行、题库使用统计、题型正确率、最近提交记录（仅管理员）
-- **POST /api/v1/analysis/generate-bank** – 生成易错题题库（`name`/`threshold`/`max_questions`/`source_bank_id`），`source_config` 记录分析源
+- **POST /api/v1/analysis/generate-bank** – 生成易错题题库（`name`/`threshold`/`max_questions`/`source_bank_id`），命中题目会完整复制进新题库（原题库不变），`source_config` 记录分析源与来源题目 ID
 - **POST /api/v1/analysis/record-practice-mistakes** – 记录自由练习中的错题（`list[{question_id, user_answer}]`），upsert 到 Wrong 表
 
 ### 4.6 答题记录详情
@@ -349,7 +349,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | `/browse` | 背题模式配置 | 登录用户 | 选择题库/题型/题数 |
 | `/browse/session` | 背题模式浏览 | 登录用户 | 直接看题+答案+解析，可提交知识补充 |
 | `/dashboard` | 个人看板 | 登录用户 |
-| `/wrongs` | 错题本 | 登录用户 |
+| `/wrongs` | 错题本 | 登录用户 | 列表/筛选/移除/清空；重练模式逐题作答即时反馈，答后可查看解析并提交知识补充 |
 | `/rankings` | 排行榜 | 登录用户 | 全局排行榜 |
 | `/analysis` | 学情分析 | 登录用户 | 整体正确率/难题Top10/高频错题 |
 | `/admin` | 题库管理 | 管理员 |
@@ -503,6 +503,13 @@ docker compose exec frontend sh
 docker compose exec db psql -U postgres -d exam_system
 ```
 
+宿主机后端端口默认映射为 8000；若该端口被其他程序或 Windows 保留，可仅调整宿主机端口，容器内端口和前端反代地址保持不变：
+
+```powershell
+$env:BACKEND_PORT = "18000"
+docker compose up -d --build
+```
+
 ### 8.4 联调对照表
 | 场景 | 后端命令 | 前端命令 | 访问地址 |
 |------|---------|---------|---------|
@@ -519,8 +526,8 @@ python scripts/smoke-api.py
 python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 ```
 
-脚本覆盖登录、管理员建题库、建题、建卷、普通用户抽题/提交、错题、排行榜、未登录 403、跨用户看板 403、多选顺序无关判分。默认使用管理员账号 `admin / admin123`，会创建带 `smoke_` 前缀的测试用户、题库、题目和试卷。
+脚本覆盖登录、管理员建题库、建题、建卷、普通用户抽题/提交、错题、排行榜、未登录 403、跨用户看板 403、多选顺序无关判分、重复题型拒绝、历史答题详情、CSV 正确率导出、易错题库复制及题库筛选下活跃用户口径。默认使用管理员账号 `admin / admin123`，会创建带 `smoke_` 前缀的测试用户、题库、题目和试卷。
 
 ---
 
-最后更新：2026-08-06
+最后更新：2026-09-03

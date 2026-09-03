@@ -408,11 +408,16 @@
 | 打乱选项顺序 | 已实现 | 考试模式创建试卷时可开启「打乱选项顺序」，练习模式配置页可勾选；后端抽题时随机打乱单选/多选选项顺序，判分基于选项文本不受影响 |
 | 创建试卷题数保护 | 已实现 | 创建试卷对话框显示所选题库各题型可用题数，配置题数超限时红色警告并禁止创建（后端 `create_exam` 原有 400 校验兜底） |
 | 官方试卷成绩查看 | 已实现 | 组卷列表官方试卷段新增「成绩」按钮（仅管理员），弹窗展示参与人数、平均分和全员成绩排名（复用 GET /exams/{id}/rankings） |
+| 易错题库生成修复 | 已实现 | `POST /analysis/generate-bank` 将命中的易错题目复制进新题库（原题库不动），不再产生空壳题库；`source_config` 继续记录分析源与来源题目 ID |
+| 多选题答案判分/展示修复 | 已实现 | 历史详情（GET /attempts/{id}）、成绩 CSV 导出、交卷响应统一改用原始 JSON 值判分，多选数组不再因 `str()` 变成 Python repr 导致恒判错；展示层序列化为逗号分隔文本（前端已兼容） |
+| 组卷重复题型校验 | 已实现 | `POST /exams` 拒绝含重复 `question_type` 的 sections，保证按题型取每题分值时总分恒等于配置总分 |
+| 学情分析活跃用户口径修复 | 已实现 | `/analysis/dashboard` 带 bank_id 筛选时，练习侧与考试侧口径一致：仅命中该题库题目的练习记录才计入活跃用户 |
+| 错题重练知识补充 | 已实现 | 错题本重练模式与练习/考试/背题模式对齐：每题作答并即时反馈后展示 Markdown 解析，并可提交知识补充（复用 `SupplementSubmit.vue`，按题号 key 隔离编辑状态）；后端接口无需改动 |
 
 ### 待验收与风险
 | 项目 | 状态 | 说明 |
 |------|------|------|
-| 全量自动化验收 | 待补充 | 当前文档列出 AC1-AC28，但尚未形成统一脚本化验收套件 |
+| 核心 API 自动化验收 | 已补充 | `scripts/smoke-api.py` 已覆盖核心 API 链路及本次修复专项；前端视觉交互与计时器 AC18-AC22 仍需浏览器手工验收 |
 | README/开发文档一致性 | 已整理 | 2026-05-24 已统一启动端口、默认账号、自动建表说明和文档职责 |
 | 局域网并发验证 | 待实测 | 需求目标为几十人同时使用，需在真实部署环境或压测环境验证 |
 | 迁移机制 | 已改进 | 已用 Alembic 版本化迁移替代 `_migrate()`，基线迁移 `001_initial_schema.py` 覆盖全部 7 张表 |
@@ -424,6 +429,7 @@
 | 日期 | 任务 | 等级 | 改动文件 | 检查命令及结果 | 验收映射 | 风险/后续 |
 |------|------|------|----------|----------------|----------|-----------|
 | YYYY-MM-DD | 简述任务 | L1/L2/L3 | 文件列表 | 命令：通过/失败原因 | ACx/手工验证项 | 无/具体风险 |
+| 2026-09-03 | 补齐环境并完成本次改动验收：增强 API smoke、配置 Docker 后端宿主机端口、同步文档 | L3 | docker-compose.yml、.gitignore、scripts/smoke-api.py、backend/app/api/v1/{analysis.py,attempts.py,exams.py}、frontend/src/pages/Wrongs.vue、docs/* | `backend/.venv/Scripts/python.exe -m compileall app`：通过；`pnpm run type-check`：通过；`pnpm run build`：通过；`python -m py_compile scripts/smoke-api.py`：通过；`git diff --check`：通过；Docker 镜像构建、Alembic 001-012、API smoke：通过；Docker 前端静态页及认证反代：通过 | AC5、AC9、AC13-AC17、AC23、AC26、AC28；专项覆盖多选历史详情/CSV 判分、重复题型校验、易错题库复制、题库筛选活跃用户口径；AC18-AC22 仍需浏览器手工验证 | 默认端口仍为 8000；本机若被 Windows 保留可设置 `BACKEND_PORT=18000`；Docker smoke 会创建带时间戳的测试数据，未清理 |
 | 2026-05-24 | 修复接口权限、用户数据隔离、答案判定和题目 bank_id | L2 | backend/app/api/v1/*、backend/app/core/security.py、backend/app/services/answers.py、backend/app/schemas/question.py、frontend/src/pages/ExamDetail.vue、frontend/src/pages/PracticeConfig.vue、frontend/src/types/index.ts、docs/* | 后端 `python -m compileall app`：通过；答案判定小测试：通过；前端 `npm run type-check`：未执行成功，当前 Codex 会话无法识别新安装的 npm/pnpm/vue-tsc | AC5、AC9、AC12、AC14、AC15、AC16、AC17、AC23、AC25、AC26、AC27、AC28；补充：本人/管理员访问控制、多选顺序无关判分与高亮 | 前端类型检查需在 Node/NVM PATH 生效后补跑；启动迁移仍建议后续改为 Alembic |
 | 2026-05-24 | 补充导入校验、迁移日志和学情错题统计优化 | L2 | backend/app/main.py、backend/app/api/v1/questions.py、backend/app/api/v1/analysis.py、backend/app/schemas/*、docs/* | 后端 `python -m compileall app`：通过 | AC10、AC10b、AC12；补充：无效导入参数返回 400、错题次数累加 wrong_count、启动迁移失败可记录日志 | `requirements.txt` 已由用户删除，后端依赖以 `pyproject.toml`/`uv.lock` 为准；后续建议引入 Alembic |
 | 2026-05-24 | 新增后续优化需求池 | L1 | docs/requirements/FutureImprovements.md、docs/requirements/ExamPracticeSystem.md | 文档一致性检查：通过 | 补充：P0/P1/P2 后续需求、验收标准、建议等级和开发顺序 | 后续领取任务时需将对应条目状态更新 |
@@ -477,6 +483,11 @@
 ### 变更记录
 | 日期 | 变更内容 |
 |------|---------|
+| 2026-08-22 | 错题重练模式同步知识补充能力：`Wrongs.vue` 重练流程在每题即时反馈（答完）后展示解析（MdPreview）与知识补充入口（SupplementSubmit 按 `currentRetryQuestion.id` 加 key，切换题目重置编辑器状态），与练习/考试/背题模式行为一致；无后端改动 |
+| 2026-08-22 | 修复生成易错题题库为空壳：`POST /analysis/generate-bank` 创建题库后（flush 取 id）将选中题目按 type/content/options/answer/score/explanation/tags 完整复制进新题库，原题库数据不变；`source_config.question_ids` 保留来源题目 ID 供追溯 |
+| 2026-08-22 | 修复多选题答案被 `str()` 破坏导致误判：`GET /attempts/{id}` 历史详情、`GET /exams/{id}/export` CSV 正确率统计、`POST /exams/{id}/submit` 响应中的 `user_answer` 展示文本统一调整——判分一律传原始值（多选为数组），展示序列化为 `", ".join`；前端 AttemptDetail 的 `getArrAnswer` 本就兼容逗号分隔 |
+| 2026-08-22 | `POST /exams` 新增 sections 题型唯一性校验（重复 `question_type` 返回 400）：此前判分端点按题型建 dict 取每题分值，同类型多 section 时仅最后一个分值生效，实际总分≠配置总分 100 |
+| 2026-08-22 | `/analysis/dashboard` 活跃用户口径修复：带 bank_id 筛选时练习侧补齐与考试侧一致的 `has_match` 守卫，未命中筛选题库的练习记录不再把用户计入 active_users |
 | 2026-08-06 | 创建试卷题数保护：创建对话框实时显示所选题库各题型可用题数（GET /questions 的 X-Total-Count），配置题数超限时输入框红框 + 红色警告并禁止创建；后端 `create_exam` 题数不足 400 校验保持兜底 |
 | 2026-08-06 | 官方试卷成绩查看：组卷列表官方试卷段新增「成绩」按钮（仅管理员），弹窗展示参与人数、平均分与全员成绩排名（复用 GET /exams/{id}/rankings） |
 | 2026-08-06 | 导出成绩按钮移入「成绩」弹窗 footer；修复 `GET /exams/{id}/export` 对有提交记录的考试导出时 500（`a.answers not in accuracy_by_user` 对 dict 哈希触发 TypeError，改为按 `user_id` 判断） |

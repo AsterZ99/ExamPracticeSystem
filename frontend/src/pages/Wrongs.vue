@@ -143,6 +143,16 @@
               <span v-if="!retryFeedback.correct">正确答案：{{ formatRetryAnswer(currentRetryQuestion.answer, currentRetryQuestion.type) }}</span>
             </div>
           </div>
+
+          <template v-if="retryFeedback">
+            <div v-if="currentRetryQuestion.explanation" class="explanation-box">
+              <div class="explanation-title">解析</div>
+              <div class="explanation-content"><MdPreview :modelValue="currentRetryQuestion.explanation" /></div>
+            </div>
+            <div class="supplement-wrapper">
+              <SupplementSubmit :key="currentRetryQuestion.id" :question-id="currentRetryQuestion.id" />
+            </div>
+          </template>
         </el-card>
 
         <div class="bottom-bar">
@@ -164,6 +174,9 @@ import { useUserStore } from '../store/user'
 import http from '../services/http'
 import type { Question, QuestionBank } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import SupplementSubmit from '../components/SupplementSubmit.vue'
+import { MdPreview } from 'md-editor-v3'
+import 'md-editor-v3/lib/style.css'
 
 interface WrongQuestion extends Question {
   wrong_count: number
@@ -551,6 +564,11 @@ async function finishRetry() {
 .feedback-icon { font-size: 24px; font-weight: 700; }
 .feedback-text { font-size: 14px; }
 .feedback-text span { display: block; margin-top: 2px; color: var(--el-text-color-secondary); }
+
+.explanation-box { margin-top: 16px; padding: 12px 16px; background: var(--el-color-warning-light-9); border-left: 4px solid var(--el-color-warning); border-radius: 4px; }
+.explanation-title { font-weight: 600; font-size: 14px; color: var(--el-color-warning); margin-bottom: 6px; }
+.explanation-content { margin-top: 6px; }
+.supplement-wrapper { margin-top: 8px; }
 
 .bottom-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
 .nav-buttons { display: flex; gap: 8px; }

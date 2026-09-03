@@ -48,4 +48,13 @@
 
 ---
 
-最后更新：2026-05-29
+## 新增待解决问题
+
+### Q1: SupplementSubmit 切换题目时编辑器状态残留
+- **现象**：`SupplementSubmit.vue` 内部仅监听 `showForm` 拉取内容；展开编辑框后直接切换题目（背题/考试/历史详情页跨题导航时组件实例不销毁），`question-id` prop 已变化但编辑器仍保留上一题内容，此时提交会把旧内容提交到新题目的补充接口。
+- **诊断**：组件状态（content/showForm）不随 `question-id` 重置，父级未加 `:key`。错题重练（Wrongs.vue）接入时已用 `:key="question.id"` 规避；BrowseSession/ExamDetail/AttemptDetail 等既有使用点未处理。
+- **建议方案**：在 `SupplementSubmit.vue` 内用 `watch(() => props.questionId, ...)` 重置 content/showForm/submitted/isEditing，或各使用点统一加 `:key`；两者任选其一即可。
+
+---
+
+最后更新：2026-08-22

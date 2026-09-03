@@ -85,6 +85,11 @@ def create_exam(
     if visibility == "official" and (not user or user.role != "admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admin can create official exams")
 
+    section_types = [s.question_type for s in body.sections]
+    if len(section_types) != len(set(section_types)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Duplicate question_type in sections")
+
     total = sum(s.question_count * s.score_per_question for s in body.sections)
     if total != 100:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
@@ -202,7 +207,11 @@ def submit_exam(
         total_score += per_q_score
 
         raw_user_answer = body.answers.get(str(qid), "")
-        ua = str(raw_user_answer).strip()
+        if isinstance(raw_user_answer, list):
+            # 多选题序列化为逗号分隔文本用于展示（判分仍用原始值）
+            ua = ", ".join(str(item) for item in raw_user_answer)
+        else:
+            ua = str(raw_user_answer).strip()
         correct = is_correct_answer(raw_user_answer, question.answer, question.type)
 
         # Only record wrong/correct for questions the user actually answered
@@ -365,7 +374,8 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
                 q = questions.get(qid)
                 if q:
                     accuracy_by_user[a.user_id]["total"] += 1
-                    if is_correct_answer(str(ua).strip(), q.answer, q.type):
+                    # 直接传原始值：多选题为列表，str() 会破坏归一化判分
+                    if is_correct_answer(ua, q.answer, q.type):
                         accuracy_by_user[a.user_id]["correct"] += 1
 
     all_scores = [a.score for a in attempts]

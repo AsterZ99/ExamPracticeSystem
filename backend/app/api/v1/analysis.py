@@ -184,6 +184,7 @@ def analysis_dashboard(
         answers = pa.answers or {}
         if not answers:
             continue
+        has_match = False
         for str_qid, user_answer in answers.items():
             try:
                 qid = int(str_qid)
@@ -191,6 +192,7 @@ def analysis_dashboard(
                 continue
             if qid not in q_answers:
                 continue
+            has_match = True
             qt = q_type[qid]
             practice_items += 1
             if qt not in type_stats:
@@ -202,7 +204,9 @@ def analysis_dashboard(
                 type_stats[qt]["correct"] += 1
             else:
                 wrong_users.setdefault(qid, set()).add(pa.user_id)
-        active_users.add(pa.user_id)
+        # 与考试侧口径一致：仅当本次练习命中筛选题库的题目时才计入活跃用户
+        if has_match:
+            active_users.add(pa.user_id)
 
     total_correct = sum(correct_count.values())
     total_answered = sum(total_count.values())
@@ -411,6 +415,7 @@ def generate_mistake_bank(
 
     selected = selected[:max_questions]
 
+    id_to_question = {q.id: q for q in questions}
     bank = QuestionBank(
         name=name,
         description=description,
@@ -424,6 +429,21 @@ def generate_mistake_bank(
         },
     )
     db.add(bank)
+    db.flush()  # 先拿到 bank.id
+
+    # 将易错题目复制进新题库（原题库保持不动），否则生成的题库是空壳
+    for qid in selected:
+        src = id_to_question[qid]
+        db.add(Question(
+            type=src.type,
+            content=src.content,
+            options=src.options,
+            answer=src.answer,
+            score=src.score,
+            explanation=src.explanation,
+            tags=list(src.tags or []),
+            bank_id=bank.id,
+        ))
     db.commit()
     db.refresh(bank)
     return bank

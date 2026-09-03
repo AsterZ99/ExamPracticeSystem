@@ -50,8 +50,13 @@ def get_attempt_detail(attempt_id: int, db: Session = Depends(get_db), current_u
         section = sections_map.get(q.type)
         per_q_score = section.score_per_question if section else (q.score or 1)
         total_score += per_q_score
-        user_answer = str(attempt.answers.get(qid_str, "")).strip()
-        correct = is_correct_answer(user_answer, q.answer, q.type)
+        raw_user_answer = attempt.answers.get(qid_str, "")
+        if isinstance(raw_user_answer, list):
+            # 多选题存的是数组，序列化为逗号分隔文本用于展示（判分仍用原始值）
+            user_answer = ", ".join(str(item) for item in raw_user_answer)
+        else:
+            user_answer = str(raw_user_answer).strip()
+        correct = is_correct_answer(raw_user_answer, q.answer, q.type)
         details.append(QuestionDetail(
             question_id=qid,
             content=q.content,
