@@ -214,16 +214,12 @@ async function confirmReset() {
   try {
     if (resetRequestId.value) {
       await http.put(`/users/admin/password-reset-requests/${resetRequestId.value}`, {
-        username: resetTarget.value,
         password: resetPassword.value,
-        role: 'user',
       })
       await fetchRequests()
     } else {
       await http.put(`/users/admin/users/${resetUserId.value}/reset-password`, {
-        username: resetTarget.value,
         password: resetPassword.value,
-        role: 'user',
       })
     }
     ElMessage.success(`${resetTarget.value} 的密码已重置`)

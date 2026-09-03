@@ -1,5 +1,7 @@
 import json
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc
@@ -524,8 +526,9 @@ from pydantic import BaseModel
 
 class PracticeAnswerItem(BaseModel):
     question_id: int
-    user_answer: str
-    correct: bool
+    user_answer: Any
+    # Kept as an optional compatibility field. The server always recalculates it.
+    correct: bool | None = None
 
 
 class PracticeRecord(BaseModel):
@@ -535,7 +538,7 @@ class PracticeRecord(BaseModel):
 
 class PracticeMistake(BaseModel):
     question_id: int
-    user_answer: str
+    user_answer: Any
 
 
 @router.post("/record-practice-attempt", status_code=status.HTTP_204_NO_CONTENT)
@@ -545,11 +548,27 @@ def record_practice_attempt(
     db: Session = Depends(get_db),
 ):
     """Record a full practice attempt (all answers, correct + wrong)."""
+    question_ids = [a.question_id for a in body.answers]
+    if len(question_ids) != len(set(question_ids)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Duplicate question IDs are not allowed")
+
+    questions = {
+        q.id: q
+        for q in db.query(Question).filter(Question.id.in_(question_ids)).all()
+    }
+    missing = [qid for qid in question_ids if qid not in questions]
+    if missing:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Question not found: {missing[0]}")
+    if body.bank_id is not None:
+        mismatched = [qid for qid in question_ids if questions[qid].bank_id != body.bank_id]
+        if mismatched:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Question does not belong to the selected bank")
+
     answers_dict = {}
     correct_count = 0
     for a in body.answers:
         answers_dict[str(a.question_id)] = a.user_answer
-        if a.correct:
+        if is_correct_answer(a.user_answer, questions[a.question_id].answer, questions[a.question_id].type):
             correct_count += 1
     pa = PracticeAttempt(
         user_id=user_id,
@@ -569,9 +588,24 @@ def record_practice_mistakes(
     db: Session = Depends(get_db),
 ):
     """Record wrong answers from free practice into the Wrong table."""
+    question_ids = [m.question_id for m in body]
+    if len(question_ids) != len(set(question_ids)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Duplicate question IDs are not allowed")
+    questions = {
+        q.id: q
+        for q in db.query(Question).filter(Question.id.in_(question_ids)).all()
+    }
+    missing = [qid for qid in question_ids if qid not in questions]
+    if missing:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Question not found: {missing[0]}")
+    for m in body:
+        question = questions[m.question_id]
+        if is_correct_answer(m.user_answer, question.answer, question.type):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Answer is correct for question {m.question_id}")
+
     for m in body:
         existing = db.query(Wrong).filter(
             Wrong.user_id == user_id, Wrong.question_id == m.question_id
-        ).first()
+        ).with_for_update().first()
         update_wrong_on_incorrect(user_id, m.question_id, existing, db)
     db.commit()

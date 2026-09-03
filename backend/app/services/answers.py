@@ -1,6 +1,8 @@
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
+
+from sqlalchemy.dialects.postgresql import insert
 
 
 def _load_json(value: str) -> Any:
@@ -47,16 +49,35 @@ STREAK_THRESHOLD = 3
 
 def update_wrong_on_correct(user_id: int, question_id: int, wrong_record, _db_session):
     if wrong_record:
-        wrong_record.streak += 1
+        wrong_record.streak = (wrong_record.streak or 0) + 1
+        wrong_record.last_attempt = datetime.now(timezone.utc)
         if wrong_record.streak >= STREAK_THRESHOLD:
             wrong_record.mastered = True
 
 
 def update_wrong_on_incorrect(user_id: int, question_id: int, wrong_record, db_session):
     if wrong_record:
-        wrong_record.wrong_count += 1
+        wrong_record.wrong_count = (wrong_record.wrong_count or 0) + 1
         wrong_record.streak = 0
-        wrong_record.last_attempt = datetime.now()
+        wrong_record.mastered = False
+        wrong_record.last_attempt = datetime.now(timezone.utc)
     else:
         from app.models.wrong import Wrong
-        db_session.add(Wrong(user_id=user_id, question_id=question_id))
+        now = datetime.now(timezone.utc)
+        statement = insert(Wrong).values(
+            user_id=user_id,
+            question_id=question_id,
+            last_attempt=now,
+            wrong_count=1,
+            streak=0,
+            mastered=False,
+        ).on_conflict_do_update(
+            index_elements=["user_id", "question_id"],
+            set_={
+                "wrong_count": Wrong.wrong_count + 1,
+                "streak": 0,
+                "mastered": False,
+                "last_attempt": now,
+            },
+        )
+        db_session.execute(statement)

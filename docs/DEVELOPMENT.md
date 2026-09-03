@@ -71,7 +71,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   │   ├── main.py         # FastAPI 启动入口（lifespan: 建表 + Alembic 迁移 + 数据回填 + 种子管理员）
 │   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis, supplements）
 │   │   ├── core/           # 配置、数据库引擎、JWT 安全
-│   │   ├── models/         # SQLAlchemy ORM 模型（User, QuestionBank, Question, Exam, ExamSection, Attempt, Wrong, KnowledgeSupplement）
+│   │   ├── models/         # SQLAlchemy ORM 模型（User, QuestionBank, Question, Exam, ExamSection, ExamSession, Attempt, Wrong, KnowledgeSupplement）
 │   │   ├── schemas/        # Pydantic 请求/响应（含 AttemptResult 每题结果、知识补充、导入预览）
 │   │   ├── services/       # 核心业务逻辑
 │   │   └── utils/          # 工具类
@@ -181,9 +181,24 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | creator_id | int FK→users | 创建者ID |
 | visibility | varchar(20) | `private`/`shared`/`official`，默认 `private` |
 | bank_id | int FK→question_banks | 所属题库ID |
+| shuffle_options | boolean | 考试/练习抽题时是否打乱单选、多选选项顺序 |
 | create_time | timestamp | 创建时间 |
 
-### 3.6 exam_sections（试卷组成规则）
+### 3.4 exam_sessions（考试会话）
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| id | serial PK | 会话ID |
+| user_id | int FK→users | 参加用户 |
+| exam_id | int FK→exams | 组卷ID |
+| question_ids | json | 本次考试固定的题目ID数组 |
+| question_snapshot | json | 题干、选项、答案、解析和分值快照 |
+| started_at | timestamp | 服务端开始时间 |
+| expires_at | timestamp | 服务端截止时间 |
+| submitted_at | timestamp nullable | 提交时间；未提交时为空 |
+
+考试开始时生成会话并冻结题目集合；提交时必须使用该会话，服务端按快照和 `expires_at` 校验，避免考试期间题库修改或客户端篡改影响成绩。
+
+### 3.5 exam_sections（试卷组成规则）
 | 字段 | 类型 | 描述 |
 |------|------|------|
 | id | serial PK | 记录ID |
@@ -194,7 +209,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 试卷通过 sections 定义组成，答题时自动从题库中按题型随机抽取对应数量题目。总分 = sum(count × score_per_question) = 100。
 
-### 3.4 attempts
+### 3.6 attempts
 | 字段 | 类型 | 描述 |
 |------|------|------|
 | id | serial PK | 尝试记录ID |
@@ -202,6 +217,10 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | exam_id | int FK→exams | 组卷ID |
 | answers | json | `{question_id: user_answer}` |
 | score | int | 得分 |
+| total_score | int nullable | 本次试卷总分快照（旧记录可为空） |
+| question_ids | json nullable | 本次答题题目ID数组 |
+| question_snapshot | json nullable | 本次答题的题目、答案、解析和分值快照 |
+| session_id | int FK→exam_sessions nullable | 关联考试会话 |
 | timestamp | timestamp | 提交时间 |
 
 ### 3.7 knowledge_supplements（知识补充）
@@ -218,7 +237,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 用户提交知识补充 → 管理员审批 → 批准时 content（或编辑后）写入 question.explanation。
 
-### 3.5 wrongs
+### 3.8 wrongs
 | 字段 | 类型 | 描述 |
 |------|------|------|
 | id | serial PK | 错题记录ID |
@@ -226,6 +245,10 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | question_id | int FK→questions | 题目ID |
 | last_attempt | timestamp | 最近一次练习时间 |
 | wrong_count | int | 错误次数 |
+| streak | int | 连续答对次数 |
+| mastered | boolean | 是否已达到掌握阈值 |
+
+`wrongs` 对 `(user_id, question_id)` 建立唯一约束；答错采用并发安全 upsert，答对会更新连续答对状态和最近练习时间。
 
 ---
 
@@ -267,7 +290,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/users/{id}/dashboard** – 个人看板数据（按题库划分的统计数据：考试次数/正确率/错题数/平均分/最高分/题型正确率/得分历史；全局练习题数；仅本人或管理员）
 
 ### 4.2 题库管理（管理员）
-- **GET /api/v1/questions** – 查询题目（可选 type/tag/difficulty 筛选，skip/limit 分页）
+- **GET /api/v1/questions** – 查询题目（可选 type/tag/search/bank_id 筛选，skip/limit 分页）
 - **POST /api/v1/questions** – 创建单题（201）
 - **GET /api/v1/questions/{id}** – 获取单题
 - **PUT /api/v1/questions/{id}** – 编辑题目
@@ -280,15 +303,16 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/exams** – 获取所有组卷列表（含 sections 配置；用户可见 official + shared + 本人创建）
 - **POST /api/v1/exams** – 创建组卷（sections 定义题型/题数/每题分值，总分必须=100；`question_type` 不允许重复，重复返回 400；支持 `visibility` 字段）；支持 `shuffle_options` 字段（打乱选项顺序）
 - **GET /api/v1/exams/{id}** – 获取组卷信息（含 sections）
-- **GET /api/v1/exams/{id}/questions** – 根据 sections 从题库中随机抽取题目（按题型分组返回）；当试卷 `shuffle_options=true` 时，单选题/多选题选项顺序随机打乱
+- **GET /api/v1/exams/{id}/questions** – 兼容旧客户端：根据 sections 从题库随机抽取题目并返回题目/选项/分值，但不返回答案和解析；当试卷 `shuffle_options=true` 时，单选题/多选题选项顺序随机打乱。正式考试应使用 `/start`，因为该接口每次请求可能重新抽题
+- **POST /api/v1/exams/{id}/start** – 创建考试会话（201），返回固定题目快照、`session_id`、`started_at` 和 `expires_at`；开始考试的题目响应会隐藏答案和解析，提交后由服务端结果返回
 - **PATCH /api/v1/exams/{id}/visibility** – 更新试卷可见性（创建者可切换 private↔shared，管理员可设 official）
-- **POST /api/v1/exams/{id}/submit** – 提交答案，返回 `AttemptResult`（含每题正确/错误详情）
+- **POST /api/v1/exams/{id}/submit** – 提交答案，必须携带对应 `session_id` 和完整且顺序一致的 `question_ids`；服务端按会话快照重判并拒绝越权、重复提交和超时请求，返回 `AttemptResult`
 - **GET /api/v1/exams/{id}/results** – 获取组卷所有提交记录
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜（得分降序）
 - **GET /api/v1/exams/{id}/export** – 导出组卷所有提交记录为 CSV（管理员，返回文件下载）
 - **GET /api/v1/questions/practice**：自由练习抽题（types/order/limit/bank_id 过滤；order=random 打乱题目顺序；shuffle_options=true 打乱单选/多选选项顺序）
 
-答题判分统一走后端答案判定逻辑：单选/判断去除空白并忽略大小写；多选题按选项集合比较，用户提交顺序不影响正确性；填空/简答去除首尾空白后比较。
+答题判分统一走后端答案判定逻辑：单选/判断去除空白并忽略大小写；多选题按选项集合比较，用户提交顺序不影响正确性；填空/简答去除首尾空白后比较。考试提交和练习记录均由服务端重新判分，不信任客户端传入的 `correct` 字段。
 
 ### 4.4 提交响应（AttemptResult）
 ```json
@@ -369,7 +393,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
   - 填空/简答题仅交卷后显示答案对比
 - **底部栏**：提交按钮（交卷前）/ 返回按钮（交卷后）
 - 倒计时归零自动交卷
-- 提交时自动发送本次考题的全部 question_ids，后端据此评分
+- 进入考试先调用 `POST /exams/{id}/start` 获取 `session_id`、服务端截止时间和题目快照；提交时发送该会话的完整 `question_ids`，后端按快照评分
 - **底部栏**：提交按钮（交卷前）/ 返回按钮（交卷后）
 - 倒计时归零自动交卷
 
@@ -417,7 +441,7 @@ uv run alembic revision --autogenerate -m "描述变更"
 | 服务 | 镜像 | 端口映射 | 说明 |
 |------|------|---------|------|
 | db | postgres:16-alpine | — | PostgreSQL 数据库，数据持久化到 `pgdata` 卷 |
-| backend | 本地构建 | 8000:8000 | FastAPI + Uvicorn，自动 Alembic 迁移 + 种子管理员 |
+| backend | 本地构建 | `${BACKEND_PORT:-8000}:8000` | FastAPI + Uvicorn，自动 Alembic 迁移 + 种子管理员；宿主机端口冲突时可设置 `BACKEND_PORT` |
 | frontend | 本地构建 | 4074:80 | Nginx 托管前端静态文件 + 反向代理 `/api/` |
 
 ### 6.3 手动部署
@@ -526,7 +550,7 @@ python scripts/smoke-api.py
 python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 ```
 
-脚本覆盖登录、管理员建题库、建题、建卷、普通用户抽题/提交、错题、排行榜、未登录 403、跨用户看板 403、多选顺序无关判分、重复题型拒绝、历史答题详情、CSV 正确率导出、易错题库复制及题库筛选下活跃用户口径。默认使用管理员账号 `admin / admin123`，会创建带 `smoke_` 前缀的测试用户、题库、题目和试卷。
+脚本覆盖登录、管理员建题库、建题、建卷、普通用户开始考试/提交、会话快照、服务端截止时间契约、重复提交、多选顺序无关判分、服务端练习重判、错题、排行榜、未登录 401、跨用户看板 403、重复题型拒绝、历史答题详情、CSV 正确率导出、易错题库复制及题库筛选下活跃用户口径。默认使用管理员账号 `admin / admin123`，会创建带 `smoke_` 前缀的测试用户、题库、题目和试卷。
 
 ---
 

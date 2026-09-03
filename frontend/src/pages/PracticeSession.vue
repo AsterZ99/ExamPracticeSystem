@@ -168,6 +168,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { Question } from '../types'
+import { ElMessage } from 'element-plus'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
@@ -335,33 +336,37 @@ function restoreQuestion(index: number) {
   }
 }
 
-function submitAnswer(userAnswer: string, correct: boolean) {
+async function submitAnswer(userAnswer: string, correct: boolean) {
   const q = currentQuestion.value
-  http.post('/analysis/record-practice-attempt', {
-    bank_id: Number(route.query.bank_id) || null,
-    answers: [{ question_id: q.id, user_answer: userAnswer, correct }],
-  }).catch(() => {})
-  if (!correct) {
-    http.post('/analysis/record-practice-mistakes', [{ question_id: q.id, user_answer: userAnswer }]).catch(() => {})
+  try {
+    await http.post('/analysis/record-practice-attempt', {
+      bank_id: Number(route.query.bank_id) || null,
+      answers: [{ question_id: q.id, user_answer: userAnswer, correct }],
+    })
+    if (!correct) {
+      await http.post('/analysis/record-practice-mistakes', [{ question_id: q.id, user_answer: userAnswer }])
+    }
+  } catch {
+    ElMessage.error('练习记录保存失败，请稍后重试')
   }
 }
 
-function recordAnswer(userAnswer: string) {
+async function recordAnswer(userAnswer: string) {
   const correct = checkAnswer(userAnswer)
   answerStates.value[currentIndex.value] = { correct, userAnswer }
   lastCorrect.value = correct
   answered.value = true
-  submitAnswer(userAnswer, correct)
+  await submitAnswer(userAnswer, correct)
 }
 
-function answerSingle(opt: string) {
+async function answerSingle(opt: string) {
   if (answered.value) return
-  recordAnswer(opt)
+  await recordAnswer(opt)
 }
 
-function answerJudge(val: string) {
+async function answerJudge(val: string) {
   if (answered.value) return
-  recordAnswer(val)
+  await recordAnswer(val)
 }
 
 function selectAllMultiple() {
@@ -384,20 +389,20 @@ function toggleMultiple(opt: string) {
   }
 }
 
-function answerMultiple() {
+async function answerMultiple() {
   if (answered.value) return
   const answer = Array.from(multiSelected.value).sort().join(',')
-  recordAnswer(answer)
+  await recordAnswer(answer)
 }
 
-function answerFill() {
+async function answerFill() {
   if (answered.value || !fillAnswer.value.trim()) return
-  recordAnswer(fillAnswer.value.trim())
+  await recordAnswer(fillAnswer.value.trim())
 }
 
-function answerEssay() {
+async function answerEssay() {
   if (answered.value || !essayAnswer.value.trim()) return
-  recordAnswer(essayAnswer.value.trim())
+  await recordAnswer(essayAnswer.value.trim())
 }
 
 function finish() {

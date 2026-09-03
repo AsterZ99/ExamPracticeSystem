@@ -1,6 +1,7 @@
 import csv
 import io
 import random
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
@@ -13,9 +14,10 @@ from app.models.exam import Exam
 from app.models.exam_section import ExamSection
 from app.models.question import Question
 from app.models.attempt import Attempt
+from app.models.exam_session import ExamSession
 from app.models.wrong import Wrong
 from app.services.answers import update_wrong_on_correct, update_wrong_on_incorrect
-from app.schemas.exam import ExamCreate, ExamOut, ExamUpdate, VisibilityUpdate
+from app.schemas.exam import ExamCreate, ExamOut, ExamUpdate, ExamSessionOut, VisibilityUpdate
 from app.schemas.question import QuestionOut
 from app.schemas.attempt import AttemptSubmit, AttemptOut, AttemptResult, QuestionResult
 from app.models.user import User
@@ -39,14 +41,79 @@ def _exam_to_out(exam: Exam) -> ExamOut:
     )
 
 
-def _shuffled_question_out(q: Question) -> QuestionOut:
-    """返回选项已打乱的 QuestionOut（仅 single/multiple 且选项数 > 2 时打乱）。"""
+def _question_out(q: Question, score: int, shuffle_options: bool = False) -> QuestionOut:
     out = QuestionOut.model_validate(q)
-    if q.type in ("single", "multiple") and q.options and len(q.options) > 2:
+    out.score = score
+    if shuffle_options and q.type in ("single", "multiple") and q.options and len(q.options) > 2:
         shuffled = list(q.options)
         random.shuffle(shuffled)
         out.options = shuffled
     return out
+
+
+def _shuffled_question_out(q: Question) -> QuestionOut:
+    """返回选项已打乱的 QuestionOut（仅 single/multiple 且选项数 > 2 时打乱）。"""
+    return _question_out(q, q.score or 1, shuffle_options=True)
+
+
+def _select_exam_questions(exam: Exam, db: Session) -> list[tuple[Question, int]]:
+    """Select one immutable question set and its configured per-question scores."""
+    sections = db.query(ExamSection).filter(ExamSection.exam_id == exam.id).all()
+    entries: list[tuple[Question, int]] = []
+    if sections:
+        for section in sections:
+            q_filter = [Question.type == section.question_type]
+            if exam.bank_id is not None:
+                q_filter.append(Question.bank_id == exam.bank_id)
+            selected = (
+                db.query(Question)
+                .filter(*q_filter)
+                .order_by(func.random())
+                .limit(section.question_count)
+                .all()
+            )
+            if len(selected) != section.question_count:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"试卷题目不足：{section.question_type} 需要 {section.question_count} 题，实际只有 {len(selected)} 题",
+                )
+            entries.extend((question, section.score_per_question) for question in selected)
+    elif exam.question_ids:
+        question_ids = list(exam.question_ids)
+        if len(question_ids) != len(set(question_ids)):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam contains duplicate question IDs")
+        questions = db.query(Question).filter(Question.id.in_(question_ids)).all()
+        question_map = {question.id: question for question in questions}
+        missing = [question_id for question_id in question_ids if question_id not in question_map]
+        if missing:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Question not found: {missing[0]}")
+        if exam.bank_id is not None:
+            mismatched = [
+                question_id
+                for question_id in question_ids
+                if question_map[question_id].bank_id != exam.bank_id
+            ]
+            if mismatched:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam question does not belong to the exam bank")
+        entries = [(question_map[question_id], question_map[question_id].score or 1) for question_id in question_ids]
+    return entries
+
+
+def _snapshot_question(question: Question, score: int, shuffle_options: bool) -> dict:
+    options = list(question.options) if question.options else None
+    if shuffle_options and question.type in ("single", "multiple") and options and len(options) > 2:
+        random.shuffle(options)
+    return {
+        "id": question.id,
+        "type": question.type,
+        "content": question.content,
+        "options": options,
+        "answer": question.answer,
+        "explanation": question.explanation,
+        "score": score,
+        "tags": list(question.tags or []),
+        "bank_id": question.bank_id,
+    }
 
 
 def _ensure_exam_visible(exam: Exam, user: User) -> None:
@@ -138,36 +205,63 @@ def get_exam(exam_id: int, db: Session = Depends(get_db), current_user: User = D
 
 @router.get("/{exam_id}/questions", response_model=list[QuestionOut])
 def get_exam_questions(exam_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Return legacy exam questions without leaking answer keys or explanations."""
     exam = db.query(Exam).filter(Exam.id == exam_id).first()
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
     _ensure_exam_visible(exam, current_user)
 
-    sections = db.query(ExamSection).filter(ExamSection.exam_id == exam_id).all()
-    if sections:
-        questions: list[Question] = []
-        for sec in sections:
-            q_filter = [Question.type == sec.question_type]
-            if exam.bank_id:
-                q_filter.append(Question.bank_id == exam.bank_id)
-            qs = (
-                db.query(Question)
-                .filter(*q_filter)
-                .order_by(func.random())
-                .limit(sec.question_count)
-                .all()
-            )
-            questions.extend(qs)
-    elif exam.question_ids:
-        questions = db.query(Question).filter(Question.id.in_(exam.question_ids)).all()
-        id_order = {qid: i for i, qid in enumerate(exam.question_ids)}
-        questions.sort(key=lambda q: id_order.get(q.id, 0))
-    else:
-        return []
-
-    if exam.shuffle_options:
-        return [_shuffled_question_out(q) for q in questions]
+    entries = _select_exam_questions(exam, db)
+    questions = [_question_out(question, score, exam.shuffle_options) for question, score in entries]
+    for question in questions:
+        question.answer = ""
+        question.explanation = None
     return questions
+
+
+@router.post("/{exam_id}/start", response_model=ExamSessionOut, status_code=status.HTTP_201_CREATED)
+def start_exam(
+    exam_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a server-owned exam session and freeze its question set."""
+    exam = db.query(Exam).filter(Exam.id == exam_id).first()
+    if not exam:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
+    _ensure_exam_visible(exam, current_user)
+
+    entries = _select_exam_questions(exam, db)
+    if not entries:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No questions in this exam")
+
+    started_at = datetime.now(timezone.utc)
+    expires_at = started_at + timedelta(minutes=exam.duration_minutes or 30)
+    snapshot = [_snapshot_question(question, score, exam.shuffle_options) for question, score in entries]
+    question_ids = [item["id"] for item in snapshot]
+    session = ExamSession(
+        user_id=current_user.id,
+        exam_id=exam.id,
+        question_ids=question_ids,
+        question_snapshot=snapshot,
+        started_at=started_at,
+        expires_at=expires_at,
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return ExamSessionOut(
+        session_id=session.id,
+        exam_id=exam.id,
+        started_at=session.started_at,
+        expires_at=session.expires_at,
+        # Do not expose answer keys or explanations before submission. The
+        # server keeps both in the session snapshot and returns them below.
+        questions=[
+            QuestionOut.model_validate({**item, "answer": "", "explanation": None})
+            for item in snapshot
+        ],
+    )
 
 
 @router.post("/{exam_id}/submit", response_model=AttemptResult)
@@ -185,56 +279,97 @@ def submit_exam(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     _ensure_exam_visible(exam, current_user)
 
-    question_ids = body.question_ids or exam.question_ids or []
-    if not question_ids:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No questions in this exam")
+    if body.session_id is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="session_id is required")
 
-    sections = {s.question_type: s for s in db.query(ExamSection).filter(ExamSection.exam_id == exam_id).all()}
-    questions = db.query(Question).filter(Question.id.in_(question_ids)).all()
-    q_map = {q.id: q for q in questions}
+    exam_session = (
+        db.query(ExamSession)
+        .filter(ExamSession.id == body.session_id)
+        .with_for_update()
+        .first()
+    )
+    if not exam_session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam session not found")
+    if exam_session.user_id != user_id or exam_session.exam_id != exam_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to submit this exam session")
+    if exam_session.submitted_at is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Exam session has already been submitted")
+
+    question_ids = list(exam_session.question_ids or [])
+    if not question_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No questions in this exam session")
+    if len(question_ids) != len(set(question_ids)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam session contains duplicate question IDs")
+    if body.question_ids != question_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Submitted question IDs do not match the exam session")
+    unknown_answers = set(body.answers) - {str(question_id) for question_id in question_ids}
+    if unknown_answers:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Answers contain questions outside the exam session")
+
+    snapshot = list(exam_session.question_snapshot or [])
+    snapshot_map = {int(item["id"]): item for item in snapshot}
+    if set(snapshot_map) != set(question_ids):
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Exam session snapshot is invalid")
+
+    now = datetime.now(timezone.utc)
+    expires_at = exam_session.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if now >= expires_at:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam session has expired")
+    exam_session.submitted_at = now
 
     details: list[QuestionResult] = []
     score = 0
     total_score = 0
 
     for qid in question_ids:
-        question = q_map.get(qid)
-        if not question:
-            continue
-
-        section = sections.get(question.type)
-        per_q_score = section.score_per_question if section else question.score
+        question = snapshot_map[qid]
+        question_type = question["type"]
+        per_q_score = int(question.get("score") or 1)
         total_score += per_q_score
 
         raw_user_answer = body.answers.get(str(qid), "")
-        if isinstance(raw_user_answer, list):
+        if raw_user_answer is None:
+            ua = ""
+        elif isinstance(raw_user_answer, list):
             # 多选题序列化为逗号分隔文本用于展示（判分仍用原始值）
             ua = ", ".join(str(item) for item in raw_user_answer)
         else:
             ua = str(raw_user_answer).strip()
-        correct = is_correct_answer(raw_user_answer, question.answer, question.type)
+        correct = is_correct_answer(raw_user_answer, question["answer"], question_type)
 
         # Only record wrong/correct for questions the user actually answered
         has_answer = bool(ua)
-        if question.type == "multiple":
+        if question_type == "multiple":
             has_answer = isinstance(raw_user_answer, list) and len(raw_user_answer) > 0
 
         if has_answer:
             if correct:
                 score += per_q_score
-                wrong_record = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == qid).first()
+                wrong_record = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == qid).with_for_update().first()
                 update_wrong_on_correct(user_id, qid, wrong_record, db)
             else:
-                wrong_record = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == qid).first()
+                wrong_record = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == qid).with_for_update().first()
                 update_wrong_on_incorrect(user_id, qid, wrong_record, db)
 
         details.append(QuestionResult(
             question_id=qid, correct=correct,
-            user_answer=ua, correct_answer=question.answer,
+            user_answer=ua, correct_answer=question["answer"],
             score=per_q_score,
+            explanation=question.get("explanation"),
         ))
 
-    attempt = Attempt(user_id=user_id, exam_id=exam_id, answers=body.answers, score=score)
+    attempt = Attempt(
+        user_id=user_id,
+        exam_id=exam_id,
+        answers=body.answers,
+        score=score,
+        total_score=total_score,
+        question_ids=question_ids,
+        question_snapshot=snapshot,
+        session_id=exam_session.id,
+    )
     db.add(attempt)
     db.commit()
     db.refresh(attempt)
@@ -359,7 +494,11 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
     question_ids = set()
     for a in attempts:
         if a.answers:
-            question_ids.update(int(k) for k in a.answers)
+            for key in a.answers:
+                try:
+                    question_ids.add(int(key))
+                except (TypeError, ValueError):
+                    continue
     questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(question_ids)).all()}
 
     scores_by_user: dict[int, list[int]] = {}
@@ -368,14 +507,28 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
         scores_by_user.setdefault(a.user_id, []).append(a.score)
         if a.user_id not in accuracy_by_user:
             accuracy_by_user.setdefault(a.user_id, {"correct": 0, "total": 0})
+        snapshot = a.question_snapshot if isinstance(a.question_snapshot, list) else []
+        snapshot_map = {}
+        for item in snapshot:
+            try:
+                snapshot_map[int(item["id"])] = item
+            except (KeyError, TypeError, ValueError):
+                continue
         if a.answers:
             for qid_str, ua in a.answers.items():
-                qid = int(qid_str)
-                q = questions.get(qid)
+                try:
+                    qid = int(qid_str)
+                except (TypeError, ValueError):
+                    continue
+                q = snapshot_map.get(qid) or questions.get(qid)
                 if q:
                     accuracy_by_user[a.user_id]["total"] += 1
                     # 直接传原始值：多选题为列表，str() 会破坏归一化判分
-                    if is_correct_answer(ua, q.answer, q.type):
+                    if isinstance(q, dict):
+                        is_correct = is_correct_answer(ua, q["answer"], q["type"])
+                    else:
+                        is_correct = is_correct_answer(ua, q.answer, q.type)
+                    if is_correct:
                         accuracy_by_user[a.user_id]["correct"] += 1
 
     all_scores = [a.score for a in attempts]

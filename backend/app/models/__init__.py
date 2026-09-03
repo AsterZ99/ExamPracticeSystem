@@ -8,5 +8,6 @@ from app.models.wrong import Wrong
 from app.models.knowledge_supplement import KnowledgeSupplement
 from app.models.password_reset_request import PasswordResetRequest
 from app.models.practice_attempt import PracticeAttempt
+from app.models.exam_session import ExamSession
 
-__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt"]
+__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt", "ExamSession"]

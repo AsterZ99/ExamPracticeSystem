@@ -54,6 +54,13 @@ watch(showForm, async (val) => {
   }
 })
 
+watch(() => props.questionId, () => {
+  content.value = ''
+  showForm.value = false
+  submitted.value = false
+  isEditing.value = false
+})
+
 async function submit() {
   if (!content.value.trim()) return
   submitting.value = true

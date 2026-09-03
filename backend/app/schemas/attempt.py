@@ -6,6 +6,7 @@ from typing import Any
 class AttemptSubmit(BaseModel):
     answers: dict[str, Any]
     question_ids: list[int] = Field(default_factory=list)
+    session_id: int | None = None
 
 
 class AttemptOut(BaseModel):
@@ -24,6 +25,7 @@ class QuestionResult(BaseModel):
     user_answer: str
     correct_answer: str
     score: int
+    explanation: str | None = None
 
 
 class AttemptResult(BaseModel):

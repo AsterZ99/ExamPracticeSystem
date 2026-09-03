@@ -1,4 +1,7 @@
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -11,10 +14,15 @@ from app.services.answers import is_correct_answer, update_wrong_on_correct, upd
 router = APIRouter(prefix="/users/{user_id}/wrongs", tags=["wrongs"])
 
 
+class WrongRetryItem(BaseModel):
+    question_id: int
+    user_answer: Any
+
+
 def _get_wrong(user_id: int, question_id: int, db: Session):
     return db.query(Wrong).filter(
         Wrong.user_id == user_id, Wrong.question_id == question_id
-    ).first()
+    ).with_for_update().first()
 
 
 @router.get("")
@@ -74,21 +82,24 @@ def retry_wrongs(user_id: int, db: Session = Depends(get_db), current_user: User
 @router.post("/retry-submit", status_code=status.HTTP_200_OK)
 def retry_submit_wrongs(
     user_id: int,
-    body: list[dict],
+    body: list[WrongRetryItem],
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     require_self_or_admin(user_id, current_user)
-    qids = [item["question_id"] for item in body]
+    qids = [item.question_id for item in body]
+    if len(qids) != len(set(qids)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Duplicate question IDs are not allowed")
     questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(qids)).all()}
+    missing = [qid for qid in qids if qid not in questions]
+    if missing:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Question not found: {missing[0]}")
 
     results = []
     for item in body:
-        qid = item["question_id"]
-        ua = str(item.get("user_answer", "")).strip()
-        q = questions.get(qid)
-        if not q:
-            continue
+        qid = item.question_id
+        ua = item.user_answer
+        q = questions[qid]
         correct = is_correct_answer(ua, q.answer, q.type)
         wrong_record = _get_wrong(user_id, qid, db)
         if correct:

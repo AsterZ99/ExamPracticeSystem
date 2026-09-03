@@ -29,45 +29,65 @@ def get_attempt_detail(attempt_id: int, db: Session = Depends(get_db), current_u
         sections = db.query(ExamSection).filter(ExamSection.exam_id == exam.id).all()
         sections_map = {s.question_type: s for s in sections}
 
-    qids = []
-    for k in (attempt.answers or {}):
-        try:
-            qids.append(int(k))
-        except (ValueError, TypeError):
-            pass
-    questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(qids)).all()} if qids else {}
-
-    total_score = 0
-    details = []
-    for qid_str in (attempt.answers or {}):
-        try:
-            qid = int(qid_str)
-        except (ValueError, TypeError):
-            continue
-        q = questions.get(qid)
-        if not q:
-            continue
-        section = sections_map.get(q.type)
-        per_q_score = section.score_per_question if section else (q.score or 1)
-        total_score += per_q_score
-        raw_user_answer = attempt.answers.get(qid_str, "")
-        if isinstance(raw_user_answer, list):
-            # 多选题存的是数组，序列化为逗号分隔文本用于展示（判分仍用原始值）
+    def make_detail(qid: int, question_data: dict, raw_user_answer) -> QuestionDetail:
+        question_type = question_data["type"]
+        if raw_user_answer is None:
+            user_answer = ""
+        elif isinstance(raw_user_answer, list):
             user_answer = ", ".join(str(item) for item in raw_user_answer)
         else:
             user_answer = str(raw_user_answer).strip()
-        correct = is_correct_answer(raw_user_answer, q.answer, q.type)
-        details.append(QuestionDetail(
+        return QuestionDetail(
             question_id=qid,
-            content=q.content,
-            type=q.type,
-            options=q.options,
-            score=per_q_score,
+            content=question_data["content"],
+            type=question_type,
+            options=question_data.get("options"),
+            score=int(question_data.get("score") or 1),
             user_answer=user_answer,
-            correct_answer=q.answer,
-            correct=correct,
-            explanation=q.explanation,
-        ))
+            correct_answer=question_data["answer"],
+            correct=is_correct_answer(raw_user_answer, question_data["answer"], question_type),
+            explanation=question_data.get("explanation"),
+        )
+
+    details: list[QuestionDetail] = []
+    snapshot = attempt.question_snapshot if isinstance(attempt.question_snapshot, list) else []
+    if snapshot:
+        for item in snapshot:
+            try:
+                qid = int(item["id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            raw_user_answer = (attempt.answers or {}).get(str(qid), "")
+            details.append(make_detail(qid, item, raw_user_answer))
+        total_score = attempt.total_score if attempt.total_score is not None else sum(item.score for item in details)
+    else:
+        qids = []
+        for key in (attempt.answers or {}):
+            try:
+                qids.append(int(key))
+            except (ValueError, TypeError):
+                pass
+        questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(qids)).all()} if qids else {}
+        total_score = 0
+        for qid_str in (attempt.answers or {}):
+            try:
+                qid = int(qid_str)
+            except (ValueError, TypeError):
+                continue
+            q = questions.get(qid)
+            if not q:
+                continue
+            section = sections_map.get(q.type)
+            per_q_score = section.score_per_question if section else (q.score or 1)
+            total_score += per_q_score
+            details.append(make_detail(qid, {
+                "content": q.content,
+                "type": q.type,
+                "options": q.options,
+                "score": per_q_score,
+                "answer": q.answer,
+                "explanation": q.explanation,
+            }, attempt.answers.get(qid_str, "")))
 
     return AttemptDetailOut(
         attempt_id=attempt.id,

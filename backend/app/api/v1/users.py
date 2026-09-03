@@ -16,7 +16,7 @@ from app.core.security import (
 )
 from app.models.user import User
 from app.models.password_reset_request import PasswordResetRequest
-from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, UserOut, ChangePassword, ForgotPassword
+from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, UserOut, ChangePassword, ForgotPassword, ResetPassword
 from app.services.answers import is_correct_answer
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -130,14 +130,16 @@ def list_reset_requests(db: Session = Depends(get_db), _=Depends(require_admin))
 @router.put("/admin/password-reset-requests/{request_id}")
 def process_reset_request(
     request_id: int,
-    body: AdminUserCreate,
+    body: ResetPassword,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    req = db.query(PasswordResetRequest).filter(PasswordResetRequest.id == request_id).first()
+    req = db.query(PasswordResetRequest).filter(PasswordResetRequest.id == request_id).with_for_update().first()
     if not req:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="申请不存在")
-    user = db.query(User).filter(User.username == body.username).first()
+    if req.status != "pending":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该申请已处理")
+    user = db.query(User).filter(User.username == req.username).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
     user.password_hash = hash_password(body.password)
@@ -150,7 +152,7 @@ def process_reset_request(
 @router.put("/admin/users/{user_id}/reset-password")
 def admin_reset_password(
     user_id: int,
-    body: AdminUserCreate,
+    body: ResetPassword,
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):

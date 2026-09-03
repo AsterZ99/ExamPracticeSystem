@@ -14,6 +14,7 @@ import argparse
 import json
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -84,6 +85,58 @@ class ApiClient:
             raise SmokeFailure(f"{method} {path} expected {expected_statuses}, got {status}: {parsed}")
         return ApiResponse(status=status, data=parsed, headers=response_headers)
 
+    def upload(
+        self,
+        path: str,
+        filename: str,
+        content: bytes,
+        fields: dict[str, Any] | None = None,
+        expected: int | tuple[int, ...] = (200,),
+    ) -> ApiResponse:
+        expected_statuses = (expected,) if isinstance(expected, int) else expected
+        boundary = f"----smoke-{uuid.uuid4().hex}"
+        body = bytearray()
+        for key, value in (fields or {}).items():
+            body.extend(f"--{boundary}\r\n".encode())
+            body.extend(f'Content-Disposition: form-data; name="{key}"\r\n\r\n'.encode())
+            body.extend(str(value).encode())
+            body.extend(b"\r\n")
+        body.extend(f"--{boundary}\r\n".encode())
+        body.extend(f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode())
+        body.extend(b"Content-Type: application/octet-stream\r\n\r\n")
+        body.extend(content)
+        body.extend(f"\r\n--{boundary}--\r\n".encode())
+
+        url = f"{self.base_url}{path}"
+        headers = {
+            "Accept": "application/json",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        }
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        request = Request(
+            url,
+            data=bytes(body),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=10) as response:
+                status = response.status
+                raw = response.read().decode("utf-8")
+                response_headers = dict(response.headers.items())
+        except HTTPError as exc:
+            status = exc.code
+            raw = exc.read().decode("utf-8")
+            response_headers = dict(exc.headers.items())
+        except URLError as exc:
+            raise SmokeFailure(f"Cannot reach API at {url}: {exc}") from exc
+
+        parsed = json.loads(raw) if raw else None
+        if status not in expected_statuses:
+            raise SmokeFailure(f"POST {path} expected {expected_statuses}, got {status}: {parsed}")
+        return ApiResponse(status=status, data=parsed, headers=response_headers)
+
 
 def expect(condition: bool, message: str) -> None:
     if not condition:
@@ -114,7 +167,7 @@ def main() -> int:
     plain = ApiClient(args.base_url)
 
     print(f"Smoke target: {args.base_url}")
-    plain.request("GET", "/questions", expected=403)
+    plain.request("GET", "/questions", expected=401)
 
     admin_login = plain.request(
         "POST",
@@ -135,6 +188,24 @@ def main() -> int:
     ).data
     user = plain.with_token(user_a_login["access_token"])
 
+    reset_request = plain.request(
+        "POST", "/users/forgot-password", {"username": user_a["username"]}
+    ).data
+    admin.request(
+        "PUT",
+        f"/users/admin/password-reset-requests/{reset_request['request_id']}",
+        {"username": user_b["username"], "password": "reset123"},
+    )
+    plain.request(
+        "POST", "/users/login", {"username": user_a["username"], "password": "reset123"}
+    )
+    admin.request(
+        "PUT",
+        f"/users/admin/password-reset-requests/{reset_request['request_id']}",
+        {"password": "reset456"},
+        expected=409,
+    )
+
     user.request("POST", "/banks", {"name": "forbidden"}, expected=403)
     user.request("GET", f"/users/{user_b['id']}/dashboard", expected=403)
 
@@ -153,9 +224,9 @@ def main() -> int:
             "content": f"Smoke single {suffix}",
             "options": ["A", "B", "C"],
             "answer": "A",
+            "explanation": "Smoke explanation",
             "score": 1,
             "tags": ["smoke"],
-            "difficulty": 1,
             "bank_id": bank["id"],
         },
         expected=201,
@@ -170,7 +241,6 @@ def main() -> int:
             "answer": json.dumps(["A", "C"]),
             "score": 1,
             "tags": ["smoke"],
-            "difficulty": 1,
             "bank_id": bank["id"],
         },
         expected=201,
@@ -178,6 +248,35 @@ def main() -> int:
 
     listed = user.request("GET", "/questions", query={"bank_id": bank["id"], "limit": 1}).data
     expect(len(listed) == 1, "Authenticated question list should return data")
+    tagged = user.request("GET", "/questions", query={"tag": "smoke", "bank_id": bank["id"]}).data
+    expect(len(tagged) >= 2, "JSON tag filter should match exact array elements")
+
+    import_bank = admin.request(
+        "POST", "/banks", {"name": f"Smoke Import Bank {suffix}"}, expected=201
+    ).data
+    preview_rows = [
+        f'single,Preview question {suffix}-{i},"[""A"",""B""]",A,preview,1'
+        for i in range(6)
+    ]
+    preview = admin.upload(
+        "/questions/import/preview",
+        "preview.csv",
+        ("type,content,options,answer,tags,score\n" + "\n".join(preview_rows) + "\n").encode(),
+    ).data
+    expect(preview["total"] == 6, f"CSV preview should count all rows, got {preview['total']}")
+    imported = admin.upload(
+        "/questions/import",
+        "import.csv",
+        b'type,content,options,answer,tags,score\nsingle,Imported smoke question,"[""A"",""B""]",A,import,7\n',
+        fields={"bank_id": import_bank["id"], "exam_name": f"Imported Smoke Exam {suffix}"},
+        expected=201,
+    ).data
+    expect(imported["imported"] == 1 and imported["exam_id"], "Import should return the auto-created exam ID")
+    imported_exam = admin.request("GET", f"/exams/{imported['exam_id']}").data
+    expect(imported_exam["bank_id"] == import_bank["id"], "Imported exam should retain the selected bank")
+    imported_question = admin.request("GET", "/questions", query={"bank_id": import_bank["id"], "search": "Imported smoke"}).data
+    expect(imported_question[0]["score"] == 7, "Import should preserve the score column")
+    admin.upload("/questions/import/preview", "unsupported.xls", b"not-an-xls", expected=400)
 
     exam = admin.request(
         "POST",
@@ -195,6 +294,11 @@ def main() -> int:
         expected=201,
     ).data
 
+    legacy_questions = user.request("GET", f"/exams/{exam['id']}/questions").data
+    expect(legacy_questions, "Legacy exam question endpoint should return questions")
+    expect(all(question["answer"] == "" for question in legacy_questions), "Legacy exam endpoint must not expose answer keys")
+    expect(all(question["explanation"] is None for question in legacy_questions), "Legacy exam endpoint must not expose explanations")
+
     admin.request(
         "POST",
         "/exams",
@@ -211,15 +315,36 @@ def main() -> int:
         expected=400,
     )
 
-    questions = user.request("GET", f"/exams/{exam['id']}/questions").data
+    session = user.request("POST", f"/exams/{exam['id']}/start", expected=201).data
+    expect(session["exam_id"] == exam["id"], "Exam session should identify its exam")
+    expect(session["expires_at"] > session["started_at"], "Exam session should have a future expiry")
+    questions = session["questions"]
+    expect(all(question["answer"] == "" for question in questions), "Exam start must not expose answer keys")
+    expect(all(question["explanation"] is None for question in questions), "Exam start must not expose explanations")
     question_ids = {question["id"] for question in questions}
     expect(question_ids == {single["id"], multiple["id"]}, "Exam should draw the created smoke questions")
+
+    admin.request(
+        "PUT",
+        f"/questions/{single['id']}",
+        {
+            "type": "single",
+            "content": single["content"],
+            "options": single["options"],
+            "answer": "B",
+            "score": 1,
+            "tags": single["tags"],
+            "bank_id": bank["id"],
+        },
+        expected=200,
+    )
 
     result = user.request(
         "POST",
         f"/exams/{exam['id']}/submit",
         {
             "question_ids": [single["id"], multiple["id"]],
+            "session_id": session["session_id"],
             "answers": {
                 str(single["id"]): "B",
                 str(multiple["id"]): ["C", "A"],
@@ -230,16 +355,31 @@ def main() -> int:
     expect(result["total"] == 100, f"Expected total 100, got {result['total']}")
     details = {detail["question_id"]: detail for detail in result["details"]}
     expect(details[single["id"]]["correct"] is False, "Wrong single answer should be marked incorrect")
+    expect(details[single["id"]]["correct_answer"] == "A", "Submission should use the session answer snapshot")
+    expect(details[single["id"]]["explanation"] is not None, "Submission should return the session explanation snapshot")
     expect(details[multiple["id"]]["correct"] is True, "Reversed multiple answer should be marked correct")
 
+    user.request(
+        "POST",
+        f"/exams/{exam['id']}/submit",
+        {
+            "question_ids": [single["id"], multiple["id"]],
+            "session_id": session["session_id"],
+            "answers": {str(single["id"]): "B", str(multiple["id"]): ["A", "C"]},
+        },
+        expected=409,
+    )
+
     for _ in range(2):
+        repeat_session = user.request("POST", f"/exams/{exam['id']}/start", expected=201).data
         user.request(
             "POST",
             f"/exams/{exam['id']}/submit",
             {
                 "question_ids": [single["id"], multiple["id"]],
+                "session_id": repeat_session["session_id"],
                 "answers": {
-                    str(single["id"]): "B",
+                    str(single["id"]): "C",
                     str(multiple["id"]): ["A", "C"],
                 },
             },
@@ -249,6 +389,21 @@ def main() -> int:
     detail_by_question = {detail["question_id"]: detail for detail in attempt_detail["details"]}
     expect(detail_by_question[multiple["id"]]["correct"] is True, "Attempt detail should preserve multiple answer type")
     expect(detail_by_question[multiple["id"]]["user_answer"] == "C, A", "Attempt detail should format multiple answer for display")
+
+    admin.request(
+        "PUT",
+        f"/questions/{single['id']}",
+        {
+            "type": "single",
+            "content": single["content"],
+            "options": single["options"],
+            "answer": "A",
+            "score": 1,
+            "tags": single["tags"],
+            "bank_id": bank["id"],
+        },
+        expected=200,
+    )
 
     export = admin.request("GET", f"/exams/{exam['id']}/export").data
     expect("正确率" in export and "50.0%" in export, "CSV export should calculate multiple-answer accuracy")
@@ -300,20 +455,44 @@ def main() -> int:
         "/analysis/record-practice-attempt",
         {
             "bank_id": other_bank["id"],
-            "answers": [{"question_id": other_question["id"], "user_answer": "A", "correct": True}],
+            "answers": [{"question_id": other_question["id"], "user_answer": "A", "correct": False}],
         },
         expected=204,
+    )
+    practice_analysis = user.request(
+        "GET", "/analysis/questions", query={"bank_id": other_bank["id"], "min_attempts": 1}
+    ).data
+    other_stats = next(item for item in practice_analysis if item["question_id"] == other_question["id"])
+    expect(other_stats["correct_count"] == 1, "Practice analysis must recalculate client-provided correctness")
+    user_b_client.request(
+        "POST",
+        "/analysis/record-practice-mistakes",
+        [{"question_id": other_question["id"], "user_answer": "A"}],
+        expected=400,
     )
     filtered_dashboard = user.request("GET", "/analysis/dashboard", query={"bank_id": bank["id"]}).data
     expect(filtered_dashboard["total_users_active"] == 1, "Analysis bank filter should ignore practice users from other banks")
 
     wrongs = user.request("GET", f"/users/{user_a['id']}/wrongs").data
     expect(any(question["id"] == single["id"] for question in wrongs), "Wrong single question should enter wrongs")
+    single_wrong = next(question for question in wrongs if question["id"] == single["id"])
+    expect(single_wrong["wrong_count"] == 3, "Repeated wrong answers should increment wrong_count")
 
     exam_rankings = user.request("GET", f"/exams/{exam['id']}/rankings").data
     expect(any(row["user_id"] == user_a["id"] for row in exam_rankings), "Exam rankings should include submitter")
     global_rankings = user.request("GET", "/pk/rankings").data
-    expect(any(row["username"] == user_a["username"] for row in global_rankings), "Global rankings should include submitter")
+    expect(isinstance(global_rankings, list), "Global rankings should return a list")
+    expect(
+        all({"rank", "username", "value"}.issubset(row) for row in global_rankings),
+        "Global rankings should return ranked rows",
+    )
+    scoped_rankings = user.request(
+        "GET", "/pk/rankings", query={"bank_id": bank["id"]}
+    ).data
+    expect(
+        any(row["username"] == user_a["username"] for row in scoped_rankings),
+        "Bank-scoped global rankings should include submitter",
+    )
 
     print("Smoke API checks passed.")
     return 0

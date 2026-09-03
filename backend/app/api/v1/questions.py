@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DataError
 import openpyxl
 import csv
@@ -56,7 +57,7 @@ def _parse_file(file: UploadFile, skip_rows: int = 0) -> tuple[list[dict], str]:
             lines = lines[skip_rows:]
         reader = csv.DictReader(io.StringIO("\n".join(lines)))
         rows = list(reader)
-    elif ext in ("xlsx", "xls"):
+    elif ext == "xlsx":
         wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
         ws = wb.active
         header_row = skip_rows + 1
@@ -85,6 +86,11 @@ def _parse_file(file: UploadFile, skip_rows: int = 0) -> tuple[list[dict], str]:
                 row[k.strip().lower()] = v.strip()
             if row.get("type") and row.get("content"):
                 rows.append(row)
+    elif ext == "xls":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=".xls 文件不受支持，请另存为 .xlsx 后再导入",
+        )
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported file format")
     file.file.seek(0)
@@ -173,6 +179,15 @@ def _validate_row(r: dict, index: int) -> list[str]:
                 errors.append("非法 options JSON")
         except json.JSONDecodeError:
             errors.append("非法 options JSON")
+    if r.get("score") not in (None, ""):
+        try:
+            score = float(_cell_text(r["score"]))
+            if not score.is_integer() or score < 1:
+                errors.append("score 必须是正整数")
+            else:
+                r["score"] = int(score)
+        except (TypeError, ValueError):
+            errors.append("score 必须是正整数")
     return errors
 
 
@@ -260,7 +275,9 @@ def list_questions(
     elif type:
         q = q.filter(Question.type == type)
     if tag:
-        q = q.filter(Question.tags.contains(json.dumps(tag)))
+        # questions.tags is JSON (not JSONB); cast it before using PostgreSQL's
+        # array containment operator so a tag matches an exact array element.
+        q = q.filter(Question.tags.cast(JSONB).contains([tag]))
     if bank_id:
         q = q.filter(Question.bank_id == bank_id)
     if ids:
@@ -418,13 +435,9 @@ def import_preview(
             lines = lines[sk:]
         reader = csv.DictReader(io.StringIO("\n".join(lines)))
         headers = reader.fieldnames or []
-        sample = []
-        for i, row in enumerate(reader):
-            if i >= 5:
-                break
-            sample.append(row)
-        result = {"headers": headers, "sample": sample, "total": reader.line_num - 1}
-    elif ext in ("xlsx", "xls"):
+        rows = list(reader)
+        result = {"headers": headers, "sample": rows[:5], "total": len(rows)}
+    elif ext == "xlsx":
         wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
         ws = wb.active
         header_row = sk + 1
@@ -438,6 +451,11 @@ def import_preview(
             if len(sample) < 5:
                 sample.append({header: value for header, value in zip(headers, row) if header})
         result = {"headers": [header for header in headers if header], "sample": sample, "total": total}
+    elif ext == "xls":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=".xls 文件不受支持，请另存为 .xlsx 后再导入",
+        )
     elif ext == "txt":
         text = _decode_text(raw)
         blocks = re.split(r"\n\s*\n", text.strip())
@@ -599,7 +617,7 @@ def import_questions(
             content=_cell_text(r["content"]),
             options=opts,
             answer=_cell_text(r["answer"]),
-            score=1,
+            score=int(r.get("score") or 1),
             explanation=_cell_text(r.get("explanation")) or None,
             tags=tags,
             bank_id=bank_id,
@@ -615,8 +633,14 @@ def import_questions(
         db.flush()  # 先 flush 拿到题目 ID
         for q in questions:
             db.refresh(q)
-        if exam_name:
-            exam = Exam(name=exam_name, question_ids=[q.id for q in questions], visibility="official")
+        exam = None
+        if exam_name and questions:
+            exam = Exam(
+                name=exam_name,
+                question_ids=[q.id for q in questions],
+                visibility="official",
+                bank_id=bank_id,
+            )
             db.add(exam)
         db.commit()  # 题目和组卷在同一个事务中提交
     except DataError as e:
@@ -638,4 +662,9 @@ def import_questions(
             detail=f"数据库写入错误 (表={tb}, 列={col}, 语句={stmt[:200]}): {e.orig}",
         )
 
-    return {"imported": len(questions), "skipped": skipped, "questions": questions}
+    return {
+        "imported": len(questions),
+        "skipped": skipped,
+        "questions": questions,
+        "exam_id": exam.id if exam else None,
+    }

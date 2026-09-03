@@ -133,6 +133,7 @@ interface Detail {
   user_answer: string
   correct_answer: string
   score: number
+  explanation: string | null
 }
 
 interface QuestionGroup {
@@ -155,6 +156,8 @@ const submitted = ref(false)
 const result = ref<{ score: number; total: number; details: Detail[] } | null>(null)
 const currentIndex = ref(0)
 const remaining = ref(0)
+const sessionId = ref<number | null>(null)
+const expiresAt = ref('')
 let timer: ReturnType<typeof setInterval> | null = null
 
 const typeLabels: Record<string, string> = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题' }
@@ -288,41 +291,76 @@ function onKeydown(e: KeyboardEvent) {
 onMounted(() => document.addEventListener('keydown', onKeydown))
 
 onMounted(async () => {
-  const [examRes, questionsRes] = await Promise.all([
+  const [examRes, sessionRes] = await Promise.all([
     http.get(`/exams/${examId.value}`),
-    http.get(`/exams/${examId.value}/questions`),
+    http.post(`/exams/${examId.value}/start`),
   ])
   exam.value = examRes.data
-  questions.value = questionsRes.data
-  remaining.value = (exam.value.duration_minutes || 30) * 60
+  sessionId.value = sessionRes.data.session_id
+  expiresAt.value = sessionRes.data.expires_at
+  questions.value = sessionRes.data.questions
+  updateRemaining()
   loading.value = false
 
   timer = setInterval(() => {
-    if (remaining.value > 0) {
-      remaining.value--
-    } else {
-      clearInterval(timer!)
+    updateRemaining()
+    if (remaining.value <= 0 && !submitted.value && !submitting.value) {
+      clearTimer()
       ElMessage.warning('时间到，自动交卷')
       doSubmit()
     }
-  }, 1000)
+  }, 250)
 })
 
 onUnmounted(() => {
   document.removeEventListener('keydown', onKeydown)
-  if (timer) clearInterval(timer)
+  clearTimer()
 })
 
+function clearTimer() {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
+
+function updateRemaining() {
+  const expiry = Date.parse(expiresAt.value)
+  if (Number.isNaN(expiry)) {
+    remaining.value = (exam.value.duration_minutes || 30) * 60
+    return
+  }
+  remaining.value = Math.max(0, Math.ceil((expiry - Date.now()) / 1000))
+}
+
 async function doSubmit() {
+  if (submitted.value || submitting.value) return
+  if (sessionId.value === null) {
+    ElMessage.error('考试会话未建立，请返回后重试')
+    return
+  }
   submitting.value = true
   try {
     const res = await http.post(`/exams/${examId.value}/submit`, {
       answers: answers.value,
       question_ids: allQuestionIds.value,
+      session_id: sessionId.value,
     })
-    result.value = res.data
+    const submission = res.data as { score: number; total: number; details: Detail[] }
+    result.value = submission
+    const detailByQuestion = new Map<number, Detail>(
+      submission.details.map((item) => [item.question_id, item]),
+    )
+    questions.value = questions.value.map((item) => {
+      const submittedDetail = detailByQuestion.get(item.id)
+      return submittedDetail
+        ? { ...item, answer: submittedDetail.correct_answer, explanation: submittedDetail.explanation }
+        : item
+    })
     submitted.value = true
-    if (timer) clearInterval(timer)
+    clearTimer()
+  } catch {
+    ElMessage.error('提交失败，请检查考试是否已过期')
   } finally {
     submitting.value = false
   }
@@ -339,6 +377,7 @@ async function exportResults() {
 }
 
 async function submit() {
+  if (submitted.value || submitting.value) return
   try {
     await ElMessageBox.confirm('确定提交答案吗？', '提示')
   } catch { return }

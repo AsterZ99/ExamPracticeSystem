@@ -43,7 +43,7 @@
 - 支持题型：
   - 单选（single）、多选（multiple）、判断（judge）、填空（fill）、简答（essay）
 - 题目属性：
-  - 难度等级（difficulty 1-5）、标签/知识点（tags）
+  - 标签/知识点（tags）
   - 选择题 A~F 六选项（option_a ~ option_f）
   - 题目不存在独立分值，分值由组卷时 section 的 score_per_question 决定
 - 功能：
@@ -163,8 +163,8 @@
 | answer | text | 正确答案 |
 | score | int | 分值（仅旧版兼容，实际以组卷section为准） |
 | tags | json | 标签/知识点数组 |
-| difficulty | int | 已移除 |
 | bank_id | int FK | 所属题库ID |
+| explanation | text | 答案解析（支持 Markdown） |
 
 ### 4.3 exams（组卷）
 | 字段 | 类型 | 描述 |
@@ -173,9 +173,22 @@
 | name | varchar(100) | 组卷名称 |
 | duration_minutes | int | 考试时长（分钟），默认30 |
 | bank_id | int FK | 所属题库ID |
+| shuffle_options | boolean | 是否打乱单选、多选选项顺序 |
 | create_time | timestamp | 创建时间 |
 
-### 4.6 exam_sections（试卷组成规则）
+### 4.4 exam_sessions（考试会话）
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| id | serial PK | 会话ID |
+| user_id | int FK | 参加用户 |
+| exam_id | int FK | 组卷ID |
+| question_ids | json | 本次考试固定的题目ID数组 |
+| question_snapshot | json | 题干、选项、答案、解析和分值快照 |
+| started_at | timestamp | 服务端开始时间 |
+| expires_at | timestamp | 服务端截止时间 |
+| submitted_at | timestamp nullable | 提交时间；未提交时为空 |
+
+### 4.5 exam_sections（试卷组成规则）
 | 字段 | 类型 | 描述 |
 |------|------|------|
 | id | serial PK | 记录ID |
@@ -184,7 +197,7 @@
 | question_count | int | 抽取题数 |
 | score_per_question | int | 每题分值 |
 
-### 4.4 attempts（答题记录）
+### 4.6 attempts（答题记录）
 | 字段 | 类型 | 描述 |
 |------|------|------|
 | id | serial PK | 记录ID |
@@ -192,9 +205,13 @@
 | exam_id | int FK | 组卷ID |
 | answers | json | `{question_id: user_answer}` |
 | score | int | 得分 |
+| total_score | int nullable | 本次试卷总分快照（旧记录可为空） |
+| question_ids | json nullable | 本次答题题目ID数组 |
+| question_snapshot | json nullable | 本次答题的题目、答案、解析和分值快照 |
+| session_id | int FK nullable | 关联考试会话 |
 | timestamp | timestamp | 提交时间 |
 
-### 4.5 wrongs（错题本）
+### 4.7 wrongs（错题本）
 | 字段 | 类型 | 描述 |
 |------|------|------|
 | id | serial PK | 记录ID |
@@ -202,6 +219,10 @@
 | question_id | int FK | 题目ID |
 | last_attempt | timestamp | 最近错误时间 |
 | wrong_count | int | 错误次数 |
+| streak | int | 连续答对次数 |
+| mastered | boolean | 是否已达到掌握阈值 |
+
+`wrongs` 对 `(user_id, question_id)` 建立唯一约束，答错采用并发安全 upsert。
 
 ---
 
@@ -248,8 +269,9 @@
 | GET | /api/v1/exams | 组卷列表 | 是 |
 | POST | /api/v1/exams | 创建组卷（sections 定义组成规则，总分=100） | 是 |
 | GET | /api/v1/exams/{id} | 获取组卷 | 是 |
-| GET | /api/v1/exams/{id}/questions | 从题库按题型随机抽题 | 是 |
-| POST | /api/v1/exams/{id}/submit | 提交答案 | 是 |
+| GET | /api/v1/exams/{id}/questions | 兼容接口：从题库按题型随机抽题（答案和解析脱敏） | 是 |
+| POST | /api/v1/exams/{id}/start | 创建考试会话并返回脱敏题目快照、session_id、截止时间 | 是 |
+| POST | /api/v1/exams/{id}/submit | 携带 session_id 和完整 question_ids 提交，服务端按快照判分 | 是 |
 | GET | /api/v1/exams/{id}/results | 提交记录 | 是 |
 
 ### 5.5 错题本
@@ -337,10 +359,10 @@
 | 验收项 | 验证方法 |
 |--------|---------|
 | AC13: 查看组卷列表 | GET /exams，返回所有组卷 |
-| AC14: 获取组卷题目 | GET /exams/{id}/questions，返回题目数组 |
-| AC15: 提交答案 | POST /exams/{id}/submit，返回 AttemptResult |
+| AC14: 创建考试会话 | POST /exams/{id}/start，返回 session_id、服务端 expires_at 和隐藏答案/解析的固定题目快照 |
+| AC15: 提交答案 | POST /exams/{id}/submit 携带对应 session_id 和完整 question_ids，返回 AttemptResult；越权、重复提交、超时会被拒绝 |
 | AC16: 提交后每题正误正确标记 | AttemptResult.details 中 correct 字段与用户实际答题一致 |
-| AC17: 分数计算正确 | score 等于答对题的 score 之和，total 等于所有题 score 之和；多选题按选项集合判定，提交顺序不影响结果 |
+| AC17: 分数计算正确 | score 等于答对题的快照分值之和，total 等于会话快照总分；多选题按选项集合判定，提交顺序不影响结果 |
 | AC18: 交卷后选项禁用 | submit 后所有 input/radio/checkbox 为 disabled |
 | AC19: 正确选项绿色高亮 | 提交后正确选项有 correct-option class |
 | AC20: 错误选项红色高亮 | 提交后错误选择有 wrong-option class |
@@ -370,14 +392,15 @@
 |------|------|------|
 | 用户系统 | 已实现 | 注册/登录/JWT 认证、管理员用户管理 |
 | 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览、题目去重、Word → CSV 半自动转换；手动创建/编辑题目保留 bank_id |
-| 组卷与练习 | 已实现 | 题库归属、试卷组成规则、自动抽题、按题型分组导航、计时、交卷、结果回顾 |
+| 组卷与练习 | 已实现 | 题库归属、试卷组成规则、自动抽题、按题型分组导航、计时、交卷、结果回顾；正式考试通过 session 固定题目和服务端截止时间 |
+| 考试会话与答案安全 | 已实现 | `/start` 创建服务端会话并冻结题目/答案/解析/分值；开始考试响应隐藏答案和解析，提交后按服务端快照返回结果 |
 | 试卷创建 | 已实现 | 用户/管理员均可选择题库并配置题型、题数、分值，总分校验为 100 |
 | 试卷删除与重命名 | 已实现 | 用户可删除/重命名自己的试卷；管理员可删除/重命名任意试卷；删除时级联清除 exam_sections + attempts |
 | 前端中文本地化 | 已实现 | 题型英文→中文映射、角色/状态中文、ID→编号、格式提示中文、Python 标签等 |
 | 方向键切换题目 | 已实现 | 全部答题/浏览/考试/重练页面支持 ← → 方向键导航 |
 | 暗色模式左侧栏修复 | 已实现 | 考试/练习/浏览左侧题号列表颜色改用 CSS 变量，适配黑夜/护眼模式 |
 | 取消默认题库 | 已实现 | 删除启动时自动创建"默认题库"逻辑，不再自动回填 NULL bank_id |
-| 错题本 | 已实现 | 自动记录、重复计数、按题库筛选、删除、重练 |
+| 错题本 | 已实现 | 自动记录、并发安全重复计数、掌握状态复位、按题库筛选、删除、重练 |
 | 排行榜 | 已实现 | 左栏（按题库筛选）：总分/平均分/正确率/练习题数；右栏（全局）：贡献榜/活跃度榜；正确率合并考试+练习，最低10题门槛 |
 | 个人看板 | 已实现 | 上排全局总览统计卡片（含练习题数）+ 下方题库筛选器 + 选中题库统计卡片（含练习题数）+ 题型正确率 + 得分历史 |
 | 自由练习 | 已实现 | 选择题库、按题型筛选（默认全量）、按答案选项筛选（单选题支持多选）、顺序/乱序、逐题即时反馈、左栏题目列表回溯、总结页 |
@@ -420,7 +443,7 @@
 | 核心 API 自动化验收 | 已补充 | `scripts/smoke-api.py` 已覆盖核心 API 链路及本次修复专项；前端视觉交互与计时器 AC18-AC22 仍需浏览器手工验收 |
 | README/开发文档一致性 | 已整理 | 2026-05-24 已统一启动端口、默认账号、自动建表说明和文档职责 |
 | 局域网并发验证 | 待实测 | 需求目标为几十人同时使用，需在真实部署环境或压测环境验证 |
-| 迁移机制 | 已改进 | 已用 Alembic 版本化迁移替代 `_migrate()`，基线迁移 `001_initial_schema.py` 覆盖全部 7 张表 |
+| 迁移机制 | 已改进 | 已用 Alembic 版本化迁移替代 `_migrate()`；当前数据库已执行至 `013`，新增考试会话、答题快照及错题唯一约束 |
 | 答题页布局自适应 | 已优化 | 2026-05-28 考试/练习/背题/历史详情页面侧栏宽度改用 `clamp()` 响应式，题号网格改用 `auto-fill`，充分利用横向空间 |
 
 ### 任务记录模板
@@ -430,6 +453,7 @@
 |------|------|------|----------|----------------|----------|-----------|
 | YYYY-MM-DD | 简述任务 | L1/L2/L3 | 文件列表 | 命令：通过/失败原因 | ACx/手工验证项 | 无/具体风险 |
 | 2026-09-03 | 补齐环境并完成本次改动验收：增强 API smoke、配置 Docker 后端宿主机端口、同步文档 | L3 | docker-compose.yml、.gitignore、scripts/smoke-api.py、backend/app/api/v1/{analysis.py,attempts.py,exams.py}、frontend/src/pages/Wrongs.vue、docs/* | `backend/.venv/Scripts/python.exe -m compileall app`：通过；`pnpm run type-check`：通过；`pnpm run build`：通过；`python -m py_compile scripts/smoke-api.py`：通过；`git diff --check`：通过；Docker 镜像构建、Alembic 001-012、API smoke：通过；Docker 前端静态页及认证反代：通过 | AC5、AC9、AC13-AC17、AC23、AC26、AC28；专项覆盖多选历史详情/CSV 判分、重复题型校验、易错题库复制、题库筛选活跃用户口径；AC18-AC22 仍需浏览器手工验证 | 默认端口仍为 8000；本机若被 Windows 保留可设置 `BACKEND_PORT=18000`；Docker smoke 会创建带时间戳的测试数据，未清理 |
+| 2026-09-03 | 修复考试会话与答案校验的高优先级逻辑问题：服务端生成考试题目/答案/解析/分值快照，按 session 截止时间和题目集合校验提交；历史详情与 CSV 优先使用快照；练习记录由服务端重判；错题并发 upsert、掌握状态复位；补充 013 迁移及前端会话契约 | L3 | backend/app/{api/v1/{analysis.py,attempts.py,exams.py,questions.py,users.py,wrongs.py},core/security.py,models/{__init__.py,attempt.py,exam_session.py,wrong.py},schemas/{attempt.py,exam.py,user.py},services/answers.py}、backend/alembic/versions/013_exam_sessions_and_attempt_snapshots.py、frontend/src/{components/SupplementSubmit.vue,pages/{ExamDetail.vue,PracticeSession.vue,admin/UserManagement.vue},router/index.ts}、scripts/{smoke-api.py,test_supplement.py,test_explanation_comments.py}、docs/* | `docker compose build backend`：通过；`docker compose up -d backend`：通过（宿主机 18000）；容器 `uv run python -m compileall -q app`：通过；`cd frontend && pnpm run type-check`：通过；`scripts/smoke-api.py`：通过；`test_supplement.py`：通过；`test_explanation_comments.py`：通过；`git diff --check`：通过 | AC5、AC14-AC17、AC23-AC28；专项覆盖 401 认证、JSON 标签筛选、导入分值/自动试卷、考试 session/快照/重复提交、多选判分、历史详情/CSV、练习服务端重判、错题计数和密码重置 | AC18-AC22 的浏览器视觉/计时交互仍需人工验收；尚未进行几十人并发压力测试；smoke 脚本会创建带时间戳的测试数据，未自动清理 |
 | 2026-05-24 | 修复接口权限、用户数据隔离、答案判定和题目 bank_id | L2 | backend/app/api/v1/*、backend/app/core/security.py、backend/app/services/answers.py、backend/app/schemas/question.py、frontend/src/pages/ExamDetail.vue、frontend/src/pages/PracticeConfig.vue、frontend/src/types/index.ts、docs/* | 后端 `python -m compileall app`：通过；答案判定小测试：通过；前端 `npm run type-check`：未执行成功，当前 Codex 会话无法识别新安装的 npm/pnpm/vue-tsc | AC5、AC9、AC12、AC14、AC15、AC16、AC17、AC23、AC25、AC26、AC27、AC28；补充：本人/管理员访问控制、多选顺序无关判分与高亮 | 前端类型检查需在 Node/NVM PATH 生效后补跑；启动迁移仍建议后续改为 Alembic |
 | 2026-05-24 | 补充导入校验、迁移日志和学情错题统计优化 | L2 | backend/app/main.py、backend/app/api/v1/questions.py、backend/app/api/v1/analysis.py、backend/app/schemas/*、docs/* | 后端 `python -m compileall app`：通过 | AC10、AC10b、AC12；补充：无效导入参数返回 400、错题次数累加 wrong_count、启动迁移失败可记录日志 | `requirements.txt` 已由用户删除，后端依赖以 `pyproject.toml`/`uv.lock` 为准；后续建议引入 Alembic |
 | 2026-05-24 | 新增后续优化需求池 | L1 | docs/requirements/FutureImprovements.md、docs/requirements/ExamPracticeSystem.md | 文档一致性检查：通过 | 补充：P0/P1/P2 后续需求、验收标准、建议等级和开发顺序 | 后续领取任务时需将对应条目状态更新 |
@@ -483,6 +507,8 @@
 ### 变更记录
 | 日期 | 变更内容 |
 |------|---------|
+| 2026-09-03 | 修复兼容旧客户端的 `GET /exams/{id}/questions` 答案泄露：仍返回随机题目、选项和分值，但答案与解析统一脱敏；API smoke 新增对应断言。 |
+| 2026-09-03 | 完成一次跨模块逻辑审计与验收修复：统一未认证响应为 401，修复 JSON 标签筛选、导入归属/分值/预览、自动试卷返回值、密码重置和错题并发 upsert；新增考试会话与 013 迁移，服务端冻结题目/答案/解析/分值快照并按 session 校验交卷，历史详情与 CSV 优先读取快照；练习记录改为服务端判分；前端同步 session、服务端倒计时、结果回填、路由认证和知识补充状态；补充 API smoke 与辅助脚本契约适配，并完成开发文档、需求进度和风险归口。 |
 | 2026-08-22 | 错题重练模式同步知识补充能力：`Wrongs.vue` 重练流程在每题即时反馈（答完）后展示解析（MdPreview）与知识补充入口（SupplementSubmit 按 `currentRetryQuestion.id` 加 key，切换题目重置编辑器状态），与练习/考试/背题模式行为一致；无后端改动 |
 | 2026-08-22 | 修复生成易错题题库为空壳：`POST /analysis/generate-bank` 创建题库后（flush 取 id）将选中题目按 type/content/options/answer/score/explanation/tags 完整复制进新题库，原题库数据不变；`source_config.question_ids` 保留来源题目 ID 供追溯 |
 | 2026-08-22 | 修复多选题答案被 `str()` 破坏导致误判：`GET /attempts/{id}` 历史详情、`GET /exams/{id}/export` CSV 正确率统计、`POST /exams/{id}/submit` 响应中的 `user_answer` 展示文本统一调整——判分一律传原始值（多选为数组），展示序列化为 `", ".join`；前端 AttemptDetail 的 `getArrAnswer` 本就兼容逗号分隔 |
@@ -712,4 +738,4 @@
 | 2026-08-06 | 考试/练习模式支持打乱选项顺序：Exam 新增 shuffle_options 字段（迁移 012）；GET /exams/{id}/questions 在 exam.shuffle_options=true 时打乱单选/多选选项；GET /questions/practice 新增 shuffle_options 参数；练习配置页与创建试卷对话框新增「打乱选项顺序」开关；判分基于选项文本不受顺序影响 |
 | 2026-08-06 | 考试列表创建者显示用户名：ExamOut 新增 creator_name 字段（Exam.creator relationship 解析），前端创建者列由 `#编号` 改为显示用户名 |
 
-最后更新：2026-08-06
+最后更新：2026-09-03

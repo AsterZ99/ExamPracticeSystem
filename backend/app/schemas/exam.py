@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field
 from datetime import datetime
+from app.schemas.question import QuestionOut
 
 
 class ExamSectionCreate(BaseModel):
@@ -49,3 +50,11 @@ class ExamOut(BaseModel):
     sections: list[ExamSectionOut] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
+
+
+class ExamSessionOut(BaseModel):
+    session_id: int
+    exam_id: int
+    started_at: datetime
+    expires_at: datetime
+    questions: list[QuestionOut]
