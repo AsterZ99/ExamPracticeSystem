@@ -1,5 +1,17 @@
 <template>
-  <div class="exam-layout">
+  <div v-if="loading" class="loading-wrap">
+    <el-skeleton :rows="8" animated />
+  </div>
+
+  <el-result v-else-if="loadError" icon="error" title="答题详情加载失败" :sub-title="loadError">
+    <template #extra><el-button type="primary" @click="$router.push('/dashboard')">返回看板</el-button></template>
+  </el-result>
+
+  <el-result v-else-if="!detail.details.length" icon="info" title="暂无题目详情">
+    <template #extra><el-button type="primary" @click="$router.push('/dashboard')">返回看板</el-button></template>
+  </el-result>
+
+  <div v-else class="exam-layout">
     <el-card shadow="always" class="top-bar">
       <div class="top-bar-inner">
         <span class="exam-title">{{ detail.exam_name }}</span>
@@ -9,24 +21,20 @@
       </div>
     </el-card>
 
-    <div v-if="loading" class="loading-wrap">
-      <el-skeleton :rows="8" animated />
-    </div>
-
-    <div v-else class="exam-body">
+    <div class="exam-body">
       <el-card class="nav-panel" shadow="never">
         <template #header>题目导航</template>
         <div v-for="grp in questionGroups" :key="grp.label" class="nav-section">
           <div class="nav-section-title">{{ grp.label }}</div>
           <div class="question-grid">
             <div
-              v-for="(d, i) in grp.details"
-              :key="d.question_id"
+              v-for="item in grp.details"
+              :key="item.detail.question_id"
               class="q-cell"
-              :class="{ current: currentIndex === grp.start + i, 'correct-cell': d.correct, 'wrong-cell': !d.correct }"
-              @click="goTo(grp.start + i)"
+              :class="{ current: currentIndex === item.index, 'correct-cell': item.detail.correct, 'wrong-cell': !item.detail.correct }"
+              @click="goTo(item.index)"
             >
-              <span class="q-num">{{ grp.start + i + 1 }}</span>
+              <span class="q-num">{{ item.index + 1 }}</span>
             </div>
           </div>
         </div>
@@ -108,6 +116,7 @@ const attemptId = computed(() => Number(route.params.id))
 const loading = ref(true)
 const detail = ref<AttemptDetail>({ attempt_id: 0, exam_id: 0, exam_name: '', user_id: 0, score: 0, total: 0, timestamp: '', details: [] })
 const currentIndex = ref(0)
+const loadError = ref('')
 
 const typeLabels: Record<string, string> = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题' }
 
@@ -115,18 +124,17 @@ const currentQuestion = computed(() => detail.value.details[currentIndex.value] 
 
 interface DetailGroup {
   label: string
-  start: number
-  details: QuestionDetail[]
+  details: { detail: QuestionDetail; index: number }[]
 }
 
 const questionGroups = computed(() => {
   const groups: DetailGroup[] = []
-  let start = 0
   for (const type of ['single', 'multiple', 'judge', 'fill', 'essay']) {
-    const ds = detail.value.details.filter((d) => d.type === type)
+    const ds = detail.value.details
+      .map((detail, index) => ({ detail, index }))
+      .filter((item) => item.detail.type === type)
     if (ds.length > 0) {
-      groups.push({ label: typeLabels[type] || type, start, details: ds })
-      start += ds.length
+      groups.push({ label: typeLabels[type] || type, details: ds })
     }
   }
   return groups
@@ -192,9 +200,14 @@ onMounted(() => document.addEventListener('keydown', onKeydown))
 onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 onMounted(async () => {
-  const res = await http.get(`/attempts/${attemptId.value}`)
-  detail.value = res.data
-  loading.value = false
+  try {
+    const res = await http.get(`/attempts/${attemptId.value}`)
+    detail.value = res.data
+  } catch {
+    loadError.value = '答题详情加载失败，请稍后重试'
+  } finally {
+    loading.value = false
+  }
 })
 </script>
 

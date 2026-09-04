@@ -14,6 +14,7 @@ from app.api.v1 import router as api_router
 from app.core.database import SessionLocal
 from app.core.security import hash_password
 from app.core.logging_config import setup_logging
+from app.core.config import settings
 from app.models.user import User
 import app.models  # noqa: F401 - register models
 
@@ -31,9 +32,14 @@ def _seed_admin():
     db: Session = SessionLocal()
     try:
         if not db.query(User).filter(User.role == "admin").first():
-            db.add(User(username="admin", password_hash=hash_password("admin123"), role="admin"))
+            db.add(User(
+                username="admin",
+                password_hash=hash_password(settings.ADMIN_PASSWORD),
+                role="admin",
+                must_change_password=True,
+            ))
             db.commit()
-            logger.info("Default admin created (admin / admin123)")
+            logger.info("Default admin created; password must be changed on first login")
     finally:
         db.close()
 

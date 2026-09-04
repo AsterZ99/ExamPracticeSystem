@@ -1,9 +1,13 @@
-from sqlalchemy import Column, Integer, JSON, DateTime, ForeignKey, func
+from sqlalchemy import Column, Integer, JSON, DateTime, ForeignKey, String, UniqueConstraint, func
 from app.core.database import Base
 
 
 class PracticeAttempt(Base):
     __tablename__ = "practice_attempts"
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "event_id", name="uq_practice_attempts_user_event"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -11,4 +15,7 @@ class PracticeAttempt(Base):
     answers = Column(JSON, nullable=False)
     correct_count = Column(Integer, default=0)
     total_count = Column(Integer, default=0)
+    # Optional for old clients; new clients send a stable event ID so network
+    # retries cannot create duplicate practice records.
+    event_id = Column(String(128), nullable=True)
     timestamp = Column(DateTime(timezone=True), server_default=func.now())

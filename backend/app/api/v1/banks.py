@@ -4,6 +4,8 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import get_current_user_id, require_admin
 from app.models.question_bank import QuestionBank
+from app.models.exam import Exam
+from app.models.question import Question
 from app.schemas.question_bank import BankCreate, BankUpdate, BankOut
 
 router = APIRouter(prefix="/banks", tags=["banks"])
@@ -50,5 +52,13 @@ def delete_bank(bank_id: int, db: Session = Depends(get_db), _=Depends(require_a
     bank = db.query(QuestionBank).filter(QuestionBank.id == bank_id).first()
     if not bank:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bank not found")
+
+    exam_count = db.query(Exam.id).filter(Exam.bank_id == bank_id).count()
+    question_count = db.query(Question.id).filter(Question.bank_id == bank_id).count()
+    if exam_count or question_count:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"题库仍被使用，无法删除（{exam_count} 套试卷、{question_count} 道题目）；请先删除或迁移关联数据",
+        )
     db.delete(bank)
     db.commit()

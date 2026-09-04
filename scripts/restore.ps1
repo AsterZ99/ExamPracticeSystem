@@ -46,8 +46,7 @@ Start-Sleep -Seconds 5
 
 if (-not $Local) {
     Write-Host "[restore] Using Docker mode..."
-    $env:PGPASSWORD = "postgres"
-    Get-Content $InputPath -Raw | docker compose exec -T db psql -U postgres -d exam_system
+    Get-Content $InputPath -Raw | docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[restore] FAILED - Docker psql exited with code $LASTEXITCODE"
         exit $LASTEXITCODE

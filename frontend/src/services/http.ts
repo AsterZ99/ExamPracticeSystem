@@ -22,11 +22,11 @@ http.interceptors.response.use(
     const url = error.config?.url
     const method = error.config?.method?.toUpperCase()
 
-    // Log full error to console for debugging
+    // Keep diagnostics useful without echoing request payloads, which may
+    // contain login or password-change credentials.
     console.error(`[API] ${method} ${url} -> ${status}`, {
       detail,
       data: error.response?.data,
-      requestBody: error.config?.data,
     })
 
     // Show user-friendly message

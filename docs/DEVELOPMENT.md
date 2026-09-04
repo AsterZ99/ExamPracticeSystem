@@ -29,19 +29,23 @@
 ```bash
 # 前置条件：安装 Docker Desktop for Windows
 
+# 首次启动：复制 .env.example 为 .env，并替换其中所有 replace-* 值
+Copy-Item .env.example .env
+
 # 一键启动全部服务（构建并启动）
 docker compose up -d --build
 
 # 访问 http://localhost:4074 即可使用
-# 默认管理员账号：admin / admin123
+# 管理员账号：admin；初始密码由 .env 的 ADMIN_PASSWORD 提供，首次登录必须修改
 ```
 
-Docker Compose 会自动创建 PostgreSQL 容器 + 后端 API + 前端 Nginx。
+Docker Compose 会自动创建 PostgreSQL 容器 + 后端 API + 前端 Nginx。数据库密码、JWT 密钥和管理员初始密码均必须通过 `.env`/环境变量提供，不能使用仓库默认值。
+数据库健康检查会读取 `POSTGRES_USER` 和 `POSTGRES_DB` 环境变量；修改 PostgreSQL 用户或数据库名时无需再改 Compose 健康检查命令。
 
 ### 方式二：本地手动启动
 
 ```bash
-# 前置条件：安装 PostgreSQL 并创建数据库 exam_system
+# 前置条件：安装 PostgreSQL 并创建数据库 exam_system；在环境变量或 backend/.env 中提供 DATABASE_URL、SECRET_KEY、ADMIN_PASSWORD
 
 # 1. 启动后端
 cd backend
@@ -155,6 +159,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | username | varchar(50) UNIQUE | 用户名 |
 | password_hash | varchar | bcrypt 密码哈希 |
 | role | varchar(20) | `admin` / `user` |
+| must_change_password | boolean | 是否必须先修改管理员初始密码或管理员重置的密码 |
 | create_time | timestamp | 注册时间 |
 
 ### 3.2 questions
@@ -167,7 +172,6 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | answer | text | 正确答案（多选用 JSON 字符串） |
 | score | int | 分值，默认1 |
 | tags | json | 标签/知识点数组 |
-| ~~difficulty~~ | ~~int~~ | **已清理** — Alembic 迁移 009 已删除 |
 | bank_id | int FK→question_banks | 所属题库ID |
 | explanation | text | 答案解析（管理员填写，知识补充审批后也会更新） |
 
@@ -180,7 +184,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | duration_minutes | int | 考试时长（分钟），默认30 |
 | creator_id | int FK→users | 创建者ID |
 | visibility | varchar(20) | `private`/`shared`/`official`，默认 `private` |
-| bank_id | int FK→question_banks | 所属题库ID |
+| bank_id | int FK→question_banks | 所属题库ID；题库被题目或试卷引用时不可删除 |
 | shuffle_options | boolean | 考试/练习抽题时是否打乱单选、多选选项顺序 |
 | create_time | timestamp | 创建时间 |
 
@@ -217,9 +221,9 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | exam_id | int FK→exams | 组卷ID |
 | answers | json | `{question_id: user_answer}` |
 | score | int | 得分 |
-| total_score | int nullable | 本次试卷总分快照（旧记录可为空） |
-| question_ids | json nullable | 本次答题题目ID数组 |
-| question_snapshot | json nullable | 本次答题的题目、答案、解析和分值快照 |
+| total_score | int | 本次试卷总分快照 |
+| question_ids | json | 本次答题题目ID数组 |
+| question_snapshot | json | 本次提交时的题目、用户答案、正确答案、判定、解析和分值快照 |
 | session_id | int FK→exam_sessions nullable | 关联考试会话 |
 | timestamp | timestamp | 提交时间 |
 
@@ -249,6 +253,18 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | mastered | boolean | 是否已达到掌握阈值 |
 
 `wrongs` 对 `(user_id, question_id)` 建立唯一约束；答错采用并发安全 upsert，答对会更新连续答对状态和最近练习时间。
+
+### 3.9 practice_attempts
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| id | serial PK | 练习记录ID |
+| user_id | int FK→users | 用户ID |
+| bank_id | int FK→question_banks nullable | 练习题库 |
+| answers | json | `{question_id: user_answer}` |
+| correct_count | int | 服务端重判后的正确数 |
+| total_count | int | 本次记录的题目数 |
+| event_id | varchar(128) nullable | 客户端事件幂等号；同一用户重复提交相同事件只保留一条 |
+| timestamp | timestamp | 记录时间 |
 
 ---
 
@@ -285,7 +301,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 ### 4.1 用户管理
 - **POST /api/v1/users/register** – 注册新用户（201）
-- **POST /api/v1/users/login** – 登录，返回 JWT token
+- **POST /api/v1/users/login** – 登录，返回 JWT token 和 `must_change_password` 标记
 - **GET /api/v1/users/me** – 获取当前用户信息
 - **GET /api/v1/users/{id}/dashboard** – 个人看板数据（按题库划分的统计数据：考试次数/正确率/错题数/平均分/最高分/题型正确率/得分历史；全局练习题数；仅本人或管理员）
 
@@ -295,7 +311,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/questions/{id}** – 获取单题
 - **PUT /api/v1/questions/{id}** – 编辑题目
 - **DELETE /api/v1/questions/{id}** – 删除题目（204）
-- **POST /api/v1/questions/import** – 批量导入 CSV / Excel / TXT（支持 `exam_name` 表单参数自动创建组卷，支持 `column_mapping` JSON 参数映射列名）
+- **POST /api/v1/questions/import** – 批量导入 CSV / XLSX / TXT（传统 `.xls` 需先另存为 `.xlsx`；支持 `exam_name` 表单参数自动创建组卷，支持 `column_mapping` JSON 参数映射列名）
 - **POST /api/v1/questions/import/preview** – 预览文件内容，返回 headers + 前 5 条样本 + 总条数
 - **POST /api/v1/questions/convert-word** – 解析 .docx 文件，返回结构化题目行 + 未解析文本（管理员）
 
@@ -333,7 +349,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/analysis/questions** – 每题分析：正确率、错题次数（累加 wrong_count，可选 `bank_id`/`min_attempts`/`sort`/`limit`）
 - **GET /api/v1/analysis/admin-dashboard** – 管理员数据看板：用户活跃排行、题库使用统计、题型正确率、最近提交记录（仅管理员）
 - **POST /api/v1/analysis/generate-bank** – 生成易错题题库（`name`/`threshold`/`max_questions`/`source_bank_id`），命中题目会完整复制进新题库（原题库不变），`source_config` 记录分析源与来源题目 ID
-- **POST /api/v1/analysis/record-practice-mistakes** – 记录自由练习中的错题（`list[{question_id, user_answer}]`），upsert 到 Wrong 表
+- **POST /api/v1/analysis/record-practice-attempt** – 记录自由练习答案（`bank_id`、可选 `event_id`、`answers`）；服务端校验题目归属、重新判分，并在同一事务中更新错题；同一用户重复使用 `event_id` 幂等返回 204
+- **POST /api/v1/analysis/record-practice-mistakes** – 兼容旧客户端记录自由练习中的错题（`list[{question_id, user_answer}]`），服务端校验为错误后 upsert 到 Wrong 表；新客户端应使用 `record-practice-attempt`
 
 ### 4.6 答题记录详情
 - **GET /api/v1/attempts/{attempt_id}** – 获取单次提交的完整答题详情（含题干、选项、用户答案、正确答案、每题得分和正误；仅本人或管理员）
@@ -401,7 +418,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - Pinia `useUserStore`：token、用户信息、登录/登出/注册
 
 ### 5.4 HTTP 服务封装
-- `frontend/src/services/http.ts`：Axios 实例，自动附加 JWT 请求头，401 自动跳转登录
+- `frontend/src/services/http.ts`：Axios 实例，自动附加 JWT 请求头，401 自动跳转登录；错误日志不输出请求体
 
 ---
 
@@ -420,7 +437,7 @@ docker compose logs -f
 docker compose down
 ```
 
-**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。
+**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。迁移 014 会回填旧考试记录的题目快照、增加练习事件幂等约束、保护题库引用和标记初始管理员必须改密。
 
 #### 手动执行迁移
 ```bash
@@ -440,7 +457,7 @@ uv run alembic revision --autogenerate -m "描述变更"
 ### 6.2 服务说明
 | 服务 | 镜像 | 端口映射 | 说明 |
 |------|------|---------|------|
-| db | postgres:16-alpine | — | PostgreSQL 数据库，数据持久化到 `pgdata` 卷 |
+| db | postgres:16-alpine | — | PostgreSQL 数据库，凭据由 `.env` 提供，数据持久化到 `pgdata` 卷 |
 | backend | 本地构建 | `${BACKEND_PORT:-8000}:8000` | FastAPI + Uvicorn，自动 Alembic 迁移 + 种子管理员；宿主机端口冲突时可设置 `BACKEND_PORT` |
 | frontend | 本地构建 | 4074:80 | Nginx 托管前端静态文件 + 反向代理 `/api/` |
 
@@ -524,7 +541,7 @@ pnpm run dev
 docker compose logs -f
 docker compose exec backend sh
 docker compose exec frontend sh
-docker compose exec db psql -U postgres -d exam_system
+docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 宿主机后端端口默认映射为 8000；若该端口被其他程序或 Windows 保留，可仅调整宿主机端口，容器内端口和前端反代地址保持不变：
@@ -550,8 +567,8 @@ python scripts/smoke-api.py
 python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 ```
 
-脚本覆盖登录、管理员建题库、建题、建卷、普通用户开始考试/提交、会话快照、服务端截止时间契约、重复提交、多选顺序无关判分、服务端练习重判、错题、排行榜、未登录 401、跨用户看板 403、重复题型拒绝、历史答题详情、CSV 正确率导出、易错题库复制及题库筛选下活跃用户口径。默认使用管理员账号 `admin / admin123`，会创建带 `smoke_` 前缀的测试用户、题库、题目和试卷。
+脚本覆盖登录、管理员建题库、建题、建卷、普通用户开始考试/提交、会话快照、服务端截止时间契约、重复提交、多选顺序无关判分、服务端练习重判与事件幂等、错题、排行榜、未登录 401、跨用户看板 403、重复题型拒绝、历史答题详情、CSV 正确率导出、易错题库复制及题库筛选下活跃用户口径。管理员账号为 `admin`，密码通过 `--admin-password` 或 `ADMIN_PASSWORD` 环境变量传入；脚本会创建带 `smoke_` 前缀的测试用户、题库、题目和试卷。
 
 ---
 
-最后更新：2026-09-03
+最后更新：2026-09-04

@@ -320,6 +320,7 @@ def submit_exam(
     exam_session.submitted_at = now
 
     details: list[QuestionResult] = []
+    attempt_snapshot = []
     score = 0
     total_score = 0
 
@@ -353,6 +354,14 @@ def submit_exam(
                 wrong_record = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == qid).with_for_update().first()
                 update_wrong_on_incorrect(user_id, qid, wrong_record, db)
 
+        # Store the submitted answer and verdict alongside the question data.
+        # Historical results must not depend on a later question edit.
+        attempt_snapshot.append({
+            **question,
+            "user_answer": raw_user_answer,
+            "correct": correct,
+        })
+
         details.append(QuestionResult(
             question_id=qid, correct=correct,
             user_answer=ua, correct_answer=question["answer"],
@@ -367,7 +376,7 @@ def submit_exam(
         score=score,
         total_score=total_score,
         question_ids=question_ids,
-        question_snapshot=snapshot,
+        question_snapshot=attempt_snapshot,
         session_id=exam_session.id,
     )
     db.add(attempt)
@@ -479,7 +488,6 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
 
     from app.services.answers import is_correct_answer
-    from app.models.question import Question
 
     attempts = db.query(Attempt).filter(Attempt.exam_id == exam_id).order_by(Attempt.timestamp.asc()).all()
     if not attempts:
@@ -490,16 +498,6 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
 
     user_ids = list(set(a.user_id for a in attempts))
     users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
-
-    question_ids = set()
-    for a in attempts:
-        if a.answers:
-            for key in a.answers:
-                try:
-                    question_ids.add(int(key))
-                except (TypeError, ValueError):
-                    continue
-    questions = {q.id: q for q in db.query(Question).filter(Question.id.in_(question_ids)).all()}
 
     scores_by_user: dict[int, list[int]] = {}
     accuracy_by_user: dict[int, dict] = {}
@@ -514,20 +512,19 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
                 snapshot_map[int(item["id"])] = item
             except (KeyError, TypeError, ValueError):
                 continue
-        if a.answers:
+        if a.answers and snapshot_map:
             for qid_str, ua in a.answers.items():
                 try:
                     qid = int(qid_str)
                 except (TypeError, ValueError):
                     continue
-                q = snapshot_map.get(qid) or questions.get(qid)
+                q = snapshot_map.get(qid)
                 if q:
                     accuracy_by_user[a.user_id]["total"] += 1
-                    # 直接传原始值：多选题为列表，str() 会破坏归一化判分
-                    if isinstance(q, dict):
-                        is_correct = is_correct_answer(ua, q["answer"], q["type"])
-                    else:
-                        is_correct = is_correct_answer(ua, q.answer, q.type)
+                    stored_correct = q.get("correct")
+                    is_correct = stored_correct if isinstance(stored_correct, bool) else is_correct_answer(
+                        ua, q["answer"], q["type"],
+                    )
                     if is_correct:
                         accuracy_by_user[a.user_id]["correct"] += 1
 

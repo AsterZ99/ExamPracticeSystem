@@ -3,8 +3,14 @@
     <el-skeleton :rows="5" animated />
   </div>
 
+  <div v-else-if="loadError" class="state-container">
+    <el-result icon="error" title="题目加载失败" :sub-title="loadError">
+      <template #extra><el-button type="primary" @click="$router.push('/practice')">返回配置</el-button></template>
+    </el-result>
+  </div>
+
   <div v-else-if="finished" class="summary-container">
-    <el-result icon="success" title="练习完成">
+    <el-result :icon="questions.length ? 'success' : 'info'" :title="questions.length ? '练习完成' : '暂无符合条件的题目'">
       <template #extra>
         <div class="summary-stats">
           <div class="summary-stat">
@@ -16,7 +22,7 @@
             <span class="lbl">错误</span>
           </div>
           <div class="summary-stat">
-            <span class="num">{{ Math.round(correctCount / questions.length * 100) }}%</span>
+            <span class="num">{{ practicePercent }}%</span>
             <span class="lbl">正确率</span>
           </div>
         </div>
@@ -64,9 +70,9 @@
             :key="i"
             class="option-item"
             :class="optionClass(opt)"
-            @click="answerSingle(opt)"
+              @click="answerSingle(opt)"
           >
-            <el-radio :value="opt" :disabled="answered" :model-value="currentUserAnswer === opt" class="option-radio">
+            <el-radio :value="opt" :disabled="answered || savingAnswer" :model-value="currentUserAnswer === opt" class="option-radio">
               {{ String.fromCharCode(65 + i) }}. {{ opt }}
             </el-radio>
           </div>
@@ -78,11 +84,11 @@
             :key="i"
             class="option-item"
             :class="optionClass(opt)"
-            @click="toggleMultiple(opt)"
+              @click="toggleMultiple(opt)"
           >
             <el-checkbox
               :model-value="multiSelected.has(opt)"
-              :disabled="answered"
+              :disabled="answered || savingAnswer"
               class="option-checkbox"
             >
               {{ String.fromCharCode(65 + i) }}. {{ opt }}
@@ -91,7 +97,7 @@
           <div v-if="!answered" class="multi-actions">
             <el-button size="small" @click="selectAllMultiple">全选</el-button>
             <el-button size="small" @click="clearMultiple" :disabled="multiSelected.size === 0">清除</el-button>
-            <el-button type="primary" size="small" @click="answerMultiple" :disabled="multiSelected.size === 0">确认选择</el-button>
+            <el-button type="primary" size="small" @click="answerMultiple" :disabled="multiSelected.size === 0 || savingAnswer">确认选择</el-button>
           </div>
         </div>
 
@@ -115,22 +121,22 @@
         <div v-if="currentQuestion.type === 'fill'" class="fill-area">
           <el-input
             v-model="fillAnswer"
-            :disabled="answered"
+            :disabled="answered || savingAnswer"
             placeholder="输入答案"
             @keyup.enter="answerFill"
           />
-          <el-button v-if="!answered" type="primary" size="small" class="fill-btn" @click="answerFill">确认</el-button>
+            <el-button v-if="!answered" type="primary" size="small" class="fill-btn" @click="answerFill" :disabled="savingAnswer">确认</el-button>
         </div>
 
         <div v-if="currentQuestion.type === 'essay'" class="fill-area">
           <el-input
             v-model="essayAnswer"
-            :disabled="answered"
+            :disabled="answered || savingAnswer"
             type="textarea"
             :rows="4"
             placeholder="输入答案"
           />
-          <el-button v-if="!answered" type="primary" size="small" class="fill-btn" @click="answerEssay">确认</el-button>
+            <el-button v-if="!answered" type="primary" size="small" class="fill-btn" @click="answerEssay" :disabled="savingAnswer">确认</el-button>
         </div>
 
         <div v-if="answered" class="feedback" :class="lastCorrect ? 'correct' : 'wrong'">
@@ -191,6 +197,9 @@ interface AnswerState {
   userAnswer: string
 }
 const answerStates = ref<Record<number, AnswerState>>({})
+const loadError = ref('')
+const savingAnswer = ref(false)
+const eventIds = ref<Record<number, string>>({})
 
 const typeLabels: Record<string, string> = {
   single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题',
@@ -210,6 +219,11 @@ const overallPercent = computed(() => {
   const answered_count = Object.keys(answerStates.value).length
   if (answered_count === 0) return 0
   return Math.round((correctCount.value / answered_count) * 100)
+})
+
+const practicePercent = computed(() => {
+  if (questions.value.length === 0) return 0
+  return Math.round((correctCount.value / questions.value.length) * 100)
 })
 
 const currentUserAnswer = computed(() => {
@@ -286,7 +300,7 @@ function normalizeJudgeAnswer(val: string): string {
 function checkAnswer(userAnswer: string): boolean {
   const q = currentQuestion.value
   if (q.type === 'multiple') {
-    const sortedUser = userAnswer.split(',').map(s => s.trim()).sort()
+    const sortedUser = userAnswer.split(/[，,]/).map(s => s.trim().toUpperCase()).filter(Boolean).sort()
     const sortedCorrect = normalizeMultipleAnswer(q.answer).sort()
     return sortedUser.length === sortedCorrect.length &&
       sortedUser.every((v, i) => v === sortedCorrect[i])
@@ -297,6 +311,7 @@ function checkAnswer(userAnswer: string): boolean {
 }
 
 function goTo(index: number) {
+  if (savingAnswer.value) return
   currentIndex.value = index
   restoreQuestion(index)
 }
@@ -336,52 +351,62 @@ function restoreQuestion(index: number) {
   }
 }
 
-async function submitAnswer(userAnswer: string, correct: boolean) {
-  const q = currentQuestion.value
+async function submitAnswer(q: Question, userAnswer: string, correct: boolean): Promise<boolean> {
+  const eventId = eventIds.value[q.id] ?? `practice-${q.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  eventIds.value[q.id] = eventId
   try {
     await http.post('/analysis/record-practice-attempt', {
       bank_id: Number(route.query.bank_id) || null,
+      event_id: eventId,
       answers: [{ question_id: q.id, user_answer: userAnswer, correct }],
     })
-    if (!correct) {
-      await http.post('/analysis/record-practice-mistakes', [{ question_id: q.id, user_answer: userAnswer }])
-    }
+    return true
   } catch {
     ElMessage.error('练习记录保存失败，请稍后重试')
+    return false
   }
 }
 
 async function recordAnswer(userAnswer: string) {
+  if (savingAnswer.value) return
+  const answerIndex = currentIndex.value
   const correct = checkAnswer(userAnswer)
-  answerStates.value[currentIndex.value] = { correct, userAnswer }
-  lastCorrect.value = correct
-  answered.value = true
-  await submitAnswer(userAnswer, correct)
+  const q = questions.value[answerIndex]
+  if (!q) return
+  savingAnswer.value = true
+  try {
+    if (!await submitAnswer(q, userAnswer, correct)) return
+    answerStates.value[answerIndex] = { correct, userAnswer }
+    lastCorrect.value = correct
+    answered.value = true
+  } finally {
+    savingAnswer.value = false
+  }
 }
 
 async function answerSingle(opt: string) {
-  if (answered.value) return
+  if (answered.value || savingAnswer.value) return
   await recordAnswer(opt)
 }
 
 async function answerJudge(val: string) {
-  if (answered.value) return
+  if (answered.value || savingAnswer.value) return
   await recordAnswer(val)
 }
 
 function selectAllMultiple() {
-  if (answered.value || !currentQuestion.value) return
+  if (answered.value || savingAnswer.value || !currentQuestion.value) return
   const all = currentQuestion.value.options || []
   multiSelected.value = new Set(all)
 }
 
 function clearMultiple() {
-  if (answered.value) return
+  if (answered.value || savingAnswer.value) return
   multiSelected.value = new Set()
 }
 
 function toggleMultiple(opt: string) {
-  if (answered.value) return
+  if (answered.value || savingAnswer.value) return
   if (multiSelected.value.has(opt)) {
     multiSelected.value.delete(opt)
   } else {
@@ -390,18 +415,18 @@ function toggleMultiple(opt: string) {
 }
 
 async function answerMultiple() {
-  if (answered.value) return
+  if (answered.value || savingAnswer.value) return
   const answer = Array.from(multiSelected.value).sort().join(',')
   await recordAnswer(answer)
 }
 
 async function answerFill() {
-  if (answered.value || !fillAnswer.value.trim()) return
+  if (answered.value || savingAnswer.value || !fillAnswer.value.trim()) return
   await recordAnswer(fillAnswer.value.trim())
 }
 
 async function answerEssay() {
-  if (answered.value || !essayAnswer.value.trim()) return
+  if (answered.value || savingAnswer.value || !essayAnswer.value.trim()) return
   await recordAnswer(essayAnswer.value.trim())
 }
 
@@ -413,6 +438,7 @@ onMounted(() => document.addEventListener('keydown', onKeydown))
 onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 onMounted(async () => {
+  try {
     const params: Record<string, string> = {}
     if (route.query.bank_id) params.bank_id = route.query.bank_id as string
     if (route.query.types) params.types = route.query.types as string
@@ -422,11 +448,14 @@ onMounted(async () => {
     if (route.query.exclude_all_correct_multi) params.exclude_all_correct_multi = route.query.exclude_all_correct_multi as string
     if (route.query.judge_answer) params.judge_answer = route.query.judge_answer as string
     if (route.query.shuffle_options) params.shuffle_options = route.query.shuffle_options as string
-  const res = await http.get('/questions/practice', { params })
-  questions.value = res.data
-  loading.value = false
-  if (questions.value.length === 0) {
-    finished.value = true
+    const res = await http.get('/questions/practice', { params })
+    questions.value = res.data
+    if (questions.value.length === 0) finished.value = true
+  } catch {
+    loadError.value = '题目加载失败，请返回配置页重试'
+    ElMessage.error(loadError.value)
+  } finally {
+    loading.value = false
   }
 })
 </script>

@@ -1,9 +1,13 @@
-from sqlalchemy import Column, Integer, Boolean, DateTime, ForeignKey, func
+from sqlalchemy import Column, Integer, Boolean, DateTime, ForeignKey, UniqueConstraint, func
 from app.core.database import Base
 
 
 class Wrong(Base):
     __tablename__ = "wrongs"
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "question_id", name="uq_wrongs_user_question"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)

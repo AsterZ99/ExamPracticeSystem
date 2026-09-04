@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import uuid
@@ -160,8 +161,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run backend API smoke tests.")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/api/v1")
     parser.add_argument("--admin-username", default="admin")
-    parser.add_argument("--admin-password", default="admin123")
+    parser.add_argument("--admin-password", default=os.environ.get("ADMIN_PASSWORD"))
     args = parser.parse_args()
+    if not args.admin_password:
+        parser.error("请通过 --admin-password 或 ADMIN_PASSWORD 提供管理员初始密码")
 
     suffix = str(int(time.time()))
     plain = ApiClient(args.base_url)
@@ -175,7 +178,8 @@ def main() -> int:
         {"username": args.admin_username, "password": args.admin_password},
     ).data
     admin = plain.with_token(admin_login["access_token"])
-    admin.request("GET", "/users/me")
+    admin_me = admin.request("GET", "/users/me").data
+    expect(admin_me["must_change_password"] is True, "Seed admin must be marked for first-login password change")
 
     user_password = "smoke123"
     user_a = create_user(admin, f"smoke_user_a_{suffix}", user_password)
@@ -196,9 +200,13 @@ def main() -> int:
         f"/users/admin/password-reset-requests/{reset_request['request_id']}",
         {"username": user_b["username"], "password": "reset123"},
     )
-    plain.request(
+    reset_login = plain.request(
         "POST", "/users/login", {"username": user_a["username"], "password": "reset123"}
-    )
+    ).data
+    reset_user = plain.with_token(reset_login["access_token"])
+    expect(reset_login["must_change_password"] is True, "Admin password reset must require a password change")
+    reset_user.request("PUT", "/users/me/password", {"old_password": "reset123", "new_password": "reset456"}, expected=204)
+    expect(reset_user.request("GET", "/users/me").data["must_change_password"] is False, "Changing password must clear the first-login flag")
     admin.request(
         "PUT",
         f"/users/admin/password-reset-requests/{reset_request['request_id']}",
@@ -450,13 +458,22 @@ def main() -> int:
             {"username": user_b["username"], "password": user_password},
         ).data["access_token"]
     )
+    practice_event_id = f"smoke-practice-{suffix}"
+    practice_payload = {
+        "bank_id": other_bank["id"],
+        "event_id": practice_event_id,
+        "answers": [{"question_id": other_question["id"], "user_answer": "A", "correct": False}],
+    }
     user_b_client.request(
         "POST",
         "/analysis/record-practice-attempt",
-        {
-            "bank_id": other_bank["id"],
-            "answers": [{"question_id": other_question["id"], "user_answer": "A", "correct": False}],
-        },
+        practice_payload,
+        expected=204,
+    )
+    user_b_client.request(
+        "POST",
+        "/analysis/record-practice-attempt",
+        practice_payload,
         expected=204,
     )
     practice_analysis = user.request(
@@ -464,6 +481,7 @@ def main() -> int:
     ).data
     other_stats = next(item for item in practice_analysis if item["question_id"] == other_question["id"])
     expect(other_stats["correct_count"] == 1, "Practice analysis must recalculate client-provided correctness")
+    expect(other_stats["total_attempts"] == 1, "Repeated practice event must be idempotent")
     user_b_client.request(
         "POST",
         "/analysis/record-practice-mistakes",
@@ -493,6 +511,8 @@ def main() -> int:
         any(row["username"] == user_a["username"] for row in scoped_rankings),
         "Bank-scoped global rankings should include submitter",
     )
+
+    admin.request("DELETE", f"/banks/{bank['id']}", expected=409)
 
     print("Smoke API checks passed.")
     return 0

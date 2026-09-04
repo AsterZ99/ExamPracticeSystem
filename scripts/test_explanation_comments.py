@@ -27,7 +27,10 @@ def api(method, path, data=None, token=None):
 
 
 print("=== Admin Login ===")
-login = api("POST", "/users/login", {"username": "admin", "password": "admin123"})
+admin_password = os.environ.get("ADMIN_PASSWORD")
+if not admin_password:
+    raise SystemExit("请通过 ADMIN_PASSWORD 提供管理员初始密码")
+login = api("POST", "/users/login", {"username": "admin", "password": admin_password})
 token = login["access_token"]
 
 bank = api("POST", "/banks", {"name": "Snapshot Test Bank"}, token=token)
@@ -74,5 +77,23 @@ result = api(
 )
 detail = api("GET", f"/attempts/{result['attempt_id']}", token=token)
 assert detail["details"][0]["explanation"] == "1+1 等于 2，这是基础算术。"
+api(
+    "PUT",
+    f"/questions/{question['id']}",
+    {
+        "type": "single",
+        "content": "1+1=?（已修改）",
+        "options": ["0", "1", "2", "3"],
+        "answer": "3",
+        "explanation": "修改后的解析不应影响历史记录。",
+        "tags": ["snapshot-test"],
+        "bank_id": bank["id"],
+    },
+    token=token,
+)
+historical_detail = api("GET", f"/attempts/{result['attempt_id']}", token=token)
+assert historical_detail["details"][0]["content"] == "1+1=?"
+assert historical_detail["details"][0]["correct_answer"] == "2"
+assert historical_detail["details"][0]["explanation"] == "1+1 等于 2，这是基础算术。"
 print(f"snapshot explanation preserved for attempt {result['attempt_id']}")
 print("=== ALL PASSED ===")

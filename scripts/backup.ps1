@@ -34,8 +34,7 @@ param(
 
 if (-not $Local) {
     Write-Host "[backup] Using Docker mode..."
-    $env:PGPASSWORD = "postgres"
-    docker compose exec -T db pg_dump --clean -U postgres exam_system > $OutputPath
+    docker compose exec -T db sh -c 'pg_dump --clean -U "$POSTGRES_USER" "$POSTGRES_DB"' > $OutputPath
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[backup] FAILED - Docker pg_dump exited with code $LASTEXITCODE"
         exit $LASTEXITCODE

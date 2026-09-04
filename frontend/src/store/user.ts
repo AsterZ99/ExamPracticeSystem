@@ -11,7 +11,13 @@ export const useUserStore = defineStore('user', () => {
     const res = await http.post('/users/login', { username, password })
     token.value = res.data.access_token
     localStorage.setItem('token', res.data.access_token)
-    user.value = { id: res.data.user_id, username, role: res.data.role, create_time: '' }
+    user.value = {
+      id: res.data.user_id,
+      username,
+      role: res.data.role,
+      must_change_password: res.data.must_change_password === true,
+      create_time: '',
+    }
   }
 
   async function register(username: string, password: string) {

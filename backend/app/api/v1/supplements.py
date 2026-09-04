@@ -110,6 +110,8 @@ def review_supplement(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Supplement not found")
 
     sup.status = body.status
+    if body.content is not None:
+        sup.content = body.content
     sup.reviewed_at = datetime.now(timezone.utc)
     sup.reviewer_id = admin.id
 
@@ -117,15 +119,15 @@ def review_supplement(
         question = db.query(Question).filter(Question.id == sup.question_id).first()
         if not question:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
-        question.explanation = body.content or sup.content
+        question.explanation = sup.content
 
     db.commit()
     db.refresh(sup)
 
-    users = {admin.id: admin}
+    submitter = db.query(User).filter(User.id == sup.user_id).first()
     return SupplementOut(
         id=sup.id, question_id=sup.question_id, user_id=sup.user_id,
-        username=users[sup.user_id].username if sup.user_id in users else "Unknown",
+        username=submitter.username if submitter else "Unknown",
         content=sup.content, status=sup.status,
         created_at=sup.created_at, reviewed_at=sup.reviewed_at,
     )

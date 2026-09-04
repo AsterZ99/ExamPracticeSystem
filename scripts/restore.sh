@@ -45,7 +45,7 @@ sleep 5
 
 if [ "$MODE" = "docker" ]; then
   echo "[restore] Using Docker mode..."
-  PGPASSWORD=postgres docker compose exec -T db psql -U postgres -d exam_system < "$INPUT"
+  docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$INPUT"
 else
   echo "[restore] Using local PostgreSQL mode ($USER@$HOST:$PORT / $DB)..."
   echo "[restore] (ensure pgpass or PGPASSWORD is set for local connections)"

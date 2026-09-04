@@ -29,7 +29,7 @@ done
 
 if [ "$MODE" = "docker" ]; then
   echo "[backup] Using Docker mode..."
-  PGPASSWORD=postgres docker compose exec -T db pg_dump --clean -U postgres exam_system > "$OUTPUT"
+  docker compose exec -T db sh -c 'pg_dump --clean -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$OUTPUT"
 else
   echo "[backup] Using local PostgreSQL mode ($USER@$HOST:$PORT / $DB)..."
   echo "[backup] (ensure pgpass or PGPASSWORD is set for local connections)"

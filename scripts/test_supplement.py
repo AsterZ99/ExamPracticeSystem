@@ -21,7 +21,10 @@ def api(method, path, data=None, token=None):
 
 
 suffix = str(int(time.time()))
-login = api("POST", "/users/login", {"username": "admin", "password": "admin123"})
+admin_password = os.environ.get("ADMIN_PASSWORD")
+if not admin_password:
+    raise SystemExit("请通过 ADMIN_PASSWORD 提供管理员初始密码")
+login = api("POST", "/users/login", {"username": "admin", "password": admin_password})
 token = login["access_token"]
 bank = api("POST", "/banks", {"name": f"Supplement Test Bank {suffix}"}, token)
 question = api(
@@ -71,9 +74,11 @@ supplement = api(
 assert supplement["status"] == "pending"
 mine = api("GET", f"/questions/{question['id']}/my-supplement", token=token)
 assert mine["content"] == supplement["content"]
-api("PATCH", f"/supplements/{supplement['id']}", {"status": "approved"}, token)
+edited_content = "管理员修订后的补充说明。"
+reviewed = api("PATCH", f"/supplements/{supplement['id']}", {"status": "approved", "content": edited_content}, token)
+assert reviewed["content"] == edited_content
 updated_question = api("GET", f"/questions/{question['id']}", token=token)
-assert updated_question["explanation"] == supplement["content"]
+assert updated_question["explanation"] == edited_content
 approved = api("GET", "/admin/supplements?status=approved", token=token)
 assert any(item["id"] == supplement["id"] for item in approved)
 print("Knowledge supplement checks passed.")

@@ -43,7 +43,13 @@ def login(body: UserLogin, db: Session = Depends(get_db)):
     if not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="密码错误")
     token = create_token(user.id)
-    return {"access_token": token, "token_type": "bearer", "user_id": user.id, "role": user.role}
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user_id": user.id,
+        "role": user.role,
+        "must_change_password": user.must_change_password,
+    }
 
 
 @router.get("/me", response_model=UserOut)
@@ -143,6 +149,7 @@ def process_reset_request(
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
     user.password_hash = hash_password(body.password)
+    user.must_change_password = True
     req.status = "done"
     req.reviewed_at = datetime.now(timezone.utc)
     db.commit()
@@ -160,6 +167,7 @@ def admin_reset_password(
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
     user.password_hash = hash_password(body.password)
+    user.must_change_password = True
     db.commit()
     return {"message": "密码已重置"}
 
@@ -173,6 +181,7 @@ def change_password(
     if not verify_password(body.old_password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="旧密码不正确")
     user.password_hash = hash_password(body.new_password)
+    user.must_change_password = False
     db.commit()
 
 

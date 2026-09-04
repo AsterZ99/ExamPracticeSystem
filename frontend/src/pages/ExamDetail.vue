@@ -25,20 +25,24 @@
       <el-skeleton :rows="8" animated />
     </div>
 
+    <el-result v-else-if="loadError" icon="error" title="考试加载失败" :sub-title="loadError">
+      <template #extra><el-button type="primary" @click="$router.push('/exams')">返回考试列表</el-button></template>
+    </el-result>
+
     <div v-else class="exam-body">
       <el-card class="nav-panel" shadow="never">
         <template #header>题目导航</template>
         <div v-for="grp in questionGroups" :key="grp.label" class="nav-section">
-          <div class="nav-section-title">{{ grp.label }}（{{ grp.start + 1 }}-{{ grp.start + grp.questions.length }}）</div>
+          <div class="nav-section-title">{{ grp.label }}（{{ grp.questions.length }}题）</div>
           <div class="question-grid">
             <div
-              v-for="(q, i) in grp.questions"
-              :key="q.id"
+              v-for="item in grp.questions"
+              :key="item.question.id"
               class="q-cell"
-              :class="cellClass(q.id, grp.start + i)"
-              @click="goTo(grp.start + i)"
+              :class="cellClass(item.question.id, item.index)"
+              @click="goTo(item.index)"
             >
-              <span class="q-num">{{ grp.start + i + 1 }}</span>
+              <span class="q-num">{{ item.index + 1 }}</span>
             </div>
           </div>
         </div>
@@ -138,8 +142,7 @@ interface Detail {
 
 interface QuestionGroup {
   label: string
-  start: number
-  questions: Question[]
+  questions: { question: Question; index: number }[]
 }
 
 const route = useRoute()
@@ -151,6 +154,7 @@ const exam = ref<Exam>({ id: 0, name: '', duration_minutes: 30, create_time: '',
 const questions = ref<Question[]>([])
 const answers = ref<Record<string, string | string[]>>({})
 const loading = ref(true)
+const loadError = ref('')
 const submitting = ref(false)
 const submitted = ref(false)
 const result = ref<{ score: number; total: number; details: Detail[] } | null>(null)
@@ -172,12 +176,12 @@ const allQuestionIds = computed(() => questions.value.map((q) => q.id))
 
 const questionGroups = computed(() => {
   const groups: QuestionGroup[] = []
-  let start = 0
   for (const type of ['single', 'multiple', 'judge', 'fill', 'essay']) {
-    const qs = questions.value.filter((q) => q.type === type)
+    const qs = questions.value
+      .map((question, index) => ({ question, index }))
+      .filter((item) => item.question.type === type)
     if (qs.length > 0) {
-      groups.push({ label: typeLabels[type] || type, start, questions: qs })
-      start += qs.length
+      groups.push({ label: typeLabels[type] || type, questions: qs })
     }
   }
   return groups
@@ -291,25 +295,33 @@ function onKeydown(e: KeyboardEvent) {
 onMounted(() => document.addEventListener('keydown', onKeydown))
 
 onMounted(async () => {
-  const [examRes, sessionRes] = await Promise.all([
-    http.get(`/exams/${examId.value}`),
-    http.post(`/exams/${examId.value}/start`),
-  ])
-  exam.value = examRes.data
-  sessionId.value = sessionRes.data.session_id
-  expiresAt.value = sessionRes.data.expires_at
-  questions.value = sessionRes.data.questions
-  updateRemaining()
-  loading.value = false
-
-  timer = setInterval(() => {
+  try {
+    const [examRes, sessionRes] = await Promise.all([
+      http.get(`/exams/${examId.value}`),
+      http.post(`/exams/${examId.value}/start`),
+    ])
+    exam.value = examRes.data
+    sessionId.value = sessionRes.data.session_id
+    expiresAt.value = sessionRes.data.expires_at
+    questions.value = sessionRes.data.questions
     updateRemaining()
-    if (remaining.value <= 0 && !submitted.value && !submitting.value) {
-      clearTimer()
-      ElMessage.warning('时间到，自动交卷')
-      doSubmit()
-    }
-  }, 250)
+
+    timer = setInterval(() => {
+      updateRemaining()
+      // Submit during the final displayed second so normal network latency
+      // does not turn the automatic submission into an already-expired request.
+      if (remaining.value <= 1 && !submitted.value && !submitting.value) {
+        remaining.value = 0
+        clearTimer()
+        ElMessage.warning('时间到，自动交卷')
+        doSubmit()
+      }
+    }, 250)
+  } catch {
+    loadError.value = '考试会话建立失败，请返回列表后重试'
+  } finally {
+    loading.value = false
+  }
 })
 
 onUnmounted(() => {

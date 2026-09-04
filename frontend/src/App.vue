@@ -43,7 +43,8 @@
       </el-main>
     </el-container>
     <router-view v-else />
-    <el-dialog v-model="showPassword" title="修改密码" width="400px">
+    <el-dialog v-model="showPassword" :title="mustChangePassword ? '首次登录请修改密码' : '修改密码'" width="400px" :close-on-click-modal="!mustChangePassword" :close-on-press-escape="!mustChangePassword" :show-close="!mustChangePassword">
+      <el-alert v-if="mustChangePassword" title="为保障账号安全，请先修改初始密码。" type="warning" :closable="false" show-icon style="margin-bottom:12px" />
       <el-form :model="pwForm" label-width="100px" @submit.prevent="changePassword">
         <el-form-item label="旧密码">
           <el-input v-model="pwForm.oldPassword" type="password" show-password />
@@ -53,7 +54,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="showPassword = false">取消</el-button>
+        <el-button v-if="!mustChangePassword" @click="showPassword = false">取消</el-button>
         <el-button type="primary" @click="changePassword" :loading="pwLoading" :disabled="!pwForm.oldPassword || !pwForm.newPassword">确认修改</el-button>
       </template>
     </el-dialog>
@@ -61,7 +62,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from './store/user'
 import { useThemeStore } from './store/theme'
@@ -82,6 +83,11 @@ const themeOptions: { label: string; value: Theme }[] = [
 const showPassword = ref(false)
 const pwLoading = ref(false)
 const pwForm = reactive({ oldPassword: '', newPassword: '' })
+const mustChangePassword = computed(() => store.user?.must_change_password === true)
+
+watch(mustChangePassword, (required) => {
+  if (required) showPassword.value = true
+}, { immediate: true })
 
 async function changePassword() {
   pwLoading.value = true
@@ -91,6 +97,7 @@ async function changePassword() {
       new_password: pwForm.newPassword,
     })
     ElMessage.success('密码已修改')
+    if (store.user) store.user.must_change_password = false
     showPassword.value = false
     pwForm.oldPassword = ''
     pwForm.newPassword = ''

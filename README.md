@@ -17,12 +17,14 @@
 ### Docker 一键启动
 
 ```bash
+copy .env.example .env
+# 编辑 .env，填入随机的数据库密码、SECRET_KEY 和管理员初始密码
 docker compose up -d --build
 # 访问 http://localhost:4074
 # 同局域网设备访问 http://<本机IP>:4074
 ```
 
-默认管理员账号：`admin / admin123`。
+管理员账号固定为 `admin`，初始密码使用 `.env` 中的 `ADMIN_PASSWORD`；首次登录会强制修改密码。
 
 ### 手动启动
 
@@ -39,7 +41,7 @@ pnpm run dev
 # 访问 http://127.0.0.1:5173
 ```
 
-> 手动启动需要 PostgreSQL。也可 `docker compose up -d db` 仅启动数据库容器。后端启动时会自动建表、补充迁移字段并种子默认管理员。
+> 手动启动需要 PostgreSQL，并需在 `.env` 或进程环境中提供 `SECRET_KEY`、`ADMIN_PASSWORD` 和 `DATABASE_URL`。也可 `docker compose up -d db` 仅启动数据库容器。后端启动时会自动执行迁移并种子管理员。
 
 ## 离线部署与迁移
 
@@ -73,7 +75,7 @@ docker compose up -d
 .\scripts\restore.ps1 -InputPath backup_20260528_120000.sql
 ```
 
-访问 `http://<服务器IP>:4074`，默认管理员 `admin / admin123`。
+访问 `http://<服务器IP>:4074`，管理员账号为 `admin`，初始密码取自 `.env` 的 `ADMIN_PASSWORD`，首次登录后必须修改。
 
 ### 数据备份与恢复
 

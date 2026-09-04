@@ -75,6 +75,9 @@ router.beforeEach(async (to) => {
   if (to.meta.requiresAuth && !store.user) {
     await store.fetchMe()
   }
+  if (to.meta.requiresAuth && store.user?.must_change_password && to.path !== '/') {
+    return '/'
+  }
   if (to.meta.requiresAdmin && store.user?.role !== 'admin') {
     return '/'
   }

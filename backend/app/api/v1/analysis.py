@@ -2,9 +2,10 @@ import json
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc
+from sqlalchemy.exc import IntegrityError
 from datetime import datetime, timezone
 
 from app.core.database import get_db
@@ -29,6 +30,47 @@ def _iter_answer_items(answers: dict | None):
             continue
 
 
+def _snapshot_map(snapshot: Any) -> dict[int, dict[str, Any]]:
+    if not isinstance(snapshot, list):
+        return {}
+    result: dict[int, dict[str, Any]] = {}
+    for item in snapshot:
+        if not isinstance(item, dict):
+            continue
+        try:
+            result[int(item["id"])] = item
+        except (KeyError, TypeError, ValueError):
+            continue
+    return result
+
+
+def _historical_answer(
+    qid: int,
+    fallback_answer: Any,
+    fallback_type: str,
+    snapshot: dict[int, dict[str, Any]],
+) -> tuple[Any, str]:
+    item = snapshot.get(qid)
+    if not item:
+        return fallback_answer, fallback_type
+    question_type = item.get("type")
+    return item.get("answer", fallback_answer), question_type if isinstance(question_type, str) else fallback_type
+
+
+def _is_historically_correct(
+    qid: int,
+    user_answer: Any,
+    fallback_answer: Any,
+    fallback_type: str,
+    snapshot: dict[int, dict[str, Any]],
+) -> bool:
+    item = snapshot.get(qid)
+    if item and isinstance(item.get("correct"), bool):
+        return item["correct"]
+    answer, question_type = _historical_answer(qid, fallback_answer, fallback_type, snapshot)
+    return is_correct_answer(user_answer, answer, question_type)
+
+
 @router.get("/questions")
 def analysis_questions(
     bank_id: int | None = Query(None),
@@ -49,8 +91,6 @@ def analysis_questions(
 
     q_answers = {q.id: q.answer.strip() for q in questions}
     q_type = {q.id: q.type for q in questions}
-    q_content = {q.id: q.content for q in questions}
-
     correct_count: dict[int, int] = {}
     total_count: dict[int, int] = {}
     wrong_users: dict[int, set[int]] = {}
@@ -59,6 +99,7 @@ def analysis_questions(
     all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
     for att in all_attempts:
         answers = att.answers or {}
+        snapshot = _snapshot_map(att.question_snapshot)
         for str_qid, user_answer in answers.items():
             try:
                 qid = int(str_qid)
@@ -67,7 +108,7 @@ def analysis_questions(
             if qid not in q_answers:
                 continue
             total_count[qid] = total_count.get(qid, 0) + 1
-            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
+            if _is_historically_correct(qid, user_answer, q_answers[qid], q_type[qid], snapshot):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
             else:
                 wrong_users.setdefault(qid, set()).add(att.user_id)
@@ -158,6 +199,7 @@ def analysis_dashboard(
         if not answers:
             continue
         has_match = False
+        snapshot = _snapshot_map(att.question_snapshot)
         for str_qid, user_answer in answers.items():
             try:
                 qid = int(str_qid)
@@ -166,12 +208,15 @@ def analysis_dashboard(
             if qid not in q_answers:
                 continue
             has_match = True
-            qt = q_type[qid]
+            snapshot_question = snapshot.get(qid)
+            qt = snapshot_question.get("type") if snapshot_question else q_type[qid]
+            if not isinstance(qt, str):
+                qt = q_type[qid]
             if qt not in type_stats:
                 type_stats[qt] = {"total": 0, "correct": 0}
             type_stats[qt]["total"] += 1
             total_count[qid] = total_count.get(qid, 0) + 1
-            if is_correct_answer(user_answer, q_answers[qid], qt):
+            if _is_historically_correct(qid, user_answer, q_answers[qid], q_type[qid], snapshot):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
                 type_stats[qt]["correct"] += 1
             else:
@@ -388,11 +433,12 @@ def generate_mistake_bank(
     total_count: dict[int, int] = {}
 
     for att in all_attempts:
+        snapshot = _snapshot_map(att.question_snapshot)
         for qid, user_answer in _iter_answer_items(att.answers):
             if qid not in q_answers:
                 continue
             total_count[qid] = total_count.get(qid, 0) + 1
-            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
+            if _is_historically_correct(qid, user_answer, q_answers[qid], q_type[qid], snapshot):
                 correct_count[qid] = correct_count.get(qid, 0) + 1
     for pa in all_practice:
         for qid, user_answer in _iter_answer_items(pa.answers):
@@ -521,7 +567,7 @@ def bank_summary(
     }
 
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class PracticeAnswerItem(BaseModel):
@@ -533,7 +579,8 @@ class PracticeAnswerItem(BaseModel):
 
 class PracticeRecord(BaseModel):
     bank_id: int | None = None
-    answers: list[PracticeAnswerItem]
+    event_id: str | None = Field(None, min_length=1, max_length=128)
+    answers: list[PracticeAnswerItem] = Field(..., min_length=1)
 
 
 class PracticeMistake(BaseModel):
@@ -548,6 +595,14 @@ def record_practice_attempt(
     db: Session = Depends(get_db),
 ):
     """Record a full practice attempt (all answers, correct + wrong)."""
+    if body.event_id:
+        existing = db.query(PracticeAttempt.id).filter(
+            PracticeAttempt.user_id == user_id,
+            PracticeAttempt.event_id == body.event_id,
+        ).first()
+        if existing:
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
+
     question_ids = [a.question_id for a in body.answers]
     if len(question_ids) != len(set(question_ids)):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Duplicate question IDs are not allowed")
@@ -573,12 +628,32 @@ def record_practice_attempt(
     pa = PracticeAttempt(
         user_id=user_id,
         bank_id=body.bank_id,
+        event_id=body.event_id,
         answers=answers_dict,
         correct_count=correct_count,
         total_count=len(body.answers),
     )
     db.add(pa)
-    db.commit()
+    # Keep practice history and the shared wrong-question state in one
+    # transaction. This also removes the frontend's two-request race.
+    for a in body.answers:
+        question = questions[a.question_id]
+        if is_correct_answer(a.user_answer, question.answer, question.type):
+            continue
+        existing_wrong = db.query(Wrong).filter(
+            Wrong.user_id == user_id, Wrong.question_id == question.id,
+        ).with_for_update().first()
+        update_wrong_on_incorrect(user_id, question.id, existing_wrong, db)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if body.event_id and db.query(PracticeAttempt.id).filter(
+            PracticeAttempt.user_id == user_id,
+            PracticeAttempt.event_id == body.event_id,
+        ).first():
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
+        raise
 
 
 @router.post("/record-practice-mistakes", status_code=status.HTTP_204_NO_CONTENT)

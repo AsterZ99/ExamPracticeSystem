@@ -3,6 +3,18 @@
     <el-skeleton :rows="5" animated />
   </div>
 
+  <div v-else-if="loadError" class="state-container">
+    <el-result icon="error" title="题目加载失败" :sub-title="loadError">
+      <template #extra><el-button type="primary" @click="$router.push('/browse')">返回配置</el-button></template>
+    </el-result>
+  </div>
+
+  <div v-else-if="questions.length === 0" class="state-container">
+    <el-empty description="没有符合条件的题目">
+      <el-button type="primary" @click="$router.push('/browse')">返回配置</el-button>
+    </el-empty>
+  </div>
+
   <div v-else class="browse-layout">
     <div class="browse-sidebar">
       <div class="sidebar-header">题目列表</div>
@@ -77,6 +89,7 @@ const route = useRoute()
 const questions = ref<Question[]>([])
 const loading = ref(true)
 const currentIndex = ref(0)
+const loadError = ref('')
 
 const typeLabels: Record<string, string> = {
   single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题',
@@ -129,6 +142,7 @@ onMounted(() => document.addEventListener('keydown', onKeydown))
 onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 onMounted(async () => {
+  try {
     const params: Record<string, string> = {}
     if (route.query.bank_id) params.bank_id = route.query.bank_id as string
     if (route.query.types) params.types = route.query.types as string
@@ -138,7 +152,11 @@ onMounted(async () => {
     if (route.query.judge_answer) params.judge_answer = route.query.judge_answer as string
   const res = await http.get('/questions/practice', { params })
   questions.value = res.data
-  loading.value = false
+  } catch {
+    loadError.value = '题目加载失败，请返回配置页重试'
+  } finally {
+    loading.value = false
+  }
 })
 </script>
 
