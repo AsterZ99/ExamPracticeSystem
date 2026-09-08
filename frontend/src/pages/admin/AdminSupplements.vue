@@ -89,7 +89,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import http from '../../services/http'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { MdEditor, MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
 
@@ -100,6 +100,7 @@ interface Supplement {
   username: string
   content: string
   status: string
+  review_comment: string | null
   created_at: string
   reviewed_at: string | null
 }
@@ -209,9 +210,21 @@ async function approve(id: number) {
 }
 
 async function reject(id: number) {
+  let reviewComment = ''
+  try {
+    const result = await ElMessageBox.prompt('请输入驳回意见，帮助用户修改后重新提交。', '驳回知识补充', {
+      inputType: 'textarea',
+      inputPlaceholder: '例如：请补充资料来源或修正答案依据（可选）',
+      confirmButtonText: '确认驳回',
+      cancelButtonText: '取消',
+    })
+    reviewComment = result.value.trim()
+  } catch {
+    return
+  }
   loadingAction.value = id
   try {
-    await http.patch(`/supplements/${id}`, { status: 'rejected' })
+    await http.patch(`/supplements/${id}`, { status: 'rejected', review_comment: reviewComment || null })
     ElMessage.success('已驳回')
     await fetchAll()
   } finally {

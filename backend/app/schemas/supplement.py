@@ -13,6 +13,7 @@ class SupplementOut(BaseModel):
     username: str
     content: str
     status: str
+    review_comment: str | None = None
     created_at: datetime | None = None
     reviewed_at: datetime | None = None
 
@@ -21,4 +22,5 @@ class SupplementOut(BaseModel):
 
 class SupplementReview(BaseModel):
     status: str = Field(..., pattern=r"^(approved|rejected)$")
-    content: str | None = None
+    content: str | None = Field(None, max_length=5000)
+    review_comment: str | None = Field(None, max_length=2000)

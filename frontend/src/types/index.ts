@@ -107,3 +107,22 @@ export interface Ranking {
   detail?: string
   suffix: string
 }
+
+export interface NotificationFeedItem {
+  id: number
+  kind: 'notification' | 'announcement'
+  type: string
+  title: string
+  content: string
+  level: 'info' | 'success' | 'warning' | 'danger' | null
+  related_type?: string | null
+  related_id?: number | null
+  link?: string | null
+  created_at: string
+  read: boolean
+}
+
+export interface NotificationFeed {
+  items: NotificationFeedItem[]
+  unread_count: number
+}

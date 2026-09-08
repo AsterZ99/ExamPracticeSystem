@@ -4,6 +4,7 @@ import json
 import os
 import time
 import urllib.request
+from urllib.error import HTTPError
 
 
 BASE = os.environ.get("API_BASE_URL", "http://localhost:8000/api/v1")
@@ -22,10 +23,19 @@ def api(method, path, data=None, token=None):
 
 suffix = str(int(time.time()))
 admin_password = os.environ.get("ADMIN_PASSWORD")
-if not admin_password:
-    raise SystemExit("请通过 ADMIN_PASSWORD 提供管理员初始密码")
-login = api("POST", "/users/login", {"username": "admin", "password": admin_password})
-token = login["access_token"]
+admin_token = os.environ.get("ADMIN_TOKEN")
+if admin_token:
+    token = admin_token
+else:
+    if not admin_password:
+        raise SystemExit("请通过 ADMIN_PASSWORD 或 ADMIN_TOKEN 提供管理员凭据")
+    login = api("POST", "/users/login", {"username": "admin", "password": admin_password})
+    token = login["access_token"]
+user_password = "SupplementUser-2026!"
+username = f"supplement_user_{suffix}"
+api("POST", "/users/register", {"username": username, "password": user_password})
+user_login = api("POST", "/users/login", {"username": username, "password": user_password})
+user_token = user_login["access_token"]
 bank = api("POST", "/banks", {"name": f"Supplement Test Bank {suffix}"}, token)
 question = api(
     "POST",
@@ -69,16 +79,75 @@ supplement = api(
     "POST",
     f"/questions/{question['id']}/supplements",
     {"content": "补充说明：1+1 是基础加法。"},
-    token,
+    user_token,
 )
 assert supplement["status"] == "pending"
-mine = api("GET", f"/questions/{question['id']}/my-supplement", token=token)
+admin_feed = api("GET", "/notifications/feed", token=token)
+assert any(item["type"] == "supplement_submitted" for item in admin_feed["items"])
+mine = api("GET", f"/questions/{question['id']}/my-supplement", token=user_token)
 assert mine["content"] == supplement["content"]
+rejected = api(
+    "PATCH",
+    f"/supplements/{supplement['id']}",
+    {"status": "rejected", "review_comment": "请补充资料来源。"},
+    token,
+)
+assert rejected["status"] == "rejected"
+mine = api("GET", f"/questions/{question['id']}/my-supplement", token=user_token)
+assert mine["review_comment"] == "请补充资料来源。"
+user_feed = api("GET", "/notifications/feed", token=user_token)
+assert any(item["type"] == "supplement_reviewed" and "驳回" in item["content"] for item in user_feed["items"])
+
+api(
+    "POST",
+    f"/questions/{question['id']}/supplements",
+    {"content": "补充说明：1+1 是基础加法，资料来源为基础数学教材。"},
+    user_token,
+)
 edited_content = "管理员修订后的补充说明。"
-reviewed = api("PATCH", f"/supplements/{supplement['id']}", {"status": "approved", "content": edited_content}, token)
+reviewed = api(
+    "PATCH",
+    f"/supplements/{supplement['id']}",
+    {"status": "approved", "content": edited_content},
+    token,
+)
 assert reviewed["content"] == edited_content
+try:
+    api("PATCH", f"/supplements/{supplement['id']}", {"status": "approved"}, token)
+except HTTPError as exc:
+    assert exc.code == 409
+else:
+    raise AssertionError("a reviewed supplement must not be reviewable again")
 updated_question = api("GET", f"/questions/{question['id']}", token=token)
 assert updated_question["explanation"] == edited_content
 approved = api("GET", "/admin/supplements?status=approved", token=token)
 assert any(item["id"] == supplement["id"] for item in approved)
+
+announcement = api(
+    "POST",
+    "/admin/announcements",
+    {"title": f"Supplement announcement {suffix}", "content": "系统公告测试", "level": "info"},
+    token,
+)
+user_feed = api("GET", "/notifications/feed", token=user_token)
+announcement_item = next(item for item in user_feed["items"] if item["id"] == announcement["id"] and item["kind"] == "announcement")
+assert announcement_item["read"] is False
+api("POST", f"/announcements/{announcement['id']}/read", token=user_token)
+user_feed = api("GET", "/notifications/feed", token=user_token)
+announcement_item = next(item for item in user_feed["items"] if item["id"] == announcement["id"] and item["kind"] == "announcement")
+assert announcement_item["read"] is True
+
+announcement_2 = api(
+    "POST",
+    "/admin/announcements",
+    {"title": f"Supplement announcement 2 {suffix}", "content": "全部已读测试", "level": "warning"},
+    token,
+)
+api("POST", "/notifications/read-all", token=user_token)
+user_feed = api("GET", "/notifications/feed", token=user_token)
+announcement_item_2 = next(
+    item for item in user_feed["items"]
+    if item["id"] == announcement_2["id"] and item["kind"] == "announcement"
+)
+assert announcement_item_2["read"] is True
 print("Knowledge supplement checks passed.")

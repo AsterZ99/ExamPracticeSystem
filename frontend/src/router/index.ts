@@ -61,6 +61,12 @@ const router = createRouter({
       component: () => import('../pages/admin/AdminSupplements.vue'),
       meta: { requiresAuth: true, requiresAdmin: true, title: '知识审批' },
     },
+    {
+      path: '/admin/announcements',
+      name: 'AdminAnnouncements',
+      component: () => import('../pages/admin/AdminAnnouncements.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true, title: '系统公告' },
+    },
     { path: '/analysis', name: 'Analysis', component: () => import('../pages/admin/Analysis.vue'), meta: { requiresAuth: true, title: '学情分析' } },
   ],
 })

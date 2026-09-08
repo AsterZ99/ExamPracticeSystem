@@ -17,6 +17,7 @@
                 <el-menu-item index="/admin/dashboard">数据看板</el-menu-item>
                 <el-menu-item index="/admin/health">系统健康</el-menu-item>
                 <el-menu-item index="/admin/supplements">知识审批</el-menu-item>
+                <el-menu-item index="/admin/announcements">系统公告</el-menu-item>
                 <el-menu-item index="/admin">题库管理</el-menu-item>
                 <el-menu-item index="/admin/users">用户管理</el-menu-item>
               </el-sub-menu>
@@ -24,6 +25,7 @@
           <div class="theme-switcher">
             <el-segmented :model-value="themeStore.theme" :options="themeOptions" @change="themeStore.setTheme" />
           </div>
+          <NotificationCenter v-if="store.user" />
           <div class="user-info">
             <el-dropdown trigger="click">
               <span class="user-dropdown">
@@ -69,6 +71,7 @@ import { useThemeStore } from './store/theme'
 import type { Theme } from './store/theme'
 import http from './services/http'
 import { ElMessage } from 'element-plus'
+import NotificationCenter from './components/NotificationCenter.vue'
 
 const store = useUserStore()
 const themeStore = useThemeStore()

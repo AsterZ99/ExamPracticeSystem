@@ -73,10 +73,10 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ├── backend/             # FastAPI 后端
 │   ├── app/
 │   │   ├── main.py         # FastAPI 启动入口（lifespan: 建表 + Alembic 迁移 + 数据回填 + 种子管理员）
-│   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis, supplements）
+│   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis, supplements, notifications）
 │   │   ├── core/           # 配置、数据库引擎、JWT 安全
-│   │   ├── models/         # SQLAlchemy ORM 模型（User, QuestionBank, Question, Exam, ExamSection, ExamSession, Attempt, Wrong, KnowledgeSupplement）
-│   │   ├── schemas/        # Pydantic 请求/响应（含 AttemptResult 每题结果、知识补充、导入预览）
+│   │   ├── models/         # SQLAlchemy ORM 模型（含考试、错题、知识补充、通知和公告）
+│   │   ├── schemas/        # Pydantic 请求/响应（含考试结果、知识补充、通知和导入预览）
 │   │   ├── services/       # 核心业务逻辑
 │   │   └── utils/          # 工具类
 │   ├── alembic/            # Alembic 数据库迁移
@@ -92,7 +92,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ├── frontend/            # Vue 前端
 │   ├── src/
 │   │   ├── components/     # 可复用组件
-│   │   │   └── SupplementSubmit.vue  # 知识补充提交组件
+│   │   │   ├── SupplementSubmit.vue  # 知识补充提交组件
+│   │   │   └── NotificationCenter.vue # 用户通知中心
 │   │   ├── pages/          # 页面组件
 │   │   │   ├── Login.vue           # 单页面登录/注册切换
 │   │   │   ├── Home.vue            # 首页
@@ -113,7 +114,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   │   │       ├── Users.vue           # 用户管理
 │   │   │       ├── AdminDashboard.vue  # 管理员数据看板
 │   │   │       ├── AdminHealth.vue     # 系统健康页
-│   │   │       └── AdminSupplements.vue # 知识补充审批
+│   │   │       ├── AdminSupplements.vue # 知识补充审批
+│   │   │       └── AdminAnnouncements.vue # 系统公告管理
 │   │   ├── router/         # Vue Router 配置（含 auth/admin 路由守卫）
 │   │   ├── store/          # Pinia 用户状态管理
 │   │   ├── services/       # HTTP 请求封装（http.ts）
@@ -235,13 +237,19 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | user_id | int FK→users | 提交用户 |
 | content | text | 补充内容 |
 | status | varchar(20) | `pending`/`approved`/`rejected` |
+| review_comment | text nullable | 管理员审批意见 |
 | created_at | timestamp | 提交时间 |
 | reviewed_at | timestamp | 审批时间 |
 | reviewer_id | int FK→users | 审批管理员 |
 
 用户提交知识补充 → 管理员审批 → 批准时 content（或编辑后）写入 question.explanation。
 
-### 3.8 wrongs
+### 3.8 notifications / announcements（通知与公告）
+`notifications` 保存面向单个用户的站内通知，支持已读状态和关联业务对象；`announcements` 保存管理员发布的全局公告，`announcement_reads` 单独记录每个用户的已读状态，避免为全体用户复制公告记录。
+
+通知和公告均只在登录用户可见，管理员发布公告需要管理员权限。知识补充提交会提醒管理员，采纳或驳回会通知提交用户；驳回意见保存在 `knowledge_supplements.review_comment`。
+
+### 3.9 wrongs
 | 字段 | 类型 | 描述 |
 |------|------|------|
 | id | serial PK | 错题记录ID |
@@ -254,7 +262,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 `wrongs` 对 `(user_id, question_id)` 建立唯一约束；答错采用并发安全 upsert，答对会更新连续答对状态和最近练习时间。
 
-### 3.9 practice_attempts
+### 3.10 practice_attempts
 | 字段 | 类型 | 描述 |
 |------|------|------|
 | id | serial PK | 练习记录ID |
@@ -371,7 +379,19 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/admin/supplements** – 管理员查看补充列表（可选 `status` 参数：pending/approved/rejected）
 - **PATCH /api/v1/supplements/{supplement_id}** – 管理员审批（`status: approved|rejected`，可选 `content` 编辑补充内容）；批准后自动更新对应题目的 `explanation` 字段
 
-提交接口对登录用户开放（无需门控），审批和列表仅管理员可用。审批时 `content` 为空则使用原补充内容写回解析。
+提交接口对登录用户开放（无需门控），审批和列表仅管理员可用。审批时 `content` 为空则使用原补充内容写回解析；审批必须针对 `pending` 记录，`review_comment` 用于反馈审批意见。
+
+### 4.10 通知与公告
+- **GET /api/v1/notifications/feed** – 获取当前用户的个人通知和有效全局公告，返回未读总数
+- **GET /api/v1/notifications** – 获取当前用户个人通知，可用 `unread_only` 和 `limit` 筛选
+- **GET /api/v1/notifications/unread-count** – 获取个人通知与全局公告合计未读数
+- **POST /api/v1/notifications/{id}/read** – 标记个人通知已读
+- **POST /api/v1/notifications/read-all** – 标记个人通知和当前有效系统公告全部已读
+- **POST /api/v1/announcements/{id}/read** – 标记全局公告已读
+- **POST /api/v1/admin/announcements** – 管理员发布全局公告（支持 `info/success/warning/danger` 和可选失效时间）
+- **GET /api/v1/admin/announcements** – 管理员查看已发布公告
+
+通知中心位于登录后顶部导航。第一阶段采用登录/页面打开时拉取，不引入 WebSocket、邮件或浏览器推送。
 
 ---
 
@@ -397,6 +417,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | `/admin/dashboard` | 数据看板 | 管理员 | 用户活跃/题库使用/题型正确率 |
 | `/admin/health` | 系统健康 | 管理员 | 健康探测+系统资源 |
 | `/admin/supplements` | 知识审批 | 管理员 | 待审批/已采纳/已驳回三栏 |
+| `/admin/announcements` | 系统公告 | 管理员 | 发布和查看全局公告 |
 | `/admin/users` | 用户管理 | 管理员 |
 | `/admin/banks/:bankId/questions` | 题目管理 | 管理员 | 指定题库的 CRUD + 导入 |
 
@@ -416,6 +437,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 ### 5.3 状态管理
 - Pinia `useUserStore`：token、用户信息、登录/登出/注册
+- `NotificationCenter.vue`：加载个人通知和全局公告、未读数、标记已读
 
 ### 5.4 HTTP 服务封装
 - `frontend/src/services/http.ts`：Axios 实例，自动附加 JWT 请求头，401 自动跳转登录；错误日志不输出请求体
@@ -437,7 +459,7 @@ docker compose logs -f
 docker compose down
 ```
 
-**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。迁移 014 会回填旧考试记录的题目快照、增加练习事件幂等约束、保护题库引用和标记初始管理员必须改密。
+**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。迁移 014 会回填旧考试记录的题目快照、增加练习事件幂等约束、保护题库引用和标记初始管理员必须改密；迁移 015 增加通知、公告、公告已读状态和知识补充审批意见。
 
 #### 手动执行迁移
 ```bash
@@ -567,8 +589,8 @@ python scripts/smoke-api.py
 python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 ```
 
-脚本覆盖登录、管理员建题库、建题、建卷、普通用户开始考试/提交、会话快照、服务端截止时间契约、重复提交、多选顺序无关判分、服务端练习重判与事件幂等、错题、排行榜、未登录 401、跨用户看板 403、重复题型拒绝、历史答题详情、CSV 正确率导出、易错题库复制及题库筛选下活跃用户口径。管理员账号为 `admin`，密码通过 `--admin-password` 或 `ADMIN_PASSWORD` 环境变量传入；脚本会创建带 `smoke_` 前缀的测试用户、题库、题目和试卷。
+脚本覆盖登录、管理员建题库、建题、建卷、普通用户开始考试/提交、会话快照、服务端截止时间契约、重复提交、多选顺序无关判分、服务端练习重判与事件幂等、错题、排行榜、未登录 401、跨用户看板 403、重复题型拒绝、历史答题详情、CSV 正确率导出、易错题库复制及题库筛选下活跃用户口径。管理员账号为 `admin`，密码通过 `ADMIN_PASSWORD` 环境变量传入；若管理员密码已轮换，可通过 `ADMIN_TOKEN` 传入现有 JWT 仅验证业务链路。脚本会创建带时间戳的测试用户、题库、题目和试卷。
 
 ---
 
-最后更新：2026-09-04
+最后更新：2026-09-08

@@ -8,6 +8,7 @@ from app.models.knowledge_supplement import KnowledgeSupplement
 from app.models.question import Question
 from app.models.user import User
 from app.schemas.supplement import SupplementCreate, SupplementOut, SupplementReview
+from app.services.notifications import create_notification
 
 router = APIRouter(tags=["supplements"])
 
@@ -31,10 +32,9 @@ def create_supplement(
     if existing:
         existing.content = body.content
         existing.status = "pending"
+        existing.review_comment = None
         existing.reviewed_at = None
         existing.reviewer_id = None
-        db.commit()
-        db.refresh(existing)
         sup = existing
     else:
         sup = KnowledgeSupplement(
@@ -42,13 +42,31 @@ def create_supplement(
             content=body.content, status="pending",
         )
         db.add(sup)
-        db.commit()
-        db.refresh(sup)
+
+    db.flush()
+    admin_ids = db.query(User.id).filter(
+        User.role == "admin",
+        User.id != current_user.id,
+    ).all()
+    for (admin_id,) in admin_ids:
+        create_notification(
+            db,
+            user_id=admin_id,
+            notification_type="supplement_submitted",
+            title="收到新的知识补充",
+            content=f"用户 {current_user.username} 提交了题目 #{question_id} 的知识补充，请及时审批。",
+            related_type="supplement",
+            related_id=sup.id,
+            link="/admin/supplements",
+        )
+    db.commit()
+    db.refresh(sup)
 
     return SupplementOut(
         id=sup.id, question_id=sup.question_id, user_id=sup.user_id,
         username=current_user.username, content=sup.content,
-        status=sup.status, created_at=sup.created_at, reviewed_at=sup.reviewed_at,
+        status=sup.status, review_comment=sup.review_comment,
+        created_at=sup.created_at, reviewed_at=sup.reviewed_at,
     )
 
 
@@ -68,7 +86,7 @@ def get_my_supplement(
     return SupplementOut(
         id=sup.id, question_id=sup.question_id, user_id=sup.user_id,
         username=user.username if user else "Unknown",
-        content=sup.content, status=sup.status,
+        content=sup.content, status=sup.status, review_comment=sup.review_comment,
         created_at=sup.created_at, reviewed_at=sup.reviewed_at,
     )
 
@@ -91,7 +109,7 @@ def list_pending_supplements(
         SupplementOut(
             id=s.id, question_id=s.question_id, user_id=s.user_id,
             username=users[s.user_id].username if s.user_id in users else "Unknown",
-            content=s.content, status=s.status,
+            content=s.content, status=s.status, review_comment=s.review_comment,
             created_at=s.created_at, reviewed_at=s.reviewed_at,
         )
         for s in supplements
@@ -105,13 +123,20 @@ def review_supplement(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    sup = db.query(KnowledgeSupplement).filter(KnowledgeSupplement.id == supplement_id).first()
+    # Serialize reviews for the same supplement so two administrators cannot
+    # both approve/reject a still-pending row and emit duplicate notifications.
+    sup = db.query(KnowledgeSupplement).filter(
+        KnowledgeSupplement.id == supplement_id,
+    ).with_for_update().first()
     if not sup:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Supplement not found")
+    if sup.status != "pending":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该知识补充已处理，请用户重新提交后再审批")
 
     sup.status = body.status
     if body.content is not None:
-        sup.content = body.content
+        sup.content = body.content.strip()
+    sup.review_comment = body.review_comment.strip() if body.review_comment else None
     sup.reviewed_at = datetime.now(timezone.utc)
     sup.reviewer_id = admin.id
 
@@ -121,6 +146,25 @@ def review_supplement(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
         question.explanation = sup.content
 
+    if body.status == "approved":
+        notification_title = "知识补充已采纳"
+        notification_content = f"你提交的题目 #{sup.question_id} 知识补充已被管理员采纳。"
+    else:
+        notification_title = "知识补充已驳回"
+        notification_content = f"你提交的题目 #{sup.question_id} 知识补充未被采纳。"
+        if sup.review_comment:
+            notification_content += f" 驳回意见：{sup.review_comment}"
+    create_notification(
+        db,
+        user_id=sup.user_id,
+        notification_type="supplement_reviewed",
+        title=notification_title,
+        content=notification_content,
+        related_type="supplement",
+        related_id=sup.id,
+        link="/browse",
+    )
+
     db.commit()
     db.refresh(sup)
 
@@ -128,6 +172,6 @@ def review_supplement(
     return SupplementOut(
         id=sup.id, question_id=sup.question_id, user_id=sup.user_id,
         username=submitter.username if submitter else "Unknown",
-        content=sup.content, status=sup.status,
+        content=sup.content, status=sup.status, review_comment=sup.review_comment,
         created_at=sup.created_at, reviewed_at=sup.reviewed_at,
     )
