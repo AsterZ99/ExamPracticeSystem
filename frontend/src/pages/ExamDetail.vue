@@ -125,7 +125,7 @@ import { ref, computed, onMounted, onUnmounted, unref } from 'vue'
 import { useRoute } from 'vue-router'
 import http from '../services/http'
 import { useUserStore } from '../store/user'
-import type { Exam, Question } from '../types'
+import type { Exam, ExamQuestion, Question } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
@@ -151,7 +151,7 @@ const userStore = useUserStore()
 const isAdmin = computed(() => userStore.user?.role === 'admin')
 
 const exam = ref<Exam>({ id: 0, name: '', duration_minutes: 30, create_time: '', sections: [], creator_id: null, creator_name: null, visibility: 'private', shuffle_options: false, bank_id: null })
-const questions = ref<Question[]>([])
+const questions = ref<ExamQuestion[]>([])
 const answers = ref<Record<string, string | string[]>>({})
 const loading = ref(true)
 const loadError = ref('')
@@ -166,7 +166,7 @@ let timer: ReturnType<typeof setInterval> | null = null
 
 const typeLabels: Record<string, string> = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题' }
 
-const question = computed(() => questions.value[currentIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], bank_id: null })
+const question = computed<ExamQuestion>(() => questions.value[currentIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], bank_id: null })
 
 const detail = computed(() => result.value?.details.find((d) => d.question_id === question.value.id))
 

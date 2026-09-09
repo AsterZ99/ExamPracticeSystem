@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 from datetime import datetime
-from app.schemas.question import QuestionOut
+from app.schemas.question import ExamQuestionOut
 
 
 class ExamSectionCreate(BaseModel):
@@ -57,4 +57,4 @@ class ExamSessionOut(BaseModel):
     exam_id: int
     started_at: datetime
     expires_at: datetime
-    questions: list[QuestionOut]
+    questions: list[ExamQuestionOut]

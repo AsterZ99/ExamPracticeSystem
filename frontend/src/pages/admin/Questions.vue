@@ -410,7 +410,6 @@ const AUTO_MAP: Record<string, string> = {
   options: 'options', '选项': 'options',
   answer: 'answer', '答案': 'answer',
   tags: 'tags', '标签': 'tags', 'source': 'source', '来源': 'source',
-  score: 'score', '分值': 'score', '分数': 'score',
   option_a: 'option_a', '选项A': 'option_a', '选项a': 'option_a',
   option_b: 'option_b', '选项B': 'option_b', '选项b': 'option_b',
   option_c: 'option_c', '选项C': 'option_c', '选项c': 'option_c',
@@ -843,7 +842,6 @@ async function save() {
       options: form.optionsText ? form.optionsText.split('\n').filter(Boolean) : null,
       answer: form.answer,
       explanation: form.explanation || null,
-      score: 1,
       tags: form.tagsText ? form.tagsText.split(',').map((t: string) => t.trim()).filter(Boolean) : [],
       bank_id: bankId,
     }

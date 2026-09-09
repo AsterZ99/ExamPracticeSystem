@@ -9,6 +9,9 @@ class Exam(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), nullable=False)
     question_ids = Column(JSON, nullable=False, default=[])
+    # Scores for legacy fixed-question exams belong to the exam, never to a
+    # question-bank question.  Section-based exams leave this map empty.
+    question_score_map = Column(JSON, nullable=True)
     duration_minutes = Column(Integer, default=30)
     creator_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     visibility = Column(String(20), default="private")

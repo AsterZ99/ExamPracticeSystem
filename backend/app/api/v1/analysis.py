@@ -36,7 +36,6 @@ def _question_dict(question: Question) -> dict[str, Any]:
         "options": question.options,
         "answer": question.answer,
         "explanation": question.explanation,
-        "score": question.score or 1,
         "tags": list(question.tags or []),
         "bank_id": question.bank_id,
     }
@@ -378,7 +377,6 @@ def generate_mistake_bank(
             content=src.content,
             options=src.options,
             answer=src.answer,
-            score=src.score,
             explanation=src.explanation,
             tags=list(src.tags or []),
             bank_id=bank.id,
@@ -525,7 +523,6 @@ def record_practice_attempt(
             "options": question.options,
             "answer": question.answer,
             "explanation": question.explanation,
-            "score": question.score or 1,
             "tags": list(question.tags or []),
             "bank_id": question.bank_id,
             "bank_name": bank_names.get(question.bank_id) or (bank.name if bank and bank.id == question.bank_id else None),

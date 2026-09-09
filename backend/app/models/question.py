@@ -10,7 +10,6 @@ class Question(Base):
     content = Column(Text, nullable=False)
     options = Column(JSON, nullable=True)
     answer = Column(Text, nullable=False)
-    score = Column(Integer, default=1)
     tags = Column(JSON, default=list)
     bank_id = Column(Integer, ForeignKey("question_banks.id", ondelete="SET NULL"), nullable=True, index=True)
     explanation = Column(Text, nullable=True)

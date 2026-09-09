@@ -1,16 +1,16 @@
-type,content,option_a,option_b,option_c,option_d,option_e,option_f,answer,source,score
-single,Python中用于定义函数的关键字是？,function,def,define,func,,,def,Python基础,2
-single,以下哪个是可变数据类型？,元组,字符串,列表,整数,,,列表,Python基础,2
-single,SQL中用于查询所有记录的关键字是？,SELECT,GET,FIND,QUERY,,,SELECT,数据库,2
-single,HTTP状态码404表示什么？,服务器错误,未找到,重定向,成功,,,未找到,网络基础,2
-single,Linux中查看当前目录的命令是？,dir,ls,pwd,cd,,,ls,Linux基础,2
-multiple,以下哪些属于Python内置数据类型？,列表,字典,数组,元组,集合,字符串,"[""列表"",""字典"",""元组"",""集合"",""字符串""]",Python基础,4
-multiple,以下哪些是关系型数据库？,MySQL,Redis,MongoDB,PostgreSQL,Oracle,SQLite,"[""MySQL"",""PostgreSQL"",""Oracle"",""SQLite""]",数据库,4
-multiple,以下哪些是HTTP请求方法？,GET,POST,PUT,DELETE,PATCH,CONNECT,"[""GET"",""POST"",""PUT"",""DELETE"",""PATCH""]",网络基础,4
-judge,Python中"=="比较的是内存地址,正确,错误,,,,,错误,Python基础,2
-judge,HTTP是无状态的协议,正确,错误,,,,,正确,网络基础,2
-judge,PostgreSQL支持JSON数据类型,正确,错误,,,,,正确,数据库,2
-fill,Python中获取列表长度的函数是____,,,,,,,len,Python基础,3
-fill,SQL中用于排序的关键字是____,,,,,,,ORDER BY,数据库,3
-essay,请简述RESTful API的设计原则,,,,,,,无状态、资源导向、统一接口,开发规范,5
-essay,请说明数据库索引的作用和注意事项,,,,,,,加速查询但增加写入开销,数据库,5
+type,content,option_a,option_b,option_c,option_d,option_e,option_f,answer,source
+single,Python中用于定义函数的关键字是？,function,def,define,func,,,def,Python基础
+single,以下哪个是可变数据类型？,元组,字符串,列表,整数,,,列表,Python基础
+single,SQL中用于查询所有记录的关键字是？,SELECT,GET,FIND,QUERY,,,SELECT,数据库
+single,HTTP状态码404表示什么？,服务器错误,未找到,重定向,成功,,,未找到,网络基础
+single,Linux中查看当前目录的命令是？,dir,ls,pwd,cd,,,ls,Linux基础
+multiple,以下哪些属于Python内置数据类型？,列表,字典,数组,元组,集合,字符串,"[""列表"",""字典"",""元组"",""集合"",""字符串""]",Python基础
+multiple,以下哪些是关系型数据库？,MySQL,Redis,MongoDB,PostgreSQL,Oracle,SQLite,"[""MySQL"",""PostgreSQL"",""Oracle"",""SQLite""]",数据库
+multiple,以下哪些是HTTP请求方法？,GET,POST,PUT,DELETE,PATCH,CONNECT,"[""GET"",""POST"",""PUT"",""DELETE"",""PATCH""]",网络基础
+judge,Python中""==""比较的是内存地址,正确,错误,,,,,错误,Python基础
+judge,HTTP是无状态的协议,正确,错误,,,,,正确,网络基础
+judge,PostgreSQL支持JSON数据类型,正确,错误,,,,,正确,数据库
+fill,Python中获取列表长度的函数是____,,,,,,,len,Python基础
+fill,SQL中用于排序的关键字是____,,,,,,,ORDER BY,数据库
+essay,请简述RESTful API的设计原则,,,,,,,无状态、资源导向、统一接口,开发规范
+essay,请说明数据库索引的作用和注意事项,,,,,,,加速查询但增加写入开销

@@ -234,7 +234,7 @@ function typeLabel(t: string): string {
 const unmasteredCount = computed(() => questions.value.filter(q => !q.mastered).length)
 const hasMastered = computed(() => questions.value.some(q => q.mastered))
 
-const currentRetryQuestion = computed(() => retryQuestions.value[retryIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', score: 0, tags: [], bank_id: null })
+const currentRetryQuestion = computed(() => retryQuestions.value[retryIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', tags: [], bank_id: null })
 
 const retryAnswerGiven = computed(() => {
   if (!retryQuestions.value.length) return false

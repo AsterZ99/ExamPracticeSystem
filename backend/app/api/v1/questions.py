@@ -179,15 +179,8 @@ def _validate_row(r: dict, index: int) -> list[str]:
                 errors.append("非法 options JSON")
         except json.JSONDecodeError:
             errors.append("非法 options JSON")
-    if r.get("score") not in (None, ""):
-        try:
-            score = float(_cell_text(r["score"]))
-            if not score.is_integer() or score < 1:
-                errors.append("score 必须是正整数")
-            else:
-                r["score"] = int(score)
-        except (TypeError, ValueError):
-            errors.append("score 必须是正整数")
+    # A question has no intrinsic score.  Keep accepting legacy import files
+    # with a score column, but ignore that column; scores belong to exams.
     return errors
 
 
@@ -617,7 +610,6 @@ def import_questions(
             content=_cell_text(r["content"]),
             options=opts,
             answer=_cell_text(r["answer"]),
-            score=int(r.get("score") or 1),
             explanation=_cell_text(r.get("explanation")) or None,
             tags=tags,
             bank_id=bank_id,
@@ -628,8 +620,8 @@ def import_questions(
         import logging
         logger = logging.getLogger(__name__)
         for i, q in enumerate(questions):
-            logger.info("Pre-flush Q%s: type=%s answer=%s score=%s options=%s tags=%s bank_id=%s expl=%s",
-                        i, q.type, q.answer, q.score, q.options, q.tags, q.bank_id, q.explanation)
+            logger.info("Pre-flush Q%s: type=%s answer=%s options=%s tags=%s bank_id=%s expl=%s",
+                        i, q.type, q.answer, q.options, q.tags, q.bank_id, q.explanation)
         db.flush()  # 先 flush 拿到题目 ID
         for q in questions:
             db.refresh(q)
@@ -638,6 +630,7 @@ def import_questions(
             exam = Exam(
                 name=exam_name,
                 question_ids=[q.id for q in questions],
+                question_score_map={str(q.id): 1 for q in questions},
                 visibility="official",
                 bank_id=bank_id,
             )
@@ -654,7 +647,7 @@ def import_questions(
             "DataError: stmt=%s params=%s orig=%s", stmt, params, e.orig
         )
         logger.error("All %d question data on failure: %s", len(questions),
-                     [{"type": q.type, "answer": q.answer, "score": q.score,
+                     [{"type": q.type, "answer": q.answer,
                        "options": q.options, "tags": q.tags, "bank_id": q.bank_id,
                        "explanation": q.explanation} for q in questions])
         raise HTTPException(

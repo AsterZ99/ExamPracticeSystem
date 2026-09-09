@@ -45,7 +45,6 @@ question = api(
         "content": f"历史快照测试题 {suffix}",
         "options": ["A", "B", "C", "D"],
         "answer": "A",
-        "score": 100,
         "bank_id": bank["id"],
     },
     admin,

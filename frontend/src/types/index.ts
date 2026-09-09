@@ -13,9 +13,12 @@ export interface Question {
   options: string[] | null
   answer: string
   explanation: string | null
-  score: number
   tags: string[]
   bank_id: number | null
+}
+
+export interface ExamQuestion extends Question {
+  score: number
 }
 
 export interface QuestionBank {

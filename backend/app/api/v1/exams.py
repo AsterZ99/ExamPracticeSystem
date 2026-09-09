@@ -18,7 +18,7 @@ from app.models.exam_session import ExamSession
 from app.models.wrong import Wrong
 from app.services.answers import update_wrong_on_correct, update_wrong_on_incorrect
 from app.schemas.exam import ExamCreate, ExamOut, ExamUpdate, ExamSessionOut, VisibilityUpdate
-from app.schemas.question import QuestionOut
+from app.schemas.question import ExamQuestionOut, QuestionOut
 from app.schemas.attempt import AttemptSubmit, AttemptOut, AttemptResult, QuestionResult
 from app.models.user import User
 from app.services.answers import is_correct_answer
@@ -42,9 +42,8 @@ def _exam_to_out(exam: Exam) -> ExamOut:
     )
 
 
-def _question_out(q: Question, score: int, shuffle_options: bool = False) -> QuestionOut:
-    out = QuestionOut.model_validate(q)
-    out.score = score
+def _question_out(q: Question, score: int, shuffle_options: bool = False) -> ExamQuestionOut:
+    out = ExamQuestionOut.model_validate({**QuestionOut.model_validate(q).model_dump(), "score": score})
     if shuffle_options and q.type in ("single", "multiple") and q.options and len(q.options) > 2:
         shuffled = list(q.options)
         random.shuffle(shuffled)
@@ -52,15 +51,55 @@ def _question_out(q: Question, score: int, shuffle_options: bool = False) -> Que
     return out
 
 
-def _shuffled_question_out(q: Question) -> QuestionOut:
-    """返回选项已打乱的 QuestionOut（仅 single/multiple 且选项数 > 2 时打乱）。"""
-    return _question_out(q, q.score or 1, shuffle_options=True)
-
-
 def _select_exam_questions(exam: Exam, db: Session) -> list[tuple[Question, int]]:
-    """Select one immutable question set and its configured per-question scores."""
+    """Select one immutable question set and its exam-owned scores."""
     sections = db.query(ExamSection).filter(ExamSection.exam_id == exam.id).all()
     entries: list[tuple[Question, int]] = []
+
+    # Legacy/imported exams keep a fixed question_ids list.  Their score map
+    # was migrated onto the exam itself; never read a score from Question.
+    if exam.question_ids:
+        question_ids = list(exam.question_ids)
+        if len(question_ids) != len(set(question_ids)):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam contains duplicate question IDs")
+        questions = db.query(Question).filter(Question.id.in_(question_ids)).all()
+        question_map = {question.id: question for question in questions}
+        missing = [question_id for question_id in question_ids if question_id not in question_map]
+        if missing:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Question not found: {missing[0]}")
+        if exam.bank_id is not None:
+            mismatched = [
+                question_id
+                for question_id in question_ids
+                if question_map[question_id].bank_id != exam.bank_id
+            ]
+            if mismatched:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam question does not belong to the exam bank")
+
+        score_map = exam.question_score_map if isinstance(exam.question_score_map, dict) else {}
+        section_scores: dict[str, set[int]] = {}
+        for section in sections:
+            section_scores.setdefault(section.question_type, set()).add(section.score_per_question)
+        for question_id in question_ids:
+            question = question_map[question_id]
+            raw_score = score_map.get(str(question_id))
+            if raw_score is None:
+                candidates = section_scores.get(question.type, set())
+                if len(candidates) != 1:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="该固定试卷缺少题目分值配置，请重新组卷",
+                    )
+                raw_score = next(iter(candidates))
+            try:
+                score = int(raw_score)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="试卷分值配置无效") from exc
+            if score < 1:
+                raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="试卷分值配置无效")
+            entries.append((question, score))
+        return entries
+
     if sections:
         for section in sections:
             q_filter = [Question.type == section.question_type]
@@ -79,24 +118,6 @@ def _select_exam_questions(exam: Exam, db: Session) -> list[tuple[Question, int]
                     detail=f"试卷题目不足：{section.question_type} 需要 {section.question_count} 题，实际只有 {len(selected)} 题",
                 )
             entries.extend((question, section.score_per_question) for question in selected)
-    elif exam.question_ids:
-        question_ids = list(exam.question_ids)
-        if len(question_ids) != len(set(question_ids)):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam contains duplicate question IDs")
-        questions = db.query(Question).filter(Question.id.in_(question_ids)).all()
-        question_map = {question.id: question for question in questions}
-        missing = [question_id for question_id in question_ids if question_id not in question_map]
-        if missing:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Question not found: {missing[0]}")
-        if exam.bank_id is not None:
-            mismatched = [
-                question_id
-                for question_id in question_ids
-                if question_map[question_id].bank_id != exam.bank_id
-            ]
-            if mismatched:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam question does not belong to the exam bank")
-        entries = [(question_map[question_id], question_map[question_id].score or 1) for question_id in question_ids]
     return entries
 
 
@@ -204,7 +225,7 @@ def get_exam(exam_id: int, db: Session = Depends(get_db), current_user: User = D
     return _exam_to_out(exam)
 
 
-@router.get("/{exam_id}/questions", response_model=list[QuestionOut])
+@router.get("/{exam_id}/questions", response_model=list[ExamQuestionOut])
 def get_exam_questions(exam_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Return legacy exam questions without leaking answer keys or explanations."""
     exam = db.query(Exam).filter(Exam.id == exam_id).first()
@@ -259,7 +280,7 @@ def start_exam(
         # Do not expose answer keys or explanations before submission. The
         # server keeps both in the session snapshot and returns them below.
         questions=[
-            QuestionOut.model_validate({**item, "answer": "", "explanation": None})
+            ExamQuestionOut.model_validate({**item, "answer": "", "explanation": None})
             for item in snapshot
         ],
     )

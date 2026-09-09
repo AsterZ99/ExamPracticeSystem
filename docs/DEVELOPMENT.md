@@ -173,7 +173,6 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | content | text | 题干 |
 | options | json | A-F 选项数组（选择题）；判断题 `["正确","错误"]` |
 | answer | text | 正确答案（多选用 JSON 字符串） |
-| score | int | 分值，默认1 |
 | tags | json | 标签/知识点数组 |
 | bank_id | int FK→question_banks | 所属题库ID |
 | explanation | text | 答案解析（管理员填写，知识补充审批后也会更新） |
@@ -184,6 +183,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | id | serial PK | 组卷ID |
 | name | varchar(100) | 组卷名称 |
 | question_ids | json | 题目ID数组（旧，仅兼容旧导入） |
+| question_score_map | json nullable | 旧版固定题目试卷的分值配置；新试卷使用 `exam_sections` |
 | duration_minutes | int | 考试时长（分钟），默认30 |
 | creator_id | int FK→users | 创建者ID |
 | visibility | varchar(20) | `private`/`shared`/`official`，默认 `private` |
@@ -333,7 +333,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/questions/{id}** – 获取单题
 - **PUT /api/v1/questions/{id}** – 编辑题目
 - **DELETE /api/v1/questions/{id}** – 删除题目（204）
-- **POST /api/v1/questions/import** – 批量导入 CSV / XLSX / TXT（传统 `.xls` 需先另存为 `.xlsx`；支持 `exam_name` 表单参数自动创建组卷，支持 `column_mapping` JSON 参数映射列名）
+- **POST /api/v1/questions/import** – 批量导入 CSV / XLSX / TXT（传统 `.xls` 需先另存为 `.xlsx`；支持 `exam_name` 表单参数自动创建固定题目组卷，题目文件中的旧 `score` 列会被忽略；支持 `column_mapping` JSON 参数映射列名）
 - **POST /api/v1/questions/import/preview** – 预览文件内容，返回 headers + 前 5 条样本 + 总条数
 - **POST /api/v1/questions/convert-word** – 解析 .docx 文件，返回结构化题目行 + 未解析文本（管理员）
 

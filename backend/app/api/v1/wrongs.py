@@ -59,7 +59,6 @@ def list_wrongs(
                 "content": q.content,
                 "options": q.options,
                 "answer": q.answer,
-                "score": q.score,
                 "tags": q.tags,
                 "bank_id": q.bank_id,
                 "wrong_count": w.wrong_count,

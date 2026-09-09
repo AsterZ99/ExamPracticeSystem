@@ -245,7 +245,6 @@ def main() -> int:
             "options": ["A", "B", "C"],
             "answer": "A",
             "explanation": "Smoke explanation",
-            "score": 1,
             "tags": ["smoke"],
             "bank_id": bank["id"],
         },
@@ -259,7 +258,6 @@ def main() -> int:
             "content": f"Smoke multiple {suffix}",
             "options": ["A", "B", "C"],
             "answer": json.dumps(["A", "C"]),
-            "score": 1,
             "tags": ["smoke"],
             "bank_id": bank["id"],
         },
@@ -275,22 +273,70 @@ def main() -> int:
         "POST", "/banks", {"name": f"Smoke Import Bank {suffix}"}, expected=201
     ).data
     preview_rows = [
-        f'single,Preview question {suffix}-{i},"[""A"",""B""]",A,preview,1'
+        f'single,Preview question {suffix}-{i},"[""A"",""B""]",A,preview'
         for i in range(6)
     ]
     preview = admin.upload(
         "/questions/import/preview",
         "preview.csv",
-        ("type,content,options,answer,tags,score\n" + "\n".join(preview_rows) + "\n").encode(),
+        ("type,content,options,answer,tags\n" + "\n".join(preview_rows) + "\n").encode(),
     ).data
     expect(preview["total"] == 6, f"CSV preview should count all rows, got {preview['total']}")
     imported = admin.upload(
         "/questions/import",
         "import.csv",
-        b'type,content,options,answer,tags,score\nsingle,Imported smoke question,"[""A"",""B""]",A,import,7\n',
+        b'type,content,options,answer,tags\nsingle,Imported smoke question,"[""A"",""B""]",A,import\n',
         fields={"bank_id": import_bank["id"], "exam_name": f"Imported Smoke Exam {suffix}"},
         expected=201,
     ).data
+
+    fill = admin.request(
+        "POST",
+        "/questions",
+        {
+            "type": "fill",
+            "content": f"Smoke fill {suffix}",
+            "answer": "len",
+            "tags": ["smoke"],
+            "bank_id": bank["id"],
+        },
+        expected=201,
+    ).data
+
+    score_exam = admin.request(
+        "POST",
+        "/exams",
+        {
+            "name": f"Smoke Fill Score Exam {suffix}",
+            "duration_minutes": 30,
+            "visibility": "official",
+            "bank_id": bank["id"],
+            "sections": [
+                {"question_type": "fill", "question_count": 1, "score_per_question": 3},
+                {"question_type": "single", "question_count": 1, "score_per_question": 97},
+            ],
+        },
+        expected=201,
+    ).data
+    score_session = user.request("POST", f"/exams/{score_exam['id']}/start", expected=201).data
+    fill_item = next(question for question in score_session["questions"] if question["type"] == "fill")
+    expect(fill_item["score"] == 3, "Fill question should display the exam section score")
+    score_answers = {
+        str(question["id"]): ("len" if question["type"] == "fill" else "A")
+        for question in score_session["questions"]
+    }
+    score_result = user.request(
+        "POST",
+        f"/exams/{score_exam['id']}/submit",
+        {
+            "question_ids": [question["id"] for question in score_session["questions"]],
+            "session_id": score_session["session_id"],
+            "answers": score_answers,
+        },
+    ).data
+    score_details = {detail["question_id"]: detail for detail in score_result["details"]}
+    expect(score_result["total"] == 100 and score_details[fill_item["id"]]["max_score"] == 3,
+           "Fill question scoring should use the exam section score")
     all_banks = admin.request("GET", "/banks").data
     expect(
         all_banks and all("sort_order" in item and "is_default" in item for item in all_banks),
@@ -341,7 +387,9 @@ def main() -> int:
     imported_exam = admin.request("GET", f"/exams/{imported['exam_id']}").data
     expect(imported_exam["bank_id"] == import_bank["id"], "Imported exam should retain the selected bank")
     imported_question = admin.request("GET", "/questions", query={"bank_id": import_bank["id"], "search": "Imported smoke"}).data
-    expect(imported_question[0]["score"] == 7, "Import should preserve the score column")
+    expect("score" not in imported_question[0], "Question API must not expose an intrinsic score")
+    imported_session = user.request("POST", f"/exams/{imported['exam_id']}/start", expected=201).data
+    expect(imported_session["questions"][0]["score"] == 1, "Legacy fixed exams should use exam-owned score configuration")
     admin.upload("/questions/import/preview", "unsupported.xls", b"not-an-xls", expected=400)
 
     exam = admin.request(
@@ -403,7 +451,6 @@ def main() -> int:
             "content": single["content"],
             "options": single["options"],
             "answer": "B",
-            "score": 1,
             "tags": single["tags"],
             "bank_id": bank["id"],
         },
@@ -469,7 +516,6 @@ def main() -> int:
             "content": single["content"],
             "options": single["options"],
             "answer": "A",
-            "score": 1,
             "tags": single["tags"],
             "bank_id": bank["id"],
         },
@@ -508,7 +554,6 @@ def main() -> int:
             "content": f"Smoke other question {suffix}",
             "options": ["A", "B"],
             "answer": "A",
-            "score": 1,
             "tags": ["smoke"],
             "bank_id": other_bank["id"],
         },
