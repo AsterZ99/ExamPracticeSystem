@@ -389,6 +389,11 @@ def main() -> int:
     expect(all(question["explanation"] is None for question in questions), "Exam start must not expose explanations")
     question_ids = {question["id"] for question in questions}
     expect(question_ids == {single["id"], multiple["id"]}, "Exam should draw the created smoke questions")
+    session_scores = {question["id"]: question["score"] for question in questions}
+    expect(
+        session_scores[single["id"]] == 50 and session_scores[multiple["id"]] == 50,
+        "Exam question score should use section score_per_question, not question-bank score",
+    )
 
     admin.request(
         "PUT",
