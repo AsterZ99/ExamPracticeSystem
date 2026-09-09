@@ -220,13 +220,16 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | 字段 | 类型 | 描述 |
 |------|------|------|
 | id | serial PK | 尝试记录ID |
-| user_id | int FK→users | 用户ID |
-| exam_id | int FK→exams | 组卷ID |
+| user_id | int nullable FK→users | 当前用户引用；用户删除后 `SET NULL` |
+| exam_id | int nullable FK→exams | 当前试卷引用；试卷删除后 `SET NULL` |
+| user_id_snapshot | int nullable | 提交时用户ID |
+| username_snapshot | varchar(50) nullable | 提交时用户名 |
+| exam_name_snapshot | varchar(100) nullable | 提交时试卷名称 |
 | answers | json | `{question_id: user_answer}` |
 | score | int | 得分 |
 | total_score | int | 本次试卷总分快照 |
 | question_ids | json | 本次答题题目ID数组 |
-| question_snapshot | json | 本次提交时的题目、用户答案、正确答案、判定、解析和分值快照 |
+| question_snapshot | json | 本次提交时的题目、题库名称、用户答案、正确答案、判定、解析和分值快照 |
 | session_id | int FK→exam_sessions nullable | 关联考试会话 |
 | timestamp | timestamp | 提交时间 |
 
@@ -273,7 +276,12 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | correct_count | int | 服务端重判后的正确数 |
 | total_count | int | 本次记录的题目数 |
 | event_id | varchar(128) nullable | 客户端事件幂等号；同一用户重复提交相同事件只保留一条 |
+| user_id_snapshot / username_snapshot | int / varchar(50) nullable | 提交时用户身份 |
+| bank_id_snapshot / bank_name_snapshot | int / varchar(100) nullable | 提交时题库身份 |
+| question_snapshot | json nullable | 每道题的题干、题型、答案、题库、用户答案和判定快照 |
 | timestamp | timestamp | 记录时间 |
+
+`attempts`、`practice_attempts` 和知识补充记录使用不可变身份/题目快照。删除用户、题目、试卷或题库只解除 live FK，不级联删除历史事件；统计、看板、导出和排行榜按快照优先，当前表仅作为旧数据兼容回退。
 
 ---
 
@@ -351,8 +359,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
   "score": 8,
   "total": 15,
   "details": [
-    { "question_id": 1, "correct": true, "user_answer": "A", "correct_answer": "A", "score": 1 },
-    { "question_id": 2, "correct": false, "user_answer": "B", "correct_answer": "C", "score": 0 }
+    { "question_id": 1, "correct": true, "user_answer": "A", "correct_answer": "A", "score": 1, "max_score": 1 },
+    { "question_id": 2, "correct": false, "user_answer": "B", "correct_answer": "C", "score": 0, "max_score": 1 }
   ]
 }
 ```
@@ -360,7 +368,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ### 4.5 学情分析
 
 - **GET /api/v1/analysis/dashboard** – 分析仪表盘：整体正确率、活跃用户数、难题Top10、高频错题Top10（可选 `bank_id`）；返回 `practice_items`（练习答题次数）、`exam_attempts`（考试提交次数）
-- **GET /api/v1/analysis/questions** – 每题分析：正确率、错题次数（累加 wrong_count，可选 `bank_id`/`min_attempts`/`sort`/`limit`）
+- **GET /api/v1/analysis/questions** – 每题分析：按历史答题快照计算总次数、正确数、正确率和错误数（可选 `bank_id`/`min_attempts`/`sort`/`limit`；已删除题目仍可显示）
 - **GET /api/v1/analysis/admin-dashboard** – 管理员数据看板：用户活跃排行、题库使用统计、题型正确率、最近提交记录（仅管理员）
 - **POST /api/v1/analysis/generate-bank** – 生成易错题题库（`name`/`threshold`/`max_questions`/`source_bank_id`），命中题目会完整复制进新题库（原题库不变），`source_config` 记录分析源与来源题目 ID
 - **POST /api/v1/analysis/record-practice-attempt** – 记录自由练习答案（`bank_id`、可选 `event_id`、`answers`）；服务端校验题目归属、重新判分，并在同一事务中更新错题；同一用户重复使用 `event_id` 幂等返回 204
@@ -466,7 +474,7 @@ docker compose logs -f
 docker compose down
 ```
 
-**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。迁移 014 会回填旧考试记录的题目快照、增加练习事件幂等约束、保护题库引用和标记初始管理员必须改密；迁移 015 增加通知、公告、公告已读状态和知识补充审批意见；迁移 016 增加题库自定义顺序、默认题库及唯一默认约束。
+**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。迁移 014 会回填旧考试记录的题目快照、增加练习事件幂等约束、保护题库引用和标记初始管理员必须改密；迁移 015 增加通知、公告、公告已读状态和知识补充审批意见；迁移 016 增加题库自定义顺序、默认题库及唯一默认约束；迁移 017 增加考试/练习/知识补充的历史身份与题目快照，并将历史关联 FK 改为 `SET NULL`。
 
 #### 手动执行迁移
 ```bash
@@ -596,7 +604,7 @@ python scripts/smoke-api.py
 python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 ```
 
-脚本覆盖登录、密码重置申请通知、管理员建题库、题库顺序/默认题库设置、建题、建卷、普通用户开始考试/提交、会话快照、服务端截止时间契约、重复提交、多选顺序无关判分、服务端练习重判与事件幂等、错题、排行榜、未登录 401、跨用户看板 403、重复题型拒绝、历史答题详情、CSV 正确率导出、易错题库复制及题库筛选下活跃用户口径。管理员账号为 `admin`，密码通过 `ADMIN_PASSWORD` 环境变量传入；若管理员密码已轮换，可通过 `ADMIN_TOKEN` 传入现有 JWT 仅验证业务链路。脚本会创建带时间戳的测试用户、题库、题目和试卷。
+脚本覆盖登录、密码重置申请通知、管理员建题库、题库顺序/默认题库设置、建题、建卷、普通用户开始考试/提交、会话快照、服务端截止时间契约、重复提交、多选顺序无关判分、服务端练习重判与事件幂等、错题、排行榜、未登录 401、跨用户看板 403、重复题型拒绝、历史答题详情、CSV 正确率导出、易错题库复制及题库筛选下活跃用户口径。`scripts/test_historical_snapshots.py` 额外验证删除用户、试卷、题目和题库后历史成绩、题目分析和排行榜仍可读取。管理员账号为 `admin`，密码通过 `ADMIN_PASSWORD` 环境变量传入；若管理员密码已轮换，可通过 `ADMIN_TOKEN` 传入现有 JWT 仅验证业务链路。脚本会创建带时间戳的测试数据。
 
 ---
 

@@ -8,8 +8,8 @@ class SupplementCreate(BaseModel):
 
 class SupplementOut(BaseModel):
     id: int
-    question_id: int
-    user_id: int
+    question_id: int | None
+    user_id: int | None
     username: str
     content: str
     status: str

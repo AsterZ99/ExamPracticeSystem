@@ -10,7 +10,7 @@ class Exam(Base):
     name = Column(String(100), nullable=False)
     question_ids = Column(JSON, nullable=False, default=[])
     duration_minutes = Column(Integer, default=30)
-    creator_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    creator_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     visibility = Column(String(20), default="private")
     shuffle_options = Column(Boolean, nullable=False, server_default="false", default=False)
     # A bank is part of an exam's meaning. Deleting it must be blocked rather

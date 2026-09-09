@@ -204,13 +204,16 @@
 | 字段 | 类型 | 描述 |
 |------|------|------|
 | id | serial PK | 记录ID |
-| user_id | int FK | 用户ID |
-| exam_id | int FK | 组卷ID |
+| user_id | int nullable FK→users | 当前用户引用；用户删除后置空，历史身份取快照 |
+| exam_id | int nullable FK→exams | 当前试卷引用；试卷删除后置空，历史名称取快照 |
+| user_id_snapshot | int nullable | 提交时用户ID |
+| username_snapshot | varchar(50) nullable | 提交时用户名 |
+| exam_name_snapshot | varchar(100) nullable | 提交时试卷名称 |
 | answers | json | `{question_id: user_answer}` |
 | score | int | 得分 |
 | total_score | int nullable | 本次试卷总分快照（旧记录可为空） |
 | question_ids | json nullable | 本次答题题目ID数组 |
-| question_snapshot | json nullable | 本次答题的题目、答案、解析和分值快照 |
+| question_snapshot | json nullable | 本次答题的题目、题库名称、答案、用户答案、判定、解析和分值快照 |
 | session_id | int FK nullable | 关联考试会话 |
 | timestamp | timestamp | 提交时间 |
 
@@ -226,6 +229,22 @@
 | mastered | boolean | 是否已达到掌握阈值 |
 
 `wrongs` 对 `(user_id, question_id)` 建立唯一约束，答错采用并发安全 upsert。
+
+### 4.8 practice_attempts（自由练习记录）
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| id | serial PK | 练习记录ID |
+| user_id | int nullable FK→users | 当前用户引用；用户删除后置空 |
+| bank_id | int nullable FK→question_banks | 当前题库引用；题库删除后置空 |
+| user_id_snapshot / username_snapshot | int / varchar(50) nullable | 提交时用户身份 |
+| bank_id_snapshot / bank_name_snapshot | int / varchar(100) nullable | 提交时题库身份 |
+| answers | json | `{question_id: user_answer}` |
+| question_snapshot | json nullable | 每道题的题干、题型、答案、题库、用户答案和判定快照 |
+| correct_count / total_count | int | 服务端重判后的正确数/题目数 |
+| event_id | varchar(128) nullable | 客户端事件幂等号 |
+| timestamp | timestamp | 记录时间 |
+
+考试成绩、自由练习题数、题目正确率、题库使用量和排行榜均以提交快照为历史事实。删除用户、题目、试卷或题库只解除当前外键引用，不删除历史统计来源。
 
 ---
 
@@ -298,8 +317,8 @@
   "score": 8,
   "total": 15,
   "details": [
-    { "question_id": 1, "correct": true, "user_answer": "A", "correct_answer": "A", "score": 1 },
-    { "question_id": 2, "correct": false, "user_answer": "B", "correct_answer": "C", "score": 0 }
+    { "question_id": 1, "correct": true, "user_answer": "A", "correct_answer": "A", "score": 1, "max_score": 1 },
+    { "question_id": 2, "correct": false, "user_answer": "B", "correct_answer": "C", "score": 0, "max_score": 1 }
   ]
 }
 ```
@@ -403,10 +422,10 @@
 | 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览、题目去重、Word → CSV 半自动转换；支持管理员自定义题库顺序和默认题库；手动创建/编辑题目保留 bank_id |
 | 组卷与练习 | 已实现 | 题库归属、试卷组成规则、自动抽题、按题型分组导航、计时、交卷、结果回顾；正式考试通过 session 固定题目和服务端截止时间 |
 | 考试会话与答案安全 | 已实现 | `/start` 创建服务端会话并冻结题目/答案/解析/分值；开始考试响应隐藏答案和解析，提交后按服务端快照返回结果 |
-| 历史成绩与统计一致性 | 已实现 | 历史详情、导出和考试分析优先使用提交时快照；迁移 014 为旧 Attempt 回填可恢复的题目/答案/判分/分值快照 |
+| 历史成绩与统计一致性 | 已实现 | 迁移 014 回填旧 Attempt 题目快照，迁移 017 增加用户/试卷/题库/练习题目历史快照；删除实体不会删除成绩、练习题数、分析和排行榜来源 |
 | 练习记录与数据完整性 | 已实现 | 练习记录服务端重判并与错题更新同事务提交；`event_id` 幂等；题库被题目或试卷引用时禁止删除；管理员初始/重置密码首次登录必须修改 |
 | 试卷创建 | 已实现 | 用户/管理员均可选择题库并配置题型、题数、分值，总分校验为 100 |
-| 试卷删除与重命名 | 已实现 | 用户可删除/重命名自己的试卷；管理员可删除/重命名任意试卷；删除时级联清除 exam_sections + attempts |
+| 试卷删除与重命名 | 已实现 | 用户可删除/重命名自己的试卷；管理员可删除/重命名任意试卷；删除时清理组卷结构，但 attempts 通过 SET NULL 保留历史成绩 |
 | 前端中文本地化 | 已实现 | 题型英文→中文映射、角色/状态中文、ID→编号、格式提示中文、Python 标签等 |
 | 方向键切换题目 | 已实现 | 全部答题/浏览/考试/重练页面支持 ← → 方向键导航 |
 | 暗色模式左侧栏修复 | 已实现 | 考试/练习/浏览左侧题号列表颜色改用 CSS 变量，适配黑夜/护眼模式 |
@@ -465,6 +484,7 @@
 |------|------|------|----------|----------------|----------|-----------|
 | YYYY-MM-DD | 简述任务 | L1/L2/L3 | 文件列表 | 命令：通过/失败原因 | ACx/手工验证项 | 无/具体风险 |
 | 2026-09-09 | 错题详情与知识补充入口、管理员待审批提示 | L2 | backend/app/api/v1/supplements.py、frontend/src/components/QuestionReviewDialog.vue、frontend/src/pages/Wrongs.vue、frontend/src/pages/admin/Analysis.vue、frontend/src/pages/admin/AdminSupplements.vue、frontend/src/App.vue、scripts/test_supplement.py、docs/* | `compileall`：通过；`pnpm run type-check`：通过；`pnpm run build`：通过；`docker compose build backend`：通过；Alembic `015 (head)`：通过；健康检查：通过；专项 `test_supplement.py`：通过（包含待审批数量接口）；`git diff --check`：通过 | AC31；错题本/学情分析详情和管理员导航角标需浏览器人工验收 | 导航角标按 30 秒轮询更新；测试数据未自动清理 |
+| 2026-09-09 | 统计与历史数据保留：新增用户/试卷/题库/题目快照，删除实体不再清除考试成绩和自由练习记录；统计、个人看板、管理员看板、排行榜统一按历史快照聚合；组卷排行榜每个用户取最佳成绩；统一每题 `score` 为实际得分并增加 `max_score` | L3 | backend/alembic/versions/017_historical_learning_snapshots.py、backend/app/services/history.py、backend/app/{api/v1/{analysis.py,attempts.py,exams.py,rankings.py,supplements.py,users.py},models/{attempt.py,exam.py,knowledge_supplement.py,practice_attempt.py},schemas/{attempt.py,supplement.py}}、frontend/src/{pages/AttemptDetail.vue,types/index.ts}、scripts/test_historical_snapshots.py、docs/* | `compileall`：通过；`pnpm run type-check`：通过；Alembic `017 (head)`：通过；`smoke-api.py`：通过；`test_historical_snapshots.py`：通过；`test_supplement.py`：通过；`test_explanation_comments.py`：通过；组卷排行重复用户回归：通过；`git diff --check`：通过 | AC15-AC17、AC26-AC28；补充验收：删除用户/试卷/题目/题库后历史详情、题目分析、题库筛选、练习榜仍保留；每题错误得分为 0，`max_score` 保留满分 | Docker 镜像重建已成功；测试数据未自动清理 |
 | 2026-09-03 | 修复考试会话与答案校验的高优先级逻辑问题：服务端生成考试题目/答案/解析/分值快照，按 session 截止时间和题目集合校验提交；历史详情与 CSV 优先使用快照；练习记录由服务端重判；错题并发 upsert、掌握状态复位；补充 013 迁移及前端会话契约 | L3 | backend/app/{api/v1/{analysis.py,attempts.py,exams.py,questions.py,users.py,wrongs.py},core/security.py,models/{__init__.py,attempt.py,exam_session.py,wrong.py},schemas/{attempt.py,exam.py,user.py},services/answers.py}、backend/alembic/versions/013_exam_sessions_and_attempt_snapshots.py、frontend/src/{components/SupplementSubmit.vue,pages/{ExamDetail.vue,PracticeSession.vue,admin/UserManagement.vue},router/index.ts}、scripts/{smoke-api.py,test_supplement.py,test_explanation_comments.py}、docs/* | `docker compose build backend`：通过；`docker compose up -d backend`：通过（宿主机 18000）；容器 `uv run python -m compileall -q app`：通过；`cd frontend && pnpm run type-check`：通过；`scripts/smoke-api.py`：通过；`test_supplement.py`：通过；`test_explanation_comments.py`：通过；`git diff --check`：通过 | AC5、AC14-AC17、AC23-AC28；专项覆盖 401 认证、JSON 标签筛选、导入分值/自动试卷、考试 session/快照/重复提交、多选判分、历史详情/CSV、练习服务端重判、错题计数和密码重置 | AC18-AC22 的浏览器视觉/计时交互仍需人工验收；尚未进行几十人并发压力测试；smoke 脚本会创建带时间戳的测试数据，未自动清理 |
 | 2026-09-04 | 补齐审计收尾：旧成绩快照回填、练习事件幂等、题库引用保护、首次改密标记；统计分析读取考试快照；修复混排题型导航、空历史详情和练习保存失败仍推进的问题；移除测试/迁移配置中的固定凭据 | L3 | backend/alembic/versions/014_integrity_and_legacy_snapshots.py、backend/app/api/v1/analysis.py、backend/alembic.ini、docker-compose.yml、frontend/src/pages/{AttemptDetail.vue,ExamDetail.vue,PracticeSession.vue}、scripts/{smoke-api.py,test_supplement.py,test_explanation_comments.py}、docs/* | `backend/.venv/Scripts/python.exe -m compileall -q app`：通过；3 个脚本 `py_compile`：通过；`pnpm run type-check`：通过；`docker compose build backend frontend`：通过；`docker compose config --quiet`：通过；Alembic 当前版本 `014 (head)`；健康检查 200；`smoke-api.py`：通过；`test_supplement.py`：通过；`test_explanation_comments.py`：通过；`git diff --check`：通过 | AC5、AC14-AC17、AC18-AC22、AC23-AC28；补充覆盖历史快照分析、混排题型导航、空详情和保存失败状态 | AC18-AC22 仍需真实浏览器人工验收；尚未进行几十人并发压力测试；smoke 测试数据未自动清理 |
 | 2026-05-24 | 修复接口权限、用户数据隔离、答案判定和题目 bank_id | L2 | backend/app/api/v1/*、backend/app/core/security.py、backend/app/services/answers.py、backend/app/schemas/question.py、frontend/src/pages/ExamDetail.vue、frontend/src/pages/PracticeConfig.vue、frontend/src/types/index.ts、docs/* | 后端 `python -m compileall app`：通过；答案判定小测试：通过；前端 `npm run type-check`：未执行成功，当前 Codex 会话无法识别新安装的 npm/pnpm/vue-tsc | AC5、AC9、AC12、AC14、AC15、AC16、AC17、AC23、AC25、AC26、AC27、AC28；补充：本人/管理员访问控制、多选顺序无关判分与高亮 | 前端类型检查需在 Node/NVM PATH 生效后补跑；启动迁移仍建议后续改为 Alembic |

@@ -73,8 +73,8 @@ export interface Exam {
 
 export interface Attempt {
   id: number
-  user_id: number
-  exam_id: number
+  user_id: number | null
+  exam_id: number | null
   score: number
   timestamp: string
 }
@@ -85,6 +85,7 @@ export interface QuestionDetail {
   type: string
   options: string[] | null
   score: number
+  max_score: number
   user_answer: string
   correct_answer: string
   correct: boolean
@@ -93,9 +94,9 @@ export interface QuestionDetail {
 
 export interface AttemptDetail {
   attempt_id: number
-  exam_id: number
+  exam_id: number | null
   exam_name: string
-  user_id: number
+  user_id: number | null
   score: number
   total: number
   timestamp: string

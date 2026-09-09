@@ -10,9 +10,14 @@ class PracticeAttempt(Base):
     )
 
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id_snapshot = Column(Integer, nullable=True)
+    username_snapshot = Column(String(50), nullable=True)
     bank_id = Column(Integer, ForeignKey("question_banks.id", ondelete="SET NULL"), nullable=True)
+    bank_id_snapshot = Column(Integer, nullable=True)
+    bank_name_snapshot = Column(String(100), nullable=True)
     answers = Column(JSON, nullable=False)
+    question_snapshot = Column(JSON, nullable=True)
     correct_count = Column(Integer, default=0)
     total_count = Column(Integer, default=0)
     # Optional for old clients; new clients send a stable event ID so network

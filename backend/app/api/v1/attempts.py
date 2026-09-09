@@ -19,8 +19,8 @@ def get_attempt_detail(attempt_id: int, db: Session = Depends(get_db), current_u
     if current_user.role != "admin" and attempt.user_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to view this attempt")
 
-    exam = db.query(Exam).filter(Exam.id == attempt.exam_id).first()
-    exam_name = exam.name if exam else f"试卷#{attempt.exam_id}"
+    exam = db.query(Exam).filter(Exam.id == attempt.exam_id).first() if attempt.exam_id is not None else None
+    exam_name = exam.name if exam else (attempt.exam_name_snapshot or f"试卷#{attempt.exam_id or '已删除'}")
 
     def make_detail(qid: int, question_data: dict, raw_user_answer) -> QuestionDetail:
         question_type = question_data["type"]
@@ -35,13 +35,15 @@ def get_attempt_detail(attempt_id: int, db: Session = Depends(get_db), current_u
             raw_user_answer, question_data["answer"], question_type,
         )
         raw_score = question_data.get("score")
-        score = int(raw_score) if raw_score is not None else 1
+        max_score = int(raw_score) if raw_score is not None else 1
+        score = max_score if correct else 0
         return QuestionDetail(
             question_id=qid,
             content=question_data["content"],
             type=question_type,
             options=question_data.get("options"),
             score=score,
+            max_score=max_score,
             user_answer=user_answer,
             correct_answer=question_data["answer"],
             correct=correct,

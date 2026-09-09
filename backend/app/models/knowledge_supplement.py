@@ -6,8 +6,11 @@ class KnowledgeSupplement(Base):
     __tablename__ = "knowledge_supplements"
 
     id = Column(Integer, primary_key=True, index=True)
-    question_id = Column(Integer, ForeignKey("questions.id", ondelete="CASCADE"), nullable=False, index=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    question_id = Column(Integer, ForeignKey("questions.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    question_id_snapshot = Column(Integer, nullable=True)
+    question_content_snapshot = Column(Text, nullable=True)
+    username_snapshot = Column(String(50), nullable=True)
     content = Column(Text, nullable=False)
     status = Column(String(20), nullable=False, default="pending")  # pending | approved | rejected
     review_comment = Column(Text, nullable=True)

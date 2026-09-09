@@ -1,10 +1,8 @@
-import json
-
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime, timezone
 
@@ -17,58 +15,102 @@ from app.models.wrong import Wrong
 from app.models.question_bank import QuestionBank
 from app.models.user import User
 from app.schemas.question_bank import BankOut
-from app.services.answers import is_correct_answer, update_wrong_on_incorrect
+from app.services.answers import is_correct_answer, normalize_answer, update_wrong_on_incorrect
+from app.services.history import (
+    historical_answered_items,
+    item_correct,
+    record_bank_id,
+    record_bank_name,
+    record_user_id,
+    record_username,
+)
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
 
-def _iter_answer_items(answers: dict | None):
-    for qid_str, user_answer in (answers or {}).items():
-        try:
-            yield int(qid_str), user_answer
-        except (ValueError, TypeError):
-            continue
+def _question_dict(question: Question) -> dict[str, Any]:
+    return {
+        "id": question.id,
+        "type": question.type,
+        "content": question.content,
+        "options": question.options,
+        "answer": question.answer,
+        "explanation": question.explanation,
+        "score": question.score or 1,
+        "tags": list(question.tags or []),
+        "bank_id": question.bank_id,
+    }
 
 
-def _snapshot_map(snapshot: Any) -> dict[int, dict[str, Any]]:
-    if not isinstance(snapshot, list):
-        return {}
-    result: dict[int, dict[str, Any]] = {}
-    for item in snapshot:
-        if not isinstance(item, dict):
-            continue
-        try:
-            result[int(item["id"])] = item
-        except (KeyError, TypeError, ValueError):
-            continue
-    return result
+def _historical_item(item: dict[str, Any], question: Question | None) -> dict[str, Any]:
+    """Merge a legacy/current question fallback without overwriting snapshots."""
+    merged = _question_dict(question) if question else {"id": item.get("id")}
+    merged.update(item)
+    return merged
 
 
-def _historical_answer(
-    qid: int,
-    fallback_answer: Any,
-    fallback_type: str,
-    snapshot: dict[int, dict[str, Any]],
-) -> tuple[Any, str]:
-    item = snapshot.get(qid)
-    if not item:
-        return fallback_answer, fallback_type
-    question_type = item.get("type")
-    return item.get("answer", fallback_answer), question_type if isinstance(question_type, str) else fallback_type
+def _collect_statistics(db: Session, bank_id: int | None = None) -> dict[str, Any]:
+    """Aggregate answered historical events, including deleted questions/banks."""
+    current_questions = {q.id: q for q in db.query(Question).all()}
+    bank_names = {bank.id: bank.name for bank in db.query(QuestionBank).all()}
+    total_count: dict[int, int] = {}
+    correct_count: dict[int, int] = {}
+    wrong_users: dict[int, set[object]] = {}
+    metadata: dict[int, dict[str, Any]] = {}
+    type_stats: dict[str, dict[str, int]] = {}
+    active_users: set[object] = set()
+    exam_attempts = 0
+    practice_items = 0
 
+    def consume(record: Any, is_exam: bool) -> None:
+        nonlocal exam_attempts, practice_items
+        matched = False
+        user_key: object = record_user_id(record) or record_username(record)
+        for qid, raw_item, user_answer, fallback_correct in historical_answered_items(record):
+            item = _historical_item(raw_item, current_questions.get(qid))
+            if not isinstance(item.get("type"), str):
+                continue
+            if not item.get("bank_name") and item.get("bank_id") in bank_names:
+                item["bank_name"] = bank_names[item["bank_id"]]
+            item_bank_id = record_bank_id(record, item)
+            if bank_id is not None and item_bank_id != bank_id:
+                continue
+            matched = True
+            metadata[qid] = item
+            total_count[qid] = total_count.get(qid, 0) + 1
+            correct = item_correct(item, user_answer) if item.get("answer") is not None else fallback_correct
+            if correct:
+                correct_count[qid] = correct_count.get(qid, 0) + 1
+            else:
+                wrong_users.setdefault(qid, set()).add(user_key)
+            question_type = str(item["type"])
+            stats = type_stats.setdefault(question_type, {"total": 0, "correct": 0})
+            stats["total"] += 1
+            if correct:
+                stats["correct"] += 1
+            if not is_exam:
+                practice_items += 1
+        if matched:
+            active_users.add(user_key)
+            if is_exam:
+                exam_attempts += 1
 
-def _is_historically_correct(
-    qid: int,
-    user_answer: Any,
-    fallback_answer: Any,
-    fallback_type: str,
-    snapshot: dict[int, dict[str, Any]],
-) -> bool:
-    item = snapshot.get(qid)
-    if item and isinstance(item.get("correct"), bool):
-        return item["correct"]
-    answer, question_type = _historical_answer(qid, fallback_answer, fallback_type, snapshot)
-    return is_correct_answer(user_answer, answer, question_type)
+    for attempt in db.query(Attempt).filter(Attempt.answers.isnot(None)).all():
+        consume(attempt, True)
+    for practice in db.query(PracticeAttempt).all():
+        consume(practice, False)
+
+    return {
+        "total_count": total_count,
+        "correct_count": correct_count,
+        "wrong_users": wrong_users,
+        "metadata": metadata,
+        "type_stats": type_stats,
+        "active_users": active_users,
+        "current_question_ids": set(current_questions),
+        "exam_attempts": exam_attempts,
+        "practice_items": practice_items,
+    }
 
 
 @router.get("/questions")
@@ -81,67 +123,22 @@ def analysis_questions(
     _=Depends(get_current_user_id),
 ):
     """Per-question analysis: correct rate & wrong frequency."""
-    q_filter = []
-    if bank_id:
-        q_filter.append(Question.bank_id == bank_id)
-    questions = db.query(Question).filter(*q_filter).all()
-    q_ids = [q.id for q in questions]
-    if not q_ids:
-        return []
-
-    q_answers = {q.id: q.answer.strip() for q in questions}
-    q_type = {q.id: q.type for q in questions}
-    correct_count: dict[int, int] = {}
-    total_count: dict[int, int] = {}
-    wrong_users: dict[int, set[int]] = {}
-
-    # Count exam attempts
-    all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
-    for att in all_attempts:
-        answers = att.answers or {}
-        snapshot = _snapshot_map(att.question_snapshot)
-        for str_qid, user_answer in answers.items():
-            try:
-                qid = int(str_qid)
-            except (ValueError, TypeError):
-                continue
-            if qid not in q_answers:
-                continue
-            total_count[qid] = total_count.get(qid, 0) + 1
-            if _is_historically_correct(qid, user_answer, q_answers[qid], q_type[qid], snapshot):
-                correct_count[qid] = correct_count.get(qid, 0) + 1
-            else:
-                wrong_users.setdefault(qid, set()).add(att.user_id)
-
-    # Count practice attempts
-    all_practice = db.query(PracticeAttempt).all()
-    for pa in all_practice:
-        answers = pa.answers or {}
-        for str_qid, user_answer in answers.items():
-            try:
-                qid = int(str_qid)
-            except (ValueError, TypeError):
-                continue
-            if qid not in q_answers:
-                continue
-            total_count[qid] = total_count.get(qid, 0) + 1
-            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
-                correct_count[qid] = correct_count.get(qid, 0) + 1
-            else:
-                wrong_users.setdefault(qid, set()).add(pa.user_id)
-
+    stats = _collect_statistics(db, bank_id)
     result = []
-    for q in questions:
-        tc = total_count.get(q.id, 0)
+    for qid, tc in stats["total_count"].items():
         if tc < min_attempts:
             continue
-        cc = correct_count.get(q.id, 0)
+        item = stats["metadata"].get(qid, {"id": qid, "content": "（原题目已删除）", "type": "unknown"})
+        cc = stats["correct_count"].get(qid, 0)
         ic = tc - cc
-        uuw = len(wrong_users.get(q.id, set()))
+        uuw = len(stats["wrong_users"].get(qid, set()))
         result.append({
-            "question_id": q.id,
-            "content": q.content,
-            "type": q.type,
+            "question_id": qid,
+            "content": item.get("content", "（原题目已删除）"),
+            "type": item.get("type", "unknown"),
+            "bank_id": item.get("bank_id"),
+            "bank_name": item.get("bank_name") or "已删除题库",
+            "deleted": item.get("deleted", qid not in stats["current_question_ids"]),
             "total_attempts": tc,
             "correct_count": cc,
             "correct_rate": round(cc / tc, 4),
@@ -164,13 +161,8 @@ def analysis_dashboard(
     _=Depends(get_current_user_id),
 ):
     """Summary dashboard stats for analysis."""
-    q_filter = []
-    if bank_id:
-        q_filter.append(Question.bank_id == bank_id)
-
-    questions = db.query(Question).filter(*q_filter).all()
-    q_ids = [q.id for q in questions]
-    if not q_ids:
+    stats = _collect_statistics(db, bank_id)
+    if not stats["total_count"]:
         return {
             "total_questions_attempted": 0,
             "exam_attempts": 0,
@@ -181,97 +173,27 @@ def analysis_dashboard(
             "most_wrong_questions": [],
         }
 
-    q_answers = {q.id: q.answer.strip() for q in questions}
-    q_type = {q.id: q.type for q in questions}
-
-    correct_count: dict[int, int] = {}
-    total_count: dict[int, int] = {}
-    type_stats: dict[str, dict[str, int]] = {}
-    exam_attempts = 0
-    practice_items = 0
-    active_users = set()
-    wrong_users: dict[int, set[int]] = {}
-
-    # Count exam attempts
-    all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
-    for att in all_attempts:
-        answers = att.answers or {}
-        if not answers:
-            continue
-        has_match = False
-        snapshot = _snapshot_map(att.question_snapshot)
-        for str_qid, user_answer in answers.items():
-            try:
-                qid = int(str_qid)
-            except (ValueError, TypeError):
-                continue
-            if qid not in q_answers:
-                continue
-            has_match = True
-            snapshot_question = snapshot.get(qid)
-            qt = snapshot_question.get("type") if snapshot_question else q_type[qid]
-            if not isinstance(qt, str):
-                qt = q_type[qid]
-            if qt not in type_stats:
-                type_stats[qt] = {"total": 0, "correct": 0}
-            type_stats[qt]["total"] += 1
-            total_count[qid] = total_count.get(qid, 0) + 1
-            if _is_historically_correct(qid, user_answer, q_answers[qid], q_type[qid], snapshot):
-                correct_count[qid] = correct_count.get(qid, 0) + 1
-                type_stats[qt]["correct"] += 1
-            else:
-                wrong_users.setdefault(qid, set()).add(att.user_id)
-        if has_match:
-            exam_attempts += 1
-            active_users.add(att.user_id)
-
-    # Count practice attempts
-    all_practice = db.query(PracticeAttempt).all()
-    for pa in all_practice:
-        answers = pa.answers or {}
-        if not answers:
-            continue
-        has_match = False
-        for str_qid, user_answer in answers.items():
-            try:
-                qid = int(str_qid)
-            except (ValueError, TypeError):
-                continue
-            if qid not in q_answers:
-                continue
-            has_match = True
-            qt = q_type[qid]
-            practice_items += 1
-            if qt not in type_stats:
-                type_stats[qt] = {"total": 0, "correct": 0}
-            type_stats[qt]["total"] += 1
-            total_count[qid] = total_count.get(qid, 0) + 1
-            if is_correct_answer(user_answer, q_answers[qid], qt):
-                correct_count[qid] = correct_count.get(qid, 0) + 1
-                type_stats[qt]["correct"] += 1
-            else:
-                wrong_users.setdefault(qid, set()).add(pa.user_id)
-        # 与考试侧口径一致：仅当本次练习命中筛选题库的题目时才计入活跃用户
-        if has_match:
-            active_users.add(pa.user_id)
-
+    total_count = stats["total_count"]
+    correct_count = stats["correct_count"]
     total_correct = sum(correct_count.values())
     total_answered = sum(total_count.values())
 
     worst = []
     most_wrong = []
 
-    for q in questions:
-        tc = total_count.get(q.id, 0)
+    for qid, tc in total_count.items():
         if tc < 3:
             continue
-        cc = correct_count.get(q.id, 0)
+        item = stats["metadata"].get(qid, {})
+        cc = correct_count.get(qid, 0)
         ic = tc - cc  # incorrect count derived from attempts (consistent with correct_rate)
-        uuw = len(wrong_users.get(q.id, set()))
+        uuw = len(stats["wrong_users"].get(qid, set()))
         item = {
-            "question_id": q.id,
-            "content": q.content,
-            "type": q.type,
+            "question_id": qid,
+            "content": item.get("content", "（原题目已删除）"),
+            "type": item.get("type", "unknown"),
+            "bank_id": item.get("bank_id"),
+            "bank_name": item.get("bank_name") or "已删除题库",
             "total_attempts": tc,
             "correct_rate": round(cc / tc, 4),
             "wrong_count": ic,
@@ -293,14 +215,14 @@ def analysis_dashboard(
             "correct": s["correct"],
             "correct_rate": round(s["correct"] / s["total"], 4) if s["total"] else 0,
         }
-        for t, s in sorted(type_stats.items())
+        for t, s in sorted(stats["type_stats"].items())
     ]
 
     return {
         "total_questions_attempted": sum(total_count.values()),
-        "exam_attempts": exam_attempts,
-        "practice_items": practice_items,
-        "total_users_active": len(active_users),
+        "exam_attempts": stats["exam_attempts"],
+        "practice_items": stats["practice_items"],
+        "total_users_active": len(stats["active_users"]),
         "overall_correct_rate": round(total_correct / total_answered, 4) if total_answered else 0,
         "type_accuracy": type_accuracy,
         "worst_questions": worst[:10],
@@ -315,79 +237,67 @@ def admin_dashboard(
 ):
     """Admin operational dashboard: user activity, bank usage, type accuracy, recent submissions."""
 
-    # 1. User activity ranking (top 20), counted by answered questions.
-    users = db.query(User).all()
-    exam_rows = (
-        db.query(Attempt.user_id, Attempt.answers, Attempt.score)
-        .filter(Attempt.answers.isnot(None))
-        .all()
-    )
-    practice_rows = db.query(PracticeAttempt.user_id, PracticeAttempt.total_count).all()
-
-    activity_map = {
-        user.id: {"user_id": user.id, "username": user.username, "attempt_count": 0, "total_score": 0}
-        for user in users
-    }
-    for row in exam_rows:
-        if row.user_id not in activity_map:
-            continue
-        activity_map[row.user_id]["attempt_count"] += len(row.answers or {})
-        activity_map[row.user_id]["total_score"] += row.score or 0
-    for row in practice_rows:
-        if row.user_id not in activity_map:
-            continue
-        activity_map[row.user_id]["attempt_count"] += row.total_count or 0
+    # 1. User activity ranking (top 20), counted from immutable events.
+    activity_map: dict[object, dict[str, Any]] = {}
+    for record in db.query(Attempt).filter(Attempt.answers.isnot(None)).all():
+        key = record_user_id(record) or record_username(record)
+        item = activity_map.setdefault(key, {
+            "user_id": record_user_id(record),
+            "username": record_username(record),
+            "attempt_count": 0,
+            "total_score": 0,
+        })
+        item["attempt_count"] += sum(1 for _ in historical_answered_items(record))
+        item["total_score"] += record.score or 0
+    for record in db.query(PracticeAttempt).all():
+        key = record_user_id(record) or record_username(record)
+        item = activity_map.setdefault(key, {
+            "user_id": record_user_id(record),
+            "username": record_username(record),
+            "attempt_count": 0,
+            "total_score": 0,
+        })
+        item["attempt_count"] += sum(1 for _ in historical_answered_items(record))
 
     user_activity = sorted(
         activity_map.values(),
         key=lambda item: (-item["attempt_count"], item["user_id"]),
     )[:20]
 
-    # 2. Bank usage
-    banks = db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
-    bank_usage = []
-
-    # Pre-fetch all attempts once (avoid N+1)
-    all_attempts_for_bank = db.query(Attempt).filter(
-        Attempt.answers.isnot(None)
-    ).all()
-
-    for bank in banks:
-        q_ids = [q.id for q in db.query(Question.id).filter(Question.bank_id == bank.id).all()]
-        q_id_set = set(q_ids)
-        count = 0
-        if q_ids:
-            for att in all_attempts_for_bank:
-                answers = att.answers or {}
-                for str_qid in answers:
-                    try:
-                        if int(str_qid) in q_id_set:
-                            count += 1
-                    except (ValueError, TypeError):
-                        continue
-            count += db.query(func.coalesce(func.sum(PracticeAttempt.total_count), 0)).filter(
-                PracticeAttempt.bank_id == bank.id
-            ).scalar() or 0
-        bank_usage.append({"bank_id": bank.id, "bank_name": bank.name, "attempt_count": count})
+    # 2. Bank usage.  Historical bank names are retained even when the bank
+    # row no longer exists.
+    bank_usage_map: dict[int | None, dict[str, Any]] = {
+        bank.id: {"bank_id": bank.id, "bank_name": bank.name, "attempt_count": 0}
+        for bank in db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
+    }
+    for record in [
+        *db.query(Attempt).filter(Attempt.answers.isnot(None)).all(),
+        *db.query(PracticeAttempt).all(),
+    ]:
+        for _, item, _, _ in historical_answered_items(record):
+            historical_bank_id = record_bank_id(record, item)
+            if historical_bank_id not in bank_usage_map:
+                bank_usage_map[historical_bank_id] = {
+                    "bank_id": historical_bank_id,
+                    "bank_name": record_bank_name(record, item) or "已删除题库",
+                    "attempt_count": 0,
+                }
+            bank_usage_map[historical_bank_id]["attempt_count"] += 1
+    bank_usage = list(bank_usage_map.values())
 
     # 3. Recent submissions (latest 20)
-    recent_attempts = (
-        db.query(Attempt, User.username)
-        .join(User, Attempt.user_id == User.id)
-        .order_by(Attempt.timestamp.desc())
-        .limit(20)
-        .all()
-    )
+    recent_attempts = db.query(Attempt).order_by(Attempt.timestamp.desc()).limit(20).all()
     recent_submissions = [
         {
             "attempt_id": a.id,
-            "user_id": a.user_id,
-            "username": username,
+            "user_id": record_user_id(a),
+            "username": record_username(a),
             "exam_id": a.exam_id,
+            "exam_name": a.exam_name_snapshot or f"试卷#{a.exam_id or '已删除'}",
             "score": a.score,
             "timestamp": a.timestamp.isoformat() if a.timestamp else None,
         }
-        for a, username in recent_attempts
+        for a in recent_attempts
     ]
 
     return {
@@ -424,29 +334,9 @@ def generate_mistake_bank(
     if not q_ids:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No questions found in source bank")
 
-    all_attempts = db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
-    all_practice = db.query(PracticeAttempt).all()
-    q_answers = {q.id: q.answer.strip() for q in questions}
-    q_type = {q.id: q.type for q in questions}
-
-    correct_count: dict[int, int] = {}
-    total_count: dict[int, int] = {}
-
-    for att in all_attempts:
-        snapshot = _snapshot_map(att.question_snapshot)
-        for qid, user_answer in _iter_answer_items(att.answers):
-            if qid not in q_answers:
-                continue
-            total_count[qid] = total_count.get(qid, 0) + 1
-            if _is_historically_correct(qid, user_answer, q_answers[qid], q_type[qid], snapshot):
-                correct_count[qid] = correct_count.get(qid, 0) + 1
-    for pa in all_practice:
-        for qid, user_answer in _iter_answer_items(pa.answers):
-            if qid not in q_answers:
-                continue
-            total_count[qid] = total_count.get(qid, 0) + 1
-            if is_correct_answer(user_answer, q_answers[qid], q_type[qid]):
-                correct_count[qid] = correct_count.get(qid, 0) + 1
+    source_stats = _collect_statistics(db, source_bank_id)
+    correct_count = source_stats["correct_count"]
+    total_count = source_stats["total_count"]
 
     selected = []
     for q in questions:
@@ -510,7 +400,7 @@ def bank_summary(
     questions = db.query(Question).filter(*q_filter).all()
 
     type_counts: dict[str, int] = {}
-    single_opts: dict[str, int] = {"A": 0, "B": 0, "C": 0, "D": 0}
+    single_opts: dict[str, int] = {letter: 0 for letter in "ABCDEF"}
     judge_answers: dict[str, int] = {"正确": 0, "错误": 0}
     multiple_total = 0
     multiple_all_select = 0
@@ -532,17 +422,14 @@ def bank_summary(
 
         elif q.type == "judge":
             norm = q.answer.strip() if q.answer else ""
-            if norm in ("正确", "对", "√"):
+            if norm.upper() in ("正确", "对", "√", "T"):
                 judge_answers["正确"] += 1
-            elif norm in ("错误", "错", "×"):
+            elif norm.upper() in ("错误", "错", "×", "F"):
                 judge_answers["错误"] += 1
 
         elif q.type == "multiple":
             multiple_total += 1
-            try:
-                correct_set = set(json.loads(q.answer))
-            except (json.JSONDecodeError, TypeError):
-                continue
+            correct_set = set(normalize_answer(q.answer, "multiple"))
             opt_count = len(q.options) if q.options else 0
             if opt_count > 0 and len(correct_set) == opt_count:
                 multiple_all_select += 1
@@ -622,15 +509,39 @@ def record_practice_attempt(
 
     answers_dict = {}
     correct_count = 0
+    question_snapshot = []
+    bank = db.query(QuestionBank).filter(QuestionBank.id == body.bank_id).first() if body.bank_id is not None else None
+    bank_names = {item.id: item.name for item in db.query(QuestionBank).all()}
     for a in body.answers:
+        question = questions[a.question_id]
+        correct = is_correct_answer(a.user_answer, question.answer, question.type)
         answers_dict[str(a.question_id)] = a.user_answer
-        if is_correct_answer(a.user_answer, questions[a.question_id].answer, questions[a.question_id].type):
+        if correct:
             correct_count += 1
+        question_snapshot.append({
+            "id": question.id,
+            "type": question.type,
+            "content": question.content,
+            "options": question.options,
+            "answer": question.answer,
+            "explanation": question.explanation,
+            "score": question.score or 1,
+            "tags": list(question.tags or []),
+            "bank_id": question.bank_id,
+            "bank_name": bank_names.get(question.bank_id) or (bank.name if bank and bank.id == question.bank_id else None),
+            "user_answer": a.user_answer,
+            "correct": correct,
+        })
     pa = PracticeAttempt(
         user_id=user_id,
+        user_id_snapshot=user_id,
+        username_snapshot=db.query(User.username).filter(User.id == user_id).scalar(),
         bank_id=body.bank_id,
+        bank_id_snapshot=body.bank_id,
+        bank_name_snapshot=bank.name if bank else None,
         event_id=body.event_id,
         answers=answers_dict,
+        question_snapshot=question_snapshot,
         correct_count=correct_count,
         total_count=len(body.answers),
     )

@@ -31,6 +31,9 @@ def create_supplement(
 
     if existing:
         existing.content = body.content
+        existing.question_id_snapshot = question_id
+        existing.question_content_snapshot = q.content
+        existing.username_snapshot = current_user.username
         existing.status = "pending"
         existing.review_comment = None
         existing.reviewed_at = None
@@ -39,6 +42,9 @@ def create_supplement(
     else:
         sup = KnowledgeSupplement(
             question_id=question_id, user_id=current_user.id,
+            question_id_snapshot=question_id,
+            question_content_snapshot=q.content,
+            username_snapshot=current_user.username,
             content=body.content, status="pending",
         )
         db.add(sup)
@@ -85,7 +91,7 @@ def get_my_supplement(
     user = db.query(User).filter(User.id == sup.user_id).first()
     return SupplementOut(
         id=sup.id, question_id=sup.question_id, user_id=sup.user_id,
-        username=user.username if user else "Unknown",
+        username=user.username if user else (sup.username_snapshot or "Unknown"),
         content=sup.content, status=sup.status, review_comment=sup.review_comment,
         created_at=sup.created_at, reviewed_at=sup.reviewed_at,
     )
@@ -119,7 +125,7 @@ def list_pending_supplements(
     return [
         SupplementOut(
             id=s.id, question_id=s.question_id, user_id=s.user_id,
-            username=users[s.user_id].username if s.user_id in users else "Unknown",
+            username=users[s.user_id].username if s.user_id in users else (s.username_snapshot or "Unknown"),
             content=s.content, status=s.status, review_comment=s.review_comment,
             created_at=s.created_at, reviewed_at=s.reviewed_at,
         )
@@ -153,9 +159,8 @@ def review_supplement(
 
     if body.status == "approved":
         question = db.query(Question).filter(Question.id == sup.question_id).first()
-        if not question:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
-        question.explanation = sup.content
+        if question:
+            question.explanation = sup.content
 
     if body.status == "approved":
         notification_title = "知识补充已采纳"
@@ -165,24 +170,25 @@ def review_supplement(
         notification_content = f"你提交的题目 #{sup.question_id} 知识补充未被采纳。"
         if sup.review_comment:
             notification_content += f" 驳回意见：{sup.review_comment}"
-    create_notification(
-        db,
-        user_id=sup.user_id,
-        notification_type="supplement_reviewed",
-        title=notification_title,
-        content=notification_content,
-        related_type="supplement",
-        related_id=sup.id,
-        link="/browse",
-    )
+    if sup.user_id is not None:
+        create_notification(
+            db,
+            user_id=sup.user_id,
+            notification_type="supplement_reviewed",
+            title=notification_title,
+            content=notification_content,
+            related_type="supplement",
+            related_id=sup.id,
+            link="/browse",
+        )
 
     db.commit()
     db.refresh(sup)
 
-    submitter = db.query(User).filter(User.id == sup.user_id).first()
+    submitter = db.query(User).filter(User.id == sup.user_id).first() if sup.user_id is not None else None
     return SupplementOut(
         id=sup.id, question_id=sup.question_id, user_id=sup.user_id,
-        username=submitter.username if submitter else "Unknown",
+        username=submitter.username if submitter else (sup.username_snapshot or "Unknown"),
         content=sup.content, status=sup.status, review_comment=sup.review_comment,
         created_at=sup.created_at, reviewed_at=sup.reviewed_at,
     )

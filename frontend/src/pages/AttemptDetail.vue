@@ -50,7 +50,7 @@
           <div class="q-header">
             <span>第 {{ currentIndex + 1 }} / {{ detail.details.length }} 题</span>
             <el-tag :type="tagType(currentQuestion.type)" size="small">{{ typeLabel(currentQuestion.type) }}</el-tag>
-            <el-tag size="small">{{ currentQuestion.score }}分</el-tag>
+            <el-tag size="small">{{ currentQuestion.max_score ?? currentQuestion.score }}分</el-tag>
             <el-tag :type="currentQuestion.correct ? 'success' : 'danger'" size="small">
               {{ currentQuestion.correct ? '正确' : '错误' }}
             </el-tag>

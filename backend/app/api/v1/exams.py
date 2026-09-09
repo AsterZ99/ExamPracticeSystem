@@ -22,6 +22,7 @@ from app.schemas.question import QuestionOut
 from app.schemas.attempt import AttemptSubmit, AttemptOut, AttemptResult, QuestionResult
 from app.models.user import User
 from app.services.answers import is_correct_answer
+from app.services.history import historical_answered_items
 
 router = APIRouter(prefix="/exams", tags=["exams"])
 
@@ -365,13 +366,17 @@ def submit_exam(
         details.append(QuestionResult(
             question_id=qid, correct=correct,
             user_answer=ua, correct_answer=question["answer"],
-            score=per_q_score,
+            score=per_q_score if correct else 0,
+            max_score=per_q_score,
             explanation=question.get("explanation"),
         ))
 
     attempt = Attempt(
         user_id=user_id,
+        user_id_snapshot=user_id,
+        username_snapshot=current_user.username,
         exam_id=exam_id,
+        exam_name_snapshot=exam.name,
         answers=body.answers,
         score=score,
         total_score=total_score,
@@ -403,16 +408,34 @@ def get_rankings(exam_id: int, db: Session = Depends(get_db), current_user: User
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
     _ensure_exam_visible(exam, current_user)
-    results = (
-        db.query(Attempt.user_id, Attempt.score, Attempt.timestamp, User.username)
-        .join(User, Attempt.user_id == User.id)
-        .filter(Attempt.exam_id == exam_id)
-        .order_by(Attempt.score.desc(), Attempt.timestamp.asc())
-        .all()
+    attempts = db.query(Attempt).filter(Attempt.exam_id == exam_id).order_by(Attempt.timestamp.asc(), Attempt.id.asc()).all()
+    user_names = {u.id: u.username for u in db.query(User).all()}
+    best: dict[object, Attempt] = {}
+    for attempt in attempts:
+        key: object = attempt.user_id_snapshot or attempt.user_id or attempt.username_snapshot
+        previous = best.get(key)
+        if previous is None or (attempt.score, -(attempt.timestamp.timestamp() if attempt.timestamp else 0)) > (
+            previous.score, -(previous.timestamp.timestamp() if previous.timestamp else 0)
+        ):
+            best[key] = attempt
+    ranked = sorted(
+        best.values(),
+        key=lambda attempt: (
+            -(attempt.score or 0),
+            attempt.timestamp is None,
+            attempt.timestamp,
+            attempt.user_id_snapshot or attempt.user_id or 0,
+        ),
     )
     return [
-        {"rank": i + 1, "user_id": r.user_id, "username": r.username, "score": r.score, "time": r.timestamp.isoformat()}
-        for i, r in enumerate(results)
+        {
+            "rank": i + 1,
+            "user_id": attempt.user_id_snapshot or attempt.user_id,
+            "username": attempt.username_snapshot or user_names.get(attempt.user_id, f"用户#{attempt.user_id or '已删除'}"),
+            "score": attempt.score,
+            "time": attempt.timestamp.isoformat() if attempt.timestamp else None,
+        }
+        for i, attempt in enumerate(ranked)
     ]
 
 
@@ -471,10 +494,10 @@ def delete_exam(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
     if current_user.role != "admin" and exam.creator_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to delete this exam")
-    from app.models.attempt import Attempt
     from app.models.exam_section import ExamSection
     db.query(ExamSection).filter(ExamSection.exam_id == exam_id).delete()
-    db.query(Attempt).filter(Attempt.exam_id == exam_id).delete()
+    # Attempts are historical evidence.  The SET NULL FK detaches the live
+    # exam while preserving the score and exam_name_snapshot.
     db.delete(exam)
     db.commit()
 
@@ -496,37 +519,22 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
         output.write("暂无提交记录\n")
         return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=exam_{exam_id}_results.csv"})
 
-    user_ids = list(set(a.user_id for a in attempts))
+    user_ids = list(set(a.user_id for a in attempts if a.user_id is not None))
     users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
 
-    scores_by_user: dict[int, list[int]] = {}
-    accuracy_by_user: dict[int, dict] = {}
+    def user_key(attempt: Attempt):
+        return attempt.user_id_snapshot or attempt.user_id or attempt.username_snapshot or f"deleted-{attempt.id}"
+
+    scores_by_user: dict[object, list[int]] = {}
+    accuracy_by_user: dict[object, dict] = {}
     for a in attempts:
-        scores_by_user.setdefault(a.user_id, []).append(a.score)
-        if a.user_id not in accuracy_by_user:
-            accuracy_by_user.setdefault(a.user_id, {"correct": 0, "total": 0})
-        snapshot = a.question_snapshot if isinstance(a.question_snapshot, list) else []
-        snapshot_map = {}
-        for item in snapshot:
-            try:
-                snapshot_map[int(item["id"])] = item
-            except (KeyError, TypeError, ValueError):
-                continue
-        if a.answers and snapshot_map:
-            for qid_str, ua in a.answers.items():
-                try:
-                    qid = int(qid_str)
-                except (TypeError, ValueError):
-                    continue
-                q = snapshot_map.get(qid)
-                if q:
-                    accuracy_by_user[a.user_id]["total"] += 1
-                    stored_correct = q.get("correct")
-                    is_correct = stored_correct if isinstance(stored_correct, bool) else is_correct_answer(
-                        ua, q["answer"], q["type"],
-                    )
-                    if is_correct:
-                        accuracy_by_user[a.user_id]["correct"] += 1
+        key = user_key(a)
+        scores_by_user.setdefault(key, []).append(a.score or 0)
+        accuracy_by_user.setdefault(key, {"correct": 0, "total": 0})
+        for _, item, _, correct in historical_answered_items(a):
+            accuracy_by_user[key]["total"] += 1
+            if correct:
+                accuracy_by_user[key]["correct"] += 1
 
     all_scores = [a.score for a in attempts]
     exam_avg = round(sum(all_scores) / len(all_scores), 1)
@@ -539,11 +547,12 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
     writer.writerow(["用户名", "总分", "平均分", "正确率"])
 
     for a in attempts:
-        user = users.get(a.user_id)
-        username = user.username if user else str(a.user_id)
-        user_scores = scores_by_user.get(a.user_id, [])
+        user = users.get(a.user_id) if a.user_id is not None else None
+        username = a.username_snapshot or (user.username if user else f"用户#{a.user_id or '已删除'}")
+        key = user_key(a)
+        user_scores = scores_by_user.get(key, [])
         user_avg = round(sum(user_scores) / len(user_scores), 1) if user_scores else 0.0
-        acc = accuracy_by_user.get(a.user_id)
+        acc = accuracy_by_user.get(key)
         rate = f"{round(acc['correct'] / acc['total'] * 100, 1)}%" if acc and acc["total"] else "0%"
         writer.writerow([username, a.score, user_avg, rate])
 

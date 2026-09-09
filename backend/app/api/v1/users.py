@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -17,8 +17,8 @@ from app.core.security import (
 from app.models.user import User
 from app.models.password_reset_request import PasswordResetRequest
 from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, UserOut, ChangePassword, ForgotPassword, ResetPassword
-from app.services.answers import is_correct_answer
 from app.services.notifications import create_notification
+from app.services.history import historical_answered_items, item_correct, record_bank_id, record_bank_name
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -204,116 +204,94 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
     require_self_or_admin(user_id, current_user)
     from app.models.attempt import Attempt
     from app.models.practice_attempt import PracticeAttempt
-    from app.models.wrong import Wrong
-    from app.models.question import Question
     from app.models.question_bank import QuestionBank
-    from app.models.exam import Exam
+    practice_attempts = db.query(PracticeAttempt).filter(
+        or_(PracticeAttempt.user_id == user_id, PracticeAttempt.user_id_snapshot == user_id)
+    ).all()
+    all_exam_attempts = db.query(Attempt).filter(
+        or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id)
+    ).order_by(Attempt.timestamp.desc()).all()
+    records = [*all_exam_attempts, *practice_attempts]
 
-    def iter_answer_items(answers: dict | None):
-        for qid_str, user_answer in (answers or {}).items():
-            try:
-                yield int(qid_str), user_answer
-            except (ValueError, TypeError):
-                continue
+    def answered(record):
+        return list(historical_answered_items(record))
 
-    practice_attempts = db.query(PracticeAttempt).filter(PracticeAttempt.user_id == user_id).all()
-    practice_total = sum(p.total_count for p in practice_attempts)
-
-    all_exam_attempts = db.query(Attempt).filter(Attempt.user_id == user_id).order_by(Attempt.timestamp.desc()).all()
-
-    # Global stats across all banks
+    practice_total = sum(len(answered(record)) for record in practice_attempts)
     global_total_attempts = len(all_exam_attempts)
-    global_scores = [a.score for a in all_exam_attempts]
+    global_scores = [a.score or 0 for a in all_exam_attempts]
     global_avg_score = round(sum(global_scores) / global_total_attempts, 1) if global_total_attempts else 0.0
     global_highest_score = max(global_scores) if global_scores else 0
     global_total_score = sum(global_scores)
-    global_wrong_count = db.query(Wrong).filter(Wrong.user_id == user_id).count()
-
-    global_all_qids = set()
-    for record in [*all_exam_attempts, *practice_attempts]:
-        for qid, _ in iter_answer_items(record.answers):
-            global_all_qids.add(qid)
-    global_type_stats = {}
-    if global_all_qids:
-        questions_map = {q.id: q for q in db.query(Question).filter(Question.id.in_(list(global_all_qids))).all()}
-        for record in [*all_exam_attempts, *practice_attempts]:
-            for qid, ua in iter_answer_items(record.answers):
-                q = questions_map.get(qid)
-                if not q:
-                    continue
-                if q.type not in global_type_stats:
-                    global_type_stats[q.type] = {"correct": 0, "total": 0}
-                global_type_stats[q.type]["total"] += 1
-                if is_correct_answer(ua, q.answer, q.type):
-                    global_type_stats[q.type]["correct"] += 1
+    global_type_stats: dict[str, dict[str, int]] = {}
+    wrong_by_bank: dict[int | None, set[int]] = {}
+    for record in records:
+        for qid, item, user_answer, fallback_correct in answered(record):
+            question_type = item.get("type")
+            if not isinstance(question_type, str):
+                continue
+            stats = global_type_stats.setdefault(question_type, {"correct": 0, "total": 0})
+            stats["total"] += 1
+            correct = item_correct(item, user_answer) if item.get("answer") is not None else fallback_correct
+            if correct:
+                stats["correct"] += 1
+            else:
+                wrong_by_bank.setdefault(record_bank_id(record, item), set()).add(qid)
     global_total_correct = sum(s["correct"] for s in global_type_stats.values())
     global_total_questions = sum(s["total"] for s in global_type_stats.values())
     global_accuracy = round(global_total_correct / global_total_questions * 100, 1) if global_total_questions else 0.0
+    global_wrong_count = len(set().union(*wrong_by_bank.values())) if wrong_by_bank else 0
 
-    banks = db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
-
-    wrong_by_bank = dict(
-        db.query(Question.bank_id, func.count(Wrong.id))
-        .join(Question, Wrong.question_id == Question.id)
-        .filter(Wrong.user_id == user_id)
-        .group_by(Question.bank_id)
-        .all()
-    )
+    bank_map: dict[int | None, dict] = {
+        bank.id: {"bank_id": bank.id, "bank_name": bank.name, "sort_order": bank.sort_order}
+        for bank in db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
+    }
+    for record in records:
+        for _, item, _, _ in answered(record):
+            bid = record_bank_id(record, item)
+            if bid not in bank_map:
+                bank_map[bid] = {"bank_id": bid, "bank_name": record_bank_name(record, item) or "已删除题库", "sort_order": 10**9}
 
     bank_stats = []
-    for bank in banks:
-        bank_exam_attempts = (
-            db.query(Attempt)
-            .join(Exam, Attempt.exam_id == Exam.id)
-            .filter(Attempt.user_id == user_id, Exam.bank_id == bank.id)
-            .order_by(Attempt.timestamp.desc())
-            .all()
-        )
-        bank_practice_attempts = [p for p in practice_attempts if p.bank_id == bank.id]
-
-        total_attempts = len(bank_exam_attempts)
-        scores = [a.score for a in bank_exam_attempts]
-        avg_score = round(sum(scores) / total_attempts, 1) if total_attempts else 0.0
-        highest_score = max(scores) if scores else 0
-        total_score = sum(scores)
-
-        all_qids = set()
-        for record in [*bank_exam_attempts, *bank_practice_attempts]:
-            for qid, _ in iter_answer_items(record.answers):
-                all_qids.add(qid)
-
-        type_stats = {}
-        if all_qids:
-            sub_questions_map = {q.id: q for q in db.query(Question).filter(Question.id.in_(list(all_qids))).all()}
-            for record in [*bank_exam_attempts, *bank_practice_attempts]:
-                for qid, ua in iter_answer_items(record.answers):
-                    q = sub_questions_map.get(qid)
-                    if not q:
-                        continue
-                    if q.type not in type_stats:
-                        type_stats[q.type] = {"correct": 0, "total": 0}
-                    type_stats[q.type]["total"] += 1
-                    if is_correct_answer(ua, q.answer, q.type):
-                        type_stats[q.type]["correct"] += 1
-
-        total_correct = sum(s["correct"] for s in type_stats.values())
-        total_questions = sum(s["total"] for s in type_stats.values())
-        accuracy = round(total_correct / total_questions * 100, 1) if total_questions else 0.0
-
-        bank_practice_qs = sum(p.total_count for p in bank_practice_attempts)
-
+    for bank in sorted(bank_map.values(), key=lambda value: (value["sort_order"], value["bank_id"] or 0)):
+        bank_id = bank["bank_id"]
+        bank_records: list[tuple[Attempt | PracticeAttempt, list]] = []
+        type_stats: dict[str, dict[str, int]] = {}
+        wrong_questions: set[int] = set()
+        for record in records:
+            items = [entry for entry in answered(record) if record_bank_id(record, entry[1]) == bank_id]
+            if not items:
+                continue
+            bank_records.append((record, items))
+            for qid, item, user_answer, fallback_correct in items:
+                qt = item.get("type")
+                if not isinstance(qt, str):
+                    continue
+                stats = type_stats.setdefault(qt, {"correct": 0, "total": 0})
+                stats["total"] += 1
+                correct = item_correct(item, user_answer) if item.get("answer") is not None else fallback_correct
+                if correct:
+                    stats["correct"] += 1
+                else:
+                    wrong_questions.add(qid)
+        exam_records = [record for record, _ in bank_records if isinstance(record, Attempt)]
+        scores = [record.score or 0 for record in exam_records]
+        total_correct = sum(value["correct"] for value in type_stats.values())
+        total_questions = sum(value["total"] for value in type_stats.values())
         bank_stats.append({
-            "bank_id": bank.id,
-            "bank_name": bank.name,
-            "practice_questions": bank_practice_qs,
-            "total_attempts": total_attempts,
-            "wrong_count": wrong_by_bank.get(bank.id, 0),
-            "accuracy": accuracy,
-            "avg_score": avg_score,
-            "highest_score": highest_score,
-            "total_score": total_score,
+            "bank_id": bank_id,
+            "bank_name": bank["bank_name"],
+            "practice_questions": sum(len(items) for record, items in bank_records if isinstance(record, PracticeAttempt)),
+            "total_attempts": len(exam_records),
+            "wrong_count": len(wrong_questions),
+            "accuracy": round(total_correct / total_questions * 100, 1) if total_questions else 0.0,
+            "avg_score": round(sum(scores) / len(scores), 1) if scores else 0.0,
+            "highest_score": max(scores) if scores else 0,
+            "total_score": sum(scores),
             "type_stats": type_stats,
-            "score_history": [{"attempt_id": a.id, "exam_id": a.exam_id, "score": a.score, "time": a.timestamp.isoformat()} for a in bank_exam_attempts[:20]],
+            "score_history": [
+                {"attempt_id": record.id, "exam_id": record.exam_id, "score": record.score, "time": record.timestamp.isoformat()}
+                for record in sorted(exam_records, key=lambda item: item.timestamp or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:20]
+            ],
         })
 
     return {
