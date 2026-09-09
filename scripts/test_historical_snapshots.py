@@ -79,6 +79,17 @@ assert attempt["score"] == 100 and attempt["details"][0]["score"] == 100
 
 attempt_id = attempt["attempt_id"]
 api("DELETE", f"/exams/{exam['id']}", token=admin)
+
+# Deleting the live exam must detach the attempt without removing the user's
+# personal statistics.  This is checked before deleting any other entity.
+dashboard_after_exam_delete = api("GET", f"/users/{user['id']}/dashboard", token=admin)
+assert dashboard_after_exam_delete["global"]["total_attempts"] >= 1
+assert dashboard_after_exam_delete["global"]["total_score"] >= 100
+bank_stats = next(item for item in dashboard_after_exam_delete["banks"] if item["bank_id"] == bank["id"])
+assert bank_stats["total_attempts"] >= 1 and bank_stats["total_score"] >= 100
+analysis_after_exam_delete = api("GET", f"/analysis/dashboard?bank_id={bank['id']}", token=admin)
+assert analysis_after_exam_delete["exam_attempts"] >= 1
+
 api("DELETE", f"/questions/{question['id']}", token=admin)
 api("DELETE", f"/banks/{bank['id']}", token=admin)
 api("DELETE", f"/users/{user['id']}", token=admin)
