@@ -35,8 +35,9 @@
             <el-tag v-else type="danger" size="small">未掌握</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="80">
+        <el-table-column label="操作" width="160" fixed="right">
           <template #default="{ row }">
+            <el-button @click="viewWrong(row)" type="primary" plain size="small">查看错题</el-button>
             <el-button @click="remove(row.id)" type="danger" size="small">移除</el-button>
           </template>
         </el-table-column>
@@ -165,6 +166,12 @@
         </div>
       </div>
     </div>
+
+    <QuestionReviewDialog
+      v-model="reviewVisible"
+      :question="selectedWrong"
+      :stats="selectedWrong"
+    />
   </div>
 </template>
 
@@ -176,6 +183,7 @@ import type { Question, QuestionBank } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
+import QuestionReviewDialog from '../components/QuestionReviewDialog.vue'
 import 'md-editor-v3/lib/style.css'
 
 interface WrongQuestion extends Question {
@@ -201,6 +209,8 @@ const retryFeedback = ref<{ correct: boolean } | null>(null)
 const answeredSet = ref<Set<number>>(new Set())
 const correctSet = ref<Set<number>>(new Set())
 const confirmMode = ref(false)
+const reviewVisible = ref(false)
+const selectedWrong = ref<WrongQuestion | null>(null)
 
 const pageNum = ref(1)
 const pageSize = ref(20)
@@ -364,6 +374,11 @@ async function remove(questionId: number) {
   await http.delete(`/users/${store.user.id}/wrongs/${questionId}`)
   questions.value = questions.value.filter((q) => q.id !== questionId)
   ElMessage.success('已移除')
+}
+
+function viewWrong(question: WrongQuestion) {
+  selectedWrong.value = question
+  reviewVisible.value = true
 }
 
 async function removeMastered() {

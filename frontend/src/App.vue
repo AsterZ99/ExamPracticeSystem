@@ -16,7 +16,15 @@
                 <template #title>后台管理</template>
                 <el-menu-item index="/admin/dashboard">数据看板</el-menu-item>
                 <el-menu-item index="/admin/health">系统健康</el-menu-item>
-                <el-menu-item index="/admin/supplements">知识审批</el-menu-item>
+                <el-menu-item index="/admin/supplements">
+                  <span>知识审批</span>
+                  <el-badge
+                    :value="pendingSupplementCount"
+                    :hidden="pendingSupplementCount === 0"
+                    :max="99"
+                    class="pending-supplement-badge"
+                  />
+                </el-menu-item>
                 <el-menu-item index="/admin/announcements">系统公告</el-menu-item>
                 <el-menu-item index="/admin">题库管理</el-menu-item>
                 <el-menu-item index="/admin/users">用户管理</el-menu-item>
@@ -64,7 +72,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from './store/user'
 import { useThemeStore } from './store/theme'
@@ -87,6 +95,36 @@ const showPassword = ref(false)
 const pwLoading = ref(false)
 const pwForm = reactive({ oldPassword: '', newPassword: '' })
 const mustChangePassword = computed(() => store.user?.must_change_password === true)
+const pendingSupplementCount = ref(0)
+let pendingSupplementTimer: number | undefined
+
+async function refreshPendingSupplementCount() {
+  if (store.user?.role !== 'admin') {
+    pendingSupplementCount.value = 0
+    return
+  }
+  try {
+    const res = await http.get<{ count: number }>('/admin/supplements/pending-count')
+    pendingSupplementCount.value = res.data.count
+  } catch {
+    // The shared HTTP interceptor reports request failures; keep the last count.
+  }
+}
+
+watch(() => store.user?.role, (role) => {
+  if (pendingSupplementTimer !== undefined) {
+    window.clearInterval(pendingSupplementTimer)
+    pendingSupplementTimer = undefined
+  }
+  if (role === 'admin') {
+    void refreshPendingSupplementCount()
+    pendingSupplementTimer = window.setInterval(() => {
+      void refreshPendingSupplementCount()
+    }, 30000)
+  } else {
+    pendingSupplementCount.value = 0
+  }
+}, { immediate: true })
 
 watch(mustChangePassword, (required) => {
   if (required) showPassword.value = true
@@ -118,6 +156,10 @@ onMounted(() => {
   }
 })
 
+onUnmounted(() => {
+  if (pendingSupplementTimer !== undefined) window.clearInterval(pendingSupplementTimer)
+})
+
 function handleLogout() {
   store.logout()
   router.push('/login')
@@ -131,6 +173,7 @@ function handleLogout() {
 .nav-menu { flex: 1; border-bottom: none !important; }
 .theme-switcher { flex-shrink: 0; margin: 0 12px; }
 .user-info { flex-shrink: 0; margin-left: 4px; }
+.pending-supplement-badge { margin-left: 8px; }
 .user-dropdown { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .username { font-size: 14px; color: var(--el-text-color-primary); }
 

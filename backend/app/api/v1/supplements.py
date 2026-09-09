@@ -91,6 +91,17 @@ def get_my_supplement(
     )
 
 
+@router.get("/admin/supplements/pending-count")
+def pending_supplement_count(
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    count = db.query(KnowledgeSupplement).filter(
+        KnowledgeSupplement.status == "pending",
+    ).count()
+    return {"count": count}
+
+
 @router.get("/admin/supplements", response_model=list[SupplementOut])
 def list_pending_supplements(
     status: str = Query("pending", pattern=r"^(pending|approved|rejected)$"),

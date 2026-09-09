@@ -91,6 +91,11 @@
           <el-table-column prop="total_attempts" label="答题次数" width="90" />
           <el-table-column prop="wrong_count" label="错题次数" width="90" />
           <el-table-column prop="unique_users_wrong" label="错题用户数" width="100" />
+          <el-table-column label="操作" width="110" fixed="right">
+            <template #default="{ row }">
+              <el-button type="primary" link size="small" @click="viewQuestion(row)">查看错题</el-button>
+            </template>
+          </el-table-column>
         </el-table>
       </el-card>
 
@@ -113,6 +118,11 @@
           <el-table-column label="正确率" width="120">
             <template #default="{ row }">
               <el-progress :percentage="+(row.correct_rate * 100).toFixed(1)" :color="rateColor(row.correct_rate)" />
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="110" fixed="right">
+            <template #default="{ row }">
+              <el-button type="primary" link size="small" @click="viewQuestion(row)">查看错题</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -147,6 +157,13 @@
     </template>
 
     <el-empty v-else description="请先选择题库" />
+
+    <QuestionReviewDialog
+      v-model="reviewVisible"
+      :question="reviewQuestion"
+      :stats="reviewStats"
+      :loading="reviewLoading"
+    />
   </div>
 </template>
 
@@ -154,8 +171,9 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useUserStore } from '../../store/user'
 import http from '../../services/http'
-import type { AnalysisDashboard, QuestionBank } from '../../types'
+import type { AnalysisDashboard, AnalysisQuestion, Question, QuestionBank } from '../../types'
 import { ElMessage } from 'element-plus'
+import QuestionReviewDialog from '../../components/QuestionReviewDialog.vue'
 
 const typeLabels: Record<string, string> = {
   single: '单选题',
@@ -171,6 +189,10 @@ function typeLabel(t: string): string {
 const store = useUserStore()
 const loading = ref(false)
 const generating = ref(false)
+const reviewVisible = ref(false)
+const reviewLoading = ref(false)
+const reviewQuestion = ref<Question | null>(null)
+const reviewStats = ref<AnalysisQuestion | null>(null)
 const banks = ref<QuestionBank[]>([])
 const bankFilter = ref<number | null>(null)
 const dash = ref<AnalysisDashboard>({
@@ -241,6 +263,19 @@ const structJudgeRows = computed(() => {
 
 function rateColor(rate: number): string {
   return rate >= 0.6 ? '#67c23a' : rate >= 0.3 ? '#e6a23c' : '#f56c6c'
+}
+
+async function viewQuestion(row: AnalysisQuestion) {
+  reviewStats.value = row
+  reviewQuestion.value = null
+  reviewVisible.value = true
+  reviewLoading.value = true
+  try {
+    const res = await http.get<Question>(`/questions/${row.question_id}`)
+    reviewQuestion.value = res.data
+  } finally {
+    reviewLoading.value = false
+  }
 }
 
 async function fetchData() {

@@ -93,6 +93,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   ├── src/
 │   │   ├── components/     # 可复用组件
 │   │   │   ├── SupplementSubmit.vue  # 知识补充提交组件
+│   │   │   ├── QuestionReviewDialog.vue # 题目/错题详情与知识补充
 │   │   │   └── NotificationCenter.vue # 用户通知中心
 │   │   ├── pages/          # 页面组件
 │   │   │   ├── Login.vue           # 单页面登录/注册切换
@@ -377,6 +378,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ### 4.9 知识补充
 - **POST /api/v1/questions/{question_id}/supplements** – 用户提交知识补充（201；练习/考试/背题模式均可）
 - **GET /api/v1/admin/supplements** – 管理员查看补充列表（可选 `status` 参数：pending/approved/rejected）
+- **GET /api/v1/admin/supplements/pending-count** – 管理员获取待处理知识补充数量，用于后台导航提示
 - **PATCH /api/v1/supplements/{supplement_id}** – 管理员审批（`status: approved|rejected`，可选 `content` 编辑补充内容）；批准后自动更新对应题目的 `explanation` 字段
 
 提交接口对登录用户开放（无需门控），审批和列表仅管理员可用。审批时 `content` 为空则使用原补充内容写回解析；审批必须针对 `pending` 记录，`review_comment` 用于反馈审批意见。
@@ -410,9 +412,9 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | `/browse` | 背题模式配置 | 登录用户 | 选择题库/题型/题数 |
 | `/browse/session` | 背题模式浏览 | 登录用户 | 直接看题+答案+解析，可提交知识补充 |
 | `/dashboard` | 个人看板 | 登录用户 |
-| `/wrongs` | 错题本 | 登录用户 | 列表/筛选/移除/清空；重练模式逐题作答即时反馈，答后可查看解析并提交知识补充 |
+| `/wrongs` | 错题本 | 登录用户 | 列表/筛选/移除/清空；可查看题目、答案、解析和错题记录，并提交知识补充；重练模式逐题作答即时反馈 |
 | `/rankings` | 排行榜 | 登录用户 | 全局排行榜 |
-| `/analysis` | 学情分析 | 登录用户 | 整体正确率/难题Top10/高频错题 |
+| `/analysis` | 学情分析 | 登录用户 | 整体正确率/难题Top10/高频错题；可查看题目详情并提交知识补充 |
 | `/admin` | 题库管理 | 管理员 |
 | `/admin/dashboard` | 数据看板 | 管理员 | 用户活跃/题库使用/题型正确率 |
 | `/admin/health` | 系统健康 | 管理员 | 健康探测+系统资源 |
@@ -593,4 +595,4 @@ python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 
 ---
 
-最后更新：2026-09-08
+最后更新：2026-09-09

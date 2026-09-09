@@ -3,7 +3,7 @@
     <h1>知识补充审批</h1>
 
     <el-tabs v-model="activeTab">
-      <el-tab-pane label="待审批" name="pending">
+      <el-tab-pane :label="pendingTabLabel" name="pending">
         <el-table :data="pendingItems" border stripe v-loading="loading" empty-text="暂无待审批的知识补充">
           <el-table-column prop="id" label="编号" width="60" />
           <el-table-column prop="question_id" label="题目ID" width="80" />
@@ -113,6 +113,7 @@ const loadingAction = ref<number | null>(null)
 const pendingItems = computed(() => items.value.filter(s => s.status === 'pending'))
 const approvedItems = computed(() => items.value.filter(s => s.status === 'approved'))
 const rejectedItems = computed(() => items.value.filter(s => s.status === 'rejected'))
+const pendingTabLabel = computed(() => pendingItems.value.length ? `待审批 (${pendingItems.value.length})` : '待审批')
 
 const supplementDialog = ref(false)
 const supplementApproving = ref(false)

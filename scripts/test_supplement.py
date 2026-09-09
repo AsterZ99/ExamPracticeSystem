@@ -84,6 +84,8 @@ supplement = api(
 assert supplement["status"] == "pending"
 admin_feed = api("GET", "/notifications/feed", token=token)
 assert any(item["type"] == "supplement_submitted" for item in admin_feed["items"])
+pending_count = api("GET", "/admin/supplements/pending-count", token=token)
+assert pending_count["count"] >= 1
 mine = api("GET", f"/questions/{question['id']}/my-supplement", token=user_token)
 assert mine["content"] == supplement["content"]
 rejected = api(

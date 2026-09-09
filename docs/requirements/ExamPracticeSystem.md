@@ -384,6 +384,7 @@
 | AC28: 全局排行榜聚合所有 attempt 得分 | GET /pk/rankings 返回 total_score 汇总 |
 | AC29: 知识补充审批反馈 | 管理员采纳/驳回后，提交用户可查看状态、审批意见和站内通知 |
 | AC30: 系统公告 | 管理员发布公告后，登录用户在通知中心看到公告并可标记已读 |
+| AC31: 错题查看与知识补充 | 错题本和学情分析列表可打开题目详情，查看答案/解析/错题记录并提交知识补充；管理员可看到待处理数量 |
 
 ---
 
@@ -404,12 +405,12 @@
 | 方向键切换题目 | 已实现 | 全部答题/浏览/考试/重练页面支持 ← → 方向键导航 |
 | 暗色模式左侧栏修复 | 已实现 | 考试/练习/浏览左侧题号列表颜色改用 CSS 变量，适配黑夜/护眼模式 |
 | 取消默认题库 | 已实现 | 删除启动时自动创建"默认题库"逻辑，不再自动回填 NULL bank_id |
-| 错题本 | 已实现 | 自动记录、并发安全重复计数、掌握状态复位、按题库筛选、删除、重练 |
+| 错题本 | 已实现 | 自动记录、并发安全重复计数、掌握状态复位、按题库筛选、删除、重练；列表可查看题目、答案、解析和错题记录，并提交知识补充 |
 | 排行榜 | 已实现 | 左栏（按题库筛选）：总分/平均分/正确率/练习题数；右栏（全局）：贡献榜/活跃度榜；正确率合并考试+练习，最低10题门槛 |
 | 个人看板 | 已实现 | 上排全局总览统计卡片（含练习题数）+ 下方题库筛选器 + 选中题库统计卡片（含练习题数）+ 题型正确率 + 得分历史 |
 | 自由练习 | 已实现 | 选择题库、按题型筛选（默认全量）、按答案选项筛选（单选题支持多选）、顺序/乱序、逐题即时反馈、左栏题目列表回溯、总结页 |
 | 背题模式 | 已实现 | 选择题库、按题型筛选（默认全量）、按答案选项筛选（单选题支持多选）、逐题浏览查看答案与解析、知识补充 |
-| 学情分析 | 已实现 | 分析仪表盘、每题分析、生成易错题题库、自由练习错题记录；正确率/易错题生成合并考试与练习已作答题 |
+| 学情分析 | 已实现 | 分析仪表盘、每题分析、生成易错题题库、自由练习错题记录；正确率/易错题生成合并考试与练习已作答题；难题/高频错题可查看详情并提交知识补充 |
 | 管理员数据看板 | 已实现 | 用户答题题数排行、题库答题题数统计、最近提交记录，导航栏「数据看板」入口 |
 | 管理员健康页 | 已实现 | 系统健康状态、数据库连接探测、后端信息和系统资源，导航栏「系统健康」入口；首页系统资源对所有登录用户开放 |
 | 背题模式 | 已实现 | 用户可浏览题库查看题目/答案/解析，无需作答；可提交知识补充，管理员审批后对全员可见 |
@@ -457,7 +458,7 @@
 | 日期 | 任务 | 等级 | 改动文件 | 检查命令及结果 | 验收映射 | 风险/后续 |
 |------|------|------|----------|----------------|----------|-----------|
 | YYYY-MM-DD | 简述任务 | L1/L2/L3 | 文件列表 | 命令：通过/失败原因 | ACx/手工验证项 | 无/具体风险 |
-| 2026-09-08 | 通知与公告功能实现及验收 | L3 | backend/app/{api/v1/{__init__.py,notifications.py,supplements.py},models/{__init__.py,notification.py,announcement.py,knowledge_supplement.py},schemas/{notification.py,supplement.py},services/notifications.py}、backend/alembic/versions/015_notifications_and_announcements.py、frontend/src/{App.vue,router/index.ts,types/index.ts,components/{NotificationCenter.vue,SupplementSubmit.vue},pages/admin/{AdminAnnouncements.vue,AdminSupplements.vue}}、scripts/test_supplement.py、README.md、docs/* | `compileall`：通过；`py_compile scripts/test_supplement.py`：通过；`pnpm run type-check`：通过；`pnpm run build`：通过；`docker compose build backend frontend`：通过；`docker compose config --quiet`：通过；Alembic `015 (head)`：通过；`/health`：200；未认证通知接口：401；前端静态页：200；`git diff --check`：通过；`scripts/test_supplement.py`（真实 `ADMIN_PASSWORD` 登录）：通过，覆盖提交通知、驳回意见、重提、采纳、重复审批 409、公告发布、单条/全部已读 | AC29、AC30；通知中心/公告页仍需浏览器人工验收；并发审批已通过行锁保护 | 测试脚本会创建带时间戳的测试用户、题库、题目、试卷和公告，未自动清理 |
+| 2026-09-09 | 错题详情与知识补充入口、管理员待审批提示 | L2 | backend/app/api/v1/supplements.py、frontend/src/components/QuestionReviewDialog.vue、frontend/src/pages/Wrongs.vue、frontend/src/pages/admin/Analysis.vue、frontend/src/pages/admin/AdminSupplements.vue、frontend/src/App.vue、scripts/test_supplement.py、docs/* | `compileall`：通过；`pnpm run type-check`：通过；`pnpm run build`：通过；`docker compose build backend`：通过；Alembic `015 (head)`：通过；健康检查：通过；专项 `test_supplement.py`：通过（包含待审批数量接口）；`git diff --check`：通过 | AC31；错题本/学情分析详情和管理员导航角标需浏览器人工验收 | 导航角标按 30 秒轮询更新；测试数据未自动清理 |
 | 2026-09-03 | 修复考试会话与答案校验的高优先级逻辑问题：服务端生成考试题目/答案/解析/分值快照，按 session 截止时间和题目集合校验提交；历史详情与 CSV 优先使用快照；练习记录由服务端重判；错题并发 upsert、掌握状态复位；补充 013 迁移及前端会话契约 | L3 | backend/app/{api/v1/{analysis.py,attempts.py,exams.py,questions.py,users.py,wrongs.py},core/security.py,models/{__init__.py,attempt.py,exam_session.py,wrong.py},schemas/{attempt.py,exam.py,user.py},services/answers.py}、backend/alembic/versions/013_exam_sessions_and_attempt_snapshots.py、frontend/src/{components/SupplementSubmit.vue,pages/{ExamDetail.vue,PracticeSession.vue,admin/UserManagement.vue},router/index.ts}、scripts/{smoke-api.py,test_supplement.py,test_explanation_comments.py}、docs/* | `docker compose build backend`：通过；`docker compose up -d backend`：通过（宿主机 18000）；容器 `uv run python -m compileall -q app`：通过；`cd frontend && pnpm run type-check`：通过；`scripts/smoke-api.py`：通过；`test_supplement.py`：通过；`test_explanation_comments.py`：通过；`git diff --check`：通过 | AC5、AC14-AC17、AC23-AC28；专项覆盖 401 认证、JSON 标签筛选、导入分值/自动试卷、考试 session/快照/重复提交、多选判分、历史详情/CSV、练习服务端重判、错题计数和密码重置 | AC18-AC22 的浏览器视觉/计时交互仍需人工验收；尚未进行几十人并发压力测试；smoke 脚本会创建带时间戳的测试数据，未自动清理 |
 | 2026-09-04 | 补齐审计收尾：旧成绩快照回填、练习事件幂等、题库引用保护、首次改密标记；统计分析读取考试快照；修复混排题型导航、空历史详情和练习保存失败仍推进的问题；移除测试/迁移配置中的固定凭据 | L3 | backend/alembic/versions/014_integrity_and_legacy_snapshots.py、backend/app/api/v1/analysis.py、backend/alembic.ini、docker-compose.yml、frontend/src/pages/{AttemptDetail.vue,ExamDetail.vue,PracticeSession.vue}、scripts/{smoke-api.py,test_supplement.py,test_explanation_comments.py}、docs/* | `backend/.venv/Scripts/python.exe -m compileall -q app`：通过；3 个脚本 `py_compile`：通过；`pnpm run type-check`：通过；`docker compose build backend frontend`：通过；`docker compose config --quiet`：通过；Alembic 当前版本 `014 (head)`；健康检查 200；`smoke-api.py`：通过；`test_supplement.py`：通过；`test_explanation_comments.py`：通过；`git diff --check`：通过 | AC5、AC14-AC17、AC18-AC22、AC23-AC28；补充覆盖历史快照分析、混排题型导航、空详情和保存失败状态 | AC18-AC22 仍需真实浏览器人工验收；尚未进行几十人并发压力测试；smoke 测试数据未自动清理 |
 | 2026-05-24 | 修复接口权限、用户数据隔离、答案判定和题目 bank_id | L2 | backend/app/api/v1/*、backend/app/core/security.py、backend/app/services/answers.py、backend/app/schemas/question.py、frontend/src/pages/ExamDetail.vue、frontend/src/pages/PracticeConfig.vue、frontend/src/types/index.ts、docs/* | 后端 `python -m compileall app`：通过；答案判定小测试：通过；前端 `npm run type-check`：未执行成功，当前 Codex 会话无法识别新安装的 npm/pnpm/vue-tsc | AC5、AC9、AC12、AC14、AC15、AC16、AC17、AC23、AC25、AC26、AC27、AC28；补充：本人/管理员访问控制、多选顺序无关判分与高亮 | 前端类型检查需在 Node/NVM PATH 生效后补跑；启动迁移仍建议后续改为 Alembic |
@@ -745,4 +746,4 @@
 | 2026-08-06 | 考试/练习模式支持打乱选项顺序：Exam 新增 shuffle_options 字段（迁移 012）；GET /exams/{id}/questions 在 exam.shuffle_options=true 时打乱单选/多选选项；GET /questions/practice 新增 shuffle_options 参数；练习配置页与创建试卷对话框新增「打乱选项顺序」开关；判分基于选项文本不受顺序影响 |
 | 2026-08-06 | 考试列表创建者显示用户名：ExamOut 新增 creator_name 字段（Exam.creator relationship 解析），前端创建者列由 `#编号` 改为显示用户名 |
 
-最后更新：2026-09-08
+最后更新：2026-09-09
