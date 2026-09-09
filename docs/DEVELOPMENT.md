@@ -189,6 +189,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | visibility | varchar(20) | `private`/`shared`/`official`，默认 `private` |
 | bank_id | int FK→question_banks | 所属题库ID；题库被题目或试卷引用时不可删除 |
 | shuffle_options | boolean | 考试/练习抽题时是否打乱单选、多选选项顺序 |
+| auto_compose | boolean | 是否为自动组卷；创建时按题库库存和单题分值计算题数 |
 | create_time | timestamp | 创建时间 |
 
 ### 3.4 exam_sessions（考试会话）
@@ -214,7 +215,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | question_count | int | 该题型抽取题数 |
 | score_per_question | int | 每题分值 |
 
-试卷通过 sections 定义组成，答题时自动从题库中按题型随机抽取对应数量题目。总分 = sum(count × score_per_question) = 100。
+试卷通过 sections 定义组成，答题时自动从题库中按题型随机抽取对应数量题目。总分 = sum(count × score_per_question) = 100。自动组卷时，创建请求只需提交题型和每题分值，后端按题库库存计算并持久化 `question_count`，保证之后每次考试的总分和题量稳定。
 
 ### 3.6 attempts
 | 字段 | 类型 | 描述 |
@@ -339,7 +340,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 ### 4.3 组卷与练习
 - **GET /api/v1/exams** – 获取所有组卷列表（含 sections 配置；用户可见 official + shared + 本人创建）
-- **POST /api/v1/exams** – 创建组卷（sections 定义题型/题数/每题分值，总分必须=100；`question_type` 不允许重复，重复返回 400；支持 `visibility` 字段）；支持 `shuffle_options` 字段（打乱选项顺序）
+- **POST /api/v1/exams** – 创建组卷（手动模式的 sections 定义题型/题数/每题分值，总分必须=100；自动模式传 `auto_compose=true`，sections 只需定义题型/每题分值，后端按题库库存自动计算题数并确保总分=100；`question_type` 不允许重复，重复返回 400；支持 `visibility` 字段）；支持 `shuffle_options` 字段（打乱选项顺序）
 - **GET /api/v1/exams/{id}** – 获取组卷信息（含 sections）
 - **GET /api/v1/exams/{id}/questions** – 兼容旧客户端：根据 sections 从题库随机抽取题目并返回题目/选项/分值，但不返回答案和解析；当试卷 `shuffle_options=true` 时，单选题/多选题选项顺序随机打乱。正式考试应使用 `/start`，因为该接口每次请求可能重新抽题
 - **POST /api/v1/exams/{id}/start** – 创建考试会话（201），返回固定题目快照、`session_id`、`started_at` 和 `expires_at`；开始考试的题目响应会隐藏答案和解析，提交后由服务端结果返回
@@ -417,7 +418,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 |------|------|------|------|
 | `/login` | 登录/注册 | 公开 | 单页面登录/注册切换 |
 | `/` | 首页 | 登录用户 | 功能入口导航（考试/练习/背题/看板/错题/排行） |
-| `/exams` | 考试模式 | 登录用户 | 组卷列表 + 创建试卷对话框（配置题型/题数/分值） |
+| `/exams` | 考试模式 | 登录用户 | 组卷列表 + 创建试卷对话框（手动配置题型/题数/分值或自动配置题型/分值） |
 | `/exams/:id` | 考试答题 | 登录用户 | 答题 + 交卷后结果回顾，导航网格按题型分组 |
 | `/exams/:id/rankings` | 组卷排行榜 | 登录用户 |
 | `/practice` | 练习模式配置 | 登录用户 | 选择题库/题型/顺序/题数 |
@@ -474,7 +475,7 @@ docker compose logs -f
 docker compose down
 ```
 
-**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。迁移 014 会回填旧考试记录的题目快照、增加练习事件幂等约束、保护题库引用和标记初始管理员必须改密；迁移 015 增加通知、公告、公告已读状态和知识补充审批意见；迁移 016 增加题库自定义顺序、默认题库及唯一默认约束；迁移 017 增加考试/练习/知识补充的历史身份与题目快照，并将历史关联 FK 改为 `SET NULL`。
+**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。迁移 014 会回填旧考试记录的题目快照、增加练习事件幂等约束、保护题库引用和标记初始管理员必须改密；迁移 015 增加通知、公告、公告已读状态和知识补充审批意见；迁移 016 增加题库自定义顺序、默认题库及唯一默认约束；迁移 017 增加考试/练习/知识补充的历史身份与题目快照，并将历史关联 FK 改为 `SET NULL`；迁移 018 移除题目固有分值并转移旧试卷配置；迁移 019 增加自动组卷标记。
 
 #### 手动执行迁移
 ```bash

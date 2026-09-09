@@ -150,7 +150,7 @@ const examId = computed(() => Number(route.params.id))
 const userStore = useUserStore()
 const isAdmin = computed(() => userStore.user?.role === 'admin')
 
-const exam = ref<Exam>({ id: 0, name: '', duration_minutes: 30, create_time: '', sections: [], creator_id: null, creator_name: null, visibility: 'private', shuffle_options: false, bank_id: null })
+const exam = ref<Exam>({ id: 0, name: '', duration_minutes: 30, create_time: '', sections: [], creator_id: null, creator_name: null, visibility: 'private', shuffle_options: false, auto_compose: false, bank_id: null })
 const questions = ref<ExamQuestion[]>([])
 const answers = ref<Record<string, string | string[]>>({})
 const loading = ref(true)

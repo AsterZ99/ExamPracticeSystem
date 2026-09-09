@@ -289,6 +289,19 @@ def main() -> int:
         fields={"bank_id": import_bank["id"], "exam_name": f"Imported Smoke Exam {suffix}"},
         expected=201,
     ).data
+    single_extra = admin.request(
+        "POST",
+        "/questions",
+        {
+            "type": "single",
+            "content": f"Smoke extra single {suffix}",
+            "options": ["A", "B", "C"],
+            "answer": "A",
+            "tags": ["smoke"],
+            "bank_id": bank["id"],
+        },
+        expected=201,
+    ).data
 
     fill = admin.request(
         "POST",
@@ -337,6 +350,58 @@ def main() -> int:
     score_details = {detail["question_id"]: detail for detail in score_result["details"]}
     expect(score_result["total"] == 100 and score_details[fill_item["id"]]["max_score"] == 3,
            "Fill question scoring should use the exam section score")
+
+    auto_exam = admin.request(
+        "POST",
+        "/exams",
+        {
+            "name": f"Smoke Auto Compose Exam {suffix}",
+            "duration_minutes": 30,
+            "visibility": "official",
+            "bank_id": bank["id"],
+            "auto_compose": True,
+            "sections": [
+                {"question_type": "single", "score_per_question": 25},
+                {"question_type": "multiple", "score_per_question": 50},
+            ],
+        },
+        expected=201,
+    ).data
+    auto_sections = {section["question_type"]: section for section in auto_exam["sections"]}
+    expect(
+        auto_exam["auto_compose"] is True
+        and auto_sections["single"]["question_count"] == 2
+        and auto_sections["multiple"]["question_count"] == 1
+        and sum(section["question_count"] * section["score_per_question"] for section in auto_exam["sections"]) == 100,
+        "Automatic composition should calculate and persist counts for a 100-point paper",
+    )
+    auto_session = user.request("POST", f"/exams/{auto_exam['id']}/start", expected=201).data
+    expect(
+        len(auto_session["questions"]) == 3
+        and sum(question["score"] for question in auto_session["questions"]) == 100,
+        "Automatic composition session should contain the calculated question count and total score",
+    )
+    user.request(
+        "POST",
+        f"/exams/{auto_exam['id']}/submit",
+        {
+            "question_ids": [question["id"] for question in auto_session["questions"]],
+            "session_id": auto_session["session_id"],
+            "answers": {},
+        },
+    )
+    auto_invalid = admin.request(
+        "POST",
+        "/exams",
+        {
+            "name": f"Smoke Invalid Auto Compose {suffix}",
+            "bank_id": bank["id"],
+            "auto_compose": True,
+            "sections": [{"question_type": "fill", "score_per_question": 3}],
+        },
+        expected=400,
+    ).data
+    expect("100" in auto_invalid["detail"], "Automatic composition should reject scores that cannot total 100")
     all_banks = admin.request("GET", "/banks").data
     expect(
         all_banks and all("sort_order" in item and "is_default" in item for item in all_banks),

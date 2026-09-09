@@ -12,6 +12,9 @@ class Exam(Base):
     # Scores for legacy fixed-question exams belong to the exam, never to a
     # question-bank question.  Section-based exams leave this map empty.
     question_score_map = Column(JSON, nullable=True)
+    # When enabled, question counts were calculated from the configured
+    # per-question scores and the selected bank at creation time.
+    auto_compose = Column(Boolean, nullable=False, server_default="false", default=False)
     duration_minutes = Column(Integer, default=30)
     creator_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     visibility = Column(String(20), default="private")

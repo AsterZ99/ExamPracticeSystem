@@ -69,6 +69,7 @@ export interface Exam {
   creator_name: string | null
   visibility: string
   shuffle_options: boolean
+  auto_compose: boolean
   bank_id: number | null
   create_time: string
   sections: ExamSection[]

@@ -63,6 +63,7 @@
   - 通过「创建试卷」对话框选择题库并配置试卷组成
   - 为每种题型（单选/多选/判断/填空/简答）设置抽取题数和每题分值
   - 系统自动校验总分 = 100 分
+  - 支持自动组卷：只勾选题型并设置每题分值，系统根据题库库存自动计算各题型题数，确保总分恰好为 100 分；无法凑成 100 分或题库库存不足时拒绝创建并提示调整配置
   - 管理员仍可通过 CSV 导入创建（旧方式保持兼容）
 - **答题时自动组卷**：
   - 进入答题页时，后端根据试卷 sections 从题库中按题型随机抽取题目
@@ -178,6 +179,7 @@
 | duration_minutes | int | 考试时长（分钟），默认30 |
 | bank_id | int FK | 所属题库ID |
 | shuffle_options | boolean | 是否打乱单选、多选选项顺序 |
+| auto_compose | boolean | 是否自动组卷；创建时根据题库库存和单题分值计算题数 |
 | create_time | timestamp | 创建时间 |
 
 ### 4.4 exam_sessions（考试会话）
@@ -291,7 +293,7 @@
 | 方法 | 路径 | 描述 | 认证 |
 |------|------|------|------|
 | GET | /api/v1/exams | 组卷列表 | 是 |
-| POST | /api/v1/exams | 创建组卷（sections 定义组成规则，总分=100） | 是 |
+| POST | /api/v1/exams | 创建组卷（手动 sections 含题数；自动组卷传 `auto_compose=true` 且只配置题型/分值；总分=100） | 是 |
 | GET | /api/v1/exams/{id} | 获取组卷 | 是 |
 | GET | /api/v1/exams/{id}/questions | 兼容接口：从题库按题型随机抽题（答案和解析脱敏） | 是 |
 | POST | /api/v1/exams/{id}/start | 创建考试会话并返回脱敏题目快照、session_id、截止时间 | 是 |
@@ -333,7 +335,7 @@
 |------|------|------|------|
 | `/login` | 登录/注册 | 公开 | 单页面登录/注册切换 |
 | `/` | 首页 | 用户 | 功能入口导航 |
-| `/exams` | 组卷列表 | 用户 | 所有可用组卷 + 创建试卷按钮 |
+| `/exams` | 组卷列表 | 用户 | 所有可用组卷 + 手动/自动组卷创建按钮 |
 | `/exams/:id` | 答题页 | 用户 | 答题 + 交卷后结果回顾 |
 | `/exams/:id/rankings` | 组卷排行榜 | 用户 | 指定组卷的排名 |
 | `/practice` | 自由练习配置 | 用户 | 选择题型和顺序 |
@@ -421,7 +423,7 @@
 |------|------|------|
 | 用户系统 | 已实现 | 注册/登录/JWT 认证、管理员用户管理 |
 | 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览、题目去重、Word → CSV 半自动转换；支持管理员自定义题库顺序和默认题库；手动创建/编辑题目保留 bank_id |
-| 组卷与练习 | 已实现 | 题库归属、试卷组成规则、自动抽题、按题型分组导航、计时、交卷、结果回顾；正式考试通过 session 固定题目和服务端截止时间 |
+| 组卷与练习 | 已实现 | 题库归属、手动/自动组卷、按总分100计算自动题数、自动抽题、按题型分组导航、计时、交卷、结果回顾；正式考试通过 session 固定题目和服务端截止时间 |
 | 考试会话与答案安全 | 已实现 | `/start` 创建服务端会话并冻结题目/答案/解析/分值；开始考试响应隐藏答案和解析，提交后按服务端快照返回结果 |
 | 历史成绩与统计一致性 | 已实现 | 迁移 014 回填旧 Attempt 题目快照，迁移 017 增加用户/试卷/题库/练习题目历史快照；删除实体不会删除成绩、练习题数、分析和排行榜来源 |
 | 练习记录与数据完整性 | 已实现 | 练习记录服务端重判并与错题更新同事务提交；`event_id` 幂等；题库被题目或试卷引用时禁止删除；管理员初始/重置密码首次登录必须修改 |
@@ -776,5 +778,6 @@
 | 2026-06-22 | `update_wrong_on_correct` 未用参数标记为 `_db_session` |
 | 2026-08-06 | 考试/练习模式支持打乱选项顺序：Exam 新增 shuffle_options 字段（迁移 012）；GET /exams/{id}/questions 在 exam.shuffle_options=true 时打乱单选/多选选项；GET /questions/practice 新增 shuffle_options 参数；练习配置页与创建试卷对话框新增「打乱选项顺序」开关；判分基于选项文本不受顺序影响 |
 | 2026-08-06 | 考试列表创建者显示用户名：ExamOut 新增 creator_name 字段（Exam.creator relationship 解析），前端创建者列由 `#编号` 改为显示用户名 |
+| 2026-09-09 | 增加自动组卷模式：仅提交题型和每题分值，后端按题库库存计算题数并确保总分100，前端提供自动/手动模式切换；自动计算结果持久化到 `exam_sections`，考试会话继续按已保存数量随机抽题 | L3 | backend/alembic/versions/019_auto_compose_exams.py、backend/app/{models/exam.py,schemas/exam.py,api/v1/exams.py}、frontend/src/{pages/ExamList.vue,types/index.ts}、scripts/smoke-api.py、docs/* | 后端 `compileall`：通过；`pnpm run type-check`：通过；Docker backend/frontend build：通过；Alembic `019 (head)`：通过；`smoke-api.py`：通过（自动组卷可行/不可行配置）；`test_historical_snapshots.py`：通过；`test_supplement.py`：通过；`test_explanation_comments.py`：通过；`git diff --check`：通过 | AC34：自动组卷只配置题型/分值，系统计算并保存题数，总分=100；无精确100分方案或库存不足时返回400；考试会话按计算题数抽题 | 自动组卷创建后若题库题目被删除导致库存不足，开始考试仍会按既有规则返回题目不足；测试数据未自动清理 |
 
 最后更新：2026-09-09

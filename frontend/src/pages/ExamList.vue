@@ -111,17 +111,33 @@
         <el-form-item label="考试时长（分）">
           <el-input-number v-model="form.durationMinutes" :min="1" :max="180" />
         </el-form-item>
+        <el-form-item label="组卷方式">
+          <el-radio-group v-model="form.mode">
+            <el-radio-button value="manual">手动设置题数</el-radio-button>
+            <el-radio-button value="auto">自动组卷</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
         <el-form-item label="打乱选项顺序">
           <el-checkbox v-model="form.shuffleOptions">答题时随机打乱单选题/多选题的选项顺序</el-checkbox>
         </el-form-item>
 
-        <el-divider content-position="left">题型配置</el-divider>
+        <el-divider content-position="left">{{ form.mode === 'auto' ? '自动组卷配置' : '题型配置' }}</el-divider>
+        <el-alert
+          v-if="form.mode === 'auto'"
+          title="勾选题型并设置每题分值，系统会根据题库库存自动计算题数，确保试卷总分为100分。"
+          type="info"
+          :closable="false"
+          show-icon
+          style="margin-bottom:14px"
+        />
 
         <div v-for="sec in form.sections" :key="sec.type" class="section-row">
           <span class="section-label">
-            {{ typeLabel(sec.type) }}<span class="bank-hint">（题库 {{ bankStats[sec.type] ?? '-' }} 题）</span>
+            <el-checkbox v-if="form.mode === 'auto'" v-model="sec.enabled">{{ typeLabel(sec.type) }}</el-checkbox>
+            <template v-else>{{ typeLabel(sec.type) }}</template>
+            <span class="bank-hint">（题库 {{ bankStats[sec.type] ?? '-' }} 题）</span>
           </span>
-          <span class="section-fields">
+          <span v-if="form.mode === 'manual'" class="section-fields">
             <el-input-number
               v-model="sec.count"
               :min="0"
@@ -137,12 +153,20 @@
               超限，题库仅 {{ bankStats[sec.type] }} 题
             </span>
           </span>
+          <span v-else class="section-fields">
+            <span class="sep">每题</span>
+            <el-input-number v-model="sec.score" :disabled="!sec.enabled" :min="1" :max="100" size="small" style="width:100px" />
+            <span class="sep">分，题数由系统计算</span>
+          </span>
         </div>
 
         <el-divider />
         <div class="total-row">
-          <strong>总分：{{ totalScore }} 分</strong>
-          <span v-if="totalScore !== 100" class="total-warning">（必须等于100分）</span>
+          <strong v-if="form.mode === 'auto'">目标总分：100 分</strong>
+          <template v-else>
+            <strong>总分：{{ totalScore }} 分</strong>
+            <span v-if="totalScore !== 100" class="total-warning">（必须等于100分）</span>
+          </template>
         </div>
       </el-form>
 
@@ -165,6 +189,10 @@
         <div class="detail-info">
           <span class="detail-label">考试时长</span>
           <span class="detail-value">{{ detailExam.duration_minutes || 30 }} 分钟</span>
+        </div>
+        <div class="detail-info">
+          <span class="detail-label">组卷方式</span>
+          <span class="detail-value">{{ detailExam.auto_compose ? '自动组卷（创建时按库存计算题数）' : '手动组卷' }}</span>
         </div>
         <el-divider />
         <div v-for="s in detailExam.sections" :key="s.id" class="detail-section-row">
@@ -251,6 +279,13 @@ const visibilityTagTypes: Record<string, string> = {
 
 const types = ['single', 'multiple', 'judge', 'fill', 'essay']
 
+interface SectionDraft {
+  type: string
+  enabled: boolean
+  count: number
+  score: number
+}
+
 // --- Feature A: Bank stats for question count protection ---
 const bankStats = ref<Record<string, number>>({})
 const statsLoading = ref(false)
@@ -325,7 +360,8 @@ const form = ref({
   durationMinutes: 30,
   shuffleOptions: false,
   bank_id: null as number | null,
-  sections: types.map((t) => ({ type: t, count: 0, score: 2 })),
+  mode: 'manual' as 'manual' | 'auto',
+  sections: types.map((t): SectionDraft => ({ type: t, enabled: false, count: 0, score: 2 })),
 })
 
 const totalScore = computed(() => form.value.sections.reduce((s, sec) => s + sec.count * sec.score, 0))
@@ -333,6 +369,9 @@ const totalScore = computed(() => form.value.sections.reduce((s, sec) => s + sec
 const canCreate = computed(() => {
   if (!form.value.bank_id) return false
   if (!form.value.name.trim()) return false
+  if (form.value.mode === 'auto') {
+    return !statsLoading.value && form.value.sections.some((s) => s.enabled)
+  }
   if (totalScore.value !== 100) return false
   // Block if any section exceeds available bank questions
   for (const sec of form.value.sections) {
@@ -383,7 +422,8 @@ function openCreate(official: boolean) {
   form.value.durationMinutes = 30
   form.value.shuffleOptions = false
   form.value.bank_id = preferredBankId(banks.value)
-  form.value.sections = types.map((t) => ({ type: t, count: 0, score: 2 }))
+  form.value.mode = 'manual'
+  form.value.sections = types.map((t): SectionDraft => ({ type: t, enabled: false, count: 0, score: 2 }))
   showCreate.value = true
   // Load bank stats for the default bank
   if (form.value.bank_id) {
@@ -424,15 +464,17 @@ async function exportResults(examId: number) {
 async function createExam() {
   creating.value = true
   try {
-    const sections = form.value.sections
-      .filter((s) => s.count > 0)
-      .map((s) => ({ question_type: s.type, question_count: s.count, score_per_question: s.score }))
+    const activeSections = form.value.sections.filter((s) => form.value.mode === 'auto' ? s.enabled : s.count > 0)
+    const sections = activeSections.map((s) => form.value.mode === 'auto'
+      ? { question_type: s.type, score_per_question: s.score }
+      : { question_type: s.type, question_count: s.count, score_per_question: s.score })
 
     await http.post('/exams', {
       name: form.value.name,
       duration_minutes: form.value.durationMinutes,
       bank_id: form.value.bank_id,
       sections,
+      auto_compose: form.value.mode === 'auto',
       visibility: createMode.value === 'official' ? 'official' : 'private',
       shuffle_options: form.value.shuffleOptions,
     })
@@ -498,6 +540,7 @@ async function handleDelete(exam: Exam) {
 .section-tag { display: inline-block; margin-right: 8px; font-size: 12px; color: #606266; }
 .section-row { display: flex; align-items: center; margin-bottom: 12px; }
 .section-label { width: 80px; font-weight: 500; flex-shrink: 0; }
+.section-label :deep(.el-checkbox) { margin-right: 0; }
 .section-fields { display: flex; align-items: center; gap: 4px; }
 .sep { margin: 0 4px; color: #909399; font-size: 13px; }
 .total-row { text-align: right; font-size: 15px; }

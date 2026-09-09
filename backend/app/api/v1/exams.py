@@ -36,6 +36,7 @@ def _exam_to_out(exam: Exam) -> ExamOut:
         creator_name=exam.creator.username if exam.creator else None,
         visibility=exam.visibility,
         shuffle_options=exam.shuffle_options,
+        auto_compose=exam.auto_compose,
         create_time=exam.create_time,
         bank_id=exam.bank_id,
         sections=exam.sections if hasattr(exam, "sections") and exam.sections else [],
@@ -49,6 +50,59 @@ def _question_out(q: Question, score: int, shuffle_options: bool = False) -> Exa
         random.shuffle(shuffled)
         out.options = shuffled
     return out
+
+
+def _available_question_counts(db: Session, bank_id: int | None, question_types: list[str]) -> dict[str, int]:
+    query = db.query(Question.type, func.count(Question.id)).filter(Question.type.in_(question_types))
+    if bank_id is not None:
+        query = query.filter(Question.bank_id == bank_id)
+    return {question_type: int(count) for question_type, count in query.group_by(Question.type).all()}
+
+
+def _auto_compose_counts(
+    sections: list,
+    available_counts: dict[str, int],
+) -> list[int]:
+    """Find positive per-type counts whose weighted total is exactly 100.
+
+    The bounded dynamic program keeps every configured type in the paper,
+    respects the available question count, and prefers the solution with the
+    largest number of questions.  The target is small and fixed (100), so
+    this remains cheap even for large question banks.
+    """
+    target = 100
+    states: dict[int, tuple[int, ...]] = {0: ()}
+    for section in sections:
+        available = available_counts.get(section.question_type, 0)
+        max_count = min(available, target // section.score_per_question)
+        if max_count < 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"自动组卷题库中没有可用的 '{section.question_type}' 题目",
+            )
+
+        next_states: dict[int, tuple[int, ...]] = {}
+        for previous_total, previous_counts in states.items():
+            for question_count in range(1, max_count + 1):
+                total = previous_total + question_count * section.score_per_question
+                if total > target:
+                    break
+                candidate = previous_counts + (question_count,)
+                current = next_states.get(total)
+                if current is None or (sum(candidate), candidate) > (sum(current), current):
+                    next_states[total] = candidate
+        states = next_states
+
+    counts = states.get(target)
+    if counts is None:
+        configured = ", ".join(
+            f"{section.question_type}={section.score_per_question}分/题" for section in sections
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"自动组卷无法按当前分值凑成100分（{configured}），请调整题型或每题分值",
+        )
+    return list(counts)
 
 
 def _select_exam_questions(exam: Exam, db: Session) -> list[tuple[Question, int]]:
@@ -179,19 +233,32 @@ def create_exam(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="Duplicate question_type in sections")
 
-    total = sum(s.question_count * s.score_per_question for s in body.sections)
+    if not body.auto_compose and any(s.question_count is None for s in body.sections):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Manual composition requires question_count for every section")
+
+    if body.auto_compose:
+        available_counts = _available_question_counts(db, body.bank_id, section_types)
+        auto_counts = _auto_compose_counts(body.sections, available_counts)
+        resolved_sections = list(zip(body.sections, auto_counts))
+    else:
+        resolved_sections = [(section, section.question_count) for section in body.sections]
+
+    total = sum(count * section.score_per_question for section, count in resolved_sections)
     if total != 100:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Total score must be 100, got {total}")
 
-    for s in body.sections:
+    for s, question_count in resolved_sections:
         q_filter = [Question.type == s.question_type]
-        if body.bank_id:
+        if body.bank_id is not None:
             q_filter.append(Question.bank_id == body.bank_id)
         count = db.query(Question).filter(*q_filter).count()
-        if count < s.question_count:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                                detail=f"Not enough '{s.question_type}' questions in bank (need {s.question_count}, have {count})")
+        if count < question_count:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Not enough '{s.question_type}' questions in bank (need {question_count}, have {count})",
+            )
 
     exam = Exam(
         name=body.name,
@@ -200,15 +267,16 @@ def create_exam(
         visibility=visibility,
         bank_id=body.bank_id,
         shuffle_options=body.shuffle_options,
+        auto_compose=body.auto_compose,
     )
     db.add(exam)
     db.flush()
 
-    for s in body.sections:
+    for s, question_count in resolved_sections:
         db.add(ExamSection(
             exam_id=exam.id,
             question_type=s.question_type,
-            question_count=s.question_count,
+            question_count=question_count,
             score_per_question=s.score_per_question,
         ))
     db.commit()

@@ -5,7 +5,9 @@ from app.schemas.question import ExamQuestionOut
 
 class ExamSectionCreate(BaseModel):
     question_type: str = Field(..., pattern=r"^(single|multiple|judge|fill|essay)$")
-    question_count: int = Field(..., ge=1)
+    # Manual composition supplies the count.  Automatic composition supplies
+    # only the score and the server calculates/stores the count.
+    question_count: int | None = Field(None, ge=1)
     score_per_question: int = Field(..., ge=1)
 
 
@@ -16,6 +18,7 @@ class ExamCreate(BaseModel):
     visibility: str = "private"
     bank_id: int | None = None
     shuffle_options: bool = False
+    auto_compose: bool = False
 
 
 class ExamUpdate(BaseModel):
@@ -45,6 +48,7 @@ class ExamOut(BaseModel):
     creator_name: str | None = None
     visibility: str = "private"
     shuffle_options: bool = False
+    auto_compose: bool = False
     bank_id: int | None = None
     create_time: datetime
     sections: list[ExamSectionOut] = Field(default_factory=list)
