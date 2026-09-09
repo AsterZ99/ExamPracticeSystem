@@ -69,6 +69,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import http from '../services/http'
 import type { QuestionBank } from '../types'
+import { preferredBankId } from '../utils/banks'
 
 const router = useRouter()
 
@@ -107,8 +108,9 @@ function filterParams(): Record<string, string> {
 onMounted(async () => {
   const res = await http.get('/banks')
   banks.value = res.data
-  if (banks.value.length > 0) {
-    bankId.value = banks.value[0].id
+  const defaultBankId = preferredBankId(banks.value)
+  if (defaultBankId !== null) {
+    bankId.value = defaultBankId
     await updateCount()
   }
 })

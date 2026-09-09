@@ -55,6 +55,8 @@
 import { ref, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import http from '../services/http'
+import type { QuestionBank } from '../types'
+import { preferredBankId } from '../utils/banks'
 
 const router = useRouter()
 const allTypes = [
@@ -65,8 +67,8 @@ const allTypes = [
   { value: 'essay', label: '简答题' },
 ]
 const answerOptions = ['A', 'B', 'C', 'D', 'E', 'F']
-const banks = ref<{ id: number; name: string }[]>([])
-const bankId = ref<number | undefined>()
+const banks = ref<QuestionBank[]>([])
+const bankId = ref<number | null>(null)
 const selectedTypes = ref<string[]>(['single', 'multiple', 'judge', 'fill', 'essay'])
 const limit = ref(100)
 const maxCount = ref(100)
@@ -85,12 +87,13 @@ function filterParams(): Record<string, string> {
 onMounted(async () => {
   const res = await http.get('/banks')
   banks.value = res.data
+  bankId.value = preferredBankId(banks.value)
   await updateCount()
 })
 
 async function updateCount() {
   const params: Record<string, string | number | boolean> = { limit: 1 }
-  if (bankId.value) params.bank_id = bankId.value
+  if (bankId.value !== null) params.bank_id = bankId.value
   if (selectedTypes.value.length) params.types = selectedTypes.value.join(',')
   Object.assign(params, filterParams())
   const res = await http.get('/questions', { params })
@@ -103,7 +106,7 @@ watch([bankId, selectedTypes, singleAnswer, excludeAllCorrect, judgeAnswer], () 
 
 function start() {
   const params: Record<string, string> = {}
-  if (bankId.value) params.bank_id = String(bankId.value)
+  if (bankId.value !== null) params.bank_id = String(bankId.value)
   if (selectedTypes.value.length) params.types = selectedTypes.value.join(',')
   params.limit = String(limit.value)
   Object.assign(params, filterParams() as Record<string, string>)

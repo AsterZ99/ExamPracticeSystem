@@ -15,11 +15,18 @@ class BankUpdate(BaseModel):
     source_config: dict[str, Any] | None = None
 
 
+class BankSettingsUpdate(BaseModel):
+    bank_order: list[int] = Field(default_factory=list)
+    default_bank_id: int | None = None
+
+
 class BankOut(BaseModel):
     id: int
     name: str
     description: str
     source_config: dict[str, Any] | None
+    sort_order: int
+    is_default: bool
     create_time: datetime
 
     model_config = {"from_attributes": True}

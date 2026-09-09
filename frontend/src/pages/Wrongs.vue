@@ -185,6 +185,7 @@ import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
 import QuestionReviewDialog from '../components/QuestionReviewDialog.vue'
 import 'md-editor-v3/lib/style.css'
+import { preferredBankId } from '../utils/banks'
 
 interface WrongQuestion extends Question {
   wrong_count: number
@@ -353,6 +354,7 @@ onMounted(async () => {
   if (!store.user) return
   const bankRes = await http.get('/banks')
   banks.value = bankRes.data
+  bankId.value = preferredBankId(banks.value)
   await fetchWrongs()
 })
 

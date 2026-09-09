@@ -174,6 +174,7 @@ import http from '../../services/http'
 import type { AnalysisDashboard, AnalysisQuestion, Question, QuestionBank } from '../../types'
 import { ElMessage } from 'element-plus'
 import QuestionReviewDialog from '../../components/QuestionReviewDialog.vue'
+import { preferredBankId } from '../../utils/banks'
 
 const typeLabels: Record<string, string> = {
   single: '单选题',
@@ -281,14 +282,12 @@ async function viewQuestion(row: AnalysisQuestion) {
 async function fetchData() {
   loading.value = true
   try {
-    const params = { bank_id: bankFilter.value }
-    const [dashRes, bankRes, structRes] = await Promise.all([
+    const params = { bank_id: bankFilter.value ?? undefined }
+    const [dashRes, structRes] = await Promise.all([
       http.get('/analysis/dashboard', { params }),
-      http.get('/banks'),
       http.get('/analysis/bank-summary', { params }),
     ])
     dash.value = dashRes.data
-    banks.value = bankRes.data
     struct.value = structRes.data
   } finally {
     loading.value = false
@@ -314,7 +313,14 @@ async function generateBank() {
   }
 }
 
-onMounted(fetchData)
+onMounted(async () => {
+  const bankRes = await http.get<QuestionBank[]>('/banks')
+  banks.value = bankRes.data
+  const defaultBankId = preferredBankId(banks.value)
+  bankFilter.value = defaultBankId
+  genForm.sourceBankId = defaultBankId
+  await fetchData()
+})
 </script>
 
 <style scoped>

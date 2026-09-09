@@ -18,6 +18,7 @@ from app.models.user import User
 from app.models.password_reset_request import PasswordResetRequest
 from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, UserOut, ChangePassword, ForgotPassword, ResetPassword
 from app.services.answers import is_correct_answer
+from app.services.notifications import create_notification
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -124,6 +125,19 @@ def forgot_password(body: ForgotPassword, db: Session = Depends(get_db)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="已有待处理的申请，请联系管理员")
     req = PasswordResetRequest(username=body.username)
     db.add(req)
+    db.flush()
+    admins = db.query(User).filter(User.role == "admin").all()
+    for admin in admins:
+        create_notification(
+            db,
+            user_id=admin.id,
+            notification_type="password_reset_requested",
+            title="收到密码重置申请",
+            content=f"用户 {body.username} 提交了密码重置申请，请在用户管理中处理。",
+            related_type="password_reset_request",
+            related_id=req.id,
+            link="/admin/users",
+        )
     db.commit()
     return {"message": "申请已提交，请联系管理员重置密码", "request_id": req.id}
 
@@ -236,7 +250,7 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
     global_total_questions = sum(s["total"] for s in global_type_stats.values())
     global_accuracy = round(global_total_correct / global_total_questions * 100, 1) if global_total_questions else 0.0
 
-    banks = db.query(QuestionBank).order_by(QuestionBank.id).all()
+    banks = db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
 
     wrong_by_bank = dict(
         db.query(Question.bank_id, func.count(Wrong.id))

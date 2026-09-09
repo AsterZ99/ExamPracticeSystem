@@ -50,6 +50,7 @@
 import { ref, onMounted } from 'vue'
 import http from '../services/http'
 import type { Ranking, QuestionBank } from '../types'
+import { preferredBankId } from '../utils/banks'
 
 interface RankCard {
   type: string
@@ -119,6 +120,7 @@ async function fetchRight() {
 onMounted(async () => {
   const bankRes = await http.get('/banks')
   banks.value = bankRes.data
+  bankId.value = preferredBankId(banks.value)
   await Promise.all([fetchLeft(), fetchRight()])
 })
 </script>

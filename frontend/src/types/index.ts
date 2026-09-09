@@ -23,6 +23,8 @@ export interface QuestionBank {
   name: string
   description: string
   source_config: Record<string, unknown> | null
+  sort_order: number
+  is_default: boolean
   create_time: string
 }
 

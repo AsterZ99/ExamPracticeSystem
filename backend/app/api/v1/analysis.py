@@ -344,7 +344,7 @@ def admin_dashboard(
     )[:20]
 
     # 2. Bank usage
-    banks = db.query(QuestionBank).all()
+    banks = db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
     bank_usage = []
 
     # Pre-fetch all attempts once (avoid N+1)
@@ -467,6 +467,7 @@ def generate_mistake_bank(
     bank = QuestionBank(
         name=name,
         description=description,
+        sort_order=(db.query(func.max(QuestionBank.sort_order)).scalar() or -1) + 1,
         source_config={
             "type": "auto_mistake",
             "question_ids": selected,

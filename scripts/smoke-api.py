@@ -196,6 +196,18 @@ def main() -> int:
         "POST", "/users/forgot-password", {"username": user_a["username"]}
     ).data
     admin.request(
+        "POST", "/users/forgot-password", {"username": user_a["username"]}, expected=409
+    )
+    reset_notifications = admin.request("GET", "/notifications").data
+    expect(
+        any(
+            item["type"] == "password_reset_requested"
+            and item["related_id"] == reset_request["request_id"]
+            for item in reset_notifications
+        ),
+        "Password reset request should notify administrators",
+    )
+    admin.request(
         "PUT",
         f"/users/admin/password-reset-requests/{reset_request['request_id']}",
         {"username": user_b["username"], "password": "reset123"},
@@ -279,6 +291,52 @@ def main() -> int:
         fields={"bank_id": import_bank["id"], "exam_name": f"Imported Smoke Exam {suffix}"},
         expected=201,
     ).data
+    all_banks = admin.request("GET", "/banks").data
+    expect(
+        all_banks and all("sort_order" in item and "is_default" in item for item in all_banks),
+        "Bank list should expose administrator-defined order and default flag",
+    )
+    bank_order = [item["id"] for item in reversed(all_banks)]
+    settings = admin.request(
+        "PUT",
+        "/banks/settings",
+        {"bank_order": bank_order, "default_bank_id": bank["id"]},
+    ).data
+    expect(
+        [item["id"] for item in settings] == bank_order
+        and sum(1 for item in settings if item["is_default"]) == 1
+        and next(item for item in settings if item["is_default"])["id"] == bank["id"],
+        "Bank settings should persist order and exactly one default bank",
+    )
+    expect(
+        [item["id"] for item in admin.request("GET", "/banks").data] == bank_order,
+        "Bank GET should return administrator-defined order",
+    )
+    user.request(
+        "PUT",
+        "/banks/settings",
+        {"bank_order": bank_order, "default_bank_id": bank["id"]},
+        expected=403,
+    )
+    temporary_bank = admin.request(
+        "POST",
+        "/banks",
+        {"name": f"Temporary Default Bank {suffix}"},
+        expected=201,
+    ).data
+    order_with_temporary = [item["id"] for item in admin.request("GET", "/banks").data]
+    admin.request(
+        "PUT",
+        "/banks/settings",
+        {"bank_order": order_with_temporary, "default_bank_id": temporary_bank["id"]},
+    )
+    admin.request("DELETE", f"/banks/{temporary_bank['id']}", expected=204)
+    after_default_delete = admin.request("GET", "/banks").data
+    expect(
+        sum(1 for item in after_default_delete if item["is_default"]) == 1
+        and next(item for item in after_default_delete if item["is_default"])["id"] == after_default_delete[0]["id"],
+        "Deleting the default bank should promote the first remaining bank",
+    )
     expect(imported["imported"] == 1 and imported["exam_id"], "Import should return the auto-created exam ID")
     imported_exam = admin.request("GET", f"/exams/{imported['exam_id']}").data
     expect(imported_exam["bank_id"] == import_bank["id"], "Imported exam should retain the selected bank")

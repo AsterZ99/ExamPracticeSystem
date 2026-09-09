@@ -226,6 +226,7 @@ import http from '../services/http'
 import { useUserStore } from '../store/user'
 import type { Exam, QuestionBank } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { preferredBankId } from '../utils/banks'
 
 const userStore = useUserStore()
 const isAdmin = computed(() => userStore.user?.role === 'admin')
@@ -381,7 +382,7 @@ function openCreate(official: boolean) {
   form.value.name = ''
   form.value.durationMinutes = 30
   form.value.shuffleOptions = false
-  form.value.bank_id = banks.value.length > 0 ? banks.value[0].id : null
+  form.value.bank_id = preferredBankId(banks.value)
   form.value.sections = types.map((t) => ({ type: t, count: 0, score: 2 }))
   showCreate.value = true
   // Load bank stats for the default bank

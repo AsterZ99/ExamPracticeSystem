@@ -104,6 +104,8 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '../store/user'
 import http from '../services/http'
+import type { QuestionBank } from '../types'
+import { preferredBankId } from '../utils/banks'
 
 const store = useUserStore()
 const router = useRouter()
@@ -172,8 +174,12 @@ function onBankChange() {
 
 onMounted(async () => {
   if (!store.user) return
-  const res = await http.get(`/users/${store.user.id}/dashboard`)
-  data.value = res.data as DashboardData
+  const [dashboardRes, bankRes] = await Promise.all([
+    http.get(`/users/${store.user.id}/dashboard`),
+    http.get<QuestionBank[]>('/banks'),
+  ])
+  data.value = dashboardRes.data as DashboardData
+  selectedBankId.value = preferredBankId(bankRes.data)
 })
 </script>
 
