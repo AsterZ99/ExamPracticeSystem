@@ -67,7 +67,7 @@ tags: 地理</pre>
                 </el-upload>
               </el-form-item>
             </el-form>
-            <p style="font-size:13px;color:#909399;margin-top:8px">
+            <p style="font-size:13px;color:var(--el-text-color-secondary);margin-top:8px">
               上传 Word 文档，系统将尝试自动提取题目结构。指定题型可提高解析准确率。提取结果可在下方编辑后导出为 CSV 文件。
             </p>
           </div>
@@ -75,7 +75,7 @@ tags: 地理</pre>
             <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
               <el-button type="primary" @click="exportCsv">导出 CSV</el-button>
               <el-button @click="resetWordConvert">重新选择文件</el-button>
-              <span style="font-size:13px;color:#909399">共 {{ wordRows.length }} 题</span>
+              <span style="font-size:13px;color:var(--el-text-color-secondary)">共 {{ wordRows.length }} 题</span>
               <el-tag v-if="unparsedText.length" type="warning" size="small">
                 {{ unparsedText.length }} 段文本无法自动识别
               </el-tag>
@@ -144,7 +144,7 @@ tags: 地理</pre>
       <el-button @click="previewDedup">去重</el-button>
       <el-input v-model="searchQuery" placeholder="搜索题干..." clearable style="width:280px" @keyup.enter="doSearch" />
       <el-button @click="doSearch">搜索</el-button>
-      <span style="font-size:13px;color:#909399">共 {{ totalCount }} 题</span>
+      <span style="font-size:13px;color:var(--el-text-color-secondary)">共 {{ totalCount }} 题</span>
     </div>
 
     <el-dialog v-model="dedupVisible" title="题目去重" width="600px">
@@ -155,7 +155,7 @@ tags: 地理</pre>
         <el-empty description="没有发现重复题目" />
       </template>
       <template v-else>
-        <p style="margin-bottom:12px;color:#606266">发现 <strong>{{ dedupGroups.length }}</strong> 组重复题目，将保留每组第1题，删除其余 <strong>{{ dedupTotalDups }}</strong> 题。</p>
+        <p style="margin-bottom:12px;color:var(--el-text-color-regular)">发现 <strong>{{ dedupGroups.length }}</strong> 组重复题目，将保留每组第1题，删除其余 <strong>{{ dedupTotalDups }}</strong> 题。</p>
         <el-table :data="dedupGroups" border stripe max-height="400">
           <el-table-column type="expand">
             <template #default="{ row }">
@@ -209,14 +209,14 @@ tags: 地理</pre>
 
     <!-- Column Mapping Dialog -->
     <el-dialog v-model="mappingVisible" title="列映射 - 将文件列对应到系统字段" width="800px" :close-on-click-modal="false">
-      <div v-if="previewInfo" style="margin-bottom:12px;color:#909399;font-size:13px">
+      <div v-if="previewInfo" style="margin-bottom:12px;color:var(--el-text-color-secondary);font-size:13px">
         检测到 {{ previewInfo.total }} 条题目，{{ previewInfo.headers.length }} 列。
         请将文件列名映射到系统字段（自动匹配已预填）：
       </div>
       <div style="margin-bottom:12px">
-        <span style="font-size:13px;color:#606266;margin-right:8px">跳过前</span>
+        <span style="font-size:13px;color:var(--el-text-color-regular);margin-right:8px">跳过前</span>
         <el-input-number v-model="skipRows" :min="0" :max="20" size="small" style="width:100px" />
-        <span style="font-size:13px;color:#606266;margin-left:8px">行（表头前的标题行）</span>
+        <span style="font-size:13px;color:var(--el-text-color-regular);margin-left:8px">行（表头前的标题行）</span>
         <el-button size="small" @click="reloadPreview" :loading="reloading" style="margin-left:12px">重新预览</el-button>
       </div>
       <el-table :data="mappingRows" border size="small" style="margin-bottom:12px">
@@ -246,7 +246,7 @@ tags: 地理</pre>
           </template>
         </el-table-column>
       </el-table>
-      <div style="font-size:12px;color:#909399;margin-bottom:8px">
+      <div style="font-size:12px;color:var(--el-text-color-secondary);margin-bottom:8px">
         提示：题型 (type) 和题干 (content) 为必填字段。<code>type</code> 可选值：单选题(single) / 多选题(multiple) / 判断题(judge) / 填空题(fill) / 简答题(essay)
       </div>
 
@@ -261,7 +261,7 @@ tags: 地理</pre>
             <el-table-column label="行号" prop="row" width="60" />
             <el-table-column label="错误" prop="errors" min-width="300">
               <template #default="{ row }">
-                <span v-for="e in row.errors" :key="e" style="display:block;color:#f56c6c">• {{ e }}</span>
+                <span v-for="e in row.errors" :key="e" style="display:block;color:var(--el-color-danger)">• {{ e }}</span>
               </template>
             </el-table-column>
           </el-table>

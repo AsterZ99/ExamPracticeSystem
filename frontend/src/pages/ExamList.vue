@@ -537,14 +537,14 @@ async function handleDelete(exam: Exam) {
 .exam-list-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .header-actions { display: flex; gap: 8px; }
-.section-tag { display: inline-block; margin-right: 8px; font-size: 12px; color: #606266; }
+.section-tag { display: inline-block; margin-right: 8px; font-size: 12px; color: var(--el-text-color-regular); }
 .section-row { display: flex; align-items: center; margin-bottom: 12px; }
 .section-label { width: 80px; font-weight: 500; flex-shrink: 0; }
 .section-label :deep(.el-checkbox) { margin-right: 0; }
 .section-fields { display: flex; align-items: center; gap: 4px; }
-.sep { margin: 0 4px; color: #909399; font-size: 13px; }
+.sep { margin: 0 4px; color: var(--el-text-color-secondary); font-size: 13px; }
 .total-row { text-align: right; font-size: 15px; }
-.total-warning { color: #e6a23c; font-size: 13px; }
+.total-warning { color: var(--el-color-warning); font-size: 13px; }
 .detail-info { display: flex; gap: 16px; margin-bottom: 8px; font-size: 14px; }
 .detail-label { color: var(--el-text-color-secondary); min-width: 80px; flex-shrink: 0; }
 .detail-value { font-weight: 500; color: var(--el-text-color-primary); }

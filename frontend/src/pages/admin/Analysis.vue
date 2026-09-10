@@ -150,7 +150,7 @@
             <el-button type="primary" @click="generateBank" :loading="generating">生成题库</el-button>
           </el-form-item>
         </el-form>
-        <div v-if="genForm.threshold" style="font-size:12px;color:#909399">
+        <div v-if="genForm.threshold" style="font-size:12px;color:var(--el-text-color-secondary)">
           将选择正确率 ≤ {{ (genForm.threshold * 100).toFixed(0) }}% 的题目（至少 3 次答题记录）
         </div>
       </el-card>
@@ -263,7 +263,7 @@ const structJudgeRows = computed(() => {
 })
 
 function rateColor(rate: number): string {
-  return rate >= 0.6 ? '#67c23a' : rate >= 0.3 ? '#e6a23c' : '#f56c6c'
+  return rate >= 0.6 ? 'var(--el-color-success)' : rate >= 0.3 ? 'var(--el-color-warning)' : 'var(--el-color-danger)'
 }
 
 async function viewQuestion(row: AnalysisQuestion) {
@@ -329,12 +329,12 @@ onMounted(async () => {
 .stat-card { text-align: center; padding: 8px 0; }
 .analysis-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .stat-card .num { font-size: 28px; font-weight: bold; display: block; }
-.stat-card label { font-size: 13px; color: #909399; margin-top: 4px; display: block; }
+.stat-card label { font-size: 13px; color: var(--el-text-color-secondary); margin-top: 4px; display: block; }
 .type-list { display: flex; flex-direction: column; gap: 14px; }
 .type-row { display: flex; align-items: center; gap: 12px; }
 .type-label { width: 70px; font-weight: 600; font-size: 14px; flex-shrink: 0; }
-.type-stat { width: 80px; font-size: 13px; color: #909399; text-align: right; flex-shrink: 0; }
+.type-stat { width: 80px; font-size: 13px; color: var(--el-text-color-secondary); text-align: right; flex-shrink: 0; }
 .multi-stat { text-align: center; padding-top: 16px; }
-.multi-num { font-size: 28px; font-weight: bold; color: #409eff; }
-.multi-pct { font-size: 14px; color: #909399; margin-top: 4px; }
+.multi-num { font-size: 28px; font-weight: bold; color: var(--el-color-primary); }
+.multi-pct { font-size: 14px; color: var(--el-text-color-secondary); margin-top: 4px; }
 </style>
