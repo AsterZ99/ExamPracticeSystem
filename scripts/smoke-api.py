@@ -185,6 +185,7 @@ def main() -> int:
     admin = plain.with_token(refreshed_login["access_token"])
     admin_me = admin.request("GET", "/users/me").data
     expect(admin_me["must_change_password"] is True, "Seed admin must be marked for first-login password change")
+    expect("+08:00" in admin_me["create_time"], "API timestamps should use Beijing time")
 
     user_password = "smoke123"
     user_a = create_user(admin, f"smoke_user_a_{suffix}", user_password)
