@@ -186,6 +186,13 @@ def main() -> int:
     admin_me = admin.request("GET", "/users/me").data
     expect(admin_me["must_change_password"] is True, "Seed admin must be marked for first-login password change")
     expect("+08:00" in admin_me["create_time"], "API timestamps should use Beijing time")
+    health = admin.request("GET", "/about/health").data
+    expect(health["status"] in ("healthy", "degraded"), "Admin health endpoint should return a status")
+    log_feed = admin.request("GET", "/about/health/logs", query={"limit": 100}).data
+    expect(log_feed["limit"] == 100 and len(log_feed["items"]) <= 100, "Admin log feed should enforce the requested limit")
+    log_export = admin.request("GET", "/about/health/logs/export", query={"limit": 100})
+    disposition = next((value for key, value in log_export.headers.items() if key.lower() == "content-disposition"), "")
+    expect("attachment" in disposition, "Admin log export should be downloadable")
 
     user_password = "smoke123"
     user_a = create_user(admin, f"smoke_user_a_{suffix}", user_password)
@@ -203,6 +210,7 @@ def main() -> int:
         {"username": user_b["username"], "password": user_password},
     ).data
     user_b_client = plain.with_token(user_b_login["access_token"])
+    user_b_client.request("GET", "/about/health/logs", expected=403)
 
     reset_request = plain.request(
         "POST", "/users/forgot-password", {"username": user_a["username"]}

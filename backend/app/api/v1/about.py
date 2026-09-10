@@ -3,12 +3,13 @@ import platform
 from datetime import datetime
 
 import psutil
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from app.core.database import get_db, engine
 from app.core.security import get_current_user, require_admin
+from app.core.logging_config import format_recent_logs, get_recent_logs
 from app.core.time import BEIJING_TZ
 from app.models.user import User
 from app.models.question_bank import QuestionBank
@@ -107,8 +108,31 @@ def get_health(_=Depends(require_admin)):
             "startup_time": datetime.fromtimestamp(_process_start_time, tz=BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S"),
         },
         "system": {
-            "cpu": {"percent": psutil.cpu_percent(interval=0.3), "cores": psutil.cpu_count(logical=True), "physical_cores": psutil.cpu_count(logical=False)},
+            "cpu": {"percent": psutil.cpu_percent(interval=None), "cores": psutil.cpu_count(logical=True), "physical_cores": psutil.cpu_count(logical=False)},
             "memory": {"total": mem.total, "available": mem.available, "percent": mem.percent, "used": mem.used},
             "disk": {"total": disk.total, "free": disk.free, "percent": disk.percent, "used": disk.used},
         },
     }
+
+
+@router.get("/health/logs")
+def get_health_logs(
+    limit: int = Query(200, ge=1, le=5000),
+    _=Depends(require_admin),
+):
+    """Return recent backend logs for the administrator health page."""
+    return {"items": get_recent_logs(limit), "limit": limit}
+
+
+@router.get("/health/logs/export")
+def export_health_logs(
+    limit: int = Query(1000, ge=1, le=5000),
+    _=Depends(require_admin),
+):
+    """Download a bounded text export; logs are never read from the host."""
+    filename = datetime.now(BEIJING_TZ).strftime("backend-logs-%Y%m%d-%H%M%S.log")
+    return Response(
+        content=format_recent_logs(limit),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

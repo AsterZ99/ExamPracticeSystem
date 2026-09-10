@@ -405,8 +405,13 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ### 4.8.1 首页系统信息与统计接口性能
 
 - **GET /api/v1/about** – 首页系统信息、资源使用率和全局统计；接口结果在后端进程内缓存 5 秒，CPU 采样使用非阻塞方式，避免首页请求被系统资源采样阻塞。
+- **GET /api/v1/about/health** – 管理员健康探测：数据库连接、后端运行信息和系统资源。
+- **GET /api/v1/about/health/logs** – 管理员读取后端进程最近日志，`limit` 范围为 1–5000，默认 200；日志仅保留内存环形缓冲中的最近 5000 条。
+- **GET /api/v1/about/health/logs/export** – 管理员下载限定条数的纯文本日志，`limit` 范围为 1–5000，默认 1000。
 - `/analysis/dashboard`、`/analysis/questions`、`/analysis/admin-dashboard`、`/users/{id}/dashboard` 和 `/pk/rankings/summary` 均应优先复用一次解析后的历史快照，避免按题库或用户重复扫描历史记录。
 - 首页每 5 秒刷新一次 `/about` 以更新资源指标；短缓存只影响资源/数量展示的实时性，不影响考试、提交和历史统计数据。
+
+后端日志输出到 stdout，并由 Docker `json-file` 驱动按 10 MB × 3 个文件轮转；应用、Uvicorn 和 PostgreSQL 日志使用 `Asia/Shanghai`。题库导入日志只记录数量和题库 ID，不记录答案、选项、解析或 SQL 参数。健康页日志来自当前后端进程，不读取宿主机日志文件，多 worker 部署时各 worker 的内存日志相互独立。
 
 ### 4.9 知识补充
 - **POST /api/v1/questions/{question_id}/supplements** – 用户提交知识补充（201；练习/考试/背题模式均可）

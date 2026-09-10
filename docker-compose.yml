@@ -1,13 +1,20 @@
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
 
   db:
     image: postgres:16-alpine
+    logging: *default-logging
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set in .env}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       TZ: Asia/Shanghai
-    command: ["postgres", "-c", "timezone=Asia/Shanghai"]
+    command: ["postgres", "-c", "timezone=Asia/Shanghai", "-c", "log_timezone=Asia/Shanghai"]
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -19,6 +26,7 @@ services:
 
   backend:
     build: ./backend
+    logging: *default-logging
     environment:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env}
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
@@ -33,6 +41,7 @@ services:
 
   frontend:
     build: ./frontend
+    logging: *default-logging
     ports:
       - "4074:80"
     depends_on:

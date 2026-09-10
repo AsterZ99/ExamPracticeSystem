@@ -88,11 +88,41 @@
         </el-card>
       </el-col>
     </el-row>
+
+    <el-card class="logs-card">
+      <template #header>
+        <div class="logs-header">
+          <span>📜 后端日志</span>
+          <div class="logs-actions">
+            <span class="logs-count">最近 {{ logs.length }} / {{ logLimit }} 条</span>
+            <el-select v-model="logLimit" size="small" style="width:100px" @change="fetchLogs">
+              <el-option :value="100" label="100 条" />
+              <el-option :value="200" label="200 条" />
+              <el-option :value="500" label="500 条" />
+              <el-option :value="1000" label="1000 条" />
+            </el-select>
+            <el-switch v-model="autoScroll" inline-prompt active-text="滚动" inactive-text="暂停" />
+            <el-button size="small" @click="fetchLogs">刷新</el-button>
+            <el-button size="small" type="primary" @click="exportLogs">导出日志</el-button>
+          </div>
+        </div>
+      </template>
+      <div ref="logViewport" class="log-viewer" :aria-busy="logsLoading">
+        <div v-if="logs.length === 0" class="log-empty">暂无日志</div>
+        <div v-for="(entry, index) in logs" :key="`${entry.timestamp}-${index}`" class="log-line">
+          <span class="log-time">{{ entry.timestamp }}</span>
+          <span class="log-level" :class="levelClass(entry.level)">{{ entry.level }}</span>
+          <span class="log-name">{{ entry.logger }}</span>
+          <span class="log-message">{{ entry.message }}</span>
+        </div>
+      </div>
+      <div class="logs-hint">仅保留后端进程最近 {{ 5000 }} 条日志；页面每 3 秒刷新一次。导出内容受当前数量上限限制。</div>
+    </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import http from '../../services/http'
 
 interface HealthData {
@@ -102,7 +132,25 @@ interface HealthData {
   system: { cpu: { percent: number; cores: number; physical_cores: number }; memory: { total: number; available: number; percent: number; used: number }; disk: { total: number; free: number; percent: number; used: number } }
 }
 
+interface LogEntry {
+  timestamp: string
+  level: string
+  logger: string
+  message: string
+}
+
+interface LogResponse {
+  items: LogEntry[]
+  limit: number
+}
+
 const data = ref<HealthData | null>(null)
+const logs = ref<LogEntry[]>([])
+const logLimit = ref(200)
+const autoScroll = ref(true)
+const logsLoading = ref(false)
+const logViewport = ref<HTMLElement | null>(null)
+let refreshTimer: number | undefined
 
 const health = computed(() => data.value?.status ?? 'unknown')
 const dbStatus = computed(() => data.value?.database?.status ?? 'unknown')
@@ -147,7 +195,52 @@ async function fetchData() {
   }
 }
 
-onMounted(fetchData)
+async function fetchLogs() {
+  logsLoading.value = true
+  try {
+    const res = await http.get<LogResponse>('/about/health/logs', { params: { limit: logLimit.value } })
+    logs.value = res.data.items
+    await nextTick()
+    if (autoScroll.value && logViewport.value) {
+      logViewport.value.scrollTop = logViewport.value.scrollHeight
+    }
+  } finally {
+    logsLoading.value = false
+  }
+}
+
+async function refreshAll() {
+  await Promise.allSettled([fetchData(), fetchLogs()])
+}
+
+function levelClass(level: string): string {
+  return `level-${level.toLowerCase()}`
+}
+
+async function exportLogs() {
+  const res = await http.get('/about/health/logs/export', {
+    params: { limit: logLimit.value },
+    responseType: 'blob',
+  })
+  const blob = res.data instanceof Blob ? res.data : new Blob([res.data], { type: 'text/plain;charset=utf-8' })
+  const disposition = String(res.headers['content-disposition'] || '')
+  const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || 'backend-logs.log'
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+onMounted(() => {
+  void refreshAll()
+  refreshTimer = window.setInterval(() => void refreshAll(), 3000)
+})
+
+onUnmounted(() => {
+  if (refreshTimer !== undefined) window.clearInterval(refreshTimer)
+})
 </script>
 
 <style scoped>
@@ -165,4 +258,23 @@ onMounted(fetchData)
 .admin-health-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .db-label { color: #909399; }
 .db-value { font-weight: 500; }
+.logs-card { margin-bottom: 24px; }
+.logs-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.logs-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.logs-count, .logs-hint { color: var(--el-text-color-secondary); font-size: 12px; }
+.log-viewer { height: 420px; overflow: auto; padding: 10px 12px; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--el-fill-color-lighter); font-family: Consolas, "SFMono-Regular", monospace; font-size: 12px; line-height: 1.6; }
+.log-line { display: grid; grid-template-columns: 150px 58px 180px minmax(0, 1fr); gap: 8px; align-items: start; min-width: 680px; white-space: pre-wrap; word-break: break-word; }
+.log-time, .log-name { color: var(--el-text-color-secondary); }
+.log-level { font-weight: 700; }
+.level-error, .level-critical { color: var(--el-color-danger); }
+.level-warning { color: var(--el-color-warning); }
+.level-info { color: var(--el-color-primary); }
+.level-debug { color: var(--el-text-color-secondary); }
+.log-message { color: var(--el-text-color-primary); }
+.log-empty { padding: 40px; color: var(--el-text-color-secondary); text-align: center; }
+.logs-hint { margin-top: 8px; }
+@media (max-width: 760px) {
+  .logs-header { align-items: flex-start; flex-direction: column; }
+  .logs-actions { justify-content: flex-start; }
+}
 </style>

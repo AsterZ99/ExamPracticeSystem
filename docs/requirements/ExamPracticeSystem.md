@@ -435,6 +435,7 @@
 | AC39: 组卷配置编辑权限与校验 | 管理员可编辑任意试卷，试卷创建者可编辑自己的试卷；后端完整校验题型唯一、题库库存、自动组卷和总分=100，固定题目导入卷拒绝改组卷配置；更新后新会话使用新配置，历史会话快照不变 |
 | AC40: 首页架构图 | 登录用户在首页“关于系统”区域点击“查看系统架构”后可在弹框中查看架构图，也可新窗口打开；架构图静态资源随前端镜像发布，并随白天/黑夜/护眼主题保持可读 |
 | AC41: 通知红点与一键已读 | 未读数量在顶部通知按钮内绝对定位显示，不挤占主题切换、菜单或用户名；通知面板提供“一键已读”，同时处理个人通知和当前有效公告，成功后立即清除红点 |
+| AC42: 管理员日志查看与导出 | 管理员在系统健康页可查看限定条数的后端日志，默认自动滚动且可暂停；可下载限定条数的 `.log` 文件；普通用户访问日志接口返回 403；日志不记录题目答案、解析或请求密码 |
 
 ---
 
@@ -462,7 +463,7 @@
 | 背题模式 | 已实现 | 选择题库、按题型筛选（默认全量）、按答案选项筛选（单选题支持多选）、逐题浏览查看答案与解析、知识补充 |
 | 学情分析 | 已实现 | 分析仪表盘、每题分析、生成易错题题库、自由练习错题记录；正确率/易错题生成合并考试与练习已作答题；难题/高频错题可查看详情并提交知识补充 |
 | 管理员数据看板 | 已实现 | 用户答题题数排行、题库答题题数统计、最近提交记录，导航栏「数据看板」入口 |
-| 管理员健康页 | 已实现 | 系统健康状态、数据库连接探测、后端信息和系统资源，导航栏「系统健康」入口；首页系统资源对所有登录用户开放 |
+| 管理员健康页 | 已实现 | 系统健康状态、数据库连接探测、后端信息和系统资源，导航栏「系统健康」入口；支持最近 100/200/500/1000 条后端日志查看、默认自动滚动和纯文本导出；首页系统资源对所有登录用户开放 |
 | 背题模式 | 已实现 | 用户可浏览题库查看题目/答案/解析，无需作答；可提交知识补充，管理员审批后对全员可见 |
 | 知识补充 | 已实现 | 用户提交知识点补充（练习/考试/背题模式均可），管理员在「知识审批」页审批，批准后直接更新题目解析字段；支持用户编辑已有补充后重新提交审批；审批页一键采纳（不打开编辑对话框）+查看补充弹窗；采纳/驳回状态和意见会反馈给提交用户 |
 | 通知与公告 | 已实现 | 知识补充提交自动提醒管理员，采纳/驳回自动通知提交用户并展示审批意见；管理员可发布全局公告，用户通过顶部通知中心查看、单条标记或一键全部已读；未读红点采用固定触发区，不参与顶部布局挤占 |
@@ -814,5 +815,6 @@
 | 2026-09-10 | 细化已有内网实例升级指引：补充目标机 PowerShell 的备份、路径、镜像加载、源码解压、启动和失败排查命令，并说明旧版本没有 `.env` 时如何使用原数据库凭据创建配置 | L1 | README.md、docs/DEVELOPMENT.md、docs/* | `git diff --check`：通过；PowerShell 迁移命令片段解析：通过；`docker compose config --quiet`：通过 | 用户可按步骤在原 Compose 目录升级，备份文件先落到项目目录外；明确保留原 `.env`、项目名和 `pgdata` 卷，禁止 `down -v`、删除卷和误恢复数据库 | 目标机器路径和旧版本实际数据库凭据仍需由运维人员确认 |
 | 2026-09-10 | 增补 Ubuntu/Linux Docker Compose 迁移流程：改用 `backup.sh`、`docker load`、`tar` 和 `docker compose up -d --no-build`，修正全新部署中的 Windows 命令，并让导出脚本同步打印 Linux 操作提示 | L2 | README.md、docs/DEVELOPMENT.md、scripts/export-images.ps1、docs/* | `git diff --check`：通过；PowerShell 脚本解析：通过；Ubuntu bash 命令片段解析：通过；`docker compose config --quiet`：通过；迁移包重新生成：通过（约 234.5 MB） | Ubuntu 内网管理员可在原项目目录完成备份、镜像加载、源码更新和增量迁移；不覆盖 `.env`，不删除 `pgdata` 卷 | 目标服务器的实际目录、Docker 权限（是否需要 sudo）和旧数据库凭据仍需由运维人员确认 |
 | 2026-09-10 | 优化首页与统计页面响应，并统一多选答案逐项换行展示：`/about` 采用 5 秒进程内缓存和非阻塞 CPU 采样；个人/管理员看板复用已解析的历史快照；题库去重详情、考试结果、错题/练习/背题和知识审批统一使用答案格式化工具 | L3 | backend/app/api/v1/{about.py,analysis.py,questions.py,users.py}、frontend/src/{App.vue,utils/{time.ts,answers.ts},components/QuestionReviewDialog.vue,pages/{BrowseSession.vue,ExamDetail.vue,PracticeSession.vue,Wrongs.vue,admin/{Questions.vue,AdminSupplements.vue}}}、docs/* | `docker compose up -d --build backend frontend`：通过；`/about` 首次约 55ms、缓存请求约 8ms；最终逐项接口：`/about` 23ms、`/analysis/dashboard` 27ms、`/analysis/questions` 26ms、`/analysis/admin-dashboard` 27ms、个人看板 38ms、排行榜汇总 22ms；`compileall`、`pnpm run type-check`、`docker compose config --quiet`、`git diff --check`、smoke/知识补充/历史快照/解析快照回归：全部通过 | AC：首页统计加载、统计页响应和多选答案可读性；首页资源采样不再阻塞请求；删除用户/题库后的历史统计口径保持不变 | 首页/统计页尚需真实内网多用户并发压测；浏览器主题及多选换行建议人工验收 |
+| 2026-09-10 | 完善日志系统并在管理员健康页增加日志查看/导出：修复 Alembic 覆盖应用日志配置，统一应用与 Uvicorn 日志格式和北京时间；增加最近 5000 条内存环形日志、限定数量 API、自动滚动日志面板和纯文本导出；Docker 日志按 10 MB × 3 轮转；PostgreSQL 设置 `log_timezone=Asia/Shanghai`；移除题库导入日志中的答案、解析和 SQL 参数 | L3 | backend/{alembic/env.py,app/{main.py,api/v1/about.py,api/v1/questions.py,core/logging_config.py}}、docker-compose.yml、frontend/src/pages/admin/AdminHealth.vue、scripts/smoke-api.py、docs/* | `docker compose up -d --build backend frontend`：通过；容器实测应用/Uvicorn 请求日志和北京时间显示正常；`SHOW timezone/log_timezone` 均为 `Asia/Shanghai`；`compileall`、`pnpm run type-check`、`py_compile smoke-api.py`、`docker compose config --quiet`、`git diff --check`：通过；smoke/知识补充/历史快照/解析快照回归：全部通过；日志接口限流、管理员导出、普通用户 403：通过 | AC42；健康页默认自动滚动、可暂停、可选 100/200/500/1000 条并可导出 `.log`；应用日志不再被迁移配置吞掉，题库敏感内容不写入日志 | 内存日志仅覆盖当前后端进程，多个 worker 日志不汇总；浏览器视觉和长时间轮转效果仍建议人工验收 |
 
 最后更新：2026-09-10

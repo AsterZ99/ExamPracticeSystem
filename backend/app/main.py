@@ -62,28 +62,24 @@ app.add_middleware(
 )
 
 
+_QUIET_REQUEST_PATHS = {"/api/v1/about/health", "/api/v1/about/health/logs", "/api/v1/about/health/logs/export"}
+
+
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     start = time.perf_counter()
-    body = None
-    try:
-        # Read body for logging (only if small enough, avoid huge file uploads)
-        ct = request.headers.get("content-type", "")
-        if "multipart" not in ct and "octet-stream" not in ct:
-            body = await request.json() if request.method in ("POST", "PUT", "PATCH") else None
-    except Exception:
-        pass
 
     try:
         response = await call_next(request)
         elapsed = time.perf_counter() - start
         log_msg = f"{request.method} {request.url.path} -> {response.status_code} ({elapsed:.2f}s)"
-        if response.status_code >= 500:
-            logger.error(log_msg)
-        elif response.status_code >= 400:
-            logger.warning(log_msg)
-        else:
-            logger.info(log_msg)
+        if request.url.path not in _QUIET_REQUEST_PATHS or response.status_code >= 400:
+            if response.status_code >= 500:
+                logger.error(log_msg)
+            elif response.status_code >= 400:
+                logger.warning(log_msg)
+            else:
+                logger.info(log_msg)
         return response
     except Exception as exc:
         elapsed = time.perf_counter() - start
