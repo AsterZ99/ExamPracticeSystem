@@ -96,7 +96,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   │   ├── components/     # 可复用组件
 │   │   │   ├── SupplementSubmit.vue  # 知识补充提交组件
 │   │   │   ├── QuestionReviewDialog.vue # 题目/错题详情与知识补充
-│   │   │   └── NotificationCenter.vue # 用户通知中心
+│   │   │   └── NotificationCenter.vue # 用户通知中心（未读红点与一键已读）
 │   │   │   ├── Changelog.vue # 更新日志
 │   │   │   └── Feedback.vue # 公共需求/BUG 反馈墙与留言
 │   │   ├── pages/          # 页面组件
@@ -126,6 +126,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   │   ├── services/       # HTTP 请求封装（http.ts）
 │   │   └── types/          # TypeScript 接口定义
 │   ├── Dockerfile          # 前端多阶段构建镜像（node:22-alpine → nginx:alpine）
+│   ├── public/architecture-diagram.html # 首页弹框使用的自包含架构图
 │   ├── nginx.conf          # Nginx 反向代理 /api/ 到后端
 │   ├── .dockerignore
 │   └── package.json
@@ -352,6 +353,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/exams** – 获取所有组卷列表（含 sections 配置；用户可见 official + shared + 本人创建）
 - **POST /api/v1/exams** – 创建组卷（手动模式的 sections 定义题型/题数/每题分值，总分必须=100；自动模式传 `auto_compose=true`，sections 只需定义题型/每题分值，后端按题库库存自动计算题数并确保总分=100；`question_type` 不允许重复，重复返回 400；支持 `visibility` 字段）；支持 `shuffle_options` 字段（打乱选项顺序）
 - **GET /api/v1/exams/{id}** – 获取组卷信息（含 sections）
+- **PUT /api/v1/exams/{id}** – 更新试卷名称、时长、打乱选项或完整组卷配置；管理员可更新任意试卷，创建者可更新自己的试卷；sections 更新会重新校验题型唯一、题库库存、自动组卷和总分=100，固定题目导入卷不支持改组卷配置
 - **GET /api/v1/exams/{id}/questions** – 兼容旧客户端：根据 sections 从题库随机抽取题目并返回题目/选项/分值，但不返回答案和解析；当试卷 `shuffle_options=true` 时，单选题/多选题选项顺序随机打乱。正式考试应使用 `/start`，因为该接口每次请求可能重新抽题
 - **POST /api/v1/exams/{id}/start** – 创建考试会话（201），返回固定题目快照、`session_id`、`started_at` 和 `expires_at`；开始考试的题目响应会隐藏答案和解析，提交后由服务端结果返回
 - **PATCH /api/v1/exams/{id}/visibility** – 更新试卷可见性（创建者可切换 private↔shared，管理员可设 official）
@@ -474,7 +476,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 ### 5.3 状态管理
 - Pinia `useUserStore`：token、用户信息、登录/登出/注册
-- `NotificationCenter.vue`：加载个人通知和全局公告、未读数、标记已读
+- `NotificationCenter.vue`：加载个人通知和全局公告、固定触发区未读红点、单条标记已读和一键全部已读；App 顶部工具区在窄屏独立成行，避免通知数量挤占导航
 
 ### 5.4 HTTP 服务封装
 - `frontend/src/services/http.ts`：Axios 实例，自动附加 JWT 请求头；access token 失效时自动刷新并重试，交卷认证失败不清除考试状态；错误日志不输出请求体

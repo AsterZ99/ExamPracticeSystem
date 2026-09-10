@@ -197,6 +197,12 @@ def main() -> int:
         {"username": user_a["username"], "password": user_password},
     ).data
     user = plain.with_token(user_a_login["access_token"])
+    user_b_login = plain.request(
+        "POST",
+        "/users/login",
+        {"username": user_b["username"], "password": user_password},
+    ).data
+    user_b_client = plain.with_token(user_b_login["access_token"])
 
     reset_request = plain.request(
         "POST", "/users/forgot-password", {"username": user_a["username"]}
@@ -500,6 +506,73 @@ def main() -> int:
         "Exam question score should use section score_per_question, not question-bank score",
     )
 
+    creator_exam = user.request(
+        "POST",
+        "/exams",
+        {
+            "name": f"Smoke Creator Editable Exam {suffix}",
+            "visibility": "private",
+            "bank_id": bank["id"],
+            "sections": [
+                {"question_type": "single", "question_count": 1, "score_per_question": 50},
+                {"question_type": "multiple", "question_count": 1, "score_per_question": 50},
+            ],
+        },
+        expected=201,
+    ).data
+    creator_updated = user.request(
+        "PUT",
+        f"/exams/{creator_exam['id']}",
+        {
+            "sections": [
+                {"question_type": "single", "question_count": 1, "score_per_question": 25},
+                {"question_type": "multiple", "question_count": 1, "score_per_question": 75},
+            ],
+        },
+    ).data
+    expect(
+        sum(section["question_count"] * section["score_per_question"] for section in creator_updated["sections"]) == 100
+        and next(section for section in creator_updated["sections"] if section["question_type"] == "multiple")["score_per_question"] == 75,
+        "Exam creator should be able to update a complete composition configuration",
+    )
+    user_b_client.request(
+        "PUT",
+        f"/exams/{creator_exam['id']}",
+        {"sections": [{"question_type": "single", "question_count": 1, "score_per_question": 100}]},
+        expected=403,
+    )
+    admin_updated = admin.request(
+        "PUT",
+        f"/exams/{exam['id']}",
+        {
+            "sections": [
+                {"question_type": "single", "question_count": 1, "score_per_question": 40},
+                {"question_type": "multiple", "question_count": 1, "score_per_question": 60},
+            ],
+            "shuffle_options": True,
+        },
+    ).data
+    expect(
+        sum(section["question_count"] * section["score_per_question"] for section in admin_updated["sections"]) == 100
+        and admin_updated["shuffle_options"] is True,
+        "Administrator should be able to update another user's composition configuration",
+    )
+    updated_session = user.request("POST", f"/exams/{exam['id']}/start", expected=201).data
+    updated_scores = {question["id"]: question["score"] for question in updated_session["questions"]}
+    expect(
+        sorted(updated_scores.values()) == [40, 60],
+        "A new exam session should use the updated composition scores",
+    )
+    user.request(
+        "POST",
+        f"/exams/{exam['id']}/submit",
+        {
+            "question_ids": [question["id"] for question in updated_session["questions"]],
+            "session_id": updated_session["session_id"],
+            "answers": {},
+        },
+    )
+
     admin.request(
         "PUT",
         f"/questions/{single['id']}",
@@ -616,13 +689,6 @@ def main() -> int:
         },
         expected=201,
     ).data
-    user_b_client = plain.with_token(
-        plain.request(
-            "POST",
-            "/users/login",
-            {"username": user_b["username"], "password": user_password},
-        ).data["access_token"]
-    )
     practice_event_id = f"smoke-practice-{suffix}"
     practice_payload = {
         "bank_id": other_bank["id"],

@@ -1,7 +1,7 @@
 <template>
   <div id="app">
     <el-container v-if="store.token">
-      <el-header>
+      <el-header class="app-header">
         <div class="header-inner">
           <el-menu mode="horizontal" router class="nav-menu">
             <el-menu-item index="/">首页</el-menu-item>
@@ -19,38 +19,41 @@
                 <el-menu-item index="/admin/dashboard">数据看板</el-menu-item>
                 <el-menu-item index="/admin/health">系统健康</el-menu-item>
                 <el-menu-item index="/admin/supplements">
-                  <span>知识审批</span>
-                  <el-badge
-                    :value="pendingSupplementCount"
-                    :hidden="pendingSupplementCount === 0"
-                    :max="99"
-                    class="pending-supplement-badge"
-                  />
+                  <span class="admin-menu-item-label">知识审批</span>
+                  <span v-if="pendingSupplementCount > 0" class="admin-menu-count">
+                    {{ pendingSupplementCount > 99 ? '99+' : pendingSupplementCount }}
+                  </span>
                 </el-menu-item>
                 <el-menu-item index="/admin/announcements">系统公告</el-menu-item>
                 <el-menu-item index="/admin/feedback">
-                  <span>反馈处理</span>
-                  <el-badge :value="pendingFeedbackCount" :hidden="pendingFeedbackCount === 0" :max="99" class="pending-supplement-badge" />
+                  <span class="admin-menu-item-label">反馈处理</span>
+                  <span v-if="pendingFeedbackCount > 0" class="admin-menu-count">
+                    {{ pendingFeedbackCount > 99 ? '99+' : pendingFeedbackCount }}
+                  </span>
                 </el-menu-item>
                 <el-menu-item index="/admin">题库管理</el-menu-item>
                 <el-menu-item index="/admin/users">用户管理</el-menu-item>
               </el-sub-menu>
           </el-menu>
-          <div class="theme-switcher">
-            <el-segmented :model-value="themeStore.theme" :options="themeOptions" @change="themeStore.setTheme" />
-          </div>
-          <NotificationCenter v-if="store.user" />
-          <div class="user-info">
-            <el-dropdown trigger="click">
-              <span class="user-dropdown">
-                <el-avatar :size="28">{{ store.user?.username?.charAt(0).toUpperCase() }}</el-avatar>
-                <span class="username">{{ store.user?.username }}</span>
-              </span>
-              <template #dropdown>
-                <el-dropdown-item @click="showPassword = true">修改密码</el-dropdown-item>
-                <el-dropdown-item @click="handleLogout">退出登录</el-dropdown-item>
-              </template>
-            </el-dropdown>
+          <div class="header-tools">
+            <div class="theme-switcher">
+              <el-segmented size="small" :model-value="themeStore.theme" :options="themeOptions" @change="themeStore.setTheme" />
+            </div>
+            <div class="notification-center">
+              <NotificationCenter v-if="store.user" />
+            </div>
+            <div class="user-info">
+              <el-dropdown trigger="click">
+                <span class="user-dropdown">
+                  <el-avatar :size="28">{{ store.user?.username?.charAt(0).toUpperCase() }}</el-avatar>
+                  <span class="username">{{ store.user?.username }}</span>
+                </span>
+                <template #dropdown>
+                  <el-dropdown-item @click="showPassword = true">修改密码</el-dropdown-item>
+                  <el-dropdown-item @click="handleLogout">退出登录</el-dropdown-item>
+                </template>
+              </el-dropdown>
+            </div>
           </div>
         </div>
       </el-header>
@@ -181,13 +184,31 @@ function handleLogout() {
 <style>
 @import 'element-plus/theme-chalk/dark/css-vars.css';
 
-.header-inner { display: flex; align-items: center; justify-content: space-between; height: 100%; }
-.nav-menu { flex: 1; border-bottom: none !important; }
-.theme-switcher { flex-shrink: 0; margin: 0 12px; }
-.user-info { flex-shrink: 0; margin-left: 4px; }
-.pending-supplement-badge { margin-left: 8px; }
+.app-header { height: auto !important; min-height: 60px; padding: 0 20px; overflow: visible; position: relative; z-index: 10; }
+.header-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'nav tools'; align-items: center; gap: 8px; min-width: 0; min-height: 60px; }
+.nav-menu { grid-area: nav; min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; border-bottom: none !important; white-space: nowrap; }
+.nav-menu > .el-menu-item, .nav-menu > .el-sub-menu { flex-shrink: 0; }
+.header-tools { grid-area: tools; display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; }
+.theme-switcher { flex: 0 0 auto; }
+.notification-center { display: flex; align-items: center; justify-content: center; flex: 0 0 40px; width: 40px; min-width: 40px; }
+.user-info { flex: 0 1 auto; min-width: 0; margin-left: 2px; }
+.el-menu-item { position: relative; }
+.admin-menu-item-label { display: block; min-width: 0; padding-right: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-menu-count { position: absolute; top: 50%; right: 12px; z-index: 1; min-width: 18px; height: 18px; padding: 0 4px; border: 2px solid var(--el-menu-bg-color, var(--el-bg-color-overlay)); border-radius: 10px; background: var(--el-color-danger); color: #fff; font-size: 11px; font-weight: 700; line-height: 14px; text-align: center; transform: translateY(-50%); box-sizing: border-box; }
 .user-dropdown { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.username { font-size: 14px; color: var(--el-text-color-primary); }
+.username { display: block; max-width: 120px; overflow: hidden; font-size: 14px; color: var(--el-text-color-primary); text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 1120px) {
+  .app-header { padding: 8px 12px; }
+  .header-inner { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'tools' 'nav'; gap: 6px; }
+  .header-tools { justify-content: flex-end; min-height: 36px; }
+  .nav-menu { width: 100%; }
+}
+
+@media (max-width: 560px) {
+  .theme-switcher .el-segmented { max-width: 150px; }
+  .username { max-width: 72px; }
+}
 
 /* dark mode text readability fixes */
 .theme-dark .el-menu-item { --el-menu-text-color: #cfd3dc; }

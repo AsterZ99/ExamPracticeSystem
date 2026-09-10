@@ -106,6 +106,66 @@ def _auto_compose_counts(
     return list(counts)
 
 
+def _resolve_exam_sections(
+    db: Session,
+    bank_id: int | None,
+    sections: list,
+    auto_compose: bool,
+) -> list[tuple[object, int]]:
+    """Validate and resolve a complete exam composition configuration.
+
+    Creation and editing must use the same rules.  In particular, automatic
+    composition stores the calculated counts in ``exam_sections`` so later
+    sessions use the exact configuration that was accepted by the server.
+    """
+    section_types = [section.question_type for section in sections]
+    if len(section_types) != len(set(section_types)):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Duplicate question_type in sections",
+        )
+
+    if not auto_compose and any(section.question_count is None for section in sections):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Manual composition requires question_count for every section",
+        )
+
+    if auto_compose:
+        available_counts = _available_question_counts(db, bank_id, section_types)
+        counts = _auto_compose_counts(sections, available_counts)
+        resolved_sections = list(zip(sections, counts))
+    else:
+        resolved_sections = [
+            (section, int(section.question_count))
+            for section in sections
+            if section.question_count is not None
+        ]
+
+    total = sum(count * section.score_per_question for section, count in resolved_sections)
+    if total != 100:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Total score must be 100, got {total}",
+        )
+
+    for section, question_count in resolved_sections:
+        query = db.query(Question).filter(Question.type == section.question_type)
+        if bank_id is not None:
+            query = query.filter(Question.bank_id == bank_id)
+        available = query.count()
+        if available < question_count:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Not enough '{section.question_type}' questions in bank "
+                    f"(need {question_count}, have {available})"
+                ),
+            )
+
+    return resolved_sections
+
+
 def _select_exam_questions(exam: Exam, db: Session) -> list[tuple[Question, int]]:
     """Select one immutable question set and its exam-owned scores."""
     sections = db.query(ExamSection).filter(ExamSection.exam_id == exam.id).all()
@@ -229,37 +289,12 @@ def create_exam(
     if visibility == "official" and (not user or user.role != "admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admin can create official exams")
 
-    section_types = [s.question_type for s in body.sections]
-    if len(section_types) != len(set(section_types)):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="Duplicate question_type in sections")
-
-    if not body.auto_compose and any(s.question_count is None for s in body.sections):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="Manual composition requires question_count for every section")
-
-    if body.auto_compose:
-        available_counts = _available_question_counts(db, body.bank_id, section_types)
-        auto_counts = _auto_compose_counts(body.sections, available_counts)
-        resolved_sections = list(zip(body.sections, auto_counts))
-    else:
-        resolved_sections = [(section, section.question_count) for section in body.sections]
-
-    total = sum(count * section.score_per_question for section, count in resolved_sections)
-    if total != 100:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=f"Total score must be 100, got {total}")
-
-    for s, question_count in resolved_sections:
-        q_filter = [Question.type == s.question_type]
-        if body.bank_id is not None:
-            q_filter.append(Question.bank_id == body.bank_id)
-        count = db.query(Question).filter(*q_filter).count()
-        if count < question_count:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Not enough '{s.question_type}' questions in bank (need {question_count}, have {count})",
-            )
+    resolved_sections = _resolve_exam_sections(
+        db,
+        body.bank_id,
+        body.sections,
+        body.auto_compose,
+    )
 
     exam = Exam(
         name=body.name,
@@ -564,13 +599,49 @@ def update_exam(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
     if current_user.role != "admin" and exam.creator_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to edit this exam")
+    if body.sections is not None:
+        if exam.question_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="固定题目试卷不支持编辑组卷配置，请重新创建试卷",
+            )
+        auto_compose = exam.auto_compose if body.auto_compose is None else body.auto_compose
+        resolved_sections = _resolve_exam_sections(
+            db,
+            exam.bank_id,
+            body.sections,
+            auto_compose,
+        )
+        db.query(ExamSection).filter(ExamSection.exam_id == exam.id).delete(
+            synchronize_session=False,
+        )
+        for section, question_count in resolved_sections:
+            db.add(ExamSection(
+                exam_id=exam.id,
+                question_type=section.question_type,
+                question_count=question_count,
+                score_per_question=section.score_per_question,
+            ))
+        exam.auto_compose = auto_compose
+    elif body.auto_compose is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="修改组卷方式时必须同时提交完整 sections 配置",
+        )
     if body.name is not None:
         exam.name = body.name
     if body.duration_minutes is not None:
         exam.duration_minutes = body.duration_minutes
+    if body.shuffle_options is not None:
+        exam.shuffle_options = body.shuffle_options
     db.commit()
-    db.refresh(exam)
-    return _exam_to_out(exam)
+    updated_exam = (
+        db.query(Exam)
+        .options(selectinload(Exam.sections))
+        .filter(Exam.id == exam.id)
+        .first()
+    )
+    return _exam_to_out(updated_exam or exam)
 
 
 @router.delete("/{exam_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -58,17 +58,45 @@
       </el-col>
     </el-row>
 
-    <el-card class="desc-card">
-      <template #header><span class="section-title">📋 关于系统</span></template>
+      <el-card class="desc-card">
+      <template #header>
+        <div class="desc-header">
+          <span class="section-title">📋 关于系统</span>
+          <el-button type="primary" plain size="small" @click="showArchitecture = true">查看系统架构</el-button>
+        </div>
+      </template>
       <p>本系统为局域网考试练习平台，支持多用户同时在线使用。系统采用前后端分离架构，前端基于 Vue 3 + Element Plus 构建，后端使用 FastAPI + SQLAlchemy，数据库采用 PostgreSQL 16，通过 Docker Compose 一键部署。</p>
       <p>核心功能包括：多题库管理、智能组卷（按题型/题数/分值配置）、限时练习、自动批改、错题本、个人看板、全局/组卷排行榜、考试/练习/背题模式等。</p>
     </el-card>
+
+    <el-dialog
+      v-model="showArchitecture"
+      title="系统架构图"
+      width="min(1400px, 96vw)"
+      top="4vh"
+      destroy-on-close
+      class="architecture-dialog"
+    >
+      <iframe
+        :key="architectureSrc"
+        :src="architectureSrc"
+        title="考试练习系统架构图"
+        class="architecture-frame"
+      />
+      <template #footer>
+        <el-button @click="showArchitecture = false">关闭</el-button>
+        <el-button type="primary" tag="a" :href="architectureSrc" target="_blank" rel="noopener noreferrer">
+          在新窗口打开
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import http from '../services/http'
+import { useThemeStore } from '../store/theme'
 const menu = [
   { path: '/exams', label: '考试模式', icon: '📋' },
   { path: '/practice', label: '练习模式', icon: '✏️' },
@@ -102,7 +130,17 @@ interface AboutData {
 }
 
 const data = ref<AboutData | null>(null)
+const themeStore = useThemeStore()
+const showArchitecture = ref(false)
 let timer: ReturnType<typeof setInterval> | null = null
+
+const architectureSrc = computed(() => {
+  // Archify supports light/dark embeds.  Eyecare uses the light diagram so
+  // its text remains readable while the surrounding dialog follows the app
+  // theme.
+  const diagramTheme = themeStore.theme === 'dark' ? 'dark' : 'light'
+  return `/architecture-diagram.html?embed=1&theme=${diagramTheme}`
+})
 
 function fmtBytes(bytes: number): string {
   if (bytes === 0) return '0 B'
@@ -228,6 +266,16 @@ onUnmounted(() => {
 .badge-value { font-weight: 600; color: var(--el-text-color-primary); }
 
 .desc-card { margin-bottom: 20px; }
+.desc-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .desc-card p { font-size: 14px; line-height: 1.8; color: var(--el-text-color-regular); margin: 0 0 8px; }
 .desc-card p:last-child { margin-bottom: 0; }
+.architecture-frame { display: block; width: 100%; height: min(68vh, 780px); border: 1px solid var(--el-border-color-light); border-radius: 6px; background: var(--el-bg-color-page); }
+</style>
+
+<style>
+.architecture-dialog .el-dialog__body { padding-top: 0; }
+@media (max-width: 700px) {
+  .architecture-dialog .el-dialog { width: 96vw !important; }
+  .architecture-frame { height: 62vh; }
+}
 </style>

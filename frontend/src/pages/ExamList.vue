@@ -27,6 +27,7 @@
         <template #default="{ row }">
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
           <el-button v-if="isAdmin" type="success" size="small" @click="showRankings(row)">成绩</el-button>
+          <el-button v-if="canEditExam(row) && row.sections?.length" @click="openEdit(row)" size="small" type="success">编辑组卷</el-button>
           <el-button v-if="isAdmin" @click="openRename(row)" size="small" type="warning">重命名</el-button>
           <el-button v-if="isAdmin" @click="handleDelete(row)" size="small" type="danger">删除</el-button>
         </template>
@@ -55,6 +56,7 @@
         <el-table-column label="操作" width="260">
           <template #default="{ row }">
             <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
+            <el-button v-if="canEditExam(row) && row.sections?.length" @click="openEdit(row)" size="small" type="success">编辑组卷</el-button>
             <el-button v-if="isAdmin" @click="openRename(row)" size="small" type="warning">重命名</el-button>
             <el-button v-if="isAdmin" @click="handleDelete(row)" size="small" type="danger">删除</el-button>
           </template>
@@ -90,6 +92,7 @@
           <el-button @click="$router.push(`/exams/${row.id}`)" type="primary" size="small">开始练习</el-button>
           <el-button v-if="row.visibility === 'private'" @click="changeVisibility(row, 'shared')" size="small" type="success">分享</el-button>
           <el-button v-if="row.visibility === 'shared'" @click="changeVisibility(row, 'private')" size="small" type="info">取消分享</el-button>
+          <el-button v-if="canEditExam(row) && row.sections?.length" @click="openEdit(row)" size="small" type="success">编辑组卷</el-button>
           <el-button @click="openRename(row)" size="small" type="warning">重命名</el-button>
           <el-button @click="handleDelete(row)" size="small" type="danger">删除</el-button>
         </template>
@@ -98,12 +101,13 @@
 
     <el-empty v-if="!officialExams.length && !personalExams.length && !sharedExams.length" description="暂无组卷" />
 
-    <el-dialog v-model="showCreate" :title="createMode === 'official' ? '创建官方试卷' : '创建个人试卷'" width="520px">
+    <el-dialog v-model="showCreate" :title="examDialogTitle" width="520px">
       <el-form :model="form" label-width="100px">
         <el-form-item label="所属题库">
-          <el-select v-model="form.bank_id" placeholder="请选择题库" style="width:300px">
+          <el-select v-model="form.bank_id" placeholder="请选择题库" style="width:300px" :disabled="Boolean(editingExam)">
             <el-option v-for="b in banks" :key="b.id" :label="b.name" :value="b.id" />
           </el-select>
+          <div v-if="editingExam" class="form-hint">编辑时不允许更换题库，避免改变历史试卷含义。</div>
         </el-form-item>
         <el-form-item label="试卷名称">
           <el-input v-model="form.name" placeholder="输入试卷名称" />
@@ -172,7 +176,7 @@
 
       <template #footer>
         <el-button @click="showCreate = false">取消</el-button>
-        <el-button type="primary" @click="createExam" :disabled="!canCreate" :loading="creating">创建</el-button>
+        <el-button type="primary" @click="saveExam" :disabled="!canCreate" :loading="creating">{{ editingExam ? '保存配置' : '创建' }}</el-button>
       </template>
     </el-dialog>
 
@@ -265,6 +269,7 @@ const banks = ref<QuestionBank[]>([])
 const showCreate = ref(false)
 const creating = ref(false)
 const createMode = ref<'official' | 'personal'>('personal')
+const editingExam = ref<Exam | null>(null)
 
 const typeLabels: Record<string, string> = {
   single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题',
@@ -356,6 +361,13 @@ const officialExams = computed(() => exams.value.filter((e) => e.visibility === 
 const sharedExams = computed(() => exams.value.filter((e) => e.visibility === 'shared' && e.creator_id !== userStore.user?.id))
 const personalExams = computed(() => exams.value.filter((e) => e.creator_id === userStore.user?.id))
 
+const canEditExam = (exam: Exam): boolean => isAdmin.value || exam.creator_id === userStore.user?.id
+
+const examDialogTitle = computed(() => {
+  if (editingExam.value) return `编辑组卷配置 - ${editingExam.value.name}`
+  return createMode.value === 'official' ? '创建官方试卷' : '创建个人试卷'
+})
+
 const form = ref({
   name: '',
   durationMinutes: 30,
@@ -411,6 +423,7 @@ function bankName(id: number | null): string {
 }
 
 function openCreate(official: boolean) {
+  editingExam.value = null
   createMode.value = official ? 'official' : 'personal'
   form.value.name = ''
   form.value.durationMinutes = 30
@@ -423,6 +436,28 @@ function openCreate(official: boolean) {
   if (form.value.bank_id) {
     loadBankStats(form.value.bank_id)
   }
+}
+
+function openEdit(exam: Exam) {
+  if (!canEditExam(exam) || !exam.sections?.length) return
+  editingExam.value = exam
+  form.value.name = exam.name
+  form.value.durationMinutes = exam.duration_minutes || 30
+  form.value.shuffleOptions = exam.shuffle_options
+  form.value.bank_id = exam.bank_id
+  form.value.mode = exam.auto_compose ? 'auto' : 'manual'
+  const sectionMap = new Map(exam.sections.map((section) => [section.question_type, section]))
+  form.value.sections = types.map((type): SectionDraft => {
+    const section = sectionMap.get(type)
+    return {
+      type,
+      enabled: Boolean(section),
+      count: section?.question_count ?? 0,
+      score: section?.score_per_question ?? 2,
+    }
+  })
+  showCreate.value = true
+  if (form.value.bank_id) void loadBankStats(form.value.bank_id)
 }
 
 async function changeVisibility(exam: Exam, target: string) {
@@ -455,7 +490,7 @@ async function exportResults(examId: number) {
   URL.revokeObjectURL(url)
 }
 
-async function createExam() {
+async function saveExam() {
   creating.value = true
   try {
     const activeSections = form.value.sections.filter((s) => form.value.mode === 'auto' ? s.enabled : s.count > 0)
@@ -463,17 +498,26 @@ async function createExam() {
       ? { question_type: s.type, score_per_question: s.score }
       : { question_type: s.type, question_count: s.count, score_per_question: s.score })
 
-    await http.post('/exams', {
+    const payload = {
       name: form.value.name,
       duration_minutes: form.value.durationMinutes,
-      bank_id: form.value.bank_id,
       sections,
       auto_compose: form.value.mode === 'auto',
-      visibility: createMode.value === 'official' ? 'official' : 'private',
       shuffle_options: form.value.shuffleOptions,
-    })
-    ElMessage.success(createMode.value === 'official' ? '官方试卷创建成功' : '个人试卷创建成功')
+    }
+    if (editingExam.value) {
+      await http.put(`/exams/${editingExam.value.id}`, payload)
+      ElMessage.success('组卷配置已更新')
+    } else {
+      await http.post('/exams', {
+        ...payload,
+        bank_id: form.value.bank_id,
+        visibility: createMode.value === 'official' ? 'official' : 'private',
+      })
+      ElMessage.success(createMode.value === 'official' ? '官方试卷创建成功' : '个人试卷创建成功')
+    }
     showCreate.value = false
+    editingExam.value = null
     const res = await http.get('/exams')
     exams.value = res.data
   } finally {
@@ -547,6 +591,7 @@ async function handleDelete(exam: Exam) {
 .detail-section-formula { color: var(--el-text-color-regular); }
 .detail-section-total { margin-left: auto; font-weight: 600; color: var(--el-text-color-primary); }
 .detail-total { display: flex; justify-content: space-between; font-size: 16px; font-weight: 700; color: var(--el-color-primary); }
+.form-hint { margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }
 .bank-hint { font-size: 12px; color: var(--el-text-color-secondary); font-weight: 400; margin-left: 4px; }
 .over-limit-input :deep(.el-input__wrapper) { box-shadow: 0 0 0 1px var(--el-color-danger) inset; }
 .over-limit-warning { color: var(--el-color-danger); font-size: 12px; margin-left: 8px; white-space: nowrap; }

@@ -24,6 +24,12 @@ class ExamCreate(BaseModel):
 class ExamUpdate(BaseModel):
     name: str | None = None
     duration_minutes: int | None = Field(None, ge=1)
+    # A section update replaces the complete composition configuration.  The
+    # API deliberately does not accept a partial section list: total score,
+    # duplicate types and bank capacity must be validated as one unit.
+    sections: list[ExamSectionCreate] | None = Field(None, min_length=1)
+    auto_compose: bool | None = None
+    shuffle_options: bool | None = None
 
 
 class VisibilityUpdate(BaseModel):
