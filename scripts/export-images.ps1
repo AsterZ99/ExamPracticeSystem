@@ -3,6 +3,9 @@
     导出 Docker 镜像+源码归档，供内网迁移使用。
     在有网络的机器上运行，生成三份 tar（postgres + backend + frontend）+ 源码归档到 migration_package/。
     数据库备份请使用 scripts/backup.ps1 单独执行。
+.DESCRIPTION
+    迁移包不包含真实 .env，也不包含数据库数据。已有内网实例升级时，必须保留目标机器原有的 .env、Compose 项目名和 pgdata 数据卷。
+    该脚本只导出应用镜像和源码，绝不会执行 docker compose down -v 或删除数据库卷。
 .PARAMETER NoBuild
     跳过 docker compose build（使用已有镜像）
 .PARAMETER NoArchive
@@ -65,13 +68,22 @@ foreach ($entry in $images.GetEnumerator()) {
 
 # --- Step 4: Export source archive ---
 if (-not $NoArchive) {
-    Write-Host "[4/4] Exporting source code archive..."
+    Write-Host "[4/5] Exporting source code archive..."
     Set-Location $ProjectRoot
     $archiveFile = Join-Path $OutputDir "exam-system-source.tar"
     git archive --format=tar --output=$archiveFile HEAD
     if ($LASTEXITCODE -ne 0) { throw "git archive failed" }
     Write-Host "      Saved: $archiveFile ($((Get-Item $archiveFile).Length / 1KB -as [int]) KB)"
 }
+
+# --- Step 5: Export safe environment template ---
+$envExample = Join-Path $ProjectRoot ".env.example"
+if (-not (Test-Path -LiteralPath $envExample)) {
+    throw ".env.example not found: $envExample"
+}
+$envTemplate = Join-Path $OutputDir ".env.example"
+Copy-Item -LiteralPath $envExample -Destination $envTemplate -Force
+Write-Host "[5/5] Copied .env.example template (real .env is intentionally excluded)."
 
 # --- Summary ---
 $Elapsed = (Get-Date) - $Start
@@ -93,13 +105,15 @@ Write-Host "========================================"
 Write-Host ""
 Write-Host "--- 内网迁移步骤 ---"
 Write-Host "1. 拷贝整个 $OutputDir 目录到内网机器"
-Write-Host "2. 加载镜像:"
+Write-Host "2. 已有系统先使用目标机器当前 .env 做数据库备份；不要使用开发机 .env 覆盖它"
+Write-Host "3. 加载镜像:"
 Get-ChildItem $OutputDir -Filter "*.tar" | Where-Object { $_.Name -ne "exam-system-source.tar" } | ForEach-Object {
     Write-Host "   docker load -i $OutputDir\$($_.Name)"
 }
-Write-Host "3. 解压源码:"
+Write-Host "4. 在原 Compose 项目目录更新源码（保留原 .env、项目名和 pgdata 卷）:"
 Write-Host "   tar xf $OutputDir\exam-system-source.tar"
-Write-Host "4. 启动:"
-Write-Host "   docker compose up -d"
-Write-Host "5. (可选) 恢复数据库:"
+Write-Host "5. 启动/更新应用（增量执行 Alembic 迁移，不删除数据库）:"
+Write-Host "   docker compose up -d --no-build"
+Write-Host "6. 仅在新部署或明确恢复场景使用数据库备份:"
 Write-Host "   .\scripts\restore.ps1 -InputPath backup_*.sql"
+Write-Host "   禁止对已有内网实例执行 docker compose down -v、docker volume rm 或使用开发机 .env。"

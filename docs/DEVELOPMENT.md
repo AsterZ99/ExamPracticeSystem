@@ -515,19 +515,35 @@ uv run alembic revision --autogenerate -m "描述变更"
 
 启动后访问 `http://<局域网IP>:4074`。
 
-### 6.2 服务说明
+### 6.2 已有内网实例升级（数据库安全要求）
+
+内网已有数据时，升级只替换应用镜像和源码，不重建数据库：
+
+1. 在目标机器使用原有 `.env` 执行 `scripts/backup.ps1`，确认备份文件可保存后再升级。
+2. 保留原 Compose 项目名、项目目录和 `pgdata` Docker volume；迁移包中的 `.env.example` 不能替换目标机真实 `.env`。
+3. 加载迁移包中的镜像，在原 Compose 项目目录执行：
+
+```bash
+docker compose up -d --no-build
+```
+
+后端启动时会自动执行增量 `alembic upgrade head`。不要执行 `docker compose down -v`、`docker volume rm`、`docker system prune --volumes`，也不要使用开发机的 `DATABASE_URL`、`POSTGRES_PASSWORD` 或 `SECRET_KEY` 覆盖目标配置。升级已有实例时不要执行 `restore.ps1`；该脚本只用于明确的数据恢复操作，并会覆盖目标数据库。
+
+全新部署才可以从 `.env.example` 创建 `.env`。`scripts/export-images.ps1` 只会将 `.env.example` 放入迁移包，不会复制真实 `.env` 或数据库内容。
+
+### 6.3 服务说明
 | 服务 | 镜像 | 端口映射 | 说明 |
 |------|------|---------|------|
 | db | postgres:16-alpine | — | PostgreSQL 数据库，凭据由 `.env` 提供，数据持久化到 `pgdata` 卷 |
 | backend | 本地构建 | `${BACKEND_PORT:-8000}:8000` | FastAPI + Uvicorn，自动 Alembic 迁移 + 种子管理员；宿主机端口冲突时可设置 `BACKEND_PORT` |
 | frontend | 本地构建 | 4074:80 | Nginx 托管前端静态文件 + 反向代理 `/api/` |
 
-### 6.3 手动部署
+### 6.4 手动部署
 - **前端**：`cd frontend && pnpm install && pnpm run build`，将 `dist/` 部署到 Nginx
 - **后端**：`cd backend && uv sync && uv run uvicorn app.main:app --host 0.0.0.0 --port 8000`
 - **数据库**：`docker compose up -d db` 或本地安装 PostgreSQL
 
-### 6.4 备份与恢复
+### 6.5 备份与恢复
 
 提供 PowerShell (`.ps1`) 和 Shell (`.sh`) 两份脚本，支持 Docker 和本地 PostgreSQL 两种模式。
 

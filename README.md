@@ -55,9 +55,23 @@ pnpm run dev
 .\scripts\backup.ps1
 ```
 
-产物在 `migration_package/` + 一个 `.sql` 备份文件，拷贝到目标离线机器。
+产物在 `migration_package/` + 一个 `.sql` 备份文件，拷贝到目标离线机器。迁移包只包含 `.env.example`，不包含任何真实 `.env` 或数据库数据。
 
-### 部署到离线机器
+### 已有内网系统升级（保留原数据库）
+
+升级已有内网实例时，必须在目标机器上操作：
+
+1. 先使用目标机器原有的 `.env` 执行数据库备份；不要用开发机 `.env` 覆盖目标配置。
+2. 保留原 Compose 项目目录名、项目名和 `pgdata` 数据卷。源码归档应解压到原项目目录，或先在临时目录解压后覆盖应用源码，并保留原 `.env`。
+3. 加载迁移包中的三个镜像，然后执行：
+
+```bash
+docker compose up -d --no-build
+```
+
+后端启动时会自动执行增量 Alembic 迁移。升级过程不需要恢复 SQL 备份，也不要执行 `docker compose down -v`、`docker volume rm` 或任何带 `--volumes` 的清理命令，否则可能删除原数据库。
+
+### 全新部署到离线机器
 
 ```bash
 # 1. 加载镜像
@@ -68,10 +82,14 @@ docker load -i migration_package/exam-frontend.tar
 # 2. 解压源码
 tar xf migration_package/exam-system-source.tar
 
-# 3. 启动服务（会自动建表+种子管理员）
-docker compose up -d
+# 3. 创建新部署配置（不要用于已有内网实例）
+copy migration_package/.env.example .env
+# 编辑 .env，设置数据库密码、DATABASE_URL、SECRET_KEY 和 ADMIN_PASSWORD
 
-# 4. 恢复数据（如有备份）
+# 4. 启动服务（会自动建表+种子管理员）
+docker compose up -d --no-build
+
+# 5. 仅在明确要恢复一份备份时执行（会覆盖目标数据库）
 .\scripts\restore.ps1 -InputPath backup_20260528_120000.sql
 ```
 
@@ -90,6 +108,8 @@ docker compose up -d
 ```
 
 详见 `scripts/backup.ps1` 和 `scripts/restore.ps1` 的 `-Help` 信息。
+
+> `.env` 是安全配置改造后加入的必需配置文件，用于避免仓库内固定数据库密码和 JWT 密钥。迁移已有内网系统时，始终沿用目标机原 `.env`；`migration_package/.env.example` 只供全新部署参考，不能覆盖原配置。
 
 ## 功能
 
