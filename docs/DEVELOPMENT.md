@@ -517,19 +517,44 @@ uv run alembic revision --autogenerate -m "描述变更"
 
 ### 6.2 已有内网实例升级（数据库安全要求）
 
-内网已有数据时，升级只替换应用镜像和源码，不重建数据库：
+内网已有数据时，升级只替换应用镜像和源码，不重建数据库。以下命令在目标机器原 Compose 项目目录执行；完整说明和变量解释见 README 的“已有内网系统升级”。
 
-1. 在目标机器使用原有 `.env` 执行 `scripts/backup.ps1`，确认备份文件可保存后再升级。
-2. 保留原 Compose 项目名、项目目录和 `pgdata` Docker volume；迁移包中的 `.env.example` 不能替换目标机真实 `.env`。
-3. 加载迁移包中的镜像，在原 Compose 项目目录执行：
+~~~powershell
+$ProjectDir = "C:/ExamPracticeSystem"
+$PackageDir = "C:/migration_package"
+$BackupDir = "C:/ExamPracticeSystem-backups"
 
-```bash
+Set-Location $ProjectDir
+docker compose ps
+docker volume ls | Select-String "pgdata"
+
+New-Item -ItemType Directory -Force $BackupDir | Out-Null
+$BackupPath = Join-Path $BackupDir ("before-upgrade_{0}.sql" -f (Get-Date -Format "yyyyMMdd_HHmmss"))
+& (Join-Path $ProjectDir "scripts/backup.ps1") -OutputPath $BackupPath
+$BackupFile = Get-Item $BackupPath -ErrorAction Stop
+if ($BackupFile.Length -le 0) { throw "Database backup is empty: $BackupPath" }
+$BackupFile | Select-Object FullName, Length
+
+# 旧版本没有 .env 时，才执行下面两行；已有 .env 不要覆盖
+Copy-Item (Join-Path $PackageDir ".env.example") (Join-Path $ProjectDir ".env")
+notepad (Join-Path $ProjectDir ".env")
+
+docker compose config --quiet
+docker load -i (Join-Path $PackageDir "postgres-16-alpine.tar")
+docker load -i (Join-Path $PackageDir "exam-backend.tar")
+docker load -i (Join-Path $PackageDir "exam-frontend.tar")
+tar -xf (Join-Path $PackageDir "exam-system-source.tar") -C $ProjectDir
+docker compose config --quiet
 docker compose up -d --no-build
-```
+docker compose ps
+docker compose logs --tail=100 backend
+~~~
 
-后端启动时会自动执行增量 `alembic upgrade head`。不要执行 `docker compose down -v`、`docker volume rm`、`docker system prune --volumes`，也不要使用开发机的 `DATABASE_URL`、`POSTGRES_PASSWORD` 或 `SECRET_KEY` 覆盖目标配置。升级已有实例时不要执行 `restore.ps1`；该脚本只用于明确的数据恢复操作，并会覆盖目标数据库。
+如果旧版本没有 .env，编辑模板时必须填写原数据库的 POSTGRES_DB、POSTGRES_USER、POSTGRES_PASSWORD 和 DATABASE_URL；不要直接使用模板中的占位符。SECRET_KEY 必须至少 32 位，旧密钥不足 32 位时必须生成新值；这会使旧登录会话失效，但不会删除数据库数据。ADMIN_PASSWORD 只在数据库没有管理员时用于创建初始管理员。
 
-全新部署才可以从 `.env.example` 创建 `.env`。`scripts/export-images.ps1` 只会将 `.env.example` 放入迁移包，不会复制真实 `.env` 或数据库内容。
+后端启动时会自动执行增量 alembic upgrade head。docker load 只导入镜像，docker compose up -d --no-build 会复用原数据库容器和 pgdata 卷。不要执行 docker compose down -v、docker volume rm、docker system prune --volumes，也不要使用开发机的 .env 或执行 restore.ps1 覆盖已有数据库。升级失败时先查看日志并保留备份，由管理员决定是否恢复。
+
+全新部署才可以从 .env.example 创建 .env。scripts/export-images.ps1 只会将 .env.example 放入迁移包，不会复制真实 .env 或数据库内容。
 
 ### 6.3 服务说明
 | 服务 | 镜像 | 端口映射 | 说明 |

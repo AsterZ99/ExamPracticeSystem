@@ -59,17 +59,95 @@ pnpm run dev
 
 ### 已有内网系统升级（保留原数据库）
 
-升级已有内网实例时，必须在目标机器上操作：
+以下命令全部在“内网目标机器”的 PowerShell 中执行。示例假设原项目目录为 `C:/ExamPracticeSystem`、迁移包目录为 `C:/migration_package`；如果实际目录不同，只修改前两行路径。
 
-1. 先使用目标机器原有的 `.env` 执行数据库备份；不要用开发机 `.env` 覆盖目标配置。
-2. 保留原 Compose 项目目录名、项目名和 `pgdata` 数据卷。源码归档应解压到原项目目录，或先在临时目录解压后覆盖应用源码，并保留原 `.env`。
-3. 加载迁移包中的三个镜像，然后执行：
+#### 1. 设置路径并确认当前实例
 
-```bash
+~~~powershell
+$ProjectDir = "C:/ExamPracticeSystem"
+$PackageDir = "C:/migration_package"
+$BackupDir = "C:/ExamPracticeSystem-backups"
+
+Set-Location $ProjectDir
+docker compose ps
+docker volume ls | Select-String "pgdata"
+~~~
+
+确认 docker compose ps 显示的是原来的项目，且能看到原来的 pgdata 卷。不要在开发机目录执行下面的升级命令，也不要为了迁移修改 Compose 项目名。
+
+#### 2. 先备份原数据库
+
+~~~powershell
+New-Item -ItemType Directory -Force $BackupDir | Out-Null
+$BackupPath = Join-Path $BackupDir ("before-upgrade_{0}.sql" -f (Get-Date -Format "yyyyMMdd_HHmmss"))
+& (Join-Path $ProjectDir "scripts/backup.ps1") -OutputPath $BackupPath
+$BackupFile = Get-Item $BackupPath -ErrorAction Stop
+if ($BackupFile.Length -le 0) { throw "Database backup is empty: $BackupPath" }
+$BackupFile | Select-Object FullName, Length
+~~~
+
+必须确认最后一条命令能看到备份文件且文件大小不是 0。备份文件应放在项目目录之外，避免更新源码时误操作。
+
+#### 3. 保留或创建目标机 .env
+
+如果原系统已有 .env，不要修改它，更不要用开发机的 .env 覆盖它：
+
+~~~powershell
+Test-Path (Join-Path $ProjectDir ".env")
+~~~
+
+如果旧版本从未使用过 .env，先复制模板再编辑；数据库连接信息必须填写“原内网数据库”的实际值：
+
+~~~powershell
+Copy-Item (Join-Path $PackageDir ".env.example") (Join-Path $ProjectDir ".env")
+notepad (Join-Path $ProjectDir ".env")
+~~~
+
+重点检查 POSTGRES_DB、POSTGRES_USER、POSTGRES_PASSWORD 和 DATABASE_URL 与原数据库一致；SECRET_KEY 必须至少 32 位，只有原密钥本身满足长度要求时才能沿用，否则请生成新值（这会使旧登录会话失效，但不会删除数据库数据）。ADMIN_PASSWORD 仅用于数据库中尚无管理员时创建初始管理员。不要把 .env.example 中的 replace-* 占位符直接用于生产环境。编辑完成后，在项目目录执行：
+
+~~~powershell
+docker compose config --quiet
+~~~
+
+该命令没有输出并返回成功，才继续下一步。
+
+#### 4. 加载迁移包镜像
+
+~~~powershell
+docker load -i (Join-Path $PackageDir "postgres-16-alpine.tar")
+docker load -i (Join-Path $PackageDir "exam-backend.tar")
+docker load -i (Join-Path $PackageDir "exam-frontend.tar")
+~~~
+
+docker load 只导入镜像，不会删除或初始化 pgdata 数据卷。
+
+#### 5. 在原项目目录更新源码
+
+源码归档不包含真实 .env，直接解压到原项目目录不会覆盖 .env：
+
+~~~powershell
+tar -xf (Join-Path $PackageDir "exam-system-source.tar") -C $ProjectDir
+Set-Location $ProjectDir
+docker compose config --quiet
+~~~
+
+源码解压后必须再次执行最终配置检查；旧版本的 Compose 文件可能不会读取新配置中的环境变量。
+
+#### 6. 启动升级后的服务
+
+~~~powershell
 docker compose up -d --no-build
-```
+docker compose ps
+docker compose logs --tail=100 backend
+~~~
 
-后端启动时会自动执行增量 Alembic 迁移。升级过程不需要恢复 SQL 备份，也不要执行 `docker compose down -v`、`docker volume rm` 或任何带 `--volumes` 的清理命令，否则可能删除原数据库。
+后端启动时会自动执行增量 Alembic 迁移。该命令可能重新创建 backend/frontend 容器，但会复用原数据库容器和 pgdata 卷。升级已有实例不需要执行 SQL 恢复。
+
+#### 7. 升级失败时
+
+先查看 docker compose logs backend 和 docker compose ps，保留备份文件，不要删除数据库卷。只有在确认需要回滚数据且已停止业务后，才由管理员单独执行 restore.ps1；恢复操作会覆盖数据库。
+
+严禁执行 docker compose down -v、docker volume rm、docker system prune --volumes，也不要使用开发机 .env 或开发机的数据库备份覆盖内网数据库。
 
 ### 全新部署到离线机器
 
