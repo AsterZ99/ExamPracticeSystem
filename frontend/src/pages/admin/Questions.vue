@@ -165,7 +165,11 @@ tags: 地理</pre>
                   <template #default="{ row }">{{ typeLabel(row.type) }}</template>
                 </el-table-column>
                 <el-table-column prop="content" label="题干" show-overflow-tooltip />
-                <el-table-column prop="answer" label="答案" width="150" show-overflow-tooltip />
+                <el-table-column label="答案" width="180">
+                  <template #default="{ row }">
+                    <div v-for="(line, index) in formatAnswerLines(row.answer, row.options, row.type)" :key="index">{{ line }}</div>
+                  </template>
+                </el-table-column>
               </el-table>
             </template>
           </el-table-column>
@@ -319,6 +323,7 @@ import { ElMessage } from 'element-plus'
 import * as XLSX from 'xlsx'
 import { MdEditor } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
+import { formatAnswerLines } from '../../utils/answers'
 
 const route = useRoute()
 const typeLabels: Record<string, string> = {
@@ -378,7 +383,7 @@ const unparsedText = ref<string[]>([])
 
 const dedupVisible = ref(false)
 const dedupLoading = ref(false)
-const dedupGroups = ref<{ id: number; type: string; content: string; answer: string }[][]>([])
+const dedupGroups = ref<{ id: number; type: string; content: string; answer: string; options?: string[] }[][]>([])
 const dedupTotalDups = computed(() => dedupGroups.value.reduce((s, g) => s + g.length - 1, 0))
 const dedupExecuting = ref(false)
 

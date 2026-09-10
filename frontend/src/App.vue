@@ -163,7 +163,9 @@ async function changePassword() {
 }
 
 onMounted(() => {
-  if (store.token) {
+  // The router guard hydrates authenticated pages before mounting. Avoid a
+  // second /users/me request on the initial home-page load.
+  if (store.token && !store.user) {
     store.fetchMe().catch(() => {
       store.logout()
       router.push('/login')

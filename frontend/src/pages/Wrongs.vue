@@ -139,9 +139,10 @@
 
           <div v-if="retryFeedback" class="feedback" :class="retryFeedback.correct ? 'correct' : 'wrong'">
             <span class="feedback-icon">{{ retryFeedback.correct ? '✓' : '✗' }}</span>
-            <div class="feedback-text">
-              <span>{{ retryFeedback.correct ? '回答正确' : '回答错误' }}</span>
-              <span v-if="!retryFeedback.correct">正确答案：{{ formatRetryAnswer(currentRetryQuestion.answer, currentRetryQuestion.type) }}</span>
+          <div class="feedback-text">
+            <span>{{ retryFeedback.correct ? '回答正确' : '回答错误' }}</span>
+            <span v-if="!retryFeedback.correct">正确答案：</span>
+            <span v-if="!retryFeedback.correct" v-for="(line, index) in formatAnswerLines(currentRetryQuestion.answer, currentRetryQuestion.options, currentRetryQuestion.type)" :key="index">{{ line }}</span>
             </div>
           </div>
 
@@ -186,6 +187,7 @@ import { MdPreview } from 'md-editor-v3'
 import QuestionReviewDialog from '../components/QuestionReviewDialog.vue'
 import 'md-editor-v3/lib/style.css'
 import { preferredBankId } from '../utils/banks'
+import { formatAnswerLines } from '../utils/answers'
 
 interface WrongQuestion extends Question {
   wrong_count: number
@@ -280,17 +282,6 @@ function checkRetryAnswer(opt: string): boolean {
   }
   if (q.type === 'single') return opt.trim().toUpperCase() === correctAnswer.trim().toUpperCase()
   return false
-}
-
-function formatRetryAnswer(answer: string, type: string): string {
-  if (!answer) return ''
-  if (type === 'single' || type === 'judge') return answer
-  if (type === 'multiple') {
-    try {
-      return JSON.parse(answer).join('; ')
-    } catch { return answer }
-  }
-  return answer
 }
 
 function answerRetrySingle(opt: string) {

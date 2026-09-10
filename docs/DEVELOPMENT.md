@@ -402,6 +402,12 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/pk/rankings** – 兼容旧客户端的单类型排行榜（`type`: total_score/avg_score/accuracy/supplements/attempts/activity；可选 `bank_id` 参数筛选题库，对 total_score/avg_score/accuracy/attempts 生效；supplements/activity 始终全局统计）
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜
 
+### 4.8.1 首页系统信息与统计接口性能
+
+- **GET /api/v1/about** – 首页系统信息、资源使用率和全局统计；接口结果在后端进程内缓存 5 秒，CPU 采样使用非阻塞方式，避免首页请求被系统资源采样阻塞。
+- `/analysis/dashboard`、`/analysis/questions`、`/analysis/admin-dashboard`、`/users/{id}/dashboard` 和 `/pk/rankings/summary` 均应优先复用一次解析后的历史快照，避免按题库或用户重复扫描历史记录。
+- 首页每 5 秒刷新一次 `/about` 以更新资源指标；短缓存只影响资源/数量展示的实时性，不影响考试、提交和历史统计数据。
+
 ### 4.9 知识补充
 - **POST /api/v1/questions/{question_id}/supplements** – 用户提交知识补充（201；练习/考试/背题模式均可）
 - **GET /api/v1/admin/supplements** – 管理员查看补充列表（可选 `status` 参数：pending/approved/rejected）

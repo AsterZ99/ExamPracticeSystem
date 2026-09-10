@@ -143,7 +143,8 @@
           <div class="feedback-icon">{{ lastCorrect ? '✓' : '✗' }}</div>
           <div class="feedback-text">
             <strong>{{ lastCorrect ? '正确!' : '错误!' }}</strong>
-            <span v-if="!lastCorrect">正确答案: {{ formatAnswer(currentQuestion.answer, currentQuestion.options, currentQuestion.type) }}</span>
+            <span v-if="!lastCorrect">正确答案:</span>
+            <span v-if="!lastCorrect" v-for="(line, index) in formatAnswerLines(currentQuestion.answer, currentQuestion.options, currentQuestion.type)" :key="index" class="answer-line">{{ line }}</span>
           </div>
         </div>
 
@@ -177,6 +178,7 @@ import type { Question } from '../types'
 import { ElMessage } from 'element-plus'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
+import { formatAnswerLines } from '../utils/answers'
 import 'md-editor-v3/lib/style.css'
 
 const route = useRoute()
@@ -270,26 +272,6 @@ function optionClass(opt: string): Record<string, boolean> {
     'correct-option': isCorrect,
     'wrong-option': !isCorrect && isSelected,
   }
-}
-
-function formatAnswer(answer: string, options: string[] | null | undefined, type?: string): string {
-  if (!options || !options.length || type === 'fill' || type === 'essay') return answer
-
-  const toLabel = (val: string): string => {
-    const idx = options.indexOf(val)
-    if (idx >= 0) return `${String.fromCharCode(65 + idx)}. ${val}`
-    if (val.length === 1 && val >= 'A' && val <= 'F') {
-      const i = val.charCodeAt(0) - 65
-      if (options[i]) return `${val}. ${options[i]}`
-    }
-    return val
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(answer)
-    if (Array.isArray(parsed)) return parsed.map(toLabel).join('；')
-  } catch {}
-  return toLabel(answer)
 }
 
 function normalizeJudgeAnswer(val: string): string {

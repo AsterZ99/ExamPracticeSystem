@@ -29,7 +29,7 @@
         :closable="false"
         title="参考答案"
       >
-        {{ formattedAnswer }}
+        <div v-for="(line, index) in formattedAnswerLines" :key="index">{{ line }}</div>
       </el-alert>
 
       <div class="explanation-section">
@@ -64,6 +64,7 @@ import 'md-editor-v3/lib/style.css'
 import type { Question } from '../types'
 import SupplementSubmit from './SupplementSubmit.vue'
 import { formatBeijingDateTime } from '../utils/time'
+import { answerValues, formatAnswerLines } from '../utils/answers'
 
 export interface QuestionReviewStats {
   wrong_count?: number
@@ -103,42 +104,23 @@ function typeLabel(type: string): string {
   return typeLabels[type] || type
 }
 
-function answerValues(): string[] {
-  if (!props.question) return []
-  if (props.question.type !== 'multiple') return [props.question.answer]
-  try {
-    const parsed = JSON.parse(props.question.answer)
-    if (Array.isArray(parsed)) return parsed.map(String)
-  } catch {
-    // Support legacy comma-separated multiple-choice answers.
-  }
-  return props.question.answer.split(/[,，]/).map((value) => value.trim()).filter(Boolean)
-}
-
 function normalize(value: string): string {
   return value.trim().toUpperCase()
 }
 
 function isCorrectOption(option: string, index: number): boolean {
   const letter = String.fromCharCode(65 + index)
-  return answerValues().some((answer) => normalize(answer) === normalize(option) || normalize(answer) === letter)
+  return answerValues(props.question?.answer).some((answer) => normalize(answer) === normalize(option) || normalize(answer) === letter)
 }
 
-const formattedAnswer = computed(() => {
-  if (!props.question) return ''
+const formattedAnswerLines = computed(() => {
+  if (!props.question) return []
   if (props.question.type === 'judge') {
     const answer = normalize(props.question.answer)
-    if (['正确', '对', '√', 'T'].includes(answer)) return '正确'
-    if (['错误', '错', '×', 'F'].includes(answer)) return '错误'
+    if (['正确', '对', '√', 'T'].includes(answer)) return ['正确']
+    if (['错误', '错', '×', 'F'].includes(answer)) return ['错误']
   }
-  const values = answerValues()
-  if (props.question.type !== 'multiple' || !props.question.options?.length) return values.join('；')
-  return values.map((answer) => {
-    const index = props.question?.options?.findIndex((option, optionIndex) =>
-      normalize(option) === normalize(answer) || String.fromCharCode(65 + optionIndex) === normalize(answer),
-    ) ?? -1
-    return index >= 0 ? `${String.fromCharCode(65 + index)}. ${props.question?.options?.[index]}` : answer
-  }).join('；')
+  return formatAnswerLines(props.question.answer, props.question.options, props.question.type)
 })
 
 const formatTime = formatBeijingDateTime

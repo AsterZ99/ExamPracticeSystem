@@ -232,12 +232,13 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
     all_exam_attempts = db.query(Attempt).filter(
         or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id)
     ).order_by(Attempt.timestamp.desc()).all()
-    records = [*all_exam_attempts, *practice_attempts]
-
-    def answered(record):
-        return list(historical_answered_items(record))
-
-    practice_total = sum(len(answered(record)) for record in practice_attempts)
+    record_items: list[tuple[Attempt | PracticeAttempt, list]] = [
+        (record, list(historical_answered_items(record)))
+        for record in [*all_exam_attempts, *practice_attempts]
+    ]
+    practice_total = sum(
+        len(items) for record, items in record_items if isinstance(record, PracticeAttempt)
+    )
     global_total_attempts = len(all_exam_attempts)
     global_scores = [a.score or 0 for a in all_exam_attempts]
     global_avg_score = round(sum(global_scores) / global_total_attempts, 1) if global_total_attempts else 0.0
@@ -245,8 +246,8 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
     global_total_score = sum(global_scores)
     global_type_stats: dict[str, dict[str, int]] = {}
     wrong_by_bank: dict[int | None, set[int]] = {}
-    for record in records:
-        for qid, item, user_answer, fallback_correct in answered(record):
+    for record, items in record_items:
+        for qid, item, user_answer, fallback_correct in items:
             question_type = item.get("type")
             if not isinstance(question_type, str):
                 continue
@@ -266,23 +267,26 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
         bank.id: {"bank_id": bank.id, "bank_name": bank.name, "sort_order": bank.sort_order}
         for bank in db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
     }
-    for record in records:
-        for _, item, _, _ in answered(record):
+    bank_record_items: dict[int | None, dict[int, list]] = {}
+    for record, items in record_items:
+        for qid, item, user_answer, fallback_correct in items:
             bid = record_bank_id(record, item)
             if bid not in bank_map:
                 bank_map[bid] = {"bank_id": bid, "bank_name": record_bank_name(record, item) or "已删除题库", "sort_order": 10**9}
+            record_map = bank_record_items.setdefault(bid, {})
+            grouped = record_map.setdefault(id(record), [record, []])
+            grouped[1].append((qid, item, user_answer, fallback_correct))
 
     bank_stats = []
     for bank in sorted(bank_map.values(), key=lambda value: (value["sort_order"], value["bank_id"] or 0)):
         bank_id = bank["bank_id"]
-        bank_records: list[tuple[Attempt | PracticeAttempt, list]] = []
+        bank_records = [
+            (pair[0], pair[1])
+            for pair in bank_record_items.get(bank_id, {}).values()
+        ]
         type_stats: dict[str, dict[str, int]] = {}
         wrong_questions: set[int] = set()
-        for record in records:
-            items = [entry for entry in answered(record) if record_bank_id(record, entry[1]) == bank_id]
-            if not items:
-                continue
-            bank_records.append((record, items))
+        for _record, items in bank_records:
             for qid, item, user_answer, fallback_correct in items:
                 qt = item.get("type")
                 if not isinstance(qt, str):

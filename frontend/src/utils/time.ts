@@ -2,7 +2,28 @@ const BEIJING_TIME_ZONE = 'Asia/Shanghai'
 
 function parseDate(value: string | Date | null | undefined): Date | null {
   if (!value) return null
-  const date = value instanceof Date ? value : new Date(value)
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value
+  }
+
+  let text = value.trim()
+  if (!text) return null
+
+  // PostgreSQL/Pydantic may emit six fractional-second digits, while some
+  // browsers only accept up to three in an ISO timestamp. Keep the instant
+  // and discard sub-millisecond precision for display.
+  text = text.replace(/(\.\d{3})\d+(?=(?:Z|[+-]\d{2}:?\d{2})?$)/i, '$1')
+
+  // Older rows or manually started backends can serialize a naïve timestamp.
+  // Treat it as Beijing wall-clock time instead of the browser's local zone.
+  if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
+    if (!text.includes('T')) {
+      text = /\d{2}:\d{2}/.test(text) ? text.replace(' ', 'T') : `${text}T00:00:00`
+    }
+    text = `${text}+08:00`
+  }
+
+  const date = new Date(text)
   return Number.isNaN(date.getTime()) ? null : date
 }
 

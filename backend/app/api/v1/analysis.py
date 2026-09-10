@@ -235,9 +235,21 @@ def admin_dashboard(
 ):
     """Admin operational dashboard: user activity, bank usage, type accuracy, recent submissions."""
 
+    # Parse each historical snapshot once.  The previous implementation
+    # walked the same JSON snapshots separately for activity and bank usage,
+    # which became expensive as the history grew.
+    history = [
+        (record, True, list(historical_answered_items(record)))
+        for record in db.query(Attempt).filter(Attempt.answers.isnot(None)).all()
+    ]
+    history.extend(
+        (record, False, list(historical_answered_items(record)))
+        for record in db.query(PracticeAttempt).all()
+    )
+
     # 1. User activity ranking (top 20), counted from immutable events.
     activity_map: dict[object, dict[str, Any]] = {}
-    for record in db.query(Attempt).filter(Attempt.answers.isnot(None)).all():
+    for record, _is_exam, items in history:
         key = record_user_id(record) or record_username(record)
         item = activity_map.setdefault(key, {
             "user_id": record_user_id(record),
@@ -245,21 +257,18 @@ def admin_dashboard(
             "attempt_count": 0,
             "total_score": 0,
         })
-        item["attempt_count"] += sum(1 for _ in historical_answered_items(record))
-        item["total_score"] += record.score or 0
-    for record in db.query(PracticeAttempt).all():
-        key = record_user_id(record) or record_username(record)
-        item = activity_map.setdefault(key, {
-            "user_id": record_user_id(record),
-            "username": record_username(record),
-            "attempt_count": 0,
-            "total_score": 0,
-        })
-        item["attempt_count"] += sum(1 for _ in historical_answered_items(record))
+        item["attempt_count"] += len(items)
+        if isinstance(record, Attempt):
+            item["total_score"] += record.score or 0
 
     user_activity = sorted(
         activity_map.values(),
-        key=lambda item: (-item["attempt_count"], item["user_id"]),
+        key=lambda item: (
+            -item["attempt_count"],
+            item["user_id"] is None,
+            item["user_id"] if item["user_id"] is not None else 0,
+            item["username"],
+        ),
     )[:20]
 
     # 2. Bank usage.  Historical bank names are retained even when the bank
@@ -268,11 +277,8 @@ def admin_dashboard(
         bank.id: {"bank_id": bank.id, "bank_name": bank.name, "attempt_count": 0}
         for bank in db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
     }
-    for record in [
-        *db.query(Attempt).filter(Attempt.answers.isnot(None)).all(),
-        *db.query(PracticeAttempt).all(),
-    ]:
-        for _, item, _, _ in historical_answered_items(record):
+    for record, _is_exam, items in history:
+        for _, item, _, _ in items:
             historical_bank_id = record_bank_id(record, item)
             if historical_bank_id not in bank_usage_map:
                 bank_usage_map[historical_bank_id] = {

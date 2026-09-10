@@ -77,7 +77,7 @@
         <div v-if="optionsList" class="qp-field"><label>选项</label>
           <div v-for="(opt, idx) in optionsList" :key="idx">{{ letterLabel(idx) }}. {{ opt }}</div>
         </div>
-        <div class="qp-field"><label>正确答案</label><div>{{ questionDetail.answer }}</div></div>
+        <div class="qp-field"><label>正确答案</label><div v-for="(line, index) in formatAnswerLines(questionDetail.answer, optionsList, questionDetail.type)" :key="index">{{ line }}</div></div>
         <div class="qp-field"><label>当前解析</label>
           <MdPreview :modelValue="questionDetail.explanation || ''"  />
         </div>
@@ -91,6 +91,7 @@ import { ref, computed, onMounted } from 'vue'
 import http from '../../services/http'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { formatBeijingDateTime } from '../../utils/time'
+import { formatAnswerLines } from '../../utils/answers'
 import { MdEditor, MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
 

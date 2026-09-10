@@ -22,6 +22,8 @@ router = APIRouter(prefix="/about", tags=["about"])
 
 _process_start_time = time.time()
 _BACKEND_VERSION = "1.0.0"
+_ABOUT_CACHE_TTL_SECONDS = 5.0
+_about_cache: tuple[float, dict] | None = None
 
 _BUILD_TIME = "unknown"
 try:
@@ -38,6 +40,11 @@ except Exception:
 
 @router.get("")
 def get_about(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    global _about_cache
+    now = time.monotonic()
+    if _about_cache is not None and now - _about_cache[0] < _ABOUT_CACHE_TTL_SECONDS:
+        return _about_cache[1]
+
     base = {
         "build_time": _BUILD_TIME,
         "stats": {
@@ -61,10 +68,13 @@ def get_about(db: Session = Depends(get_db), current_user: User = Depends(get_cu
         "python_version": platform.python_version(),
         "hostname": platform.node(),
         "uptime_seconds": int(time.time() - _process_start_time),
-        "cpu": {"percent": psutil.cpu_percent(interval=0.3), "cores": psutil.cpu_count(logical=True), "physical_cores": psutil.cpu_count(logical=False)},
+        # A non-blocking sample keeps the home page responsive. The endpoint
+        # is refreshed every five seconds and cached for the same interval.
+        "cpu": {"percent": psutil.cpu_percent(interval=None), "cores": psutil.cpu_count(logical=True), "physical_cores": psutil.cpu_count(logical=False)},
         "memory": {"total": mem.total, "available": mem.available, "percent": mem.percent, "used": mem.used},
         "disk": {"total": disk.total, "free": disk.free, "percent": disk.percent, "used": disk.used},
     }
+    _about_cache = (now, base)
     return base
 
 

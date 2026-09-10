@@ -87,6 +87,10 @@
           <el-button size="small" @click="selectAllMultiple(question)" :disabled="question.options?.length === getArrAnswer(question.id).length">全选</el-button>
           <el-button size="small" @click="clearMultiple(question)" :disabled="getArrAnswer(question.id).length === 0">清除</el-button>
         </div>
+        <div v-if="submitted && question.type === 'multiple'" class="answer-review">
+          <strong>正确答案：</strong>
+          <div v-for="(line, index) in formatAnswerLines(question.answer, question.options, question.type)" :key="index">{{ line }}</div>
+        </div>
 
         <el-radio-group v-else-if="question.type === 'judge'" :model-value="getAnswer(question.id)" class="options-group" :disabled="submitted" @update:model-value="setAnswer(question.id, $event)">
           <el-radio label="正确" class="option-item" :class="{ 'correct-option': submitted && question.answer === '正确', 'wrong-option': submitted && getAnswer(question.id) === '正确' && question.answer !== '正确' }" border>正确</el-radio>
@@ -129,6 +133,7 @@ import type { Exam, ExamQuestion, Question } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
+import { formatAnswerLines } from '../utils/answers'
 import 'md-editor-v3/lib/style.css'
 
 interface Detail {
@@ -511,6 +516,7 @@ async function submit() {
 .option-item.correct-option { background: var(--el-color-success-light-9); border-color: var(--el-color-success); }
 .option-item.wrong-option { background: var(--el-color-danger-light-9); border-color: var(--el-color-danger); }
 .nav-buttons { display: flex; justify-content: space-between; margin-top: 24px; }
+.answer-review { margin-top: 12px; padding: 10px 12px; border-radius: 6px; background: var(--el-fill-color-light); color: var(--el-text-color-regular); line-height: 1.7; }
 .explanation-box { margin-top: 16px; padding: 12px 16px; background: var(--el-color-warning-light-9); border-left: 4px solid var(--el-color-warning); border-radius: 4px; }
 .explanation-title { font-weight: 600; font-size: 14px; color: var(--el-color-warning); margin-bottom: 6px; }
 .explanation-content { margin-top: 6px; }

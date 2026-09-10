@@ -51,7 +51,9 @@
         <el-divider />
         <div class="answer-section">
           <div class="answer-label">正确答案：</div>
-          <div class="answer-value">{{ formatAnswer(currentQuestion.answer, currentQuestion.options, currentQuestion.type) }}</div>
+          <div class="answer-value">
+            <div v-for="(line, index) in formatAnswerLines(currentQuestion.answer, currentQuestion.options, currentQuestion.type)" :key="index">{{ line }}</div>
+          </div>
         </div>
 
         <div v-if="currentQuestion.explanation" class="explanation-box">
@@ -83,6 +85,7 @@ import http from '../services/http'
 import type { Question } from '../types'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
+import { formatAnswerLines } from '../utils/answers'
 import 'md-editor-v3/lib/style.css'
 
 const route = useRoute()
@@ -100,26 +103,6 @@ function typeLabel(t: string): string {
 }
 
 const currentQuestion = computed(() => questions.value[currentIndex.value])
-
-function formatAnswer(answer: string, options: string[] | null | undefined, type?: string): string {
-  if (!options || !options.length || type === 'fill' || type === 'essay') return answer
-
-  const toLabel = (val: string): string => {
-    const idx = options.indexOf(val)
-    if (idx >= 0) return `${String.fromCharCode(65 + idx)}. ${val}`
-    if (val.length === 1 && val >= 'A' && val <= 'F') {
-      const i = val.charCodeAt(0) - 65
-      if (options[i]) return `${val}. ${options[i]}`
-    }
-    return val
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(answer)
-    if (Array.isArray(parsed)) return parsed.map(toLabel).join('；')
-  } catch {}
-  return toLabel(answer)
-}
 
 function goTo(i: number) {
   if (i >= 0 && i < questions.value.length) currentIndex.value = i

@@ -515,7 +515,11 @@ def deduplicate_questions(
     groups: dict[str, list[dict]] = {}
     for q in questions:
         groups.setdefault(q.content, []).append({
-            "id": q.id, "type": q.type, "content": q.content, "answer": q.answer,
+            "id": q.id,
+            "type": q.type,
+            "content": q.content,
+            "answer": q.answer,
+            "options": q.options or [],
         })
     duplicates = [g for g in groups.values() if len(g) > 1]
 

@@ -476,7 +476,7 @@
 | 错题本一键清空 | 已实现 | 新增「清空错题」按钮 + 后端 DELETE /users/{id}/wrongs 批量删除 |
 | 错题记录机制优化 | 已实现 | 前端未作答题目（未选选项/未填空）不再计入错题本 |
 | 判断题答案归一比较 | 已实现 | 后端 `normalize_answer` 和前端 `checkAnswer`/`optionClass` 统一归一化 `×/错/错误/F` → `错误`，`√/对/正确/T` → `正确` |
-| 练习/背题模式答案显示优化 | 已实现 | 正确答案展示增加选项字母前缀（`A. 选项内容`），多选用分号分隔 |
+| 练习/背题模式答案显示优化 | 已实现 | 正确答案展示增加选项字母前缀（`A. 选项内容`），多选每个选项单独换行 |
 | 主题切换（白天/黑夜/护眼） | 已实现 | Pinia store + localStorage 持久化；三段式 el-segmented 切换；暗色模式文字可读性修复；护眼豆沙绿 CSS 变量覆盖 |
 | 登录错误信息区分 | 已实现 | 后端区分"用户不存在"和"密码错误"两种 401 返回 |
 | 非法访问自动跳转 | 已实现 | fetchMe 失败时自动登出并跳转登录页 |
@@ -813,6 +813,6 @@
 
 | 2026-09-10 | 细化已有内网实例升级指引：补充目标机 PowerShell 的备份、路径、镜像加载、源码解压、启动和失败排查命令，并说明旧版本没有 `.env` 时如何使用原数据库凭据创建配置 | L1 | README.md、docs/DEVELOPMENT.md、docs/* | `git diff --check`：通过；PowerShell 迁移命令片段解析：通过；`docker compose config --quiet`：通过 | 用户可按步骤在原 Compose 目录升级，备份文件先落到项目目录外；明确保留原 `.env`、项目名和 `pgdata` 卷，禁止 `down -v`、删除卷和误恢复数据库 | 目标机器路径和旧版本实际数据库凭据仍需由运维人员确认 |
 | 2026-09-10 | 增补 Ubuntu/Linux Docker Compose 迁移流程：改用 `backup.sh`、`docker load`、`tar` 和 `docker compose up -d --no-build`，修正全新部署中的 Windows 命令，并让导出脚本同步打印 Linux 操作提示 | L2 | README.md、docs/DEVELOPMENT.md、scripts/export-images.ps1、docs/* | `git diff --check`：通过；PowerShell 脚本解析：通过；Ubuntu bash 命令片段解析：通过；`docker compose config --quiet`：通过；迁移包重新生成：通过（约 234.5 MB） | Ubuntu 内网管理员可在原项目目录完成备份、镜像加载、源码更新和增量迁移；不覆盖 `.env`，不删除 `pgdata` 卷 | 目标服务器的实际目录、Docker 权限（是否需要 sudo）和旧数据库凭据仍需由运维人员确认 |
-| 2026-09-10 | 修复 Ubuntu 迁移包 Shell 脚本 CRLF 换行导致的 `$'\r': command not found`；`backup.sh`、`restore.sh` 统一为 LF，并新增 `.gitattributes` 防止后续归档重新转换 | L2 | scripts/backup.sh、scripts/restore.sh、.gitattributes、README.md、docs/DEVELOPMENT.md、docs/* | `bash -n scripts/backup.sh`：通过；`bash -n scripts/restore.sh`：通过；Shell 文件 CRLF 数量：0；归档内两个脚本 `bash -n`：通过；`git diff --check`：通过；迁移包重新生成：通过（约 234.5 MB） | Ubuntu 可直接使用 `bash ./scripts/backup.sh` 和 `bash ./scripts/restore.sh` | 已复制的旧迁移包仍需在 Ubuntu 上执行临时 `sed -i 's/\r$//'` 或重新复制最新源码包 |
+| 2026-09-10 | 优化首页与统计页面响应，并统一多选答案逐项换行展示：`/about` 采用 5 秒进程内缓存和非阻塞 CPU 采样；个人/管理员看板复用已解析的历史快照；题库去重详情、考试结果、错题/练习/背题和知识审批统一使用答案格式化工具 | L3 | backend/app/api/v1/{about.py,analysis.py,questions.py,users.py}、frontend/src/{App.vue,utils/{time.ts,answers.ts},components/QuestionReviewDialog.vue,pages/{BrowseSession.vue,ExamDetail.vue,PracticeSession.vue,Wrongs.vue,admin/{Questions.vue,AdminSupplements.vue}}}、docs/* | `docker compose up -d --build backend frontend`：通过；`/about` 首次约 55ms、缓存请求约 8ms；最终逐项接口：`/about` 23ms、`/analysis/dashboard` 27ms、`/analysis/questions` 26ms、`/analysis/admin-dashboard` 27ms、个人看板 38ms、排行榜汇总 22ms；`compileall`、`pnpm run type-check`、`docker compose config --quiet`、`git diff --check`、smoke/知识补充/历史快照/解析快照回归：全部通过 | AC：首页统计加载、统计页响应和多选答案可读性；首页资源采样不再阻塞请求；删除用户/题库后的历史统计口径保持不变 | 首页/统计页尚需真实内网多用户并发压测；浏览器主题及多选换行建议人工验收 |
 
 最后更新：2026-09-10
