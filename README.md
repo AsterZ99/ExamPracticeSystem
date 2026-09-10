@@ -149,6 +149,48 @@ docker compose logs --tail=100 backend
 
 严禁执行 docker compose down -v、docker volume rm、docker system prune --volumes，也不要使用开发机 .env 或开发机的数据库备份覆盖内网数据库。
 
+#### Ubuntu / Linux Docker Compose
+
+以下命令在 Ubuntu 内网服务器的原项目目录执行。示例路径可以按实际情况修改；如果 Docker 需要 root 权限，请统一在 Docker 命令前加 sudo，不要只对部分命令加 sudo。
+
+~~~bash
+PROJECT_DIR=/opt/exam-practice-system
+PACKAGE_DIR=/opt/migration_package
+BACKUP_DIR=/opt/exam-practice-backups
+
+cd "$PROJECT_DIR"
+docker compose ps
+docker volume ls --filter name=pgdata
+
+mkdir -p "$BACKUP_DIR"
+BACKUP_PATH="$BACKUP_DIR/before-upgrade_$(date +%Y%m%d_%H%M%S).sql"
+bash "$PROJECT_DIR/scripts/backup.sh" --output "$BACKUP_PATH"
+test -s "$BACKUP_PATH"
+ls -lh "$BACKUP_PATH"
+
+# 旧版本没有 .env 时才执行；已有 .env 不要覆盖
+if [ ! -f "$PROJECT_DIR/.env" ]; then
+  cp "$PACKAGE_DIR/.env.example" "$PROJECT_DIR/.env"
+  nano "$PROJECT_DIR/.env"
+fi
+
+docker load -i "$PACKAGE_DIR/postgres-16-alpine.tar"
+docker load -i "$PACKAGE_DIR/exam-backend.tar"
+docker load -i "$PACKAGE_DIR/exam-frontend.tar"
+tar -xf "$PACKAGE_DIR/exam-system-source.tar" -C "$PROJECT_DIR"
+cd "$PROJECT_DIR"
+docker compose config --quiet
+docker compose up -d --no-build
+docker compose ps
+docker compose logs --tail=100 backend
+~~~
+
+如果当前用户不在 docker 用户组，备份命令也要使用 sudo bash ...，并给每条 docker compose/docker load 命令加 sudo；不要只给最后的 up 命令加 sudo。
+
+旧版本没有 .env 时，必须将 POSTGRES_DB、POSTGRES_USER、POSTGRES_PASSWORD 和 DATABASE_URL 填成原数据库的实际值；SECRET_KEY 至少 32 位，ADMIN_PASSWORD 只在数据库没有管理员时用于创建初始管理员。不要把模板占位符直接用于生产环境。源码解压后再执行一次 config，是为了让新 Compose 文件校验这些配置。
+
+已有内网实例升级不执行 restore.sh；它只用于明确的数据恢复，并会覆盖数据库。升级失败时先查看日志并保留备份，不要删除 pgdata 卷。
+
 ### 全新部署到离线机器
 
 ```bash
@@ -161,14 +203,15 @@ docker load -i migration_package/exam-frontend.tar
 tar xf migration_package/exam-system-source.tar
 
 # 3. 创建新部署配置（不要用于已有内网实例）
-copy migration_package/.env.example .env
-# 编辑 .env，设置数据库密码、DATABASE_URL、SECRET_KEY 和 ADMIN_PASSWORD
+cp migration_package/.env.example .env
+# Ubuntu 上编辑 .env，设置数据库密码、DATABASE_URL、SECRET_KEY 和 ADMIN_PASSWORD
+nano .env
 
 # 4. 启动服务（会自动建表+种子管理员）
 docker compose up -d --no-build
 
 # 5. 仅在明确要恢复一份备份时执行（会覆盖目标数据库）
-.\scripts\restore.ps1 -InputPath backup_20260528_120000.sql
+bash ./scripts/restore.sh --input backup_20260528_120000.sql
 ```
 
 访问 `http://<服务器IP>:4074`，管理员账号为 `admin`，初始密码取自 `.env` 的 `ADMIN_PASSWORD`，首次登录后必须修改。

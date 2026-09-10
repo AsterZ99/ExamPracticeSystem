@@ -550,6 +550,42 @@ docker compose ps
 docker compose logs --tail=100 backend
 ~~~
 
+Ubuntu / Linux 服务器使用下面的等价流程（在原 Compose 项目目录执行）：
+
+~~~bash
+PROJECT_DIR=/opt/exam-practice-system
+PACKAGE_DIR=/opt/migration_package
+BACKUP_DIR=/opt/exam-practice-backups
+
+cd "$PROJECT_DIR"
+docker compose ps
+docker volume ls --filter name=pgdata
+mkdir -p "$BACKUP_DIR"
+BACKUP_PATH="$BACKUP_DIR/before-upgrade_$(date +%Y%m%d_%H%M%S).sql"
+bash "$PROJECT_DIR/scripts/backup.sh" --output "$BACKUP_PATH"
+test -s "$BACKUP_PATH"
+
+# 旧版本没有 .env 时才执行；已有 .env 不要覆盖
+if [ ! -f "$PROJECT_DIR/.env" ]; then
+  cp "$PACKAGE_DIR/.env.example" "$PROJECT_DIR/.env"
+  nano "$PROJECT_DIR/.env"
+fi
+
+docker load -i "$PACKAGE_DIR/postgres-16-alpine.tar"
+docker load -i "$PACKAGE_DIR/exam-backend.tar"
+docker load -i "$PACKAGE_DIR/exam-frontend.tar"
+tar -xf "$PACKAGE_DIR/exam-system-source.tar" -C "$PROJECT_DIR"
+cd "$PROJECT_DIR"
+docker compose config --quiet
+docker compose up -d --no-build
+docker compose ps
+docker compose logs --tail=100 backend
+~~~
+
+如果当前用户不在 docker 用户组，备份命令也要使用 sudo bash ...，并给每条 docker compose/docker load 命令加 sudo。
+
+Ubuntu 旧版本没有 .env 时，必须填写原数据库的 POSTGRES_DB、POSTGRES_USER、POSTGRES_PASSWORD 和 DATABASE_URL；不要使用开发机配置或模板占位符。升级已有实例不要执行 restore.sh，也不要执行 down -v、删除 pgdata 卷或带 --volumes 的清理命令。
+
 如果旧版本没有 .env，编辑模板时必须填写原数据库的 POSTGRES_DB、POSTGRES_USER、POSTGRES_PASSWORD 和 DATABASE_URL；不要直接使用模板中的占位符。SECRET_KEY 必须至少 32 位，旧密钥不足 32 位时必须生成新值；这会使旧登录会话失效，但不会删除数据库数据。ADMIN_PASSWORD 只在数据库没有管理员时用于创建初始管理员。
 
 后端启动时会自动执行增量 alembic upgrade head。docker load 只导入镜像，docker compose up -d --no-build 会复用原数据库容器和 pgdata 卷。不要执行 docker compose down -v、docker volume rm、docker system prune --volumes，也不要使用开发机的 .env 或执行 restore.ps1 覆盖已有数据库。升级失败时先查看日志并保留备份，由管理员决定是否恢复。
