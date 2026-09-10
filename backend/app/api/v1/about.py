@@ -1,6 +1,6 @@
 import time
 import platform
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 
 import psutil
 from fastapi import APIRouter, Depends
@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from app.core.database import get_db, engine
 from app.core.security import get_current_user, require_admin
+from app.core.time import BEIJING_TZ
 from app.models.user import User
 from app.models.question_bank import QuestionBank
 from app.models.question import Question
@@ -27,7 +28,9 @@ try:
     with open("/app/build_info.txt") as f:
         raw = f.read().strip()
     dt = datetime.fromisoformat(raw)
-    bjt = dt.astimezone(timezone(timedelta(hours=8)))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=BEIJING_TZ)
+    bjt = dt.astimezone(BEIJING_TZ)
     _BUILD_TIME = bjt.strftime("%Y-%m-%d %H:%M:%S")
 except Exception:
     _BUILD_TIME = "development"
@@ -91,7 +94,7 @@ def get_health(_=Depends(require_admin)):
             "platform": platform.platform(),
             "hostname": platform.node(),
             "uptime_seconds": uptime,
-            "startup_time": datetime.fromtimestamp(_process_start_time, tz=timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S"),
+            "startup_time": datetime.fromtimestamp(_process_start_time, tz=BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S"),
         },
         "system": {
             "cpu": {"percent": psutil.cpu_percent(interval=0.3), "cores": psutil.cpu_count(logical=True), "physical_cores": psutil.cpu_count(logical=False)},

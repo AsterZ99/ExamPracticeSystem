@@ -5,6 +5,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.time import now_beijing
 from app.core.security import (
     hash_password,
     verify_password,
@@ -185,7 +186,7 @@ def process_reset_request(
     user.password_hash = hash_password(body.password)
     user.must_change_password = True
     req.status = "done"
-    req.reviewed_at = datetime.now(timezone.utc)
+    req.reviewed_at = now_beijing()
     db.commit()
     return {"message": "密码已重置"}
 

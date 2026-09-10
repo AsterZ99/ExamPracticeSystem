@@ -15,7 +15,9 @@
               <el-tag :type="row.role === 'admin' ? 'danger' : 'info'">{{ roleLabels[row.role] || row.role }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="create_time" label="注册时间" min-width="180" />
+          <el-table-column prop="create_time" label="注册时间" min-width="180">
+            <template #default="{ row }">{{ formatBeijingDateTime(row.create_time) }}</template>
+          </el-table-column>
           <el-table-column label="操作" width="320">
             <template #default="{ row }">
               <el-button size="small" @click="openResetPassword(row)">重置密码</el-button>
@@ -50,7 +52,9 @@
               <el-tag :type="row.status === 'pending' ? 'warning' : 'success'">{{ statusLabels[row.status] || row.status }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="created_at" label="申请时间" min-width="180" />
+          <el-table-column prop="created_at" label="申请时间" min-width="180">
+            <template #default="{ row }">{{ formatBeijingDateTime(row.created_at) }}</template>
+          </el-table-column>
           <el-table-column label="操作" width="200">
             <template #default="{ row }">
               <el-button v-if="row.status === 'pending'" size="small" type="primary" @click="openProcessRequest(row)">处理</el-button>
@@ -104,6 +108,7 @@ import http from '../../services/http'
 import { useUserStore } from '../../store/user'
 import type { User } from '../../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { formatBeijingDateTime } from '../../utils/time'
 
 interface ResetRequest {
   id: number

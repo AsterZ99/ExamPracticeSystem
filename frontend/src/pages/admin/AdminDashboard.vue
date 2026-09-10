@@ -47,6 +47,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import http from '../../services/http'
+import { formatBeijingDateTime } from '../../utils/time'
 
 interface AdminDashboard {
   user_activity: { user_id: number; username: string; attempt_count: number; total_score: number }[]
@@ -61,10 +62,7 @@ const data = ref<AdminDashboard>({
   recent_submissions: [],
 })
 
-function formatTime(ts: string | null): string {
-  if (!ts) return '-'
-  return ts.replace('T', ' ').substring(0, 19)
-}
+const formatTime = formatBeijingDateTime
 
 async function fetchData() {
   loading.value = true

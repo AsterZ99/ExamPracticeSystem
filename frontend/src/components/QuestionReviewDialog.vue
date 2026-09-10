@@ -63,6 +63,7 @@ import { MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
 import type { Question } from '../types'
 import SupplementSubmit from './SupplementSubmit.vue'
+import { formatBeijingDateTime } from '../utils/time'
 
 export interface QuestionReviewStats {
   wrong_count?: number
@@ -140,11 +141,7 @@ const formattedAnswer = computed(() => {
   }).join('；')
 })
 
-function formatTime(value: string | null | undefined): string {
-  if (!value) return '-'
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN')
-}
+const formatTime = formatBeijingDateTime
 </script>
 
 <style scoped>

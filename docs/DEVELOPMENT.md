@@ -63,6 +63,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 >
 > **PostgreSQL 本地安装提示**：可用 `docker compose up -d db` 仅启动数据库容器，无需本地安装 PostgreSQL。
 
+> **时间规范**：系统统一使用北京时间（`Asia/Shanghai`）。PostgreSQL 的 `timestamptz` 仍保存时间点，应用和迁移连接、Docker 数据库会话及后端日志均显式使用北京时间；前端展示也显式指定北京时间，不依赖访问者电脑时区。公告失效时间按北京时间录入。历史时间无需迁移，读取时会按北京时间呈现。
+
 ---
 
 ## 2. 项目目录结构

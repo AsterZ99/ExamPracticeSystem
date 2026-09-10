@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import and_, func, or_
@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import get_current_user_id, require_admin
+from app.core.time import now_beijing, to_utc
 from app.models.announcement import Announcement, AnnouncementRead
 from app.models.notification import Notification
 from app.models.user import User
@@ -22,15 +23,11 @@ router = APIRouter(tags=["notifications"])
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return now_beijing()
 
 
 def _normalize_expiry(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+    return to_utc(value)
 
 
 def _active_announcement_join(user_id: int):

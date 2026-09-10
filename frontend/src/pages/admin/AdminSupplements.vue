@@ -90,6 +90,7 @@
 import { ref, computed, onMounted } from 'vue'
 import http from '../../services/http'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { formatBeijingDateTime } from '../../utils/time'
 import { MdEditor, MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
 
@@ -180,10 +181,7 @@ async function confirmApproveFromDialog() {
   }
 }
 
-function formatTime(ts: string | null): string {
-  if (!ts) return '-'
-  try { return new Date(ts).toLocaleString('zh-CN') } catch { return ts }
-}
+const formatTime = formatBeijingDateTime
 
 async function fetchAll() {
   loading.value = true

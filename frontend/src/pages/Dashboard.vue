@@ -88,7 +88,9 @@
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column prop="time" label="时间" min-width="180" />
+              <el-table-column prop="time" label="时间" min-width="180">
+                <template #default="{ row }">{{ formatBeijingDateTime(row.time) }}</template>
+              </el-table-column>
             </el-table>
             <el-empty v-else description="暂无练习记录" />
           </el-card>
@@ -106,6 +108,7 @@ import { useUserStore } from '../store/user'
 import http from '../services/http'
 import type { QuestionBank } from '../types'
 import { preferredBankId } from '../utils/banks'
+import { formatBeijingDateTime } from '../utils/time'
 
 const store = useUserStore()
 const router = useRouter()

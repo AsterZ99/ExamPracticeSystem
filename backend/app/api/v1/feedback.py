@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import get_current_user, require_admin
+from app.core.time import now_beijing
 from app.models.feedback import Feedback
 from app.models.feedback_comment import FeedbackComment
 from app.models.user import User
@@ -16,7 +17,7 @@ router = APIRouter(prefix="/feedback", tags=["feedback"])
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return now_beijing()
 
 
 def _to_out(item: Feedback, comment_count: int | None = None) -> FeedbackOut:

@@ -141,6 +141,7 @@ import { ElMessage } from 'element-plus'
 import http from '../services/http'
 import { useUserStore } from '../store/user'
 import type { FeedbackDetail, FeedbackItem } from '../types'
+import { formatBeijingDateTime } from '../utils/time'
 
 const route = useRoute()
 const store = useUserStore()
@@ -194,10 +195,7 @@ function severityLabel(value: FeedbackItem['severity']): string {
   return severityOptions.find((item) => item.value === value)?.label || value
 }
 
-function formatTime(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN')
-}
+const formatTime = formatBeijingDateTime
 
 async function loadFeedback() {
   loading.value = true

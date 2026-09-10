@@ -255,6 +255,7 @@ import { useUserStore } from '../store/user'
 import type { Exam, QuestionBank } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { preferredBankId } from '../utils/banks'
+import { formatBeijingDateTime } from '../utils/time'
 
 const userStore = useUserStore()
 const isAdmin = computed(() => userStore.user?.role === 'admin')
@@ -390,14 +391,7 @@ watch(() => form.value.bank_id, (newBankId) => {
   }
 })
 
-function formatTime(ts: string | null): string {
-  if (!ts) return '-'
-  const d = new Date(ts)
-  // Convert UTC to Beijing time (UTC+8) in-place
-  const bj = new Date(d.getTime() + 8 * 60 * 60 * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}`
-}
+const formatTime = formatBeijingDateTime
 
 function typeLabel(t: string): string {
   return typeLabels[t] || t

@@ -1,9 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
-from datetime import datetime, timezone
-
 from app.core.database import get_db
 from app.core.security import get_current_user, require_admin
+from app.core.time import now_beijing
 from app.models.knowledge_supplement import KnowledgeSupplement
 from app.models.question import Question
 from app.models.user import User
@@ -154,7 +153,7 @@ def review_supplement(
     if body.content is not None:
         sup.content = body.content.strip()
     sup.review_comment = body.review_comment.strip() if body.review_comment else None
-    sup.reviewed_at = datetime.now(timezone.utc)
+    sup.reviewed_at = now_beijing()
     sup.reviewer_id = admin.id
 
     if body.status == "approved":

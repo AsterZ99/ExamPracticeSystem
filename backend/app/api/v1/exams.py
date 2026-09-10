@@ -1,7 +1,7 @@
 import csv
 import io
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
@@ -10,6 +10,7 @@ from sqlalchemy import func
 
 from app.core.database import get_db
 from app.core.security import get_current_user, get_current_user_id
+from app.core.time import now_beijing
 from app.models.exam import Exam
 from app.models.exam_section import ExamSection
 from app.models.question import Question
@@ -325,7 +326,7 @@ def start_exam(
     if not entries:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No questions in this exam")
 
-    started_at = datetime.now(timezone.utc)
+    started_at = now_beijing()
     expires_at = started_at + timedelta(minutes=exam.duration_minutes or 30)
     snapshot = [_snapshot_question(question, score, exam.shuffle_options) for question, score in entries]
     question_ids = [item["id"] for item in snapshot]
@@ -401,10 +402,10 @@ def submit_exam(
     if set(snapshot_map) != set(question_ids):
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Exam session snapshot is invalid")
 
-    now = datetime.now(timezone.utc)
+    now = now_beijing()
     expires_at = exam_session.expires_at
     if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
+        expires_at = expires_at.replace(tzinfo=now.tzinfo)
     if now >= expires_at:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exam session has expired")
     exam_session.submitted_at = now

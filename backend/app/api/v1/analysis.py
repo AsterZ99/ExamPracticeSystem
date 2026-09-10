@@ -4,9 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
-from datetime import datetime, timezone
-
 from app.core.database import get_db
+from app.core.time import now_beijing
 from app.core.security import get_current_user_id, require_admin
 from app.models.question import Question
 from app.models.attempt import Attempt
@@ -362,7 +361,7 @@ def generate_mistake_bank(
             "question_ids": selected,
             "threshold": threshold,
             "source_bank_id": source_bank_id,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": now_beijing().isoformat(),
             "total_questions": len(selected),
         },
     )

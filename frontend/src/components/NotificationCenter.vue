@@ -51,6 +51,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import http from '../services/http'
+import { formatBeijingShortTime } from '../utils/time'
 import type { NotificationFeed, NotificationFeedItem } from '../types'
 
 const router = useRouter()
@@ -88,11 +89,7 @@ async function openItem(item: NotificationFeedItem) {
   if (item.link) await router.push(item.link)
 }
 
-function formatTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-}
+const formatTime = formatBeijingShortTime
 
 onMounted(loadFeed)
 </script>

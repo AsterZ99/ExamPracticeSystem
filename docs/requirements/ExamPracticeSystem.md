@@ -431,6 +431,7 @@
 | AC35: 更新日志 | 登录用户打开 `/changelog` 可查看结构化版本更新记录，白天/黑夜/护眼主题下文字、卡片和标签均清晰可读 |
 | AC36: 公共反馈墙 | 登录用户可查看全部 BUG/功能需求提报、详情和留言；提交新反馈后管理员收到站内通知 |
 | AC37: 反馈处理闭环 | 管理员可更新反馈状态和处理说明，处理说明进入留言记录并通知提报用户 |
+| AC38: 时间统一 | 数据库会话、后端日志、API 时间字段和前端所有操作记录统一按北京时间（`Asia/Shanghai`）处理/展示；公告失效时间按北京时间录入 |
 
 ---
 
@@ -464,6 +465,7 @@
 | 通知与公告 | 已实现 | 知识补充提交自动提醒管理员，采纳/驳回自动通知提交用户并展示审批意见；管理员可发布全局公告，用户通过顶部通知中心查看和标记已读 |
 | 更新日志 | 已实现 | 所有登录用户可查看结构化版本更新记录；页面使用主题变量适配白天/黑夜/护眼模式 |
 | 需求与 BUG 反馈 | 已实现 | 所有登录用户可浏览全部提报、提交 BUG/功能需求并留言；管理员可处理状态、回复并通过站内通知反馈 |
+| 时间与操作记录 | 已实现 | 数据库连接、Docker PostgreSQL 会话、后端日志和前端时间展示统一使用 `Asia/Shanghai`；历史 `timestamptz` 数据无需迁移，公告时间输入也按北京时间解析 |
 | 部署 | 已实现 | Docker Compose 部署，前端访问端口 4074 |
 | 自动初始化 | 已实现 | 后端启动时自动执行 Alembic 迁移（`alembic upgrade head`）+ 数据回填 + 种子管理员；初始密码由 `ADMIN_PASSWORD` 提供，首次登录强制修改 |
 | 左侧导航栏滚动适配 | 已实现 | 考试/练习/背题模式左侧题目栏增加 max-height + overflow-y 滚动，sticky 定位 |
@@ -801,5 +803,6 @@
 | 2026-09-09 | 增加自动组卷模式：仅提交题型和每题分值，后端按题库库存计算题数并确保总分100，前端提供自动/手动模式切换；自动计算结果持久化到 `exam_sections`，考试会话继续按已保存数量随机抽题 | L3 | backend/alembic/versions/019_auto_compose_exams.py、backend/app/{models/exam.py,schemas/exam.py,api/v1/exams.py}、frontend/src/{pages/ExamList.vue,types/index.ts}、scripts/smoke-api.py、docs/* | 后端 `compileall`：通过；`pnpm run type-check`：通过；Docker backend/frontend build：通过；Alembic `019 (head)`：通过；`smoke-api.py`：通过（自动组卷可行/不可行配置）；`test_historical_snapshots.py`：通过；`test_supplement.py`：通过；`test_explanation_comments.py`：通过；`git diff --check`：通过 | AC34：自动组卷只配置题型/分值，系统计算并保存题数，总分=100；无精确100分方案或库存不足时返回400；考试会话按计算题数抽题 | 自动组卷创建后若题库题目被删除导致库存不足，开始考试仍会按既有规则返回题目不足；测试数据未自动清理 |
 | 2026-09-10 | 修复白天/黑夜/护眼主题的局部颜色未随主题切换：历史答题、考试答题、组卷、学情分析和题库管理页面统一使用 Element Plus 主题变量；移除已解决的 Q1 主题适配问题 | L2 | frontend/src/pages/{AttemptDetail.vue,ExamDetail.vue,ExamList.vue,admin/{Analysis.vue,Questions.vue}}、docs/* | `pnpm run type-check`：通过；`git diff --check`：通过；三种主题的浏览器逐页截图：待人工验收 | 主题切换后普通文字、状态图例、正确/错误题块、解析提示和导入辅助文字使用主题变量；白天/黑夜/护眼均无固定浅色背景残留 | 尚未在真实浏览器中逐页截图确认 Markdown 编辑器内部工具栏和代码块颜色 |
 | 2026-09-10 | 修复考试交卷 JWT 失效：增加 refresh token 自动续期、JWT 原因日志、交卷答案 sessionStorage 暂存和重新登录后恢复；新增公共更新日志、BUG/功能需求反馈墙及留言/管理员处理 | L3 | backend/app/{core/{config.py,security.py},api/v1/{users.py,feedback.py},models/{feedback.py,feedback_comment.py},schemas/{user.py,feedback.py}}、backend/alembic/versions/020_feedback.py、frontend/src/{services/http.ts,store/user.ts,pages/{ExamDetail.vue,Login.vue,Changelog.vue,Feedback.vue},data/changelog.ts,router/index.ts,App.vue,types/index.ts}、docs/* | `compileall`：通过；`pnpm run type-check/build`：通过；迁移 `020`：通过，Alembic `020 (head)`；`smoke-api.py`、`test_historical_snapshots.py`、`test_supplement.py`、`test_explanation_comments.py`：通过；`docker compose config --quiet`、`git diff --check`：通过 | AC5b、AC35-AC37；所有登录用户可查看反馈并留言，主题切换使用 Element Plus CSS 变量；管理员处理结果写入公开留言并通知提报用户 | 主题切换和交卷断线恢复仍建议在真实浏览器中补充人工验收；尚未进行几十人并发压力测试；测试脚本产生的时间戳数据不会自动清理 |
+| 2026-09-10 | 统一系统时间为北京时间：数据库/迁移连接设置 `Asia/Shanghai`，Docker PostgreSQL 和后端日志显式使用北京时间，前端操作记录统一使用北京时间格式化，公告失效时间按北京时间录入 | L3 | backend/app/{core/{time.py,database.py,logging_config.py},alembic/env.py,api/v1/{about.py,analysis.py,exams.py,feedback.py,notifications.py,supplements.py,users.py},services/answers.py、docker-compose.yml、frontend/src/{utils/time.ts,components/{NotificationCenter.vue,QuestionReviewDialog.vue},pages/{Dashboard.vue,ExamList.vue,AttemptDetail.vue,Feedback.vue,admin/{AdminAnnouncements.vue,AdminDashboard.vue,AdminSupplements.vue,UserManagement.vue}}}、docs/* | `compileall`：通过；`pnpm run type-check`：通过；`docker compose up -d --build`：通过；PostgreSQL `SHOW timezone`=`Asia/Shanghai`；API 时间字段 `+08:00` 检查通过；4 个回归脚本：通过；健康检查 200；`docker compose config --quiet`、`git diff --check`：通过 | AC38；覆盖注册、组卷、交卷、错题、通知、公告、反馈、知识补充、排行榜/看板等时间展示与后端日志 | 未在不同时区的真实浏览器上逐页人工截图；测试数据仍会写入本地测试库但不影响历史时间点 |
 
 最后更新：2026-09-10

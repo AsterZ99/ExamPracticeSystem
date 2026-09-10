@@ -108,6 +108,7 @@ import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { AttemptDetail, QuestionDetail } from '../types'
 import { MdPreview } from 'md-editor-v3'
+import { formatBeijingDateTime } from '../utils/time'
 import 'md-editor-v3/lib/style.css'
 
 const route = useRoute()
@@ -169,14 +170,7 @@ function tagType(t: string): 'primary' | 'success' | 'warning' | 'info' | 'dange
   return map[t] || 'info'
 }
 
-function formatTime(ts: string): string {
-  try {
-    const d = new Date(ts)
-    return d.toLocaleString('zh-CN')
-  } catch {
-    return ts
-  }
-}
+const formatTime = formatBeijingDateTime
 
 function goTo(i: number) {
   if (i >= 0 && i < detail.value.details.length) currentIndex.value = i

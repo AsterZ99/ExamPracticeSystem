@@ -1,10 +1,20 @@
 import logging
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
+
+from app.core.time import BEIJING_TZ
+
+
+class BeijingFormatter(logging.Formatter):
+    """Format every backend log timestamp in Beijing time."""
+
+    def formatTime(self, record, datefmt=None):  # noqa: N802 - logging API name
+        value = datetime.fromtimestamp(record.created, tz=BEIJING_TZ)
+        return value.strftime(datefmt or "%Y-%m-%d %H:%M:%S")
 
 
 def setup_logging() -> None:
-    formatter = logging.Formatter(
+    formatter = BeijingFormatter(
         fmt="%(asctime)s | %(levelname)-5s | %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
@@ -26,5 +36,5 @@ def setup_logging() -> None:
 
 def bj_now() -> str:
     """Return Beijing-time string for logging."""
-    t = datetime.now(timezone.utc).astimezone()
+    t = datetime.now(BEIJING_TZ)
     return t.strftime("%Y-%m-%d %H:%M:%S")

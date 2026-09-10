@@ -28,6 +28,8 @@
           <el-date-picker
             v-model="expiresAt"
             type="datetime"
+            format="YYYY-MM-DD HH:mm:ss"
+            value-format="YYYY-MM-DD HH:mm:ss"
             clearable
             placeholder="不设置则长期有效"
           />
@@ -65,6 +67,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import http from '../../services/http'
+import { formatBeijingDateTime } from '../../utils/time'
 
 interface Announcement {
   id: number
@@ -80,7 +83,7 @@ interface Announcement {
 const announcements = ref<Announcement[]>([])
 const loading = ref(false)
 const publishing = ref(false)
-const expiresAt = ref<Date | null>(null)
+const expiresAt = ref<string | null>(null)
 const form = reactive({
   title: '',
   content: '',
@@ -98,10 +101,7 @@ function levelLabel(level: Announcement['level']): string {
   return levelLabels[level] || level
 }
 
-function formatTime(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN')
-}
+const formatTime = formatBeijingDateTime
 
 async function fetchAnnouncements() {
   loading.value = true
@@ -121,7 +121,9 @@ async function publish() {
       title: form.title.trim(),
       content: form.content.trim(),
       level: form.level,
-      expires_at: expiresAt.value ? expiresAt.value.toISOString() : null,
+      // The picker value is a Beijing wall-clock time.  Make the timezone
+      // explicit so the browser's local timezone cannot shift the deadline.
+      expires_at: expiresAt.value ? `${expiresAt.value}+08:00` : null,
     })
     ElMessage.success('公告已发布')
     form.title = ''
