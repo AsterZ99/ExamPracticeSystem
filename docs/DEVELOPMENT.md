@@ -606,6 +606,8 @@ Ubuntu 旧版本没有 .env 时，必须填写原数据库的 POSTGRES_DB、POST
 
 ### 6.5 备份与恢复
 
+Ubuntu/Docker 使用 bash scripts/backup.sh 和 bash scripts/restore.sh，Shell 文件固定为 LF 换行。旧迁移包如果出现 $'\r': command not found，可临时执行 sed -i 's/\r$//' scripts/backup.sh scripts/restore.sh；最新迁移包已通过 .gitattributes 避免该问题。
+
 提供 PowerShell (`.ps1`) 和 Shell (`.sh`) 两份脚本，支持 Docker 和本地 PostgreSQL 两种模式。
 
 #### 备份

@@ -232,6 +232,27 @@ bash ./scripts/restore.sh --input backup_20260528_120000.sql
 
 > `.env` 是安全配置改造后加入的必需配置文件，用于避免仓库内固定数据库密码和 JWT 密钥。迁移已有内网系统时，始终沿用目标机原 `.env`；`migration_package/.env.example` 只供全新部署参考，不能覆盖原配置。
 
+### Ubuntu / Linux 备份脚本
+
+Ubuntu 的 Docker 部署使用 Shell 脚本，不使用 PowerShell：
+
+~~~bash
+cd /opt/exam-practice-system
+BACKUP_PATH="/opt/exam-practice-backups/backup_$(date +%Y%m%d_%H%M%S).sql"
+mkdir -p /opt/exam-practice-backups
+bash ./scripts/backup.sh --output "$BACKUP_PATH"
+test -s "$BACKUP_PATH"
+ls -lh "$BACKUP_PATH"
+~~~
+
+如果旧迁移包中的脚本出现 $'\r': command not found，说明脚本被 Windows 换行符污染。临时修复可以执行：
+
+~~~bash
+sed -i 's/\r$//' scripts/backup.sh scripts/restore.sh
+~~~
+
+最新迁移包已通过 .gitattributes 固定 Shell 脚本使用 LF 换行，不应再出现该问题。
+
 ## 功能
 
 - **用户系统** — 注册/登录/登出，JWT 鉴权，管理员用户管理

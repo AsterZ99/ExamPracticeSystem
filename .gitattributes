@@ -1,0 +1,2 @@
+# Keep POSIX shell scripts executable on Linux after Windows checkouts and archives.
+*.sh text eol=lf
