@@ -41,7 +41,7 @@
 
 <script setup lang="ts">
 import { ref, reactive } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '../store/user'
 import { useThemeStore } from '../store/theme'
 import type { Theme } from '../store/theme'
@@ -49,6 +49,7 @@ import http from '../services/http'
 import { ElMessage } from 'element-plus'
 
 const router = useRouter()
+const route = useRoute()
 const store = useUserStore()
 const themeStore = useThemeStore()
 const themeOptions: { label: string; value: Theme }[] = [
@@ -87,7 +88,10 @@ async function handleSubmit() {
       errorMsg.value = ''
     } else {
       await store.login(form.username, form.password)
-      router.push('/')
+      const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
+        ? route.query.redirect
+        : '/'
+      router.push(redirect)
     }
   } catch (e: unknown) {
     const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail

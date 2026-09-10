@@ -11,6 +11,7 @@ export const useUserStore = defineStore('user', () => {
     const res = await http.post('/users/login', { username, password })
     token.value = res.data.access_token
     localStorage.setItem('token', res.data.access_token)
+    if (res.data.refresh_token) localStorage.setItem('refresh_token', res.data.refresh_token)
     user.value = {
       id: res.data.user_id,
       username,
@@ -34,6 +35,7 @@ export const useUserStore = defineStore('user', () => {
     token.value = ''
     user.value = null
     localStorage.removeItem('token')
+    localStorage.removeItem('refresh_token')
   }
 
   return { user, token, login, register, fetchMe, logout }

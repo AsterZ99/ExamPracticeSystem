@@ -1,10 +1,33 @@
-import axios from 'axios'
+import axios, { type InternalAxiosRequestConfig } from 'axios'
 import { ElMessage } from 'element-plus'
 
 const http = axios.create({
   baseURL: import.meta.env.VITE_API_BASE || '/api/v1',
   timeout: 15000,
 })
+
+type AuthRequestConfig = InternalAxiosRequestConfig & { _authRetry?: boolean }
+let refreshPromise: Promise<string | null> | null = null
+
+async function refreshAccessToken(): Promise<string | null> {
+  const refreshToken = localStorage.getItem('refresh_token')
+  if (!refreshToken) return null
+  if (!refreshPromise) {
+    const baseURL = String(http.defaults.baseURL || '/api/v1').replace(/\/$/, '')
+    refreshPromise = axios.post<{ access_token: string; refresh_token?: string }>(
+      `${baseURL}/users/refresh`,
+      { refresh_token: refreshToken },
+      { timeout: 15000 },
+    ).then((res) => {
+      localStorage.setItem('token', res.data.access_token)
+      if (res.data.refresh_token) localStorage.setItem('refresh_token', res.data.refresh_token)
+      return res.data.access_token
+    }).catch(() => null).finally(() => {
+      refreshPromise = null
+    })
+  }
+  return refreshPromise
+}
 
 http.interceptors.request.use((config) => {
   const token = localStorage.getItem('token')
@@ -21,6 +44,20 @@ http.interceptors.response.use(
     const detail = error.response?.data?.detail
     const url = error.config?.url
     const method = error.config?.method?.toUpperCase()
+    const requestConfig = error.config as AuthRequestConfig | undefined
+    const isAuthEndpoint = url?.includes('/users/login') || url?.includes('/users/refresh')
+    const isExamSubmit = method === 'POST' && /\/exams\/\d+\/submit$/.test(url || '')
+
+    // Refresh an expired access token once. The refresh call uses bare axios
+    // so it cannot recurse through this interceptor.
+    if (status === 401 && !isAuthEndpoint && !requestConfig?._authRetry) {
+      const newToken = await refreshAccessToken()
+      if (newToken && requestConfig) {
+        requestConfig._authRetry = true
+        requestConfig.headers.Authorization = `Bearer ${newToken}`
+        return http.request(requestConfig)
+      }
+    }
 
     // Keep diagnostics useful without echoing request payloads, which may
     // contain login or password-change credentials.
@@ -53,8 +90,9 @@ http.interceptors.response.use(
     }
 
     // Don't redirect if already on login page (avoid swallowing error messages)
-    if (status === 401 && window.location.pathname !== '/login') {
+    if (status === 401 && !isExamSubmit && window.location.pathname !== '/login') {
       localStorage.removeItem('token')
+      localStorage.removeItem('refresh_token')
       // 使用 SPA 导航避免全页刷新丢失状态；动态 import 避免循环依赖
       const router = (await import('../router')).default
       router.push('/login')

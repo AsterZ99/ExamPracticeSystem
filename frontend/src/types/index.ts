@@ -133,3 +133,36 @@ export interface NotificationFeed {
   items: NotificationFeedItem[]
   unread_count: number
 }
+
+export interface FeedbackComment {
+  id: number
+  feedback_id: number
+  user_id: number | null
+  username: string
+  content: string
+  created_at: string
+}
+
+export interface FeedbackItem {
+  id: number
+  user_id: number | null
+  username: string
+  type: 'bug' | 'feature'
+  title: string
+  description: string
+  expected_behavior: string | null
+  actual_behavior: string | null
+  steps_to_reproduce: string | null
+  severity: 'low' | 'medium' | 'high' | 'critical'
+  status: 'pending' | 'in_progress' | 'resolved' | 'rejected'
+  admin_reply: string | null
+  reviewed_by: number | null
+  reviewed_at: string | null
+  created_at: string
+  updated_at: string
+  comment_count: number
+}
+
+export interface FeedbackDetail extends FeedbackItem {
+  comments: FeedbackComment[]
+}

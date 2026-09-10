@@ -39,7 +39,7 @@ docker compose up -d --build
 # 管理员账号：admin；初始密码由 .env 的 ADMIN_PASSWORD 提供，首次登录必须修改
 ```
 
-Docker Compose 会自动创建 PostgreSQL 容器 + 后端 API + 前端 Nginx。数据库密码、JWT 密钥和管理员初始密码均必须通过 `.env`/环境变量提供，不能使用仓库默认值。
+Docker Compose 会自动创建 PostgreSQL 容器 + 后端 API + 前端 Nginx。数据库密码、JWT 密钥和管理员初始密码均必须通过 `.env`/环境变量提供，不能使用仓库默认值。所有后端实例必须使用同一个 `SECRET_KEY`；本地手动启动和 Docker 启动不得使用不同密钥，否则已有 JWT 会全部失效。
 数据库健康检查会读取 `POSTGRES_USER` 和 `POSTGRES_DB` 环境变量；修改 PostgreSQL 用户或数据库名时无需再改 Compose 健康检查命令。
 
 ### 方式二：本地手动启动
@@ -73,10 +73,10 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ├── backend/             # FastAPI 后端
 │   ├── app/
 │   │   ├── main.py         # FastAPI 启动入口（lifespan: 建表 + Alembic 迁移 + 数据回填 + 种子管理员）
-│   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis, supplements, notifications）
+│   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis, supplements, notifications, feedback）
 │   │   ├── core/           # 配置、数据库引擎、JWT 安全
-│   │   ├── models/         # SQLAlchemy ORM 模型（含考试、错题、知识补充、通知和公告）
-│   │   ├── schemas/        # Pydantic 请求/响应（含考试结果、知识补充、通知和导入预览）
+│   │   ├── models/         # SQLAlchemy ORM 模型（含考试、错题、知识补充、通知、公告和反馈）
+│   │   ├── schemas/        # Pydantic 请求/响应（含考试结果、知识补充、通知、反馈和导入预览）
 │   │   ├── services/       # 核心业务逻辑
 │   │   └── utils/          # 工具类
 │   ├── alembic/            # Alembic 数据库迁移
@@ -95,6 +95,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   │   │   ├── SupplementSubmit.vue  # 知识补充提交组件
 │   │   │   ├── QuestionReviewDialog.vue # 题目/错题详情与知识补充
 │   │   │   └── NotificationCenter.vue # 用户通知中心
+│   │   │   ├── Changelog.vue # 更新日志
+│   │   │   └── Feedback.vue # 公共需求/BUG 反馈墙与留言
 │   │   ├── pages/          # 页面组件
 │   │   │   ├── Login.vue           # 单页面登录/注册切换
 │   │   │   ├── Home.vue            # 首页
@@ -254,6 +256,11 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 通知和公告均只在登录用户可见，管理员发布公告需要管理员权限。知识补充提交会提醒管理员，采纳或驳回会通知提交用户；驳回意见保存在 `knowledge_supplements.review_comment`。
 
+### 3.9 feedback / feedback_comments（需求与 BUG 反馈）
+`feedback` 保存用户提交的功能需求和 BUG，包含描述、复现信息、严重程度、处理状态和用户身份快照；`feedback_comments` 保存所有登录用户和管理员的公开留言。反馈及留言采用历史身份快照，用户删除后仍保留内容。
+
+所有登录用户可查看全部反馈、打开详情和发表评论；管理员可更新 `pending/in_progress/resolved/rejected` 状态并填写处理说明。新反馈通知管理员，管理员处理结果通知提报用户。
+
 ### 3.9 wrongs
 | 字段 | 类型 | 描述 |
 |------|------|------|
@@ -320,6 +327,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ### 4.1 用户管理
 - **POST /api/v1/users/register** – 注册新用户（201）
 - **POST /api/v1/users/login** – 登录，返回 JWT token 和 `must_change_password` 标记
+- **POST /api/v1/users/refresh** – 使用 refresh token 换取新的 access/refresh token
 - **GET /api/v1/users/me** – 获取当前用户信息
 - **GET /api/v1/users/{id}/dashboard** – 个人看板数据（按题库划分的统计数据：考试次数/正确率/错题数/平均分/最高分/题型正确率/得分历史；全局练习题数；仅本人或管理员）
 
@@ -409,6 +417,14 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 通知中心位于登录后顶部导航。第一阶段采用登录/页面打开时拉取，不引入 WebSocket、邮件或浏览器推送。
 
+### 4.11 需求与 BUG 反馈
+- **POST /api/v1/feedback** – 登录用户提交功能需求或 BUG（201）
+- **GET /api/v1/feedback** – 登录用户查看全部提报，支持 `type` 和管理员专用 `status` 筛选
+- **GET /api/v1/feedback/{id}** – 查看反馈详情及全部公开留言
+- **POST /api/v1/feedback/{id}/comments** – 登录用户追加公开留言
+- **GET /api/v1/feedback/pending-count** – 管理员获取待处理数量
+- **PATCH /api/v1/feedback/{id}** – 管理员更新状态和处理说明；处理说明同时写入留言并通知提报用户
+
 ---
 
 ## 5. 前端架构说明
@@ -434,6 +450,9 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | `/admin/health` | 系统健康 | 管理员 | 健康探测+系统资源 |
 | `/admin/supplements` | 知识审批 | 管理员 | 待审批/已采纳/已驳回三栏 |
 | `/admin/announcements` | 系统公告 | 管理员 | 发布和查看全局公告 |
+| `/changelog` | 更新日志 | 登录用户 | 查看结构化版本更新记录，适配三种主题 |
+| `/feedback` | 需求与 BUG 反馈 | 登录用户 | 浏览全部反馈、提交提报、查看详情和留言 |
+| `/admin/feedback` | 反馈处理 | 管理员 | 查看全部反馈、留言和更新处理状态 |
 | `/admin/users` | 用户管理 | 管理员 |
 | `/admin/banks/:bankId/questions` | 题目管理 | 管理员 | 指定题库的 CRUD + 导入 |
 
@@ -456,7 +475,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - `NotificationCenter.vue`：加载个人通知和全局公告、未读数、标记已读
 
 ### 5.4 HTTP 服务封装
-- `frontend/src/services/http.ts`：Axios 实例，自动附加 JWT 请求头，401 自动跳转登录；错误日志不输出请求体
+- `frontend/src/services/http.ts`：Axios 实例，自动附加 JWT 请求头；access token 失效时自动刷新并重试，交卷认证失败不清除考试状态；错误日志不输出请求体
 
 ---
 
@@ -475,15 +494,15 @@ docker compose logs -f
 docker compose down
 ```
 
-**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。迁移 014 会回填旧考试记录的题目快照、增加练习事件幂等约束、保护题库引用和标记初始管理员必须改密；迁移 015 增加通知、公告、公告已读状态和知识补充审批意见；迁移 016 增加题库自定义顺序、默认题库及唯一默认约束；迁移 017 增加考试/练习/知识补充的历史身份与题目快照，并将历史关联 FK 改为 `SET NULL`；迁移 018 移除题目固有分值并转移旧试卷配置；迁移 019 增加自动组卷标记。
+**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。迁移 014 会回填旧考试记录的题目快照、增加练习事件幂等约束、保护题库引用和标记初始管理员必须改密；迁移 015 增加通知、公告、公告已读状态和知识补充审批意见；迁移 016 增加题库自定义顺序、默认题库及唯一默认约束；迁移 017 增加考试/练习/知识补充的历史身份与题目快照，并将历史关联 FK 改为 `SET NULL`；迁移 018 移除题目固有分值并转移旧试卷配置；迁移 019 增加自动组卷标记；迁移 020 增加反馈和公开留言表。
 
 #### 手动执行迁移
 ```bash
 # 进入后端容器执行迁移
-docker compose exec backend sh -c "cd /app && alembic upgrade head"
+docker compose exec backend sh -c "cd /app && uv run alembic upgrade head"
 
 # 查看当前版本
-docker compose exec backend sh -c "cd /app && alembic current"
+docker compose exec backend sh -c "cd /app && uv run alembic current"
 
 # 生成新的自动迁移（本地开发环境，需先启动数据库）
 cd backend
@@ -609,4 +628,4 @@ python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 
 ---
 
-最后更新：2026-09-09
+最后更新：2026-09-10

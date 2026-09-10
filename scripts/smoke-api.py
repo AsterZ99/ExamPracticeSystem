@@ -177,7 +177,12 @@ def main() -> int:
         "/users/login",
         {"username": args.admin_username, "password": args.admin_password},
     ).data
-    admin = plain.with_token(admin_login["access_token"])
+    expect(bool(admin_login.get("refresh_token")), "Login should return a refresh token")
+    refreshed_login = plain.request(
+        "POST", "/users/refresh", {"refresh_token": admin_login["refresh_token"]}
+    ).data
+    expect(bool(refreshed_login.get("access_token")), "Refresh endpoint should return a new access token")
+    admin = plain.with_token(refreshed_login["access_token"])
     admin_me = admin.request("GET", "/users/me").data
     expect(admin_me["must_change_password"] is True, "Seed admin must be marked for first-login password change")
 
@@ -289,20 +294,6 @@ def main() -> int:
         fields={"bank_id": import_bank["id"], "exam_name": f"Imported Smoke Exam {suffix}"},
         expected=201,
     ).data
-    single_extra = admin.request(
-        "POST",
-        "/questions",
-        {
-            "type": "single",
-            "content": f"Smoke extra single {suffix}",
-            "options": ["A", "B", "C"],
-            "answer": "A",
-            "tags": ["smoke"],
-            "bank_id": bank["id"],
-        },
-        expected=201,
-    ).data
-
     fill = admin.request(
         "POST",
         "/questions",
@@ -361,7 +352,7 @@ def main() -> int:
             "bank_id": bank["id"],
             "auto_compose": True,
             "sections": [
-                {"question_type": "single", "score_per_question": 25},
+                {"question_type": "single", "score_per_question": 50},
                 {"question_type": "multiple", "score_per_question": 50},
             ],
         },
@@ -370,14 +361,14 @@ def main() -> int:
     auto_sections = {section["question_type"]: section for section in auto_exam["sections"]}
     expect(
         auto_exam["auto_compose"] is True
-        and auto_sections["single"]["question_count"] == 2
+        and auto_sections["single"]["question_count"] == 1
         and auto_sections["multiple"]["question_count"] == 1
         and sum(section["question_count"] * section["score_per_question"] for section in auto_exam["sections"]) == 100,
         "Automatic composition should calculate and persist counts for a 100-point paper",
     )
     auto_session = user.request("POST", f"/exams/{auto_exam['id']}/start", expected=201).data
     expect(
-        len(auto_session["questions"]) == 3
+        len(auto_session["questions"]) == 2
         and sum(question["score"] for question in auto_session["questions"]) == 100,
         "Automatic composition session should contain the calculated question count and total score",
     )
@@ -684,6 +675,41 @@ def main() -> int:
         any(row["username"] == user_a["username"] for row in scoped_rankings),
         "Bank-scoped global rankings should include submitter",
     )
+
+    feedback = user.request(
+        "POST",
+        "/feedback",
+        {
+            "type": "bug",
+            "title": f"Smoke feedback {suffix}",
+            "description": "交卷后应保留答题状态。",
+            "actual_behavior": "测试反馈墙",
+            "expected_behavior": "所有用户可查看并留言",
+            "steps_to_reproduce": "打开反馈墙并提交",
+            "severity": "medium",
+        },
+        expected=201,
+    ).data
+    public_feedback = user_b_client.request("GET", "/feedback").data
+    expect(any(item["id"] == feedback["id"] for item in public_feedback), "Feedback should be visible to every user")
+    user_b_client.request("GET", f"/feedback/{feedback['id']}")
+    comment = user_b_client.request(
+        "POST",
+        f"/feedback/{feedback['id']}/comments",
+        {"content": "我也遇到过这个问题。"},
+        expected=201,
+    ).data
+    expect(comment["username"] == user_b["username"], "Feedback comment should retain the commenter identity")
+    admin.request(
+        "PATCH",
+        f"/feedback/{feedback['id']}",
+        {"status": "in_progress", "admin_reply": "已记录，正在排查。"},
+    )
+    updated_feedback = user.request("GET", f"/feedback/{feedback['id']}").data
+    expect(updated_feedback["status"] == "in_progress", "Admin should update feedback status")
+    expect(any(item["content"] == "已记录，正在排查。" for item in updated_feedback["comments"]), "Admin reply should become a public comment")
+    user_notifications = user.request("GET", "/notifications").data
+    expect(any(item["type"] == "feedback_updated" and item["related_id"] == feedback["id"] for item in user_notifications), "Feedback updates should notify the submitter")
 
     admin.request("DELETE", f"/banks/{bank['id']}", expected=409)
 

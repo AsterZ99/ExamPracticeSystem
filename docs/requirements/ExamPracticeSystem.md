@@ -24,7 +24,7 @@
   - 普通用户：练习、组卷、查看个人看板、错题本、排行榜
   - 管理员：题库管理（CRUD + 导入）、用户管理（查看用户、创建管理员、修改角色、删除用户）
 - 用户信息包括：用户名、密码（bcrypt 加密存储）、注册时间、练习历史、排行榜成绩
-- JWT 认证，前端自动附带 token，401 跳转登录
+- JWT 认证，前端自动附带 access token；access token 失效时自动使用 refresh token 续期，交卷失败会暂存答案并支持重新登录恢复
 
 ---
 
@@ -260,6 +260,7 @@
 |------|------|------|------|
 | POST | /api/v1/users/register | 注册 | 无 |
 | POST | /api/v1/users/login | 登录（返回 JWT） | 无 |
+| POST | /api/v1/users/refresh | 使用 refresh token 换取新的 access/refresh token | 无 |
 | GET | /api/v1/users/me | 当前用户信息 | 是 |
 | GET | /api/v1/users | 用户列表 | 管理员 |
 | POST | /api/v1/users/create | 管理员创建用户（可指定角色） | 管理员 |
@@ -313,7 +314,17 @@
 | GET | /api/v1/pk/rankings | 排行榜（可选 bank_id 筛选题库） | 是 |
 | GET | /api/v1/exams/{id}/rankings | 组卷排行榜 | 是 |
 
-### 5.7 提交响应格式（AttemptResult）
+### 5.7 需求与 BUG 反馈
+| 方法 | 路径 | 描述 | 认证 |
+|------|------|------|------|
+| POST | /api/v1/feedback | 提交功能需求或 BUG | 是 |
+| GET | /api/v1/feedback | 查看全部反馈，支持类型/状态筛选 | 是 |
+| GET | /api/v1/feedback/{id} | 查看详情和公开留言 | 是 |
+| POST | /api/v1/feedback/{id}/comments | 追加公开留言 | 是 |
+| GET | /api/v1/feedback/pending-count | 待处理反馈数量 | 管理员 |
+| PATCH | /api/v1/feedback/{id} | 更新反馈状态和管理员处理说明 | 管理员 |
+
+### 5.8 提交响应格式（AttemptResult）
 ```json
 {
   "attempt_id": 1,
@@ -343,9 +354,12 @@
 | `/dashboard` | 个人看板 | 用户 | 练习统计 |
 | `/wrongs` | 错题本 | 用户 | 错题管理 |
 | `/rankings` | 全局排行榜 | 用户 | 全局排名 |
+| `/changelog` | 更新日志 | 用户 | 查看系统版本更新记录，适配白天/黑夜/护眼主题 |
+| `/feedback` | 需求与 BUG 反馈 | 用户 | 浏览全部提报、提交反馈、查看详情和留言 |
 | `/admin` | 题库列表 | 管理员 | 查看/新建/编辑/删除题库 |
 | `/admin/users` | 用户管理 | 管理员 | 查看用户/创建用户/修改角色/删除用户 |
 | `/admin/banks/:bankId/questions` | 题目管理 | 管理员 | 指定题库的 CRUD + 导入 |
+| `/admin/feedback` | 反馈处理 | 管理员 | 查看全部提报、留言并更新处理状态和管理员回复 |
 
 ### 6.2 答题页（ExamDetail.vue）交卷前后对比
 | 区域 | 交卷前 | 交卷后 |
@@ -368,6 +382,7 @@
 | AC3: 登录成功返回 JWT | POST /users/login 正确密码，200 返回 access_token |
 | AC4: 登录失败返回错误 | POST /users/login 错误密码，401 返回错误 |
 | AC5: 未认证无法访问受保护路由 | 不带 token 访问 /api/v1/users/me，401 返回 |
+| AC5b: access token 自动续期 | access token 失效但 refresh token 有效时，原请求自动重试且不退出登录 |
 
 ### 7.2 题库管理
 | 验收项 | 验证方法 |
@@ -413,6 +428,9 @@
 | AC31: 错题查看与知识补充 | 错题本和学情分析列表可打开题目详情，查看答案/解析/错题记录并提交知识补充；管理员可看到待处理数量 |
 | AC32: 密码重置申请通知管理员 | 用户提交忘记密码申请后，所有管理员在站内通知中心看到待处理申请；重复待处理申请返回 409 |
 | AC33: 题库顺序与默认题库 | 管理员保存自定义题库顺序和默认题库后，`GET /banks` 按该顺序返回且仅一个 `is_default=true`；练习、背题、组卷和统计页面以该题库为初始选择 |
+| AC35: 更新日志 | 登录用户打开 `/changelog` 可查看结构化版本更新记录，白天/黑夜/护眼主题下文字、卡片和标签均清晰可读 |
+| AC36: 公共反馈墙 | 登录用户可查看全部 BUG/功能需求提报、详情和留言；提交新反馈后管理员收到站内通知 |
+| AC37: 反馈处理闭环 | 管理员可更新反馈状态和处理说明，处理说明进入留言记录并通知提报用户 |
 
 ---
 
@@ -421,7 +439,7 @@
 ### 当前进度
 | 模块 | 状态 | 说明 |
 |------|------|------|
-| 用户系统 | 已实现 | 注册/登录/JWT 认证、管理员用户管理 |
+| 用户系统 | 已实现 | 注册/登录/JWT 认证、access/refresh token 自动续期、交卷状态恢复、管理员用户管理 |
 | 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览、题目去重、Word → CSV 半自动转换；支持管理员自定义题库顺序和默认题库；手动创建/编辑题目保留 bank_id |
 | 组卷与练习 | 已实现 | 题库归属、手动/自动组卷、按总分100计算自动题数、自动抽题、按题型分组导航、计时、交卷、结果回顾；正式考试通过 session 固定题目和服务端截止时间 |
 | 考试会话与答案安全 | 已实现 | `/start` 创建服务端会话并冻结题目/答案/解析/分值；开始考试响应隐藏答案和解析，提交后按服务端快照返回结果 |
@@ -444,6 +462,8 @@
 | 背题模式 | 已实现 | 用户可浏览题库查看题目/答案/解析，无需作答；可提交知识补充，管理员审批后对全员可见 |
 | 知识补充 | 已实现 | 用户提交知识点补充（练习/考试/背题模式均可），管理员在「知识审批」页审批，批准后直接更新题目解析字段；支持用户编辑已有补充后重新提交审批；审批页一键采纳（不打开编辑对话框）+查看补充弹窗；采纳/驳回状态和意见会反馈给提交用户 |
 | 通知与公告 | 已实现 | 知识补充提交自动提醒管理员，采纳/驳回自动通知提交用户并展示审批意见；管理员可发布全局公告，用户通过顶部通知中心查看和标记已读 |
+| 更新日志 | 已实现 | 所有登录用户可查看结构化版本更新记录；页面使用主题变量适配白天/黑夜/护眼模式 |
+| 需求与 BUG 反馈 | 已实现 | 所有登录用户可浏览全部提报、提交 BUG/功能需求并留言；管理员可处理状态、回复并通过站内通知反馈 |
 | 部署 | 已实现 | Docker Compose 部署，前端访问端口 4074 |
 | 自动初始化 | 已实现 | 后端启动时自动执行 Alembic 迁移（`alembic upgrade head`）+ 数据回填 + 种子管理员；初始密码由 `ADMIN_PASSWORD` 提供，首次登录强制修改 |
 | 左侧导航栏滚动适配 | 已实现 | 考试/练习/背题模式左侧题目栏增加 max-height + overflow-y 滚动，sticky 定位 |
@@ -780,5 +800,6 @@
 | 2026-08-06 | 考试列表创建者显示用户名：ExamOut 新增 creator_name 字段（Exam.creator relationship 解析），前端创建者列由 `#编号` 改为显示用户名 |
 | 2026-09-09 | 增加自动组卷模式：仅提交题型和每题分值，后端按题库库存计算题数并确保总分100，前端提供自动/手动模式切换；自动计算结果持久化到 `exam_sections`，考试会话继续按已保存数量随机抽题 | L3 | backend/alembic/versions/019_auto_compose_exams.py、backend/app/{models/exam.py,schemas/exam.py,api/v1/exams.py}、frontend/src/{pages/ExamList.vue,types/index.ts}、scripts/smoke-api.py、docs/* | 后端 `compileall`：通过；`pnpm run type-check`：通过；Docker backend/frontend build：通过；Alembic `019 (head)`：通过；`smoke-api.py`：通过（自动组卷可行/不可行配置）；`test_historical_snapshots.py`：通过；`test_supplement.py`：通过；`test_explanation_comments.py`：通过；`git diff --check`：通过 | AC34：自动组卷只配置题型/分值，系统计算并保存题数，总分=100；无精确100分方案或库存不足时返回400；考试会话按计算题数抽题 | 自动组卷创建后若题库题目被删除导致库存不足，开始考试仍会按既有规则返回题目不足；测试数据未自动清理 |
 | 2026-09-10 | 修复白天/黑夜/护眼主题的局部颜色未随主题切换：历史答题、考试答题、组卷、学情分析和题库管理页面统一使用 Element Plus 主题变量；移除已解决的 Q1 主题适配问题 | L2 | frontend/src/pages/{AttemptDetail.vue,ExamDetail.vue,ExamList.vue,admin/{Analysis.vue,Questions.vue}}、docs/* | `pnpm run type-check`：通过；`git diff --check`：通过；三种主题的浏览器逐页截图：待人工验收 | 主题切换后普通文字、状态图例、正确/错误题块、解析提示和导入辅助文字使用主题变量；白天/黑夜/护眼均无固定浅色背景残留 | 尚未在真实浏览器中逐页截图确认 Markdown 编辑器内部工具栏和代码块颜色 |
+| 2026-09-10 | 修复考试交卷 JWT 失效：增加 refresh token 自动续期、JWT 原因日志、交卷答案 sessionStorage 暂存和重新登录后恢复；新增公共更新日志、BUG/功能需求反馈墙及留言/管理员处理 | L3 | backend/app/{core/{config.py,security.py},api/v1/{users.py,feedback.py},models/{feedback.py,feedback_comment.py},schemas/{user.py,feedback.py}}、backend/alembic/versions/020_feedback.py、frontend/src/{services/http.ts,store/user.ts,pages/{ExamDetail.vue,Login.vue,Changelog.vue,Feedback.vue},data/changelog.ts,router/index.ts,App.vue,types/index.ts}、docs/* | `compileall`：通过；`pnpm run type-check/build`：通过；迁移 `020`：通过，Alembic `020 (head)`；`smoke-api.py`、`test_historical_snapshots.py`、`test_supplement.py`、`test_explanation_comments.py`：通过；`docker compose config --quiet`、`git diff --check`：通过 | AC5b、AC35-AC37；所有登录用户可查看反馈并留言，主题切换使用 Element Plus CSS 变量；管理员处理结果写入公开留言并通知提报用户 | 主题切换和交卷断线恢复仍建议在真实浏览器中补充人工验收；尚未进行几十人并发压力测试；测试脚本产生的时间戳数据不会自动清理 |
 
-最后更新：2026-09-09
+最后更新：2026-09-10

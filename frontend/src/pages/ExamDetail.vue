@@ -122,7 +122,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, unref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import http from '../services/http'
 import { useUserStore } from '../store/user'
 import type { Exam, ExamQuestion, Question } from '../types'
@@ -145,7 +145,17 @@ interface QuestionGroup {
   questions: { question: Question; index: number }[]
 }
 
+interface ExamDraft {
+  userId: number
+  examId: number
+  sessionId: number
+  expiresAt: string
+  questions: ExamQuestion[]
+  answers: Record<string, string | string[]>
+}
+
 const route = useRoute()
+const router = useRouter()
 const examId = computed(() => Number(route.params.id))
 const userStore = useUserStore()
 const isAdmin = computed(() => userStore.user?.role === 'admin')
@@ -201,6 +211,7 @@ function getAnswer(qid: number): string {
 
 function setAnswer(qid: number, val: string) {
   answers.value[String(qid)] = val
+  saveDraft()
 }
 
 function getArrAnswer(qid: number): string[] {
@@ -210,16 +221,67 @@ function getArrAnswer(qid: number): string[] {
 
 function setArrAnswer(qid: number, val: string[]) {
   answers.value[String(qid)] = val
+  saveDraft()
 }
 
 function selectAllMultiple(q: Question) {
   if (submitted.value) return
   answers.value[String(q.id)] = [...(q.options || [])]
+  saveDraft()
 }
 
 function clearMultiple(q: Question) {
   if (submitted.value) return
   answers.value[String(q.id)] = []
+  saveDraft()
+}
+
+function draftStorageKey(): string {
+  return `exam-draft:${examId.value}`
+}
+
+function clearDraft() {
+  sessionStorage.removeItem(draftStorageKey())
+}
+
+function saveDraft() {
+  if (sessionId.value === null || questions.value.length === 0 || !userStore.user) return
+  const draft: ExamDraft = {
+    userId: userStore.user.id,
+    examId: examId.value,
+    sessionId: sessionId.value,
+    expiresAt: expiresAt.value,
+    questions: questions.value,
+    answers: answers.value,
+  }
+  sessionStorage.setItem(draftStorageKey(), JSON.stringify(draft))
+}
+
+function restoreDraft(): boolean {
+  const raw = sessionStorage.getItem(draftStorageKey())
+  if (!raw) return false
+  try {
+    const draft = JSON.parse(raw) as ExamDraft
+    const expiry = Date.parse(draft.expiresAt)
+    if (
+      draft.examId !== examId.value
+      || draft.userId !== userStore.user?.id
+      || !draft.questions?.length
+      || Number.isNaN(expiry)
+      || expiry <= Date.now()
+    ) {
+      clearDraft()
+      return false
+    }
+    sessionId.value = draft.sessionId
+    expiresAt.value = draft.expiresAt
+    questions.value = draft.questions
+    answers.value = draft.answers || {}
+    return true
+  } catch {
+    clearDraft()
+    return false
+  }
 }
 
 function normalizeMultipleAnswer(answer: string): string[] {
@@ -296,14 +358,15 @@ onMounted(() => document.addEventListener('keydown', onKeydown))
 
 onMounted(async () => {
   try {
-    const [examRes, sessionRes] = await Promise.all([
-      http.get(`/exams/${examId.value}`),
-      http.post(`/exams/${examId.value}/start`),
-    ])
+    const examRes = await http.get(`/exams/${examId.value}`)
     exam.value = examRes.data
-    sessionId.value = sessionRes.data.session_id
-    expiresAt.value = sessionRes.data.expires_at
-    questions.value = sessionRes.data.questions
+    if (!restoreDraft()) {
+      const sessionRes = await http.post(`/exams/${examId.value}/start`)
+      sessionId.value = sessionRes.data.session_id
+      expiresAt.value = sessionRes.data.expires_at
+      questions.value = sessionRes.data.questions
+      saveDraft()
+    }
     updateRemaining()
 
     timer = setInterval(() => {
@@ -353,6 +416,7 @@ async function doSubmit() {
   }
   submitting.value = true
   try {
+    saveDraft()
     const res = await http.post(`/exams/${examId.value}/submit`, {
       answers: answers.value,
       question_ids: allQuestionIds.value,
@@ -370,9 +434,19 @@ async function doSubmit() {
         : item
     })
     submitted.value = true
+    clearDraft()
     clearTimer()
-  } catch {
-    ElMessage.error('提交失败，请检查考试是否已过期')
+  } catch (error: unknown) {
+    const response = (error as { response?: { status?: number; data?: { detail?: string } } })?.response
+    if (response?.status === 401) {
+      ElMessage.warning('登录状态已失效，答案已暂存；请重新登录后继续交卷')
+      await router.push({ path: '/login', query: { redirect: route.fullPath } })
+    } else if (response?.status === 400 && response.data?.detail === 'Exam session has expired') {
+      clearDraft()
+      ElMessage.error('考试已超时，无法继续交卷')
+    } else {
+      ElMessage.error('提交失败，请稍后重试')
+    }
   } finally {
     submitting.value = false
   }

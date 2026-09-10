@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     ADMIN_PASSWORD: str = Field(..., min_length=6, max_length=128)
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 30
 
     class Config:
         env_file = ".env"

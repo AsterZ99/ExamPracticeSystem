@@ -104,7 +104,10 @@ dashboard = api("GET", f"/analysis/dashboard?bank_id={bank['id']}", token=admin)
 assert dashboard["total_questions_attempted"] >= 1
 personal = api("GET", f"/users/{user['id']}/dashboard", token=admin)
 assert personal["practice_questions"] >= 1 and personal["global"]["total_attempts"] >= 1
-ranking = api("GET", "/pk/rankings?type=avg_score", token=admin)
+# Scope the assertion to the test bank.  The global endpoint intentionally
+# returns only the top ten users, and repeated smoke runs can push this
+# short-lived regression user out of that window without losing its history.
+ranking = api("GET", f"/pk/rankings?type=avg_score&bank_id={bank['id']}", token=admin)
 assert any(row["username"] == username for row in ranking)
 practice_ranking = api("GET", f"/pk/rankings?type=attempts&bank_id={bank['id']}", token=admin)
 assert any(row["username"] == username and row["value"] >= 1 for row in practice_ranking)

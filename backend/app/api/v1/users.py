@@ -9,6 +9,8 @@ from app.core.security import (
     hash_password,
     verify_password,
     create_token,
+    create_refresh_token,
+    decode_token,
     get_current_user_id,
     require_admin,
     get_current_user,
@@ -16,7 +18,7 @@ from app.core.security import (
 )
 from app.models.user import User
 from app.models.password_reset_request import PasswordResetRequest
-from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, UserOut, ChangePassword, ForgotPassword, ResetPassword
+from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, RefreshTokenRequest, UserOut, ChangePassword, ForgotPassword, ResetPassword
 from app.services.notifications import create_notification
 from app.services.history import historical_answered_items, item_correct, record_bank_id, record_bank_name
 
@@ -44,8 +46,26 @@ def login(body: UserLogin, db: Session = Depends(get_db)):
     if not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="密码错误")
     token = create_token(user.id)
+    refresh_token = create_refresh_token(user.id)
     return {
         "access_token": token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
+        "user_id": user.id,
+        "role": user.role,
+        "must_change_password": user.must_change_password,
+    }
+
+
+@router.post("/refresh")
+def refresh_access_token(body: RefreshTokenRequest, db: Session = Depends(get_db)):
+    user_id = decode_token(body.refresh_token, expected_type="refresh")
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    return {
+        "access_token": create_token(user.id),
+        "refresh_token": create_refresh_token(user.id),
         "token_type": "bearer",
         "user_id": user.id,
         "role": user.role,

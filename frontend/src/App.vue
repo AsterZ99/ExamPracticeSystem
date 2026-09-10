@@ -12,6 +12,8 @@
             <el-menu-item index="/wrongs">错题本</el-menu-item>
             <el-menu-item index="/rankings">排行榜</el-menu-item>
             <el-menu-item index="/analysis">学情分析</el-menu-item>
+            <el-menu-item index="/changelog">更新日志</el-menu-item>
+            <el-menu-item index="/feedback">需求反馈</el-menu-item>
               <el-sub-menu index="/admin" v-if="store.user?.role === 'admin'">
                 <template #title>后台管理</template>
                 <el-menu-item index="/admin/dashboard">数据看板</el-menu-item>
@@ -26,6 +28,10 @@
                   />
                 </el-menu-item>
                 <el-menu-item index="/admin/announcements">系统公告</el-menu-item>
+                <el-menu-item index="/admin/feedback">
+                  <span>反馈处理</span>
+                  <el-badge :value="pendingFeedbackCount" :hidden="pendingFeedbackCount === 0" :max="99" class="pending-supplement-badge" />
+                </el-menu-item>
                 <el-menu-item index="/admin">题库管理</el-menu-item>
                 <el-menu-item index="/admin/users">用户管理</el-menu-item>
               </el-sub-menu>
@@ -96,6 +102,7 @@ const pwLoading = ref(false)
 const pwForm = reactive({ oldPassword: '', newPassword: '' })
 const mustChangePassword = computed(() => store.user?.must_change_password === true)
 const pendingSupplementCount = ref(0)
+const pendingFeedbackCount = ref(0)
 let pendingSupplementTimer: number | undefined
 
 async function refreshPendingSupplementCount() {
@@ -104,8 +111,12 @@ async function refreshPendingSupplementCount() {
     return
   }
   try {
-    const res = await http.get<{ count: number }>('/admin/supplements/pending-count')
-    pendingSupplementCount.value = res.data.count
+    const [supplementRes, feedbackRes] = await Promise.all([
+      http.get<{ count: number }>('/admin/supplements/pending-count'),
+      http.get<{ count: number }>('/feedback/pending-count'),
+    ])
+    pendingSupplementCount.value = supplementRes.data.count
+    pendingFeedbackCount.value = feedbackRes.data.count
   } catch {
     // The shared HTTP interceptor reports request failures; keep the last count.
   }
@@ -123,6 +134,7 @@ watch(() => store.user?.role, (role) => {
     }, 30000)
   } else {
     pendingSupplementCount.value = 0
+    pendingFeedbackCount.value = 0
   }
 }, { immediate: true })
 
