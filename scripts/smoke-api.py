@@ -735,6 +735,11 @@ def main() -> int:
         all({"rank", "username", "value"}.issubset(row) for row in global_rankings),
         "Global rankings should return ranked rows",
     )
+    ranking_summary = user.request("GET", "/pk/rankings/summary").data
+    expect(
+        all(key in ranking_summary for key in ("total_score", "avg_score", "accuracy", "attempts", "supplements", "activity")),
+        "Ranking summary should return every ranking card in one response",
+    )
     scoped_rankings = user.request(
         "GET", "/pk/rankings", query={"bank_id": bank["id"]}
     ).data

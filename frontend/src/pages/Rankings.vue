@@ -6,7 +6,7 @@
       <el-col :span="16">
         <div class="left-header">
           <span class="section-title">按题库筛选</span>
-          <el-select v-model="bankId" placeholder="全部题库" clearable style="width: 200px" @change="fetchLeft">
+          <el-select v-model="bankId" placeholder="全部题库" clearable style="width: 200px" @change="fetchRankings">
             <el-option v-for="b in banks" :key="b.id" :label="b.name" :value="b.id" />
           </el-select>
         </div>
@@ -86,42 +86,26 @@ function topRankClass(rank: number) {
   return ''
 }
 
-async function fetchLeft() {
-  const perBankTypes = ['total_score', 'avg_score', 'accuracy', 'attempts']
-  leftCards.value.forEach((c) => (c.loading = true))
-  const promises = leftCards.value.map(async (card) => {
-    try {
-      const params: Record<string, string | number> = { type: card.type }
-      if (bankId.value !== null && perBankTypes.includes(card.type)) {
-        params.bank_id = bankId.value
-      }
-      const res = await http.get('/pk/rankings', { params })
-      card.data = res.data
-    } finally {
-      card.loading = false
-    }
-  })
-  await Promise.all(promises)
-}
-
-async function fetchRight() {
-  rightCards.value.forEach((c) => (c.loading = true))
-  const promises = rightCards.value.map(async (card) => {
-    try {
-      const res = await http.get('/pk/rankings', { params: { type: card.type } })
-      card.data = res.data
-    } finally {
-      card.loading = false
-    }
-  })
-  await Promise.all(promises)
+async function fetchRankings() {
+  const cards = [...leftCards.value, ...rightCards.value]
+  cards.forEach((card) => (card.loading = true))
+  try {
+    const params = bankId.value === null ? undefined : { bank_id: bankId.value }
+    const res = await http.get('/pk/rankings/summary', { params })
+    const summary = res.data as Record<string, Ranking[]>
+    cards.forEach((card) => {
+      card.data = summary[card.type] ?? []
+    })
+  } finally {
+    cards.forEach((card) => (card.loading = false))
+  }
 }
 
 onMounted(async () => {
   const bankRes = await http.get('/banks')
   banks.value = bankRes.data
   bankId.value = preferredBankId(banks.value)
-  await Promise.all([fetchLeft(), fetchRight()])
+  await fetchRankings()
 })
 </script>
 

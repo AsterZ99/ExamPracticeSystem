@@ -398,7 +398,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 用户私有资源（个人看板、错题本）必须校验本人或管理员权限；试卷详情、抽题、提交、结果、组卷排行榜需校验当前用户可见性（管理员可见全部，普通用户可见官方试卷和本人创建的试卷）。
 
 ### 4.8 排行榜
-- **GET /api/v1/pk/rankings** – 排行榜（`type`: total_score/avg_score/accuracy/supplements/attempts/activity；可选 `bank_id` 参数筛选题库，对 total_score/avg_score/accuracy/attempts 生效；supplements/activity 始终全局统计）
+- **GET /api/v1/pk/rankings/summary** – 一次返回排行榜页面所需的全部类型（total_score/avg_score/accuracy/supplements/attempts/activity）；可选 `bank_id` 参数筛选题库，对 total_score/avg_score/accuracy/attempts 生效，supplements/activity 始终全局统计。排行榜页面使用该接口，避免首次加载并发扫描历史数据。
+- **GET /api/v1/pk/rankings** – 兼容旧客户端的单类型排行榜（`type`: total_score/avg_score/accuracy/supplements/attempts/activity；可选 `bank_id` 参数筛选题库，对 total_score/avg_score/accuracy/attempts 生效；supplements/activity 始终全局统计）
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜
 
 ### 4.9 知识补充
