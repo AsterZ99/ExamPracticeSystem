@@ -41,6 +41,21 @@ router = APIRouter(prefix="/analysis", tags=["analysis"])
 logger = logging.getLogger(__name__)
 
 
+def _recent_user_id(user_id_snapshot: Any, user_id: Any) -> int | None:
+    """The ``user_id`` shown on a recent-submission card.
+
+    Immutable snapshot first, matching ``record_user_id`` and
+    ``stable_user_key``.  Both read paths call this, because they previously
+    disagreed (the facts path preferred the live ``user_id``) and emitted a
+    different id for the same attempt (AUD5-06).
+    """
+
+    for candidate in (user_id_snapshot, user_id):
+        if candidate is not None:
+            return int(candidate)
+    return None
+
+
 def _question_dict(question: Question) -> dict[str, Any]:
     return {
         "id": question.id,
@@ -346,6 +361,31 @@ def _compute_admin_dashboard(
                 event_at=getattr(record, "timestamp", None),
                 row_id=getattr(record, "id", None),
             )
+
+    # The recent-submission cards are a third source of user identities.  A
+    # white paper carries no answered item, so it never reaches ``history`` and
+    # its author would otherwise be absent from the observation set - which is
+    # how a renamed user kept showing their old name here while the activity
+    # board already showed the current one (AUD5-06).  The rows are fetched and
+    # observed in this phase, before any name is resolved.
+    recent_attempts = (
+        db.query(Attempt)
+        .order_by(Attempt.timestamp.desc(), Attempt.id.desc())
+        .limit(20)
+        .all()
+    )
+    for attempt in recent_attempts:
+        names.observe_row(
+            user_id_snapshot=attempt.user_id_snapshot,
+            user_id=attempt.user_id,
+            username_snapshot=attempt.username_snapshot,
+            event_at=attempt.timestamp,
+            row_id=attempt.id,
+        )
+        recent_user_id = record_user_id(attempt)
+        if recent_user_id is not None:
+            observed_user_ids.add(int(recent_user_id))
+
     if observed_user_ids:
         names.add_live_rows(
             db.query(User.id, User.username).filter(User.id.in_(observed_user_ids)).all()
@@ -402,13 +442,17 @@ def _compute_admin_dashboard(
         row["bank_name"] = bank_names.name(key)
     bank_usage = list(bank_usage_map.values())
 
-    # 3. Recent submissions (latest 20)
-    recent_attempts = db.query(Attempt).order_by(Attempt.timestamp.desc()).limit(20).all()
+    # 3. Recent submissions (latest 20).  The name is resolved through the
+    # shared resolver, so a rename is reflected here exactly as it is on the
+    # activity board (AUD5-06).  ``Attempt.id`` breaks timestamp ties so the
+    # card order is deterministic and identical on both read paths.
     recent_submissions = [
         {
             "attempt_id": a.id,
-            "user_id": record_user_id(a),
-            "username": record_username(a),
+            "user_id": _recent_user_id(a.user_id_snapshot, a.user_id),
+            "username": names.name(
+                names.key(a.user_id_snapshot, a.user_id, a.username_snapshot)
+            ),
             "exam_id": a.exam_id,
             "exam_name": a.exam_name_snapshot or f"试卷#{a.exam_id or '已删除'}",
             "score": a.score,
@@ -636,6 +680,39 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
             event_at=last_at,
             row_id=last_row_id,
         )
+
+    # Recent submissions are a third source of user identities.  They must be
+    # observed in this phase too: a white paper has no AnswerFact, so its author
+    # never appears in ``activity_rows`` and a rename would then be invisible on
+    # the recent-submission card while the activity board showed the new name
+    # (AUD5-06).
+    recent_rows = (
+        db.query(
+            Attempt.id,
+            Attempt.user_id,
+            Attempt.user_id_snapshot,
+            Attempt.username_snapshot,
+            Attempt.exam_id,
+            Attempt.exam_name_snapshot,
+            Attempt.score,
+            Attempt.timestamp,
+        )
+        .order_by(Attempt.timestamp.desc(), Attempt.id.desc())
+        .limit(20)
+        .all()
+    )
+    for aid, uid, uid_snapshot, username, _exam_id, _exam_name, _score, timestamp in recent_rows:
+        names.observe_row(
+            user_id_snapshot=uid_snapshot,
+            user_id=uid,
+            username_snapshot=username,
+            event_at=timestamp,
+            row_id=aid,
+        )
+        recent_id = _recent_user_id(uid_snapshot, uid)
+        if recent_id is not None:
+            observed_user_ids.add(recent_id)
+
     if observed_user_ids:
         names.add_live_rows(
             db.query(User.id, User.username).filter(User.id.in_(observed_user_ids)).all()
@@ -716,21 +793,11 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
     normalized_bank_usage[None]["attempt_count"] += unknown_delta
     bank_usage = list(normalized_bank_usage.values())
 
-    recent_rows = db.query(
-        Attempt.id,
-        Attempt.user_id,
-        Attempt.user_id_snapshot,
-        Attempt.username_snapshot,
-        Attempt.exam_id,
-        Attempt.exam_name_snapshot,
-        Attempt.score,
-        Attempt.timestamp,
-    ).order_by(Attempt.timestamp.desc()).limit(20).all()
     recent_submissions = [
         {
             "attempt_id": aid,
-            "user_id": uid or uid_snapshot,
-            "username": username or "已删除用户",
+            "user_id": _recent_user_id(uid_snapshot, uid),
+            "username": names.name(names.key(uid_snapshot, uid, username)),
             "exam_id": exam_id,
             "exam_name": exam_name or f"试卷#{exam_id or '已删除'}",
             "score": score,

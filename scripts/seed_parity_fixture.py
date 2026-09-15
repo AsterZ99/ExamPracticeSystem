@@ -19,6 +19,21 @@ Covered matrix (§5.3):
 Run before ``backfill_answer_facts.py``.  The seed is idempotent: rows in the
 reserved 9xxx ID range are removed first, so a rerun on the same isolated
 database reproduces the same state.
+
+Safety contract (AUD5-01)
+-------------------------
+
+``_reset`` deletes every row with ``id >= 9000``, so pointing this script at a
+business database would destroy real history.  The script therefore **refuses by
+default** and only seeds when *both* independent conditions hold:
+
+1. ``--allow-reset`` is passed explicitly, and
+2. the connected database name or schema carries an isolation marker
+   (``parity``/``_r4``/``review``/``fixture``/``_ci``/``_test``/``sandbox``).
+
+The check runs before any DML, so a refused run leaves the target untouched.
+Pass ``--expect-database`` as a third belt-and-braces assertion when the job
+knows the exact throwaway database name.
 """
 
 from __future__ import annotations
@@ -27,7 +42,7 @@ import argparse
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 BACKEND_DIR = Path(__file__).resolve().parents[1] / "backend"
 if not BACKEND_DIR.exists() and (Path("/app") / "app").exists():
@@ -35,7 +50,7 @@ if not BACKEND_DIR.exists() and (Path("/app") / "app").exists():
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from sqlalchemy import func  # noqa: E402
+from sqlalchemy import func, text  # noqa: E402
 
 from app.core.database import SessionLocal  # noqa: E402
 from app.models.answer_fact import AnswerFact  # noqa: E402
@@ -53,6 +68,75 @@ BANK_B = 9102
 BANK_GONE = 9103
 BANK_A_ORIGINAL_NAME = "Parity Bank A"
 BANK_A_RENAMED_NAME = "Parity Bank A (renamed)"
+
+# A database must advertise one of these to be considered disposable.  The
+# business database is ``exam_system``, which deliberately matches none of them.
+ISOLATION_MARKERS: Final[tuple[str, ...]] = (
+    "parity",
+    "_r4",
+    "review",
+    "fixture",
+    "_ci",
+    "_test",
+    "sandbox",
+)
+
+
+def target_guard_problems(
+    database: str,
+    schema: str,
+    *,
+    allow_reset: bool,
+    expect_database: str | None = None,
+    markers: tuple[str, ...] = ISOLATION_MARKERS,
+) -> list[str]:
+    """Return the reasons ``database``/``schema`` may not be seeded.
+
+    Empty list means the target is disposable and the caller may proceed.  This
+    is deliberately a pure function of strings so the refusal paths are unit
+    testable without a database.
+    """
+
+    problems: list[str] = []
+
+    if not allow_reset:
+        problems.append(
+            "destructive reset not confirmed: pass --allow-reset to acknowledge that "
+            "every row with id >= 9000 in this database will be deleted"
+        )
+
+    haystack = f"{database}.{schema}".lower()
+    if not any(marker in haystack for marker in markers):
+        problems.append(
+            f"database/schema {database}.{schema} carries no isolation marker "
+            f"(expected one of: {', '.join(markers)}); it does not look like a "
+            "throwaway database"
+        )
+
+    if expect_database is not None and database != expect_database:
+        problems.append(f"expected database {expect_database!r} but connected to {database!r}")
+
+    return problems
+
+
+def _guard_target(
+    db: Any,
+    *,
+    allow_reset: bool,
+    expect_database: str | None,
+) -> list[str]:
+    """Read the live identity of the connected session and vet it."""
+
+    try:
+        row = db.execute(text("SELECT current_database(), current_schema()")).one()
+    except Exception as error:  # pragma: no cover - dialect/connection failure
+        return [f"unable to determine the target database identity: {error}"]
+    return target_guard_problems(
+        str(row[0]),
+        str(row[1] or ""),
+        allow_reset=allow_reset,
+        expect_database=expect_database,
+    )
 
 
 def _snapshot(qid: int, bank_id: int, bank_name: str, answer: str) -> list[dict[str, Any]]:
@@ -253,10 +337,34 @@ def _assert_non_empty(db: Any, counts: dict[str, int]) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--allow-reset",
+        action="store_true",
+        help=(
+            "required confirmation before the reserved 9xxx ID range is deleted; "
+            "without it the script refuses to touch the database"
+        ),
+    )
+    parser.add_argument(
+        "--expect-database",
+        default=None,
+        help="optional exact database name assertion, e.g. exam_system_parity",
+    )
     args = parser.parse_args()
-    del args
 
     with SessionLocal() as db:
+        problems = _guard_target(
+            db,
+            allow_reset=args.allow_reset,
+            expect_database=args.expect_database,
+        )
+        if problems:
+            for problem in problems:
+                print(f"refusing to seed: {problem}", file=sys.stderr)
+            # Return before any DML: the session is discarded with an implicit
+            # rollback, so a business database is left byte-for-byte untouched.
+            return 3
+
         _reset(db)
         _seed(db)
         _apply_history_edits(db)

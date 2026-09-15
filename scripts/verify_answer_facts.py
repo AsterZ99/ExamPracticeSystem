@@ -21,7 +21,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 BACKEND_DIR = Path(__file__).resolve().parents[1] / "backend"
 if not BACKEND_DIR.exists() and (Path("/app") / "app").exists():
@@ -45,6 +45,16 @@ from app.models.attempt import Attempt  # noqa: E402
 from app.models.question_bank import QuestionBank  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.services.statistics_facts import collect_statistics_from_facts  # noqa: E402
+
+# Report bounds.  ``--max-diffs`` only caps ``differences``; these caps keep the
+# shape and the failing-scope list bounded too, so the archived report cannot
+# grow with the data it is diagnosing (AUD5-05).  ``total_differences`` and
+# ``match`` are still derived from every comparison, so truncation never turns a
+# failure into a success.
+SHAPE_MAX_KEYS: Final[int] = 20
+SHAPE_MAX_DEPTH: Final[int] = 3
+FAILED_SCOPE_LIMIT: Final[int] = 50
+BANK_ID_SAMPLE_LIMIT: Final[int] = 10
 
 
 def _normalise(stats: dict[str, Any]) -> dict[str, Any]:
@@ -75,12 +85,32 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
-def _shape(value: Any) -> Any:
-    """Return bounded type/length information for a parity failure report."""
+def _shape(value: Any, *, max_keys: int = SHAPE_MAX_KEYS, max_depth: int = SHAPE_MAX_DEPTH) -> Any:
+    """Return bounded type/length information for a parity failure report.
+
+    Both the key count and the nesting depth are capped.  An unbounded recursive
+    shape would let one large response inflate the archived report and disclose
+    an arbitrary number of field names, which ``--max-diffs`` does not limit
+    because it only bounds the sample list (AUD5-05).
+    """
+
+    if max_depth <= 0:
+        return f"<{type(value).__name__} depth limit>"
     if isinstance(value, dict):
-        return {key: _shape(item) for key, item in value.items()}
+        keys = sorted(value, key=str)[:max_keys]
+        shaped = {
+            str(key): _shape(value[key], max_keys=max_keys, max_depth=max_depth - 1) for key in keys
+        }
+        if len(value) > len(keys):
+            shaped["__truncated_keys__"] = len(value) - len(keys)
+        return shaped
     if isinstance(value, list):
-        return {"list_length": len(value), "item_shape": _shape(value[0]) if value else None}
+        return {
+            "list_length": len(value),
+            "item_shape": (
+                _shape(value[0], max_keys=max_keys, max_depth=max_depth - 1) if value else None
+            ),
+        }
     return type(value).__name__
 
 
@@ -159,18 +189,32 @@ def _all_bank_ids(db: Any) -> list[int]:
 class _Reporter:
     """Collect differences while keeping the archived report bounded."""
 
-    def __init__(self, max_diffs: int) -> None:
+    def __init__(self, max_diffs: int, max_failed_scopes: int = FAILED_SCOPE_LIMIT) -> None:
         self.max_diffs = max_diffs
+        self.max_failed_scopes = max_failed_scopes
         self.total = 0
         self.samples: list[dict[str, Any]] = []
         self.failed_scopes: list[dict[str, Any]] = []
+        # Every distinct failing scope is counted even after the emitted list is
+        # capped, so the truncation flag is honest and the failure signal is not
+        # diluted by the bound.
+        self.distinct_failed_scopes = 0
+        self._failed_scope_keys: set[tuple[tuple[str, str], ...]] = set()
 
     def add(self, record: dict[str, Any], scope_key: dict[str, Any]) -> None:
         self.total += 1
         if len(self.samples) < self.max_diffs:
             self.samples.append(record)
-        if scope_key not in self.failed_scopes:
-            self.failed_scopes.append(scope_key)
+        identity = tuple(sorted((str(key), str(value)) for key, value in scope_key.items()))
+        if identity not in self._failed_scope_keys:
+            self._failed_scope_keys.add(identity)
+            self.distinct_failed_scopes += 1
+            if len(self.failed_scopes) < self.max_failed_scopes:
+                self.failed_scopes.append(scope_key)
+
+    @property
+    def failed_scopes_truncated(self) -> bool:
+        return self.distinct_failed_scopes > len(self.failed_scopes)
 
 
 def _compare_scope(db: Any, bank_id: int | None, reporter: _Reporter) -> list[dict[str, Any]]:
@@ -273,7 +317,8 @@ def main() -> int:
     # The checked-scope list is summarised rather than dumped: a production
     # database has hundreds of banks and an unbounded ID list would make the
     # archived report unreadable.  Failing banks are named individually in
-    # ``failed_scopes``.
+    # ``failed_scopes``, which is itself capped - ``distinct_failed_scopes`` and
+    # ``failed_scopes_truncated`` keep the count honest past the cap.
     bank_id_digest = hashlib.sha256(
         ",".join(str(bank_id) for bank_id in bank_ids).encode()
     ).hexdigest()
@@ -282,10 +327,18 @@ def main() -> int:
         "total_differences": reporter.total,
         "scopes_checked": len(bank_ids),
         "bank_ids_sha256": bank_id_digest,
-        "bank_ids_sample": bank_ids[:10],
+        "bank_ids_sample": bank_ids[:BANK_ID_SAMPLE_LIMIT],
         "failed_scopes": reporter.failed_scopes,
+        "distinct_failed_scopes": reporter.distinct_failed_scopes,
+        "failed_scopes_truncated": reporter.failed_scopes_truncated,
         "differences": reporter.samples,
         "differences_truncated": reporter.total > len(reporter.samples),
+        "report_bounds": {
+            "max_differences": reporter.max_diffs,
+            "max_failed_scopes": reporter.max_failed_scopes,
+            "shape_max_keys": SHAPE_MAX_KEYS,
+            "shape_max_depth": SHAPE_MAX_DEPTH,
+        },
         "checked_scopes": checked_scopes,
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))

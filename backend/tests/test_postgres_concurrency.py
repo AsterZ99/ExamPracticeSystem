@@ -16,6 +16,7 @@ import uuid
 
 from fastapi import HTTPException
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from app.api.v1.exams import submit_exam
 from app.api.v1.practice_sessions import (
@@ -136,7 +137,7 @@ class PostgresConcurrencyTests(unittest.TestCase):
     def _new_db(self):
         return SessionLocal()
 
-    def _session(self, user_id: int, *, malformed: bool = False) -> ExamSession:
+    def _session(self, user_id: int, *, malformed: bool = False, answer: str = "A") -> ExamSession:
         now = now_beijing()
         question_ids = [] if malformed else [self.question_id]
         snapshot = [] if malformed else [{
@@ -153,23 +154,38 @@ class PostgresConcurrencyTests(unittest.TestCase):
             question_ids=question_ids,
             question_snapshot=snapshot,
             status="active",
-            draft_answers={} if malformed else {str(self.question_id): "A"},
+            draft_answers={} if malformed else {str(self.question_id): answer},
             expires_at=now - timedelta(minutes=1),
         )
 
     def test_two_workers_finalize_twenty_sessions_once(self):
+        """AC-REV4-17: two workers settle 20 sessions with facts writes enabled.
+
+        The previous version forced ``STATISTICS_FACT_WRITES`` off, so it could
+        not observe whether the immutable facts and the Wrong bookkeeping were
+        written exactly once - it only proved 20 Attempt rows existed.  Ten
+        sessions answer correctly and ten incorrectly, so both branches of the
+        Wrong update are exercised, and a repeat sweep must add nothing.
+        """
         db = self._new_db()
         # Migration 022 deliberately allows one active session per
         # user/exam, so use 20 isolated users while still exercising two
         # workers claiming rows concurrently.
-        sessions = [self._session(user_id) for user_id in self.other_user_ids]
+        answers = {
+            user_id: ("A" if index % 2 == 0 else "B")
+            for index, user_id in enumerate(self.other_user_ids)
+        }
+        sessions = [self._session(user_id, answer=answers[user_id]) for user_id in self.other_user_ids]
         db.add_all(sessions)
         db.commit()
         session_ids = [int(session.id) for session in sessions]
         db.close()
 
+        correct_users = {user_id for user_id, answer in answers.items() if answer == "A"}
+        wrong_users = set(self.other_user_ids) - correct_users
+
         original_writes = settings.STATISTICS_FACT_WRITES
-        settings.STATISTICS_FACT_WRITES = False
+        settings.STATISTICS_FACT_WRITES = True
         try:
             barrier = threading.Barrier(2)
 
@@ -178,18 +194,141 @@ class PostgresConcurrencyTests(unittest.TestCase):
                 return expire_active_sessions_once(now=now_beijing())
 
             with ThreadPoolExecutor(max_workers=2) as pool:
-                results = [future.result(timeout=30) for future in (pool.submit(worker), pool.submit(worker))]
+                results = [future.result(timeout=60) for future in (pool.submit(worker), pool.submit(worker))]
+
+            db = self._new_db()
+            try:
+                attempts = db.query(Attempt).filter(Attempt.session_id.in_(session_ids)).all()
+                statuses = db.query(ExamSession.status).filter(ExamSession.id.in_(session_ids)).all()
+                attempt_ids = [int(attempt.id) for attempt in attempts]
+                fact_rows = (
+                    db.query(AnswerFact.source_id, AnswerFact.question_id_snapshot)
+                    .filter(AnswerFact.source_type == "exam", AnswerFact.source_id.in_(attempt_ids))
+                    .all()
+                )
+                wrongs = (
+                    db.query(Wrong.user_id, Wrong.wrong_count)
+                    .filter(Wrong.user_id.in_(self.other_user_ids), Wrong.question_id == self.question_id)
+                    .all()
+                )
+                counts_before = (len(attempts), len(fact_rows), len(wrongs))
+            finally:
+                db.close()
+
+            # A sweep with no work left must be a true no-op.
+            self.assertEqual(expire_active_sessions_once(now=now_beijing()), 0)
+            db = self._new_db()
+            try:
+                repeat_counts = (
+                    db.query(Attempt).filter(Attempt.session_id.in_(session_ids)).count(),
+                    db.query(AnswerFact)
+                    .filter(AnswerFact.source_type == "exam", AnswerFact.source_id.in_(attempt_ids))
+                    .count(),
+                    db.query(Wrong)
+                    .filter(Wrong.user_id.in_(self.other_user_ids), Wrong.question_id == self.question_id)
+                    .count(),
+                )
+            finally:
+                db.close()
         finally:
             settings.STATISTICS_FACT_WRITES = original_writes
 
-        db = self._new_db()
-        attempts = db.query(Attempt).filter(Attempt.session_id.in_(session_ids)).all()
-        statuses = db.query(ExamSession.status).filter(ExamSession.id.in_(session_ids)).all()
         self.assertEqual(sum(results), 20)
         self.assertEqual(len(attempts), 20)
-        self.assertEqual(len({attempt.session_id for attempt in attempts}), 20)
+        self.assertEqual(len({attempt.session_id for attempt in attempts}), 20, "one attempt per session")
         self.assertTrue(all(status == "submitted" for (status,) in statuses))
+
+        # Exactly one immutable fact per answered item, and no duplicate pair.
+        self.assertEqual(len(fact_rows), 20, "each answered question needs exactly one fact row")
+        self.assertEqual(len(set(fact_rows)), 20, "a fact row must not be written twice")
+
+        # Wrong bookkeeping touched exactly the users who answered incorrectly,
+        # and each of them exactly once.
+        self.assertEqual(
+            {int(user_id) for user_id, _count in wrongs},
+            wrong_users,
+            "Wrong must cover the incorrect answers only",
+        )
+        self.assertEqual([int(count) for _user_id, count in wrongs], [1] * len(wrongs))
+
+        self.assertEqual(repeat_counts, counts_before, "a repeat sweep must not duplicate writes")
+
+    def test_retryable_failure_recovers_on_the_next_sweep(self):
+        """AC-REV4-18: a transient database error must not quarantine a session.
+
+        The previous evidence used a permanently malformed session, which the
+        worker quarantines as ``expired`` - that proves failure isolation, not
+        recovery.  Here the first settlement attempt raises a retryable
+        ``OperationalError`` (injected at the finalize seam): the session must
+        stay ``active`` rather than being quarantined, the rest of the batch
+        must still finish, and the **next** sweep must settle it.
+        """
+
+        db = self._new_db()
+        # The faulty row is inserted first so it is claimed first (the sweep
+        # orders by ascending id); the batch must then continue past it.
+        faulty = self._session(self.other_user_ids[2])
+        db.add(faulty)
+        db.flush()
+        faulty_id = int(faulty.id)
+        healthy = [self._session(user_id) for user_id in self.other_user_ids[:2]]
+        db.add_all(healthy)
+        db.commit()
+        healthy_ids = [int(session.id) for session in healthy]
         db.close()
+
+        import app.services.exam_sessions as sessions_module
+
+        real_finalize = sessions_module.finalize_exam_session
+        raised: list[int] = []
+
+        def flaky_finalize(db_arg, exam_session, **kwargs):
+            if int(exam_session.id) == faulty_id and not raised:
+                raised.append(faulty_id)
+                raise OperationalError(
+                    "SELECT 1",
+                    None,
+                    Exception("simulated transient connection failure"),
+                )
+            return real_finalize(db_arg, exam_session, **kwargs)
+
+        sessions_module.finalize_exam_session = flaky_finalize
+        try:
+            finalized = expire_active_sessions_once(now=now_beijing())
+        finally:
+            sessions_module.finalize_exam_session = real_finalize
+
+        self.assertEqual(raised, [faulty_id], "the transient failure must have been injected once")
+        self.assertEqual(
+            finalized,
+            len(healthy_ids),
+            "one transient failure must not stop the rest of the sweep",
+        )
+
+        db = self._new_db()
+        try:
+            faulty_status = db.query(ExamSession.status).filter(ExamSession.id == faulty_id).scalar()
+            healthy_attempts = db.query(Attempt).filter(Attempt.session_id.in_(healthy_ids)).count()
+        finally:
+            db.close()
+        self.assertEqual(
+            faulty_status,
+            "active",
+            "a retryable failure must be retried, not quarantined as expired",
+        )
+        self.assertEqual(healthy_attempts, len(healthy_ids))
+
+        # Next sweep: the failed session is retried and settled.
+        self.assertEqual(expire_active_sessions_once(now=now_beijing()), 1)
+
+        db = self._new_db()
+        try:
+            faulty_status = db.query(ExamSession.status).filter(ExamSession.id == faulty_id).scalar()
+            faulty_attempts = db.query(Attempt).filter(Attempt.session_id == faulty_id).all()
+        finally:
+            db.close()
+        self.assertEqual(faulty_status, "submitted")
+        self.assertEqual(len(faulty_attempts), 1, "recovery must settle the session exactly once")
 
     def test_failed_session_is_quarantined_and_next_session_recovers(self):
         db = self._new_db()

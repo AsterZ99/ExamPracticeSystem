@@ -275,5 +275,94 @@ class StatisticsDisplayNameTests(unittest.TestCase):
         self.assertIn("gone_by_id", legacy)
 
 
-if __name__ == "__main__":
+    # ------------------------------------------------- recent submission cards
+    def test_recent_submissions_are_identical_on_both_readers(self) -> None:
+        legacy, facts = self._admin()
+        self.assertEqual(legacy["recent_submissions"], facts["recent_submissions"])
+
+    def test_recent_submissions_show_the_current_name(self) -> None:
+        """A rename must be visible here, not only on the activity board."""
+
+        legacy, facts = self._admin()
+        for label, payload in (("legacy", legacy), ("facts", facts)):
+            with self.subTest(reader=label):
+                by_id = {row["attempt_id"]: row for row in payload["recent_submissions"]}
+                self.assertEqual(by_id[10]["username"], LIVE_USERNAME)
+                self.assertNotIn(
+                    OLD_USERNAME,
+                    [row["username"] for row in payload["recent_submissions"]],
+                    "the recent-submission card must not fall back to a stale snapshot",
+                )
+
+    def test_white_paper_only_author_is_observed_before_resolving(self) -> None:
+        """The AUD5-06 regression case.
+
+        This user is live *and* renamed, but their only attempt is a white
+        paper.  A white paper has no answered item, so it reaches neither the
+        legacy history stream nor ``activity_rows`` - the previous code never
+        observed the user, never loaded their live row, and fell back to the
+        stale snapshot name here while the activity board showed the new one.
+        """
+
+        self.db.add_all([
+            User(id=15, username="whitepaper_current", password_hash="fixture", role="user"),
+            Attempt(
+                id=30, user_id=15, user_id_snapshot=15, username_snapshot="whitepaper_old",
+                exam_id=1, bank_id_snapshot=LIVE_BANK_ID, bank_name_snapshot=OLD_BANK_NAME,
+                answers={}, question_snapshot=None,
+                score=0, total_score=20, timestamp=self.at + timedelta(hours=2),
+            ),
+        ])
+        self.db.commit()
+
+        legacy, facts = self._admin()
+        for label, payload in (("legacy", legacy), ("facts", facts)):
+            with self.subTest(reader=label):
+                by_id = {row["attempt_id"]: row for row in payload["recent_submissions"]}
+                self.assertEqual(
+                    by_id[30]["username"],
+                    "whitepaper_current",
+                    "the live name must win even when the only event is a white paper",
+                )
+                self.assertEqual(by_id[30]["user_id"], 15)
+
+    def test_recent_submission_user_id_prefers_the_immutable_snapshot(self) -> None:
+        """Both readers must pick the same id, not 'live id if truthy'."""
+
+        self.db.add(Attempt(
+            id=31, user_id=16, user_id_snapshot=17, username_snapshot="snapshot_wins",
+            exam_id=1, bank_id_snapshot=LIVE_BANK_ID, bank_name_snapshot=OLD_BANK_NAME,
+            answers={}, question_snapshot=None,
+            score=0, total_score=20, timestamp=self.at + timedelta(hours=3),
+        ))
+        self.db.commit()
+
+        legacy, facts = self._admin()
+        for label, payload in (("legacy", legacy), ("facts", facts)):
+            with self.subTest(reader=label):
+                by_id = {row["attempt_id"]: row for row in payload["recent_submissions"]}
+                self.assertEqual(by_id[31]["user_id"], 17, "the snapshot id is canonical")
+
+    def test_recent_submissions_are_ordered_deterministically(self) -> None:
+        """Timestamp ties must fall back to the immutable row id on both readers."""
+
+        self.db.add_all([
+            Attempt(
+                id=40 + index, user_id=LIVE_USER_ID, user_id_snapshot=LIVE_USER_ID,
+                username_snapshot=OLD_USERNAME,
+                exam_id=1, bank_id_snapshot=LIVE_BANK_ID, bank_name_snapshot=OLD_BANK_NAME,
+                answers={}, question_snapshot=None,
+                score=0, total_score=20, timestamp=self.at + timedelta(days=1),
+            )
+            for index in range(3)
+        ])
+        self.db.commit()
+
+        legacy, facts = self._admin()
+        self.assertEqual(legacy["recent_submissions"], facts["recent_submissions"])
+        ids = [row["attempt_id"] for row in legacy["recent_submissions"]]
+        self.assertEqual(ids[:3], [42, 41, 40], "ties must be broken by descending row id")
+
+
+if __name__ == "__main__":  # pragma: no cover - manual invocation
     unittest.main()

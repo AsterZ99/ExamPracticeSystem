@@ -4,6 +4,31 @@
 
 ---
 
+## 2026-09-15 第五轮只读审计纠偏
+
+- 最新审计基线见 [`Review5AuditReport.md`](./Review5AuditReport.md)。第四轮文档中的需求定义继续有效，但部分“已关闭/已通过”状态证据不足。
+- **Q25 重新打开**：排行榜、管理员看板和个人看板仍会按历史 source、用户全部 Attempt 或历史名称分组把无界标量行拉回 Python；AC-REV4-14～15 未通过。
+- **Q21 重新打开**：迁移阻断本身安全，但重复车道通过合并 88+77 为 165 分并删除一条 Attempt 恢复升级，违反不删除/不覆盖历史成绩的施工约定；AC-REV4-21 仅部分通过。
+- **Q23 部分重新打开**：统一解析器已覆盖主要统计卡片，但管理员 `recent_submissions` 仍直接显示 `username_snapshot`；AC-REV4-13 仅部分通过。
+- **Q18 保持打开**：20 会话双 worker 用例关闭 facts 写入，故障用例不是可重试数据库异常；AC-REV4-17～18 未通过。
+- **Q27 保持打开**：Playwright 仍只有两个 smoke，多选全选判分、标记/revision、大题量、375px 和真实页面时间没有端到端证据。
+- 新增 Q28（fixture 误删业务数据风险）和 Q29（verifier 输出不严格有界）。
+
+> 以上是**审计当时**的状态。随后的施工结果见下方「2026-09-15 第五轮 AUD5 施工结果」：Q18、Q21、Q23、Q28、Q29 已关闭，Q27 部分关闭，Q25 仍打开，并新增 Q30、Q31。
+
+当前仍保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`；不得依据第四轮“AC13～22 已闭环”的历史表述进入 reads 灰度。
+
+### 2026-09-15 第五轮 AUD5 施工结果（施工方追加）
+
+- **Q28 已关闭**：fixture 默认拒绝执行，需同时满足 `--allow-reset` 与数据库名/Schema 隔离标识；校验在 DML 之前，拒绝退出码 3。隔离库实测拒绝后预留区行数为 0；新增 `test_seed_fixture_guard.py` 8 项（含 marker 不得匹配业务库名 `exam_system`）。
+- **Q29 已关闭**：`_shape()` 限制 key 数与深度，`failed_scopes` 有上限并给出精确 `distinct_failed_scopes` / `failed_scopes_truncated`，报告新增 `report_bounds`；新增 `test_verify_answer_facts_bounds.py` 14 项。`match` 与 `total_differences` 仍由全部比较决定，截断不会把失败变成成功。
+- **Q21 已关闭**：重复车道改为把冗余行 `session_id` 置 `NULL`，保留两条 Attempt 与 88/77 原始分数，逐列比较裁决前后记录；迁移报错信息补上无损裁决指引。
+- **Q18 已关闭**：20 会话双 worker 用例在 facts 写入开启下断言 Attempt/AnswerFact/Wrong 恰一次；新增 `test_retryable_failure_recovers_on_the_next_sweep` 注入可重试 `OperationalError`，证明失败会话保持 `active` 并在下一轮恢复。
+- **Q23 已关闭（本缺口）**：`recent_submissions` 纳入观察阶段后经 `UserNames` 解析，`user_id` 统一按不可变快照优先；新增"只有白卷的已改名 live 用户"可证伪用例。**同类未覆盖点**：`exams.py` 的试卷成绩排名与 CSV 导出仍用 `username_snapshot or f"用户#{...}"`，未走统一解析器，见新增 Q30。
+- **Q25 仍打开**：AUD5-02 的 6 处线性物化未改动，理由与下一步见 `Review5AuditReport.md` §9.2。AC-REV4-14～15 维持未通过。
+- **Q27 部分关闭**：多选全选/清除/归一化/错选高亮已抽为 `frontend/src/utils/multipleChoice.ts` 并补 18 项 Vitest（Vitest 现 4 文件 71 项）；Playwright 三浏览器矩阵仍未施工。
+- 本批实测门禁：后端 unittest 127 项 OK（8 跳过）、隔离 PG `test_postgres_*` 9 项 OK、隔离库对账 `match=true`/`total_differences=0`/`scopes_checked=4`、Ruff `All checks passed!`、前端 type-check 退出 0、Vitest 71 项、`vite build` 退出 0。发布结论不变。
+
 ## 2026-09-15 第四轮复审状态
 
 - G1 已施工：交卷 schema 强制 `expected_revision`，缺失/负值 422，过期 revision 结构化 409；API smoke 已覆盖无写入探针。
@@ -125,7 +150,7 @@
 
 ## 新增待解决问题
 
-### 2026-09-15 第四轮 S3～S5 施工后的问题状态
+### 2026-09-15 第四轮 S3～S5 施工后的问题状态（历史记录，已被第五轮纠偏）
 
 - **Q22（facts 排行榜漏算白卷）：代码已修复并通过逐题库对账，待归档。** 新增 `backend/app/services/attempt_scope.py` 统一 Attempt→题库归属（不可变 `bank_id_snapshot` 为准，仅旧空值回退现存 Exam），旧路径与 facts 路径共同使用；白卷计入考试次数、总分与平均分分母。`bank_id=553` 现两条路径均为“共2次考试”，verifier 在当前业务库得到 `match=true`、`total_differences=0`、`scopes_checked=517`。归档前仍需在发布候选上重跑一次全题库对账。
 - **Q23（历史名称参与分组导致拆行）：已关闭。** 本轮新增 `backend/app/services/display_names.py`（`UserNames` / `BankNames`）作为唯一展示名称解析器，排行榜（旧路径 + facts v2）、学情分析（旧路径 + facts）、管理员看板和个人看板全部改为共用同一解析器：现存实体显示当前名称（含改名后立即生效），已删除实体按“事件时间最新 → 不可变行 ID 最大 → 名称字典序”回退最新历史快照，无历史且无现存实体时使用显式占位符。新增 `test_display_names.py`（15 项）与 `test_statistics_display_names.py`（9 项，逐卡片断言两条读路径一致）。AC-REV4-13 已通过。
@@ -148,19 +173,27 @@
 
 **现象**：用户或题库改名后，管理员看板和个人题库看板可能出现相同 ID 的多条记录。
 
-**诊断与修复**：新增 `backend/app/services/display_names.py`（`UserNames` / `BankNames`）作为唯一展示名称解析器，排行榜（旧路径 + facts v2）、学情分析（旧路径 + facts）、管理员看板和个人看板全部改为共用同一解析器，两条读路径不可能再给出不同名称。协议为两阶段：先 `observe_row(...)` 收集全部行的不可变 ID 与历史名称，再 `name(key)` 取值；现存实体经 `add_live_rows` / `from_live_rows` **只查询已观察到的 ID**，不再全表读取题库名或用户名。现存实体显示当前名称（改名后立即生效），已删除实体按“事件时间最新 → 不可变行 ID 最大 → 名称字典序”回退最新历史快照，既无历史也无现存实体时使用显式占位符 `已删除用户` / `已删除题库`。排行榜并列决胜显式化为实体 `(0, id)` / 匿名 `(1, 名称)`。新增 `test_display_names.py`（15 项）与 `test_statistics_display_names.py`（9 项，逐卡片断言两条读路径一致，含改名、删除、同名回退与顺序不变性）。AC-REV4-13 通过。
+**诊断与修复进展**：新增 `backend/app/services/display_names.py`（`UserNames` / `BankNames`）后，排行榜、活跃用户与题库卡片已按稳定 ID 合并，并能确定性回退删除实体名称；相关单元测试继续有效。第五轮审计发现 `analysis._compute_admin_dashboard_from_facts` 的 `recent_submissions` 仍直接返回 `Attempt.username_snapshot`，未经过 `UserNames`，白卷和改名用户可能继续显示旧名。故 AC-REV4-13 调整为部分通过。
+
+**建议方案**：最近提交的 20 条 Attempt 也应先观察稳定用户 ID/历史名称、批量投影现存用户，再由统一解析器输出；增加“改名用户白卷最近提交”在旧/facts 两条路径上的契约测试。
+
+**修复（2026-09-15）**：两条读路径都已把最近提交纳入**观察阶段**（先查询、先 `observe_row`，再解析任何名称），随后统一经 `UserNames` 输出；`user_id` 改由共享的 `_recent_user_id` 按不可变快照优先解析——facts 路径原先用 `uid or uid_snapshot`，偏好 live id，与旧路径相反，属于潜在分歧；排序补 `Attempt.id DESC` 作为时间并列的确定性决胜。新增 5 项测试，其中「只有白卷的已改名 live 用户」是可证伪用例：该用户既无 AnswerFact 也不在 history 流中，修复前会回退到旧快照名。**同类未覆盖点见 Q30**（`exams.py` 的试卷排名与导出）。
 
 ### Q24: facts 新读路径未进入有效 CI 对账（已关闭）
 
 **现象**：CI 已增加 facts off/on 矩阵且默认全局对账通过，但仍无法发现当前 `bank_id=553` 的三张榜卡差异。
 
-**诊断与修复**：verifier 已改为默认遍历全局及全部当前/历史题库（当前业务库实测 517 个 scope），退出码由差异**总数**决定，达到 `--max-diffs` 不会把失败变成成功；报告在 `failed_scopes` 中逐项列出失败范围，`checked_scopes` 保持摘要化以免存档不可读。CI 在对账前用 `seed_parity_fixture.py` 构造非空确定性 fixture（白卷、改名实体、已删除题库/试卷/用户、旧空快照）并断言非空，同时加入旧错误 mutation probe。AC-REV4-9～12 通过。
+**诊断与修复进展**：verifier 已改为默认遍历全局及全部当前/历史题库（当前业务库实测 517 个 scope），退出码由差异**总数**决定，达到 `--max-diffs` 不会把失败变成成功；CI 在对账前使用非空确定性 fixture 并加入旧错误 mutation probe。第五轮审计发现 `_shape()` 和 `failed_scopes` 仍无完整输出上界，因此数据矩阵相关 AC-REV4-9～11 保留通过，AC-REV4-12 调整为部分通过并转 Q29。
 
-### Q25: 统计 SQL 路径仍有大表 Python 物化（已关闭，2026-09-15）
+### Q25: 统计 SQL 路径仍有大表 Python 物化（重新打开，2026-09-15）
 
 **现象**：历史 JSON 解析虽已减少，但冷缓存统计仍会加载全部错题用户组合、活跃用户、Attempt/fact source ID；个人看板查询用户全部 Attempt 后才在 Python 截取前 20，并重复读取全题库名称。
 
-**诊断与修复**：facts 路径错题用户数与活跃用户数改为 SQL `COUNT(DISTINCT ...)`，考试来源 ID 并集在 SQL 完成；题库名称只投影实际涉及的 ID。本轮进一步把排行榜（旧路径 + facts v2）与个人看板收敛为有界查询：不再物化整表 ORM 或全量 ID 集合，聚合并入 `func.max(answered_at)` / `func.max(id)` 供并列决胜观察，现存名称只按**已观察到的 ID** 批量投影（`add_live_rows` / `from_live_rows`），个人看板原先两次重复的 Attempt 全量扫描合并为一次。隔离库端到端对账 `scopes_checked=4`、`failed_scopes=[]`，AC-REV4-14～15 通过。生产副本 `EXPLAIN (ANALYZE, BUFFERS)`、RSS 与冷缓存 P95/P99、10 倍规模内存曲线仍属 S6（AC-REV4-27）。
+**诊断与修复进展**：错题用户数、活跃用户数和部分 Attempt/fact source 并集已下推 SQL，且不再读取部分大 JSON；这些改进继续有效。第五轮审计确认剩余路径仍无界：排行榜对所有用户/历史名称分组 `.all()` 后在 Python 排序截取 Top 10；管理员看板按每个 `source_id` 拉回全历史并构造全量 ID 集合；个人看板按 source 拉回 facts 且加载该用户全部 Attempt 后才截取最近 20。它们仍会随历史明细线性增长，AC-REV4-14～15 调整为未通过。
+
+**建议方案**：Top N 在 PostgreSQL 排序并 LIMIT；管理员活动直接按稳定用户 ID 聚合；个人最近成绩使用窗口函数或每题库有界查询；禁止把全部 source ID 拉回 Python。以 1×/10× 代表数据保存 EXPLAIN、返回行数、RSS 与 P95/P99。
+
+**本批状态（2026-09-15）：未施工，保持打开。** 施工方未改动上述 6 处，理由与下一步见 `Review5AuditReport.md` §9.2 与本文 Q31：AC-REV4-14/15 的另一半要求是「规模扩大 10 倍时内存不随历史明细线性增长」的 1×/10× 证据，只改查询不补该证据仍不能通过验收，却会引入跨三个统计模块且必须维持 `match=true` 的重构风险，因此单独成批更稳妥。AC-REV4-14～15 维持未通过。
 
 ### Q4 归档：统计页面频繁请求导致服务阻塞（止血已完成，底层性能转 Q19）
 **现象**：看板、学情分析和排行榜随历史数据增长明显变慢；频繁访问时其他接口短暂不可用。
@@ -236,12 +269,12 @@
 
 **建议方案**：在隔离 PostgreSQL 完成 AC-REV2-1～4 的 API 级 422/409、双标签页和数据库无写入回归后归档。
 
-### Q18: 到期 worker 多实例事务验收未完成（部分关闭，2026-09-15）
+### Q18: 到期 worker 多实例事务验收（已关闭，2026-09-15）
 **现象**：原批量锁与循环 commit 问题已重构，但真实双 worker、多到期会话和单条数据库故障的自动化证据仍不完整。
 
-**诊断**：当前代码每次通过 `FOR UPDATE SKIP LOCKED` 领取一条、使用独立 Session/事务并隔离失败。隔离 PostgreSQL 下双 worker 处理 20 条到期会话只产生 20 条 Attempt 且会话全部 `submitted`；单条不可结算会话被隔离为 `expired` 而同批后续会话照常结算。AC-REV4-19（手动交卷与 worker 竞争只结算一次）已由新增的 `Barrier(2)` 用例关闭。仍存在的限缩：该 20 会话用例关闭 facts 写入，失败恢复使用的是永久畸形数据而非可重试数据库异常，因此 AC-REV4-17/18 的“facts 恰写一次”与“下一轮恢复”尚未在同一次执行中同时证明。
+**修复**：两处缺口均已补上。`test_two_workers_finalize_twenty_sessions_once` 不再关闭 `STATISTICS_FACT_WRITES`，20 个会话按 10 对 10 错构造，断言每会话恰一条 Attempt、恰一条 AnswerFact（`(source_id, question_id_snapshot)` 不重复）、Wrong 仅覆盖答错用户且 `wrong_count=1`，并验证重复 sweep 零写入。新增 `test_retryable_failure_recovers_on_the_next_sweep`：在 settlement 接缝注入一次 `sqlalchemy.exc.OperationalError`（可重试类，而非永久畸形数据），断言该会话保持 `active`、不被隔离为 `expired`，同批其它会话照常结算，**下一轮** sweep 将其结算成功且只产生一条 Attempt。
 
-**建议方案**：在隔离 PostgreSQL 保持 facts writes 开启重跑 20 会话双 worker 场景，并注入一次可重试数据库异常（如序列化失败/连接中断）证明下一轮恢复且 AnswerFact/Wrong 恰写一次。对应 S4、AC-REV4-17～18。
+**证据**：隔离 PostgreSQL `test_postgres_*` `Ran 9 tests, OK`；日志中可见 worker 记录该瞬时故障并继续的预期输出。AC-REV4-17、AC-REV4-18 通过。
 
 ### Q20: 练习会话并发准入（已关闭，2026-09-15）
 **现象**：用户级准入锁和 20 路同/不同用户测试已实现，但 advisory lock 使用裸 `user_id`，且该套 PostgreSQL 测试没有覆盖同题作答的 PracticeAttempt/Wrong/AnswerFact 幂等。
@@ -251,12 +284,16 @@
 ### Q21: 唯一 Attempt 迁移演练（已关闭，2026-09-15）
 **现象**：迁移已增加重复预检并完成一次人工隔离库演练，但 CI 的 PostgreSQL job 不运行迁移专项；`test_migration_024.py` 仍是 SQLite + fake operations。
 
-**诊断与修复**：`test_postgres_migration_lanes.py` 在真实 PostgreSQL 上自建并销毁一次性数据库（`exam_system_r4_<lane>_<uuid>`），覆盖两条车道——正常车道 023→head 保留既有 88 分并建立 `uq_attempts_session_id`；重复车道在同一 `session_id` 上存在 2 条 Attempt（88+77）时，024 以 `RuntimeError` 阻断并输出 `session_id` 与 `count=2`，失败后数据库仍停留在 023 且两行成绩都在，人工合并（求和 165、删除冗余行）后可重试升级到 head。CI `postgres-integration` job 改为 `-p 'test_postgres_*.py'` 发现该类测试，新增文件无需改 workflow。AC-REV4-21 通过。
+**诊断与修复进展**：`test_postgres_migration_lanes.py` 已证明正常车道可升级，重复 `session_id` 会在 024 处安全阻断并保留升级前数据；CI 能发现该测试。第五轮审计确认其恢复步骤将 88+77 求和为一条 165 分 Attempt、覆盖 `score/total_score` 并删除另一条 Attempt。这保留了数值和，却破坏了两次历史成绩、答案快照和单次考试语义，与“只解除错误关联、不删除或覆盖历史成绩”冲突。AC-REV4-21 调整为部分通过。
 
-### Q19: 事实统计正确性与有界 SQL（已关闭，2026-09-15）
+**建议方案**：重复车道保留两条 Attempt 的原始分数、答案、快照和时间，只解除或修正错误 `session_id` 关联；升级后逐字段断言两条历史记录都存在且未变化。
+
+**修复（2026-09-15）**：已按上述要求实现。`session_id` 可空，`uq_attempts_session_id` 是 `WHERE session_id IS NOT NULL` 的部分唯一索引，因此把冗余行 `session_id` 置 `NULL` 即可满足约束；两行 Attempt 与 88/77 原始分数、答案、快照、时间全部保留。测试在裁决前后**逐列**比较两条记录（除 `session_id` 外不得有任何差异），断言恰一条保留关联、分数和仍为 165、并可升级到 head。迁移 024 的报错信息同步补上该无损指引（禁止求和合并后删除）。**证据**：隔离 PostgreSQL `Ran 9 tests, OK`。
+
+### Q19: 事实统计正确性与有界 SQL（部分重新打开，2026-09-15）
 **现象**：三类入口已经切到 AnswerFact 聚合，但排行榜漏算白卷，部分路径仍有大表 Python 物化。
 
-**诊断与修复**：Q19 拆分为 Q22～Q25 后已逐项闭环——Q22（白卷漏算）由 `attempt_scope.py` 统一归属修复；Q23（历史名称拆行）由 `display_names.py` 统一解析器修复；Q24（CI 对账盲区）由默认遍历全局及全部题库的非空 fixture 门禁修复；Q25（大表 Python 物化）由 SQL 聚合、`COUNT(DISTINCT ...)` 与按已观察 ID 的有界投影收敛，AC-REV4-13～16 通过。剩余的生产副本 `EXPLAIN`/RSS/P95 与 10 倍规模内存曲线属 S6（AC-REV4-27），不再作为正确性缺陷。
+**诊断与修复进展**：Q22 的白卷/题库归属和 Q24 的非空逐题库 CI 已取得有效成果；Q23 的主要统计卡片和部分 COUNT DISTINCT 查询也已修复。第五轮审计重新打开 Q23 的最近提交名称缺口和 Q25 的历史线性物化问题，因此 Q19 不能整体关闭，AC-REV4-13 部分通过、AC-REV4-14～15 未通过。
 
 **建议方案**：保持 facts 双写、关闭 facts 读取，按 S6 完成生产副本容量基线与具名签字后再开启读取。
 
@@ -370,6 +407,46 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 **修复进展（Vitest，AC-REV4-22 通过）**：新增 `frontend/src/utils/examDraft.ts` 纯函数状态机（草稿 revision、标记/取消标记、409 冲突上下文、恢复决策、交卷门禁），`frontend/src/utils/examDraft.test.ts` 覆盖上述行为，`ExamDetail.vue` 已把内联决策改为委托调用该模块（页面只保留 ref、定时器、HTTP 与 sessionStorage）。Vitest 现为 3 文件 53 项全部通过，`vue-tsc -b --noEmit` 与生产构建退出码 0。
 
 **剩余（Playwright，AC-REV4-23～25）**：需要在 Chromium/Firefox/WebKit 中运行真实页面与大题量矩阵（标记/revision/1000-10000 题/375px/非北京时间页面时间），并归档 trace 与失败截图。本机无法安装三浏览器系统依赖，需 GitHub Ubuntu `install --with-deps` 环境。
+
+### Q28: parity fixture 误连业务库可能删除真实数据（已关闭，2026-09-15）
+
+**现象**：`scripts/seed_parity_fixture.py` 运行时会先删除多个模型中所有 `id >= 9000` 的行，再写入固定 ID 测试数据。
+
+**诊断**：脚本直接使用应用 `SessionLocal`，没有检查数据库名或 Schema 是否为隔离环境，也没有 `--allow-reset` 等显式破坏性参数。CI 当前使用一次性 PostgreSQL 服务，但人工误用、环境变量配置错误或后续 workflow 复用仍可能让脚本连接业务库。
+
+**修复**：新增纯函数 `target_guard_problems(database, schema, *, allow_reset, expect_database)`，默认拒绝 reset，要求**同时**满足「显式 `--allow-reset`」与「数据库名/Schema 含隔离标识（`parity`/`_r4`/`review`/`fixture`/`_ci`/`_test`/`sandbox`）」，可选 `--expect-database` 作第三重断言。校验在任何 DML 之前完成，被拒绝时打印**全部**原因并以退出码 `3` 结束，目标库零写入。CI `backend` job 数据库名改为 `exam_system_ci` 并在 seed 步骤传入 `--allow-reset --expect-database exam_system_ci`。
+
+**证据**：`backend/tests/test_seed_fixture_guard.py` 8 项通过，覆盖错误库名、缺参数、两条件同时缺失、正确隔离库、Schema 单独命中、大小写不敏感，以及「没有任何标识匹配业务库名 `exam_system`」的守护。隔离库实测：无 `--allow-reset` → 退出 3 且六张表预留区计数全为 0；`--expect-database` 不匹配 → 退出 3；两条件满足 → `parity fixture ready`。
+
+### Q29: facts verifier 差异报告没有完整输出上界（已关闭，2026-09-15）
+
+**现象**：`--max-diffs` 生效后，差异报告在大规模失败时仍可能随题库、用户或响应字典大小持续膨胀。
+
+**诊断**：`_shape()` 递归保留字典全部 key，`Reporter.failed_scopes` 无上限追加；参数只限制 `samples`。
+
+**修复**：`_shape()` 限制 key 数（`SHAPE_MAX_KEYS=20`）与递归深度（`SHAPE_MAX_DEPTH=3`），超限输出 `__truncated_keys__` 计数与 `<type depth limit>`；`_Reporter.failed_scopes` 有上限（`FAILED_SCOPE_LIMIT=50`），并用规范化身份集合去重，同时给出精确的 `distinct_failed_scopes` 与 `failed_scopes_truncated`——顺带修掉了「scope 被挤出上限列表后被重复计数」的缺陷。`bank_ids_sample` 统一用 `BANK_ID_SAMPLE_LIMIT`。报告新增 `report_bounds`。
+
+**证据**：`backend/tests/test_verify_answer_facts_bounds.py` 14 项通过，含 5000 key 的截断标记、40 层嵌套的深度上限、**500 vs 50000 key 输入下负载差值 ≤10 字符且 <2000**（证明不随数据线性增长）、`failed_scopes` 上限但计数精确、上限内不置截断标志、以及「`--max-diffs` 不能掩盖失败」。隔离库实跑报告含 `report_bounds` 与 `distinct_failed_scopes`，`match=true`。
+
+### Q30: 试卷成绩排名与 CSV 导出未走统一展示名解析（新发现，2026-09-15）
+
+**现象**：`backend/app/api/v1/exams.py` 的 `GET /exams/{id}/rankings`（约 1011 行）与 `GET /exams/{id}/export`（约 1192 行）仍用 `attempt.username_snapshot or f"用户#{attempt.user_id or '已删除'}"` 直接取历史快照名，未经过 `app/services/display_names.py`。
+
+**诊断**：这是 AUD5-06 的同类问题，只是发生在考试域而不是统计看板域——用户改名后，管理员数据看板/最近提交已显示当前名称，而试卷成绩弹窗与导出 CSV 仍显示旧名；且兜底字面量是 `用户#N`，与统一规则约定的 `已删除用户` 不一致。
+
+**影响范围**：目前 `verify_answer_facts.py` 只对账统计入口，因此这条不一致不会被 parity 门禁捕获。
+
+**建议方案**：与 `recent_submissions` 同样处理——把排名/导出涉及的 Attempt 纳入观察阶段后用 `UserNames` 解析，并把兜底改为 `USER_FALLBACK`。需同时补充考试域的两路径/改名契约测试，并注意导出 CSV 是外部交付物，变更前确认前端与使用者对名称列的预期。本批未改动。
+
+### Q31: AUD5-02 统计路径有界化（保留，含 10× 证据要求）
+
+**现象**：`rankings.py` 全量分组后 Python 排序截 Top10；`analysis.py` 全量 source 分组、Python 构造全量 `exam_source_ids` 再发大 `IN` 查询、一次性加载全部无法归属练习来源；`users.py` 按 source 分组加载全部事实行、加载用户全部历史 Attempt 后才在 Python 截取 20。
+
+**诊断**：审计已给出逐行证据（`Review5AuditReport.md` §4 AUD5-02）。本批未施工的原因不是不可施工，而是无法同时提供 AC-REV4-14/15 要求的另一半证据——「代表数据规模扩大 10 倍时应用内存不随历史明细线性增长」需要 1×/10× 数据集的 `EXPLAIN (ANALYZE, BUFFERS)`、实际返回行、RSS 与 P95/P99 归档；只改查询不补规模证据仍只能判部分通过，却会引入跨三个统计模块且必须维持 `match=true` 的重构风险。
+
+**建议方案**：单独成批。先建 1×/10× 数据集与测量脚本，再逐入口把 Top N、排名与个人历史改为 PostgreSQL 排序/窗口/LIMIT，每一步都用 `verify_answer_facts.py` 的 `match=true` 与 10× 内存曲线双重验证。对应 AUD5-02、AC-REV4-14～15、AC-REV4-27。
+
+
 
 ### 2026-09-15 第四轮复审施工基线
 

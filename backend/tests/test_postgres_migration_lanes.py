@@ -204,6 +204,28 @@ class PostgresMigrationLaneTests(unittest.TestCase):
     def _revision(connection) -> str | None:
         return connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
 
+    @staticmethod
+    def _attempt_rows(connection) -> dict[int, dict[str, object]]:
+        """Return every attempt row with *all* of its columns, keyed by id.
+
+        The column list is read from the catalogue rather than hard-coded so a
+        field-by-field comparison cannot silently miss a column added by an
+        earlier migration (AUD5-03).
+        """
+
+        columns = [
+            row[0]
+            for row in connection.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'attempts' ORDER BY column_name"
+                )
+            ).all()
+        ]
+        quoted = ", ".join(f'"{name}"' for name in columns)
+        rows = connection.execute(text(f"SELECT {quoted} FROM attempts ORDER BY id")).mappings().all()
+        return {int(row["id"]): dict(row) for row in rows}
+
     # -------------------------------------------------------------------- tests
     def test_normal_lane_upgrades_023_to_head_without_score_loss(self) -> None:
         _name, url = self._create_database("r4_normal")
@@ -244,8 +266,8 @@ class PostgresMigrationLaneTests(unittest.TestCase):
         try:
             with engine.begin() as connection:
                 ids = self._seed(connection)
-                kept = self._insert_attempt(connection, session_id=ids["session_id"], score=88)
-                dropped = self._insert_attempt(connection, session_id=ids["session_id"], score=77)
+                canonical = self._insert_attempt(connection, session_id=ids["session_id"], score=88)
+                detached = self._insert_attempt(connection, session_id=ids["session_id"], score=77)
                 before = self._score_sum(connection)
                 self.assertEqual(before, 165)
 
@@ -270,43 +292,68 @@ class PostgresMigrationLaneTests(unittest.TestCase):
                     2,
                 )
 
-            # Operator reconciliation: merge duplicate scores into the surviving
-            # attempt, then delete the now-redundant row.  The total is unchanged,
-            # so no historical score is lost.
+            # Operator reconciliation must only correct the erroneous
+            # association: both attempts keep their own identity, score and
+            # snapshots.  ``session_id`` is nullable and the 024 index is partial
+            # (``WHERE session_id IS NOT NULL``), so detaching the redundant row
+            # is enough to satisfy the constraint without deleting history.
+            with engine.connect() as connection:
+                before_rows = self._attempt_rows(connection)
+            self.assertEqual(set(before_rows), {canonical, detached})
+
             with engine.begin() as connection:
                 connection.execute(
-                    text(
-                        "UPDATE attempts SET score = grouped.total, total_score = GREATEST(total_score, grouped.total) "
-                        "FROM (SELECT session_id, MIN(id) AS keep_id, SUM(score) AS total FROM attempts "
-                        "WHERE session_id IS NOT NULL GROUP BY session_id HAVING COUNT(*) > 1) AS grouped "
-                        "WHERE attempts.id = grouped.keep_id"
-                    )
+                    text("UPDATE attempts SET session_id = NULL WHERE id = :detached"),
+                    {"detached": detached},
                 )
-                connection.execute(
-                    text(
-                        "DELETE FROM attempts USING (SELECT session_id, MIN(id) AS keep_id FROM attempts "
-                        "WHERE session_id IS NOT NULL GROUP BY session_id HAVING COUNT(*) > 1) AS grouped "
-                        "WHERE attempts.session_id = grouped.session_id AND attempts.id <> grouped.keep_id"
+                after_rows = self._attempt_rows(connection)
+                score_sum_after = self._score_sum(connection)
+
+            self.assertEqual(
+                set(after_rows),
+                {canonical, detached},
+                "reconciliation must not remove either historical attempt",
+            )
+            for attempt_id, before_row in before_rows.items():
+                for column, value in before_row.items():
+                    if column == "session_id":
+                        continue
+                    self.assertEqual(
+                        after_rows[attempt_id][column],
+                        value,
+                        f"attempt {attempt_id} column {column} was modified by reconciliation",
                     )
-                )
-                self.assertEqual(self._score_sum(connection), before, "reconciliation must preserve the total")
+
+            # Exactly the association changed; both original scores survive and
+            # neither row was merged into a synthetic total.
+            self.assertEqual(after_rows[canonical]["session_id"], ids["session_id"])
+            self.assertIsNone(after_rows[detached]["session_id"])
+            self.assertEqual(int(after_rows[canonical]["score"]), 88)
+            self.assertEqual(int(after_rows[detached]["score"]), 77)
+            self.assertEqual(score_sum_after, before)
 
             _upgrade(url, "head")
 
             with engine.connect() as connection:
                 self.assertEqual(self._revision(connection), _head_revision(url))
-                self.assertEqual(self._score_sum(connection), before, "the recovered lane must not lose a score")
-                rows = connection.execute(
-                    text("SELECT id, score FROM attempts ORDER BY id")
-                ).all()
-                self.assertEqual(len(rows), 1)
-                self.assertEqual(int(rows[0][0]), kept)
-                self.assertEqual(int(rows[0][1]), before)
-                self.assertIsNone(
-                    connection.execute(
-                        text("SELECT id FROM attempts WHERE id = :dropped"), {"dropped": dropped}
-                    ).scalar(),
-                    "the merged duplicate must be the only row removed",
+                final_rows = self._attempt_rows(connection)
+                self.assertEqual(
+                    set(final_rows),
+                    {canonical, detached},
+                    "the head upgrade must not drop a historical attempt",
+                )
+                self.assertEqual(int(final_rows[canonical]["score"]), 88)
+                self.assertEqual(int(final_rows[detached]["score"]), 77)
+                self.assertEqual(
+                    self._score_sum(connection),
+                    before,
+                    "the recovered lane must not lose a score",
+                )
+                live_sessions = [row["session_id"] for row in final_rows.values() if row["session_id"] is not None]
+                self.assertEqual(
+                    len(live_sessions),
+                    1,
+                    "exactly one attempt may keep the session association",
                 )
                 self.assertIsNotNone(
                     connection.execute(

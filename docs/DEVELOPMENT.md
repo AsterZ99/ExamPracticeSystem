@@ -176,7 +176,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   │   ├── router/         # Vue Router 配置（含 auth/admin 路由守卫）
 │   │   ├── store/          # Pinia 用户状态管理
 │   │   ├── services/       # HTTP 请求封装（http.ts）
-│   │   ├── utils/          # 纯函数模块（examDraft 草稿 revision/标记状态机、questionNavigator 虚拟导航、answers、time，均配 *.test.ts）
+│   │   ├── utils/          # 纯函数模块（examDraft 草稿 revision/标记状态机、multipleChoice 多选集合、questionNavigator 虚拟导航、answers、time，均配 *.test.ts）
 │   │   └── types/          # TypeScript 接口定义
 │   ├── Dockerfile          # 前端多阶段构建镜像（node:22-alpine → nginx:alpine）
 │   ├── public/architecture-diagram.html # 首页弹框使用的自包含架构图
@@ -963,7 +963,7 @@ DATABASE_URL="$R4" INTEGRATION_DATABASE_URL="$R4" \
 
 # 统计对账链（隔离库；seed → 快照回填 → 事实回填 → 逐题库对账）
 export PYTHONPATH=/app
-.venv/bin/python scripts/seed_parity_fixture.py
+.venv/bin/python scripts/seed_parity_fixture.py --allow-reset --expect-database exam_system_parity
 .venv/bin/python scripts/backfill_attempt_bank_snapshots.py
 .venv/bin/python scripts/backfill_answer_facts.py --batch-size 500 --kind all
 .venv/bin/python scripts/verify_answer_facts.py --max-diffs 20
@@ -976,5 +976,47 @@ node_modules/.bin/vue-tsc -b && node_modules/.bin/vite build   # built, 退出�
 ```
 
 注意两点：把 `scripts/*.py` 复制到容器 `/app/scripts` 后运行维护脚本时必须显式 `PYTHONPATH=/app`，因为这些脚本用 `parents[1]/"backend"` 推断后端根目录，在 `/app/scripts` 布局下不成立；`test_postgres_migration_lanes.py` 会自建 `exam_system_r4_<lane>_<uuid>` 一次性数据库，因此不需要也不得复用它所在 harness 之外的业务库。
+
+### 8.12 2026-09-15 第五轮 AUD5 工程约束
+
+**破坏性 fixture 的两道闸（AUD5-01）**
+
+`scripts/seed_parity_fixture.py` 会删除预留 `id >= 9000` 的全部行，因此**默认拒绝运行**。只有两个条件同时满足才会真正写入：
+
+1. 显式传入 `--allow-reset`；
+2. 连接的数据库名或 Schema 含隔离标识（`parity` / `_r4` / `review` / `fixture` / `_ci` / `_test` / `sandbox` 之一）。
+
+可选 `--expect-database <name>` 作为第三重断言。校验在任何 DML 之前完成，被拒绝时打印全部原因并以退出码 `3` 结束，目标库零写入。判定逻辑是纯函数 `target_guard_problems(database, schema, *, allow_reset, expect_database)`，由 `backend/tests/test_seed_fixture_guard.py` 覆盖（错误库名、缺参数、正确隔离库、marker 不匹配业务库名等）。新增隔离标识时必须确认它**不匹配**业务库名 `exam_system`，该断言已写成测试。
+
+CI 的 `backend` job 因此把数据库名从 `exam_system` 改为 `exam_system_ci`，使"一次性"成为显式事实而不是约定。
+
+**verifier 报告上界（AUD5-05）**
+
+`scripts/verify_answer_facts.py` 除 `--max-diffs` 外，新增 `SHAPE_MAX_KEYS=20`、`SHAPE_MAX_DEPTH=3`、`FAILED_SCOPE_LIMIT=50`、`BANK_ID_SAMPLE_LIMIT=10`。报告新增 `distinct_failed_scopes`、`failed_scopes_truncated` 与 `report_bounds`。`match` 与 `total_differences` 仍由**全部**比较结果决定，截断只影响归档体积，绝不把失败变成成功。
+
+**024 重复数据的无损裁决（AUD5-03）**
+
+`session_id` 可空，`uq_attempts_session_id` 是 `WHERE session_id IS NOT NULL` 的部分唯一索引。因此正确的人工裁决是**只解除错误关联**：
+
+```sql
+UPDATE attempts SET session_id = NULL WHERE id = <冗余 attempt id>;  -- 保留该行与原始分数
+```
+
+禁止把两条分数求和成一条再 `DELETE` 冗余行：那样会丢失一次考试实体及其答案、快照、时间与单次成绩语义。迁移报错信息已带上该指引。`backend/tests/test_postgres_migration_lanes.py` 的重复车道按此实现，并在裁决前后**逐列**比较两条历史记录（除 `session_id` 外不得有任何差异），随后验证可升级到 head。
+
+**AC-REV4-17/18 的运行证据（AUD5-04）**
+
+`backend/tests/test_postgres_concurrency.py` 的两个用例：
+
+- `test_two_workers_finalize_twenty_sessions_once` 现在保持 `STATISTICS_FACT_WRITES=True`，20 个会话中 10 对 10 错，断言每个会话恰一条 Attempt、恰一条 AnswerFact（且 `(source_id, question_id_snapshot)` 不重复）、Wrong 只覆盖答错用户且 `wrong_count=1`，并验证重复 sweep 不再写入。
+- `test_retryable_failure_recovers_on_the_next_sweep` 在 settlement 接缝注入一次 `sqlalchemy.exc.OperationalError`：该会话必须保持 `active`（不得被隔离为 `expired`）、同批其它会话照常结算，**下一轮** sweep 必须将其结算成功。
+
+**管理员最近提交的展示名（AUD5-06）**
+
+`analysis.py` 的 `recent_submissions` 曾直接返回 `username_snapshot`，改名用户会在活跃榜显示新名、在最近提交显示旧名。现在两条读路径都把最近提交纳入**观察阶段**（白卷没有 AnswerFact，否则其作者不会进入观察集合），再经 `UserNames` 解析；`user_id` 统一由 `_recent_user_id` 按不可变快照优先解析（facts 路径原先偏好 live id，与旧路径不一致）。排序加 `Attempt.id DESC` 作为时间并列的确定性决胜。
+
+**同类未覆盖点**：`backend/app/api/v1/exams.py` 的试卷成绩排名与 CSV 导出仍使用 `username_snapshot or f"用户#{...}"`，未走统一解析器；本批未改动，已记入 `FutureImprovements.md`。
+
+**本机脚本经验**：PowerShell 脚本里不要用 `Remove-Item` 清理输出文件——该命令在本机会被拦截，且**被拦截后其后的语句会静默不执行**，表现为"脚本 exit 1 且输出文件根本没生成"。改用 `Out-File`（不加 `-Append` 即为覆盖）直接写。
 
 最后更新：2026-09-15

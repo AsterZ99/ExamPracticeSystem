@@ -87,13 +87,13 @@
         </el-radio-group>
 
         <el-checkbox-group v-else-if="question.type === 'multiple'" :model-value="getArrAnswer(question.id)" class="options-group" :disabled="submitted" @update:model-value="setArrAnswer(question.id, $event)">
-          <el-checkbox v-for="(opt, j) in question.options" :key="j" :label="opt" class="option-item" :class="{ 'correct-option': submitted && isCorrectMultipleOption(question, opt), 'wrong-option': submitted && getArrAnswer(question.id).includes(opt) && !isCorrectMultipleOption(question, opt) }" border>
+          <el-checkbox v-for="(opt, j) in question.options" :key="j" :label="opt" class="option-item" :class="{ 'correct-option': submitted && isCorrectMultipleOption(question, opt), 'wrong-option': submitted && wrongPickedOptions.includes(opt) }" border>
             {{ String.fromCharCode(65 + j) }}. {{ opt }}
           </el-checkbox>
         </el-checkbox-group>
         <div v-if="!submitted && question.type === 'multiple'" style="margin-top:8px">
-          <el-button size="small" @click="selectAllMultiple(question)" :disabled="question.options?.length === getArrAnswer(question.id).length">全选</el-button>
-          <el-button size="small" @click="clearMultiple(question)" :disabled="getArrAnswer(question.id).length === 0">清除</el-button>
+          <el-button size="small" @click="selectAllMultiple(question)" :disabled="allOptionsSelected">全选</el-button>
+          <el-button size="small" @click="clearMultiple(question)" :disabled="!multipleSelectionPresent">清除</el-button>
         </div>
         <div v-if="submitted && question.type === 'multiple'" class="answer-review">
           <strong>正确答案：</strong>
@@ -160,6 +160,14 @@ import {
   toggleMarked as toggleMarkedIds,
 } from '../utils/examDraft'
 import type { DraftConflict, DraftSyncStatus } from '../utils/examDraft'
+import {
+  clearOptions,
+  hasSelection,
+  isCorrectOption,
+  isEveryOptionSelected,
+  selectAllOptions,
+  selectedWrongOptions,
+} from '../utils/multipleChoice'
 import 'md-editor-v3/lib/style.css'
 
 interface Detail {
@@ -226,6 +234,17 @@ const draftStatusLabel = computed(() => formatDraftStatusLabel(draftSyncStatus.v
 const draftStatusTagType = computed(() => formatDraftStatusTagType(draftSyncStatus.value))
 
 const allQuestionIds = computed(() => questions.value.map((q) => q.id))
+
+// Multiple-choice presentation state, delegated to the pure module so the set
+// arithmetic is unit tested instead of living in the template (AUD5-07).
+const multipleSelection = computed(() => getArrAnswer(question.value.id))
+const allOptionsSelected = computed(() =>
+  isEveryOptionSelected(question.value.options, multipleSelection.value),
+)
+const multipleSelectionPresent = computed(() => hasSelection(multipleSelection.value))
+const wrongPickedOptions = computed(() =>
+  selectedWrongOptions(question.value, multipleSelection.value),
+)
 const resultDetailMap = computed(() => new Map((result.value?.details || []).map((entry) => [entry.question_id, entry])))
 const questionIndexMap = computed(() => new Map(questions.value.map((item, index) => [item.id, index])))
 const navigatorItems = ref<NavigatorItem[]>([])
@@ -283,14 +302,14 @@ function setArrAnswer(qid: number, val: string[]) {
 
 function selectAllMultiple(q: Question) {
   if (submitted.value) return
-  answers.value[String(q.id)] = [...(q.options || [])]
+  answers.value[String(q.id)] = selectAllOptions(q.options)
   refreshNavigatorItem(q.id)
   markDraftDirty()
 }
 
 function clearMultiple(q: Question) {
   if (submitted.value) return
-  answers.value[String(q.id)] = []
+  answers.value[String(q.id)] = clearOptions()
   refreshNavigatorItem(q.id)
   markDraftDirty()
 }
@@ -509,20 +528,8 @@ function restoreDraft(serverRevision: number, serverAnswers: Record<string, stri
   return decision.useLocal
 }
 
-function normalizeMultipleAnswer(answer: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(answer)
-    if (Array.isArray(parsed)) {
-      return parsed.map((item) => String(item).trim()).filter(Boolean)
-    }
-  } catch {
-    // Plain comma-separated answers are also supported.
-  }
-  return answer.split(/[，,]/).map((item) => item.trim()).filter(Boolean)
-}
-
 function isCorrectMultipleOption(q: Question, option: string): boolean {
-  return normalizeMultipleAnswer(q.answer).includes(option)
+  return isCorrectOption(q, option)
 }
 
 function typeLabel(t: string): string {

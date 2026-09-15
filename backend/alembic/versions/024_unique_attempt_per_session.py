@@ -32,7 +32,10 @@ def upgrade() -> None:
         details = ", ".join(f"session_id={row[0]} count={row[1]}" for row in duplicates)
         raise RuntimeError(
             "Cannot create uq_attempts_session_id: duplicate session-backed attempts detected ("
-            f"{details}). Reconcile duplicates without deleting historical scores, then rerun migration."
+            f"{details}). Reconcile duplicates without deleting historical scores and without "
+            "merging their totals: keep every attempt row and clear the erroneous association "
+            "instead by setting session_id = NULL on the redundant one (session_id is nullable and "
+            "this index is partial), then rerun the migration."
         )
     # ``session_id`` is nullable for historical attempts created before exam
     # sessions existed. The partial index keeps those rows valid while making
