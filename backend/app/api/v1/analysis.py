@@ -128,13 +128,19 @@ def _collect_statistics(db: Session, bank_id: int | None = None) -> dict[str, An
         sum(total_count.values()),
     )
 
+    # Both providers expose bounded counts rather than per-entity id sets, so a
+    # dashboard response cannot grow with the number of distinct users.  The
+    # legacy path still needs the sets while it walks the historical records,
+    # but they are discarded at this boundary.
     return {
         "total_count": total_count,
         "correct_count": correct_count,
-        "wrong_users": wrong_users,
+        "wrong_user_counts": {
+            qid: len(users) for qid, users in wrong_users.items()
+        },
         "metadata": metadata,
         "type_stats": type_stats,
-        "active_users": active_users,
+        "active_user_count": len(active_users),
         "current_question_ids": set(current_questions),
         "exam_attempts": exam_attempts,
         "practice_items": practice_items,
@@ -158,7 +164,7 @@ def _compute_analysis_questions(
         item = stats["metadata"].get(qid, {"id": qid, "content": "（原题目已删除）", "type": "unknown"})
         cc = stats["correct_count"].get(qid, 0)
         ic = tc - cc
-        uuw = len(stats["wrong_users"].get(qid, set()))
+        uuw = stats["wrong_user_counts"].get(qid, 0)
         result.append({
             "question_id": qid,
             "content": item.get("content", "（原题目已删除）"),
@@ -234,7 +240,7 @@ def _compute_analysis_dashboard(
         item = stats["metadata"].get(qid, {})
         cc = correct_count.get(qid, 0)
         ic = tc - cc  # incorrect count derived from attempts (consistent with correct_rate)
-        uuw = len(stats["wrong_users"].get(qid, set()))
+        uuw = stats["wrong_user_counts"].get(qid, 0)
         item = {
             "question_id": qid,
             "content": item.get("content", "（原题目已删除）"),
@@ -269,7 +275,7 @@ def _compute_analysis_dashboard(
         "total_questions_attempted": sum(total_count.values()),
         "exam_attempts": stats["exam_attempts"],
         "practice_items": stats["practice_items"],
-        "total_users_active": len(stats["active_users"]),
+        "total_users_active": stats["active_user_count"],
         "overall_correct_rate": round(total_correct / total_answered, 4) if total_answered else 0,
         "type_accuracy": type_accuracy,
         "worst_questions": worst[:10],

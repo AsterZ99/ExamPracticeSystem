@@ -80,12 +80,51 @@ class StatisticsFactsTests(unittest.TestCase):
 
         self.assertEqual(result["total_count"], {1: 2})
         self.assertEqual(result["correct_count"], {1: 1})
-        self.assertEqual(result["wrong_users"][1], {8})
+        self.assertEqual(result["wrong_user_counts"][1], 1)
         self.assertEqual(result["type_stats"]["single"], {"total": 2, "correct": 1})
         self.assertEqual(result["exam_attempts"], 2)
         self.assertEqual(result["practice_items"], 1)
-        self.assertEqual(result["active_users"], {7, 8})
+        self.assertEqual(result["active_user_count"], 2)
         self.assertEqual(result["metadata"][1]["content"], "Historical Q1")
+
+    def test_distinct_user_count_matches_the_legacy_key_classes(self):
+        """The SQL count must equal ``len({id or name})`` for the same rows."""
+
+        timestamp = datetime.now(timezone.utc)
+        # A second wrong answer from the same user must not raise the count.
+        self.db.add(AnswerFact(
+            id=3, source_type="practice", source_id=12, user_id_snapshot=8,
+            username_snapshot="alice", bank_id_snapshot=1,
+            bank_name_snapshot="Bank A", question_id_snapshot=1,
+            question_type="single", is_correct=False, awarded_score=0,
+            max_score=None, answered_at=timestamp,
+        ))
+        # A legacy row with no immutable id is identified by its name.
+        self.db.add(AnswerFact(
+            id=4, source_type="practice", source_id=13, user_id_snapshot=None,
+            username_snapshot="legacy", bank_id_snapshot=1,
+            bank_name_snapshot="Bank A", question_id_snapshot=1,
+            question_type="single", is_correct=False, awarded_score=0,
+            max_score=None, answered_at=timestamp,
+        ))
+        # Two id-less, nameless rows share one anonymous key.
+        for fact_id, source_id in ((5, 15), (6, 16)):
+            self.db.add(AnswerFact(
+                id=fact_id, source_type="practice", source_id=source_id, user_id_snapshot=None,
+                username_snapshot=None, bank_id_snapshot=1,
+                bank_name_snapshot="Bank A", question_id_snapshot=1,
+                question_type="single", is_correct=False, awarded_score=0,
+                max_score=None, answered_at=timestamp,
+            ))
+        self.db.commit()
+
+        result = collect_statistics_from_facts(self.db, bank_id=1)
+
+        # {8, "legacy", None} - the id, the name and the anonymous bucket.
+        self.assertEqual(result["wrong_user_counts"][1], 3)
+        # Active users cover every fact, so the correct answer's user 7 joins
+        # the three wrong-answer identities above.
+        self.assertEqual(result["active_user_count"], 4)
 
     def test_ranking_facts_path_counts_white_exam_from_scalar_attempt(self):
         result = _build_rankings_from_facts_v2(self.db, bank_id=1)

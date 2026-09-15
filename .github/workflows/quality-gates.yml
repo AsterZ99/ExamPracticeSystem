@@ -58,15 +58,26 @@ jobs:
       - name: Dependency audit
         run: uv run --directory backend pip-audit --strict
       - name: Compile maintenance scripts
-        run: uv run --directory backend python -m py_compile ../scripts/backfill_answer_facts.py ../scripts/backfill_attempt_bank_snapshots.py ../scripts/verify_answer_facts.py ../scripts/audit_question_integrity.py ../scripts/audit_time_contract.py
+        run: uv run --directory backend python -m py_compile ../scripts/backfill_answer_facts.py ../scripts/backfill_attempt_bank_snapshots.py ../scripts/verify_answer_facts.py ../scripts/seed_parity_fixture.py ../scripts/audit_question_integrity.py ../scripts/audit_time_contract.py
       - name: Upgrade database migrations
         run: uv run --directory backend alembic upgrade head
       - name: Verify migration head
         run: uv run --directory backend alembic current
-      - name: Backfill facts in read-enabled lane
-        if: matrix.facts.reads == 'true'
+      # A migrated-but-empty database made the parity gate pass by
+      # construction, which is how the bank_id=553 regression shipped.  The
+      # fixture seeds a deterministic non-empty matrix (white paper, renamed
+      # bank, deleted bank/exam/user, cross-bank user, legacy NULL snapshot)
+      # and fails the job if any precondition is missing.
+      - name: Seed non-empty parity fixture
+        run: uv run --directory backend python ../scripts/seed_parity_fixture.py
+      - name: Backfill attempt bank snapshots
+        run: uv run --directory backend python ../scripts/backfill_attempt_bank_snapshots.py
+      # Both lanes run the backfill: the verifier compares the two readers
+      # directly, so it needs answer facts present regardless of the ambient
+      # STATISTICS_FACT_READS flag the application under test uses.
+      - name: Backfill answer facts
         run: uv run --directory backend python ../scripts/backfill_answer_facts.py --batch-size 500 --kind all
-      - name: Facts on/off parity gate
+      - name: Facts on/off parity gate (global and every bank)
         run: uv run --directory backend python ../scripts/verify_answer_facts.py --max-diffs 20
 
   frontend:

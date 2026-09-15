@@ -14,6 +14,42 @@
 
 本轮只修复复审确认的问题，不扩展新的业务功能。多选集合判分、自动组卷均衡随机、考试题目标记、共享虚拟导航和北京时间基础契约保留现状，仅补缺失的回归与发布证据。
 
+### 1.1 施工状态（2026-09-15 更新）
+
+**结论不变：仍不可发布。** 运行实例继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`、Alembic `030 (head)`。
+
+| 批次 | 状态 | 已取得证据 | 剩余缺口 |
+|------|------|------------|----------|
+| S0 止血与语义冻结 | 有效 | 容器 `writes=true/reads=false`；语义冻结进 `attempt_scope.py`、`statistical_identity.py` 注释与回归测试名；`bank_id=553` golden failure 有可复现探针且输出有界 | 无新增 |
+| S1 分题库排行榜与历史事实 | 代码完成并对账通过 | `attempt_scope.py` 统一不可变 `bank_id_snapshot` 归属；白卷计入考试次数/总分/平均分；`bank_id=553` 两条路径一致；回填重复执行结果相同（AC-REV4-8） | AC-REV4-6 的“unresolved 有限清单”未单独产出（对账差异为 0） |
+| S2 verifier 与 CI 矩阵 | 代码完成并对账通过 | verifier 默认遍历全局及全部题库，本轮实测 517 scope、`match=true`、`total_differences=0`；退出码由差异总数决定；非空 fixture 断言 ≥2 题库/≥1 白卷/≥1 改名/≥1 删除；变异守卫证明旧规则会失败 | 需在 GitHub CI 运行一次归档链接 |
+| S3 名称确定性与有界 SQL | 部分完成 | 删除实体的历史名称规则已固化并用于个人看板（AC-REV4-13 部分）；错题/活跃用户数改为 `COUNT(DISTINCT ...)`；考试来源并集在 SQL；题库名称只投影实际 ID；个人看板两次 Attempt 扫描合并为一次 | 改名用户的展示名称在排行榜/分析/管理员看板仍优先历史 snapshot（AC-REV4-13 未闭环）；逐用户 Attempt 历史未窗口化（AC-REV4-14～15 部分） |
+| S4 PostgreSQL 并发与迁移 | **未施工** | 无 | AC-REV4-17～21 全部未验收 |
+| S5 Vitest/三浏览器回归 | Vitest 部分完成 | Vitest 由 3 项扩展至 22 项，新增虚拟导航行模型/题型分组/滚动目标/10000 题 DOM 上限，`vue-tsc -b --noEmit` 退出 0 | 草稿 revision 与标记用例未补；Playwright 三浏览器业务场景（AC-REV4-23～25）全部未验收 |
+| S6 数据、容量、灰度与签字 | **未施工** | 无 | AC-REV4-26～28 全部未验收 |
+
+本轮基础门禁：后端 compileall、Ruff、unittest 72 项 OK(3 skipped)、pytest 69 passed/3 skipped、`pip-audit --strict` 无已知漏洞；前端容器内 `vue-tsc -b --noEmit` 退出 0；Vitest 22 项通过；`git diff --check` 与 `docker compose config --quiet` 退出 0。
+
+**AC-REV4 逐条判定（本轮）**
+
+| AC | 判定 | 依据 |
+|----|------|------|
+| 1～3 | 通过 | 运行实例开关已核验；语义冻结在代码注释、测试命名与文档；golden failure 可由 verifier 复现且报告无敏感数据 |
+| 4～5 | 通过 | `bank_id=553` 两条路径逐字段一致（verifier `match=true`） |
+| 6 | 部分通过 | 全库对账差异为 0、归属按不可变 ID；未单独产出 unresolved 有限清单 |
+| 7 | 通过 | facts 路径全程只读标量投影，verifier 在此前提下完成 517 scope 对账 |
+| 8 | 通过 | 快照回填与 facts 回填连续执行两次结果一致 |
+| 9～12 | 通过 | 非空 fixture 断言、默认全题库遍历（517 scope）、变异守卫、有界差异报告 |
+| 13 | 部分通过 | 删除实体名称确定性与题库名称单次读取已完成；改名实体的“当前名称优先”未在排行榜/分析/管理员看板统一 |
+| 14～15 | 部分通过 | 用户维度聚合已 SQL 化、题库名称按需投影、个人看板重复扫描已合并；逐用户 Attempt 历史未窗口化，旧 JSON 路径在 reads=false 期间仍遍历记录 |
+| 16 | 通过 | 当前业务库全局 + 全部题库 + 逐用户个人看板零差异 |
+| 17～21 | 未验收 | S4 未施工 |
+| 22 | 部分通过 | Vitest 覆盖虚拟导航与时间；草稿 revision 与标记状态机用例缺失 |
+| 23～25 | 未验收 | Playwright 三浏览器业务场景未运行 |
+| 26～28 | 未验收 | S6 未施工，无生产副本容量与签字证据 |
+
+**未通过项的责任与下一步**：AC-REV4-13/14/15 由后续命名统一与查询窗口化批次闭环；AC-REV4-17～21 需要每次自动销毁的隔离 PostgreSQL 并发与迁移门禁；AC-REV4-23～25 需要 GitHub Ubuntu 三浏览器执行环境；AC-REV4-26～28 需要脱敏生产副本与具名签字人。以上均不得以“代码已写”替代运行证据（§3 第 8 条）。
+
 ## 2. 第四轮复审基线
 
 ### 2.1 已通过证据

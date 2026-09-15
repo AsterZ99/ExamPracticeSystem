@@ -30,6 +30,7 @@ from app.models.password_reset_request import PasswordResetRequest
 from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, RefreshTokenRequest, UserOut, ChangePassword, ForgotPassword, ResetPassword
 from app.services.notifications import create_notification
 from app.services.history import historical_answered_items, item_correct, record_bank_id, record_bank_name
+from app.services.statistical_identity import HistoricalName, resolve_display_name
 from app.services.statistics_cache import statistics_cache
 from app.services.statistics_cache import invalidate_statistics_cache
 from app.core.config import settings
@@ -372,7 +373,7 @@ def _compute_user_dashboard(user_id: int, db: Session):
         bid = int(bid)
         bank_map.setdefault(bid, {
             "bank_id": bid,
-            "bank_name": record.bank_name_snapshot or "宸插垹闄ら搴?",
+            "bank_name": record.bank_name_snapshot or "已删除题库",
             "sort_order": 10**9,
         })
         bank_record_items.setdefault(bid, {}).setdefault(id(record), [record, []])
@@ -495,7 +496,10 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         func.count(func.distinct(AnswerFact.question_id_snapshot))
     ).scalar() or 0)
 
-    # Per-bank/type aggregates.  Only grouped scalar rows are loaded.
+    # Per-bank/type aggregates.  Only grouped scalar rows are loaded.  The
+    # ``last_at``/``last_id`` projections exist so a *deleted* bank's display
+    # name can be chosen by an explicit rule (latest event, then largest fact
+    # id) instead of by whatever order PostgreSQL returned the groups in.
     bank_rows = scoped.with_entities(
         AnswerFact.bank_id_snapshot,
         AnswerFact.bank_name_snapshot,
@@ -504,6 +508,8 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         AnswerFact.is_correct,
         func.count(AnswerFact.id).label("total"),
         func.sum(AnswerFact.awarded_score).label("score"),
+        func.max(AnswerFact.answered_at).label("last_at"),
+        func.max(AnswerFact.id).label("last_id"),
     ).group_by(
         AnswerFact.bank_id_snapshot,
         AnswerFact.bank_name_snapshot,
@@ -512,14 +518,29 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         AnswerFact.is_correct,
     ).all()
     # Bank identity is the immutable ID; names are presentation snapshots.
-    # Grouping by ``(id, name)`` would split one bank after a rename.
+    # Grouping by ``(id, name)`` would split one bank after a rename, so the
+    # groups are merged back onto the id below.
     current_bank_names = {
         int(bid): name
         for bid, name in db.query(QuestionBank.id, QuestionBank.name).all()
     }
     banks: dict[int | None, dict] = {}
-    for bid, bname, source_type, question_type, correct, total, score in bank_rows:
+    # Deleted banks keep a historical name; the resolver makes that choice
+    # explicit and order-independent (latest event, then largest fact id).
+    historical_bank_names = HistoricalName()
+    for (
+        bid,
+        bname,
+        source_type,
+        question_type,
+        correct,
+        total,
+        score,
+        last_at,
+        last_id,
+    ) in bank_rows:
         key = int(bid) if bid is not None else None
+        historical_bank_names.consider(key, bname, event_at=last_at, row_id=last_id)
         bank = banks.setdefault(key, {
             "bank_id": bid, "bank_name": bname or "已删除题库", "practice_questions": 0,
             "total_attempts": 0, "wrong_count": 0, "accuracy": 0.0,
@@ -528,8 +549,6 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
             "_correct": 0, "_total": 0, "_raw_bank_name": bname,
         })
         bank["bank_id"] = key
-        if current_bank_names.get(key):
-            bank["bank_name"] = current_bank_names[key]
         total_int = int(total or 0)
         if source_type == "practice":
             bank["practice_questions"] += total_int
@@ -545,8 +564,9 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
             pass
 
     # Preserve the legacy dashboard contract by including current banks with
-    # no historical answers as zero-valued rows.
-    for bid, bname in db.query(QuestionBank.id, QuestionBank.name).all():
+    # no historical answers as zero-valued rows.  Reuse the name projection
+    # already loaded above instead of issuing a second full-table read.
+    for bid, bname in current_bank_names.items():
         banks.setdefault(int(bid), {
             "bank_id": bid, "bank_name": bname, "practice_questions": 0,
             "total_attempts": 0, "wrong_count": 0, "accuracy": 0.0,
@@ -581,9 +601,14 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         AnswerFact.source_type,
         AnswerFact.source_id,
         func.sum(AnswerFact.awarded_score).label("score"),
+        func.max(AnswerFact.answered_at).label("last_at"),
+        func.max(AnswerFact.id).label("last_id"),
     ).group_by(AnswerFact.bank_id_snapshot, AnswerFact.bank_name_snapshot, AnswerFact.source_type, AnswerFact.source_id).all()
     fact_exam_bank_by_source: dict[int, int | None] = {}
-    for bid, _bname, source_type, source_id, _score in source_bank_rows:
+    for bid, bname, source_type, source_id, _score, last_at, last_id in source_bank_rows:
+        historical_bank_names.consider(
+            int(bid) if bid is not None else None, bname, event_at=last_at, row_id=last_id
+        )
         if source_type == "exam" and source_id is not None:
             key = int(bid) if bid is not None else None
             # Exams are created for one bank.  Preserve the first recoverable
@@ -593,23 +618,43 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
     # White exams have no fact rows.  Add their scalar score/source to the
     # corresponding bank card so per-bank attempt counts match the global
     # exam contract even when every question was left unanswered.
+    #
+    # This used to be two independent scans of every Attempt belonging to the
+    # user - one for the per-bank score lists and one for the score history.
+    # They are now a single projected read that feeds both, which halves the
+    # work (``Q25``/``AC-REV4-14``) and gives the bank-name resolver the
+    # timestamp and row id it needs for a deterministic tie-break.
     scalar_exam_scores: dict[int | None, list[int]] = {}
+    score_history_by_bank: dict[int | None, list[dict]] = {}
     scalar_attempt_rows = db.query(
         Attempt.id,
+        Attempt.exam_id,
         Attempt.score,
+        Attempt.timestamp,
         Attempt.bank_id_snapshot,
         Attempt.bank_name_snapshot,
         Exam.bank_id,
     ).outerjoin(Exam, Attempt.exam_id == Exam.id).filter(
         (Attempt.user_id == user_id) | (Attempt.user_id_snapshot == user_id)
-    ).all()
-    for attempt_id, score, snapshot_bid, snapshot_name, live_bid in scalar_attempt_rows:
+    ).order_by(Attempt.timestamp.desc()).all()
+    for (
+        attempt_id,
+        exam_id,
+        score,
+        timestamp,
+        snapshot_bid,
+        snapshot_name,
+        live_bid,
+    ) in scalar_attempt_rows:
         bid = int(snapshot_bid) if snapshot_bid is not None else (
             int(live_bid) if live_bid is not None else fact_exam_bank_by_source.get(int(attempt_id))
         )
+        historical_bank_names.consider(
+            bid, snapshot_name, event_at=timestamp, row_id=int(attempt_id)
+        )
         bank = banks.setdefault(bid, {
             "bank_id": bid,
-            "bank_name": current_bank_names.get(bid) or snapshot_name or "宸插垹闄ら搴?",
+            "bank_name": "已删除题库",
             "practice_questions": 0,
             "total_attempts": 0,
             "wrong_count": 0,
@@ -629,7 +674,15 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         # metrics, once per submission (including exams that emitted facts).
         scalar_score = int(score or 0)
         scalar_exam_scores.setdefault(bid, []).append(scalar_score)
-    for bid, bname, source_type, source_id, score in source_bank_rows:
+        # The single scan is ordered by timestamp descending, so each bank's
+        # history is already newest-first before it is capped below.
+        score_history_by_bank.setdefault(bid, []).append({
+            "attempt_id": int(attempt_id),
+            "exam_id": exam_id,
+            "score": score,
+            "time": timestamp.isoformat() if timestamp else None,
+        })
+    for bid, bname, source_type, source_id, score, _last_at, _last_id in source_bank_rows:
         key = int(bid) if bid is not None else None
         bank = banks.setdefault(key, {
             "bank_id": bid, "bank_name": bname or "已删除题库", "practice_questions": 0,
@@ -639,8 +692,6 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
             "_correct": 0, "_total": 0, "_raw_bank_name": bname,
         })
         bank["bank_id"] = key
-        if current_bank_names.get(key):
-            bank["bank_name"] = current_bank_names[key]
         if source_type == "exam":
             bank["_exam_sources"].add(int(source_id))
     wrong_rows = scoped.filter(AnswerFact.is_correct.is_(False)).with_entities(
@@ -651,30 +702,14 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         if bank is not None:
             bank["_wrong_questions"].add(int(qid))
 
-    # Bounded source history uses scalar Attempt columns and remains compatible
-    # with deleted users/exams through immutable snapshot columns.
-    attempt_rows = db.query(
-        Attempt.id,
-        Attempt.exam_id,
-        Attempt.score,
-        Attempt.timestamp,
-        Attempt.bank_id_snapshot,
-        Exam.bank_id,
-    ).outerjoin(Exam, Attempt.exam_id == Exam.id).filter(
-        (Attempt.user_id == user_id) | (Attempt.user_id_snapshot == user_id)
-    ).order_by(Attempt.timestamp.desc()).all()
-    score_history = [
-        {"attempt_id": aid, "exam_id": exam_id, "score": score, "time": timestamp.isoformat() if timestamp else None}
-        for aid, exam_id, score, timestamp, _snapshot_bid, _live_bid in attempt_rows
-    ]
-    score_history_by_bank: dict[int | None, list[dict]] = {}
-    for item, row in zip(score_history, attempt_rows):
-        snapshot_bid, live_bid = row[4], row[5]
-        bid = int(snapshot_bid) if snapshot_bid is not None else (
-            int(live_bid) if live_bid is not None else None
-        )
-        score_history_by_bank.setdefault(bid, []).append(item)
-    score_history = score_history[:20]
+    # Global history is the newest 20 submissions across every bank.  Its rows
+    # come from the same single scan as the per-bank lists, so no second read
+    # of the user's Attempt rows is needed.
+    score_history = sorted(
+        (item for items in score_history_by_bank.values() for item in items),
+        key=lambda item: item["time"] or "",
+        reverse=True,
+    )[:20]
     for bank in banks.values():
         bank["total_attempts"] = len(bank["_exam_sources"])
         bank["wrong_count"] = len(bank["_wrong_questions"])
@@ -683,6 +718,14 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         bank["avg_score"] = round(sum(scores) / len(scores), 1) if scores else 0.0
         bank["highest_score"] = max(scores) if scores else 0
         bank["total_score"] = sum(scores)
+        # One explicit rule for the display name: the live bank wins, otherwise
+        # the deterministic historical snapshot, otherwise the placeholder.
+        bank["bank_name"] = resolve_display_name(
+            current_bank_names.get(bank["bank_id"]),
+            historical_bank_names,
+            bank["bank_id"],
+            "已删除题库",
+        )
         bank["score_history"] = [
             item for item in score_history_by_bank.get(bank["bank_id"], [])
             if item["attempt_id"] in bank["_exam_sources"]

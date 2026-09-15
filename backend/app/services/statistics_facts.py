@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import case, func
+from sqlalchemy import and_, case, func, literal
 from sqlalchemy.orm import Session
 
 from app.models.answer_fact import AnswerFact
@@ -25,6 +25,36 @@ def _scoped(query: Any, bank_id: int | None) -> Any:
     return query
 
 
+# The legacy path identified one user per fact with the Python key
+# ``user_id_snapshot or username_snapshot``.  Reproducing that cardinality in
+# SQL is what lets the fact reader stay bounded: counting ``DISTINCT`` over an
+# expression keeps the user dimension inside the aggregate instead of shipping
+# one row per (question, user) pair to Python.
+#
+# Three terms are needed, and each maps onto exactly one legacy key class:
+#   * rows with an immutable id      -> one key per distinct id
+#   * rows with no id but a name     -> one key per distinct name
+#   * rows with neither              -> the single shared ``None`` key
+# ``COUNT`` ignores NULLs, so the name term automatically skips nameless rows
+# and the last term contributes at most 1.
+_NO_ID = AnswerFact.user_id_snapshot.is_(None)
+
+
+def fact_distinct_user_count() -> Any:
+    return (
+        func.count(func.distinct(AnswerFact.user_id_snapshot))
+        + func.count(func.distinct(case((_NO_ID, AnswerFact.username_snapshot), else_=None)))
+        + func.count(
+            func.distinct(
+                case(
+                    (and_(_NO_ID, AnswerFact.username_snapshot.is_(None)), literal(0)),
+                    else_=None,
+                )
+            )
+        )
+    )
+
+
 def collect_statistics_from_facts(
     db: Session,
     bank_id: int | None = None,
@@ -33,7 +63,6 @@ def collect_statistics_from_facts(
 
     total_count: dict[int, int] = {}
     correct_count: dict[int, int] = {}
-    wrong_users: dict[int, set[object]] = {}
     metadata: dict[int, dict[str, Any]] = {}
     type_stats: dict[str, dict[str, int]] = {}
 
@@ -144,24 +173,24 @@ def collect_statistics_from_facts(
         stats["total"] += total
         stats["correct"] += correct
 
-    wrong_query = _scoped(
+    # Distinct wrong-user count per question.  The legacy path built a Python
+    # set holding one entry per (question, user) pair for the whole history;
+    # this keeps the cardinality work in PostgreSQL and returns at most one
+    # bounded integer per question.
+    wrong_rows = _scoped(
         db.query(
             AnswerFact.question_id_snapshot,
-            AnswerFact.user_id_snapshot,
-            AnswerFact.username_snapshot,
+            fact_distinct_user_count().label("wrong_users"),
         ).filter(AnswerFact.is_correct.is_(False)),
         bank_id,
-    ).distinct()
-    for qid, user_id, username in wrong_query.all():
-        wrong_users.setdefault(int(qid), set()).add(user_id or username)
-
-    active_query = _scoped(
-        db.query(AnswerFact.user_id_snapshot, AnswerFact.username_snapshot),
-        bank_id,
-    ).distinct()
-    active_users = {
-        user_id or username for user_id, username in active_query.all()
+    ).group_by(AnswerFact.question_id_snapshot).all()
+    wrong_user_counts = {
+        int(qid): int(count or 0) for qid, count in wrong_rows if qid is not None
     }
+
+    active_user_count = int(
+        _scoped(db.query(fact_distinct_user_count()), bank_id).scalar() or 0
+    )
 
     # A white-paper exam has no AnswerFact rows, but it is still a real
     # attempt.  Count Attempt scalar columns directly so it is included
@@ -188,10 +217,10 @@ def collect_statistics_from_facts(
     return {
         "total_count": total_count,
         "correct_count": correct_count,
-        "wrong_users": wrong_users,
+        "wrong_user_counts": wrong_user_counts,
         "metadata": metadata,
         "type_stats": type_stats,
-        "active_users": active_users,
+        "active_user_count": active_user_count,
         "current_question_ids": set(current_questions),
         "exam_attempts": exam_attempts,
         "practice_items": practice_items,

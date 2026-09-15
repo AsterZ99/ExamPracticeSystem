@@ -92,16 +92,25 @@
 
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch, type PropType } from 'vue'
+import {
+  TYPE_LABELS,
+  TYPE_SHORT_LABELS,
+  buildNavigatorRows,
+  columnCountFor,
+  filterItems,
+  groupItemsByType,
+  rowIndexOfIndex,
+  scrollTopForRow,
+  showsTypeBadge,
+  virtualWindow,
+  type NavigatorFilter,
+  type NavigatorItem,
+} from '../utils/questionNavigator'
 
-export type NavigatorFilter = 'all' | 'unanswered' | 'marked'
-
-export interface NavigatorItem {
-  id: number | string
-  index: number
-  type?: string
-  state?: string
-  marked?: boolean
-}
+// The row model - filtering, type grouping, row chunking and the virtual window -
+// lives in `utils/questionNavigator.ts` so it is unit-testable without a browser.
+// Re-exported here so existing callers can keep importing the types from the SFC.
+export type { NavigatorFilter, NavigatorItem } from '../utils/questionNavigator'
 
 const props = withDefaults(defineProps<{
   items: NavigatorItem[]
@@ -127,13 +136,6 @@ const emit = defineEmits<{
   (event: 'filter-change', filter: NavigatorFilter): void
 }>()
 
-const CELL_MIN_WIDTH = 48
-const ROW_HEIGHT = 38
-const OVERSCAN_ROWS = 4
-const TYPE_ORDER = ['single', 'multiple', 'judge', 'fill', 'essay']
-const TYPE_LABELS: Record<string, string> = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题' }
-const TYPE_SHORT_LABELS: Record<string, string> = { single: '单', multiple: '多', judge: '判', fill: '填', essay: '简' }
-
 const viewportRef = ref<HTMLElement | null>(null)
 const viewportWidth = ref(320)
 const viewportHeight = ref(360)
@@ -144,59 +146,22 @@ let resizeObserver: ResizeObserver | null = null
 
 const maxHeightCss = computed(() => typeof props.maxHeight === 'number' ? `${props.maxHeight}px` : props.maxHeight)
 const normalizedItems = computed(() => props.items)
-const filteredItems = computed(() => {
-  const source = normalizedItems.value
-  if (localFilter.value === 'marked') return source.filter((item) => item.marked === true)
-  if (localFilter.value === 'unanswered') return source.filter((item) => item.state === 'unanswered' || !item.state)
-  return source
-})
-const columnCount = computed(() => Math.max(1, Math.floor((Math.max(viewportWidth.value - 16, CELL_MIN_WIDTH) + 4) / (CELL_MIN_WIDTH + 4))))
-const rows = computed(() => {
-  const result: NavigatorItem[][] = []
-  for (let i = 0; i < filteredItems.value.length; i += columnCount.value) {
-    result.push(filteredItems.value.slice(i, i + columnCount.value))
-  }
-  return result
-})
-const groups = computed(() => {
-  if (!props.groupByType) return [{ key: 'all', label: '', count: filteredItems.value.length, rows: rows.value }]
-  const groupsByType = new Map<string, NavigatorItem[]>()
-  for (const item of filteredItems.value) {
-    const key = item.type || 'other'
-    const group = groupsByType.get(key)
-    if (group) group.push(item)
-    else groupsByType.set(key, [item])
-  }
-  const orderedKeys = [...TYPE_ORDER, ...[...groupsByType.keys()].filter((key) => !TYPE_ORDER.includes(key))]
-  return orderedKeys
-    .filter((key) => groupsByType.has(key))
-    .map((key) => {
-      const groupItems = groupsByType.get(key) || []
-      const groupRows: NavigatorItem[][] = []
-      for (let i = 0; i < groupItems.length; i += columnCount.value) groupRows.push(groupItems.slice(i, i + columnCount.value))
-      return { key, label: TYPE_LABELS[key] || key, count: groupItems.length, rows: groupRows }
-    })
-})
-type NavigatorRow =
-  | { kind: 'header'; key: string; label: string; count: number }
-  | { kind: 'items'; key: string; items: NavigatorItem[] }
-const navigatorRows = computed<NavigatorRow[]>(() => {
-  if (!props.groupByType) {
-    return rows.value.map((items, index) => ({ kind: 'items', key: `all-${index}`, items }))
-  }
-  const result: NavigatorRow[] = []
-  for (const group of groups.value) {
-    if (group.label) result.push({ kind: 'header', key: `${group.key}-header`, label: group.label, count: group.count })
-    group.rows.forEach((items, index) => result.push({ kind: 'items', key: `${group.key}-${index}`, items }))
-  }
-  return result
-})
+const filteredItems = computed(() => filterItems(normalizedItems.value, localFilter.value))
+const columnCount = computed(() => columnCountFor(viewportWidth.value))
+const groups = computed(() => groupItemsByType(filteredItems.value, columnCount.value, props.groupByType))
+const navigatorRows = computed(() => buildNavigatorRows(filteredItems.value, {
+  columns: columnCount.value,
+  groupByType: props.groupByType,
+}))
 const isVirtual = computed(() => filteredItems.value.length > props.virtualThreshold)
-const virtualStartRow = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - OVERSCAN_ROWS))
-const virtualVisibleRows = computed(() => Math.ceil(Math.max(viewportHeight.value, ROW_HEIGHT) / ROW_HEIGHT) + OVERSCAN_ROWS * 2)
-const visibleRows = computed(() => navigatorRows.value.slice(virtualStartRow.value, virtualStartRow.value + virtualVisibleRows.value))
-const virtualOffset = computed(() => virtualStartRow.value * ROW_HEIGHT)
-const virtualTotalHeight = computed(() => navigatorRows.value.length * ROW_HEIGHT)
+const virtualState = computed(() => virtualWindow(navigatorRows.value.length, scrollTop.value, viewportHeight.value))
+const virtualStartRow = computed(() => virtualState.value.startRow)
+const visibleRows = computed(() => navigatorRows.value.slice(
+  virtualState.value.startRow,
+  virtualState.value.startRow + virtualState.value.visibleCount,
+))
+const virtualOffset = computed(() => virtualState.value.offsetY)
+const virtualTotalHeight = computed(() => virtualState.value.totalHeight)
 const rowStyle = computed(() => ({ gridTemplateColumns: `repeat(${columnCount.value}, minmax(0, 1fr))` }))
 const hasAnswerStates = computed(() => normalizedItems.value.some((item) => item.state === 'answered' || item.state === 'unanswered' || !item.state))
 const hasResultStates = computed(() => normalizedItems.value.some((item) => item.state === 'correct' || item.state === 'wrong'))
@@ -234,7 +199,7 @@ const NavigatorCell = defineComponent({
       onKeydown,
     }, [
       h('span', { class: 'navigator-number' }, String(cellProps.item.index + 1)),
-      cellProps.showTypeBadge && cellProps.item.index + 1 < 1000
+      showsTypeBadge(cellProps.item.index, cellProps.showTypeBadge)
         ? h('span', { class: `navigator-type type-${cellProps.item.type || 'other'}`, 'aria-hidden': 'true' }, shortType(cellProps.item.type))
         : null,
       cellProps.item.marked ? h('span', { class: 'navigator-marked', 'aria-hidden': 'true' }, '•') : null,
@@ -265,14 +230,11 @@ function jumpTo() {
 }
 
 function scrollToIndex(index: number) {
-  const row = navigatorRows.value.findIndex((candidate) => candidate.kind === 'items' && candidate.items.some((item) => item.index === index))
-  if (row < 0 || !viewportRef.value) return
-  const top = row * ROW_HEIGHT
-  const bottom = top + ROW_HEIGHT
-  const visibleTop = viewportRef.value.scrollTop
-  const visibleBottom = visibleTop + viewportRef.value.clientHeight
-  if (top < visibleTop) viewportRef.value.scrollTop = top
-  else if (bottom > visibleBottom) viewportRef.value.scrollTop = bottom - viewportRef.value.clientHeight
+  if (!viewportRef.value) return
+  const row = rowIndexOfIndex(navigatorRows.value, index)
+  const top = scrollTopForRow(row, viewportRef.value.scrollTop, viewportRef.value.clientHeight)
+  if (top === null) return
+  viewportRef.value.scrollTop = top
 }
 
 function onScroll(event: Event) {

@@ -118,6 +118,17 @@
 
 ## 新增待解决问题
 
+### 2026-09-15 第四轮 S1～S3 施工后的问题状态
+
+- **Q22（facts 排行榜漏算白卷）：代码已修复并通过逐题库对账，待归档。** 新增 `backend/app/services/attempt_scope.py` 统一 Attempt→题库归属（不可变 `bank_id_snapshot` 为准，仅旧空值回退现存 Exam），旧路径与 facts 路径共同使用；白卷计入考试次数、总分与平均分分母。`bank_id=553` 现两条路径均为“共2次考试”，verifier 在当前业务库得到 `match=true`、`total_differences=0`、`scopes_checked=517`。归档前仍需在发布候选上重跑一次全题库对账。
+- **Q23（历史名称参与分组导致拆行）：部分关闭。** 已完成：SQL 只按不可变 ID 合并、题库名称只读一次、已删除实体的历史名称改为确定性规则（`backend/app/services/statistical_identity.py`：事件时间最新 → 事实 ID 最大 → 名称字典序），个人看板的题库卡片已按该规则解析。未完成：排行榜、学情分析和管理员看板仍优先历史 snapshot 而非现存 `User.username`，改名用户的展示名称尚未统一为当前名称。对应 AC-REV4-13 仍为部分通过。
+- **Q24（facts 新读路径未进入有效 CI 对账）：已关闭。** verifier 默认遍历全局及全部当前/历史题库（本轮实测 517 个 scope），退出码由差异总数决定，任一范围差异即非零；CI 增加非空确定性 fixture 并在对账前断言至少 2 个题库、1 个白卷、1 个改名实体和 1 个删除实体历史；变异守卫证明恢复旧错误规则时回归会失败。
+- **Q25（统计 SQL 路径仍有大表 Python 物化）：部分关闭。** 已完成：facts 路径错题用户数/活跃用户数改为 SQL `COUNT(DISTINCT ...)`，考试来源 ID 并集在 SQL 完成，题库名称只投影实际涉及 ID 且个人看板只读一次，个人看板原先两次重复的 Attempt 全量扫描合并为一次。未完成：逐用户 Attempt 历史尚未窗口化（`row_number() ... <= 20`），旧 JSON 路径在 `reads=false` 期间仍会按记录遍历，排行榜/分析的部分集合仍在 Python 中构造。对应 AC-REV4-14～15 仍为部分通过，完整收敛与生产副本 `EXPLAIN (ANALYZE, BUFFERS)`/P95 证据转 S6。
+- **Q26（Playwright 冷启动误报）：代码已修复，待 CI 复验。** 本轮未新增变化；仍需 GitHub Ubuntu `install --with-deps` 三浏览器矩阵给出运行证据。
+- **Q27（Playwright 核心业务回归缺失）：部分关闭。** Vitest 已从 3 项时间工具测试扩展到 22 项，新覆盖虚拟导航行模型、题型分组、滚动目标与 10000 题 DOM 上限（AC-REV4-22 部分通过）；草稿 revision 状态机与标记逻辑的用例仍未补齐，Playwright 的标记/revision/1000-10000 题/375px/真实页面时间场景仍缺失。
+
+**新增发现（本轮修复）**：`backend/app/api/v1/users.py` 两处“已删除题库”常量被写入为 GBK 误读的 UTF-8 字节，已删除题库在个人看板会显示为乱码；已按字节修正并全仓库扫描确认无其他同类损坏。该缺陷未登记为独立 Q 项，直接随 S3 修复并记录在 `ExamPracticeSystem.md` 变更记录。
+
 ### Q22: facts 排行榜漏算白卷考试
 
 **现象**：第四轮只读对账确认 `bank_id=553` 的总分、平均分和 activity 三张榜卡新旧不一致。旧路径显示 2 次考试，facts 路径显示 6 次；旧 activity 返回 10 名用户，facts 路径仅 1 名。

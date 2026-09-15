@@ -3,6 +3,27 @@
 
 ---
 
+## 2026-09-15 第四轮 S1～S3 统计契约更新
+
+**统一归属表达式（必须复用）**
+- Attempt 归属于哪个题库，只能通过 `backend/app/services/attempt_scope.py` 判定：不可变 `Attempt.bank_id_snapshot` 为准，**仅当其为空**时才回退现存 `Exam.bank_id`。任何按“该题库下是否存在已作答题目”判断考试是否存在的新代码都视为回归。
+- 白卷（已交卷但无任何已作答题目）是一次有效考试：**计入**考试次数、总分和平均分分母；**不计入**答题正确率分母和答题量（练习数/活跃用户）。练习量统计只对已作答项计数。
+
+**统计实体的身份与展示名称**
+- 分组键只能使用不可变 `*_id_snapshot`（缺失时回退现存 `user_id` / `bank_id`）；**历史名称不得进入分组键**，否则改名或删除会把同一实体拆成多行。
+- 展示名称按固定优先级解析（`backend/app/services/statistical_identity.py#resolve_display_name`）：现存实体用当前名称 → 已删除实体用历史快照，且并列时按**事件时间最新 → 事实 ID 最大 → 名称字典序**选择 → 最后才是调用方传入的显式占位符（如“已删除题库”），占位符不得为空字符串。
+- 无任何 ID 的行进入显式匿名键（`("anonymous", username_snapshot)`），避免多个未知实体被误合并。
+
+**统计聚合返回契约（已变更）**
+- `analysis._collect_statistics` 与 `services/statistics_facts.collect_statistics_from_facts` 不再返回 `wrong_users: dict[int, set]` 和 `active_users: set`，改为 **`wrong_user_counts: dict[int, int]`（每题去重错答人数）** 与 **`active_user_count: int`**。旧契约会让响应内存随用户数增长。
+- facts 路径的用户维度去重必须留在 SQL（`COUNT(DISTINCT ...)`）；题库名称只投影实际涉及的 ID，禁止重复全表读取题库名称。
+
+**验证入口**
+- `scripts/verify_answer_facts.py` 默认遍历全局及**全部当前与历史题库**；`--bank-id` 仅用于定向诊断。退出码由差异**总数**决定，达到 `--max-diffs` 不会把失败变成成功。
+- `scripts/seed_parity_fixture.py` 提供非空确定性 fixture（含白卷、改名实体、已删除题库/试卷/用户、旧空快照）；CI 在回填前先断言非空，防止“空对空”通过。
+
+---
+
 ## 2026-09-14 G1-G5 工程约束更新
 
 - `POST /exams/{exam_id}/submit` 的会话请求必须携带非负 `expected_revision`；schema 缺失返回 422，revision 冲突返回 409 `DRAFT_CONFLICT`。任何兼容旧客户端的入口必须显式配置并设置下线日期，不得在主接口静默绕过。
