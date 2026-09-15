@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import or_
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -11,19 +13,46 @@ from app.core.security import (
     verify_password,
     create_token,
     create_refresh_token,
-    decode_token,
-    get_current_user_id,
+    decode_token_payload,
     require_admin,
     get_current_user,
+    require_password_ready,
     require_self_or_admin,
 )
 from app.models.user import User
+from app.models.attempt import Attempt
+from app.models.exam import Exam
+from app.models.practice_attempt import PracticeAttempt
+from app.models.question_bank import QuestionBank
+from app.models.question import Question
+from app.models.answer_fact import AnswerFact
 from app.models.password_reset_request import PasswordResetRequest
 from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, RefreshTokenRequest, UserOut, ChangePassword, ForgotPassword, ResetPassword
 from app.services.notifications import create_notification
 from app.services.history import historical_answered_items, item_correct, record_bank_id, record_bank_name
+from app.services.statistics_cache import statistics_cache
+from app.services.statistics_cache import invalidate_statistics_cache
+from app.core.config import settings
 
 router = APIRouter(prefix="/users", tags=["users"])
+logger = logging.getLogger(__name__)
+
+
+def _token_response(user: User) -> dict:
+    """Issue a fresh access/refresh pair for the current token version."""
+    version = int(user.token_version or 0)
+    return {
+        "access_token": create_token(user.id, token_version=version),
+        "refresh_token": create_refresh_token(user.id, token_version=version),
+        "token_type": "bearer",
+        "user_id": user.id,
+        "role": user.role,
+        "must_change_password": bool(user.must_change_password),
+    }
+
+
+def _bump_token_version(user: User) -> None:
+    user.token_version = int(user.token_version or 0) + 1
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
@@ -43,42 +72,36 @@ def register(body: UserCreate, db: Session = Depends(get_db)):
 def login(body: UserLogin, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.username == body.username).first()
     if not user:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户不存在")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
     if not verify_password(body.password, user.password_hash):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="密码错误")
-    token = create_token(user.id)
-    refresh_token = create_refresh_token(user.id)
-    return {
-        "access_token": token,
-        "refresh_token": refresh_token,
-        "token_type": "bearer",
-        "user_id": user.id,
-        "role": user.role,
-        "must_change_password": user.must_change_password,
-    }
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+    return _token_response(user)
 
 
 @router.post("/refresh")
 def refresh_access_token(body: RefreshTokenRequest, db: Session = Depends(get_db)):
-    user_id = decode_token(body.refresh_token, expected_type="refresh")
+    payload = decode_token_payload(body.refresh_token, expected_type="refresh")
+    try:
+        user_id = int(payload["sub"])
+        token_version = int(payload["ver"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    return {
-        "access_token": create_token(user.id),
-        "refresh_token": create_refresh_token(user.id),
-        "token_type": "bearer",
-        "user_id": user.id,
-        "role": user.role,
-        "must_change_password": user.must_change_password,
-    }
+    if not user or int(user.token_version or 0) != token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return _token_response(user)
 
 
 @router.get("/me", response_model=UserOut)
-def get_me(user_id: int = Depends(get_current_user_id), db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+def get_me(user: User = Depends(get_current_user)):
     return user
 
 
@@ -131,6 +154,7 @@ def delete_user(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     db.delete(user)
     db.commit()
+    invalidate_statistics_cache()
 
 
 @router.post("/forgot-password")
@@ -185,6 +209,7 @@ def process_reset_request(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
     user.password_hash = hash_password(body.password)
     user.must_change_password = True
+    _bump_token_version(user)
     req.status = "done"
     req.reviewed_at = now_beijing()
     db.commit()
@@ -203,11 +228,12 @@ def admin_reset_password(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
     user.password_hash = hash_password(body.password)
     user.must_change_password = True
+    _bump_token_version(user)
     db.commit()
     return {"message": "密码已重置"}
 
 
-@router.put("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+@router.put("/me/password")
 def change_password(
     body: ChangePassword,
     user: User = Depends(get_current_user),
@@ -217,15 +243,18 @@ def change_password(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="旧密码不正确")
     user.password_hash = hash_password(body.new_password)
     user.must_change_password = False
+    _bump_token_version(user)
     db.commit()
+    db.refresh(user)
+    return _token_response(user)
 
 
-@router.get("/{user_id}/dashboard")
-def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    require_self_or_admin(user_id, current_user)
+def _compute_user_dashboard(user_id: int, db: Session):
     from app.models.attempt import Attempt
     from app.models.practice_attempt import PracticeAttempt
     from app.models.question_bank import QuestionBank
+    if settings.STATISTICS_FACT_READS:
+        return _compute_user_dashboard_from_facts(user_id, db)
     practice_attempts = db.query(PracticeAttempt).filter(
         or_(PracticeAttempt.user_id == user_id, PracticeAttempt.user_id_snapshot == user_id)
     ).all()
@@ -236,6 +265,54 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
         (record, list(historical_answered_items(record)))
         for record in [*all_exam_attempts, *practice_attempts]
     ]
+    # Early practice rows stored only ``answers`` and therefore have no
+    # question metadata in their immutable snapshot.  Backfill/facts readers
+    # resolve those IDs against the current question row; do the same here so
+    # the legacy and facts paths retain parity during the staged migration.
+    missing_question_ids = {
+        int(qid)
+        for _record, items in record_items
+        for qid, item, _answer, _correct in items
+        if not isinstance(item.get("type"), str)
+    }
+    current_questions = {
+        int(question.id): question
+        for question in db.query(Question).filter(Question.id.in_(missing_question_ids)).all()
+    } if missing_question_ids else {}
+    if current_questions:
+        enriched_records: list[tuple[Attempt | PracticeAttempt, list]] = []
+        for record, items in record_items:
+            enriched_items = []
+            for qid, item, user_answer, fallback_correct in items:
+                question = current_questions.get(int(qid))
+                if question is None or isinstance(item.get("type"), str):
+                    enriched_items.append((qid, item, user_answer, fallback_correct))
+                    continue
+                merged_item = {
+                    "id": int(qid),
+                    "type": question.type,
+                    "content": question.content,
+                    "options": question.options,
+                    "answer": question.answer,
+                    "explanation": question.explanation,
+                    "tags": list(question.tags or []),
+                    "bank_id": question.bank_id,
+                }
+                merged_item.update(item)
+                enriched_items.append((
+                    qid,
+                    merged_item,
+                    user_answer,
+                    item_correct(merged_item, user_answer),
+                ))
+            enriched_records.append((record, enriched_items))
+        record_items = enriched_records
+    logger.info(
+        "statistics aggregate user-dashboard user_id=%s records=%d answered_items=%d",
+        user_id,
+        len(record_items),
+        sum(len(items) for _, items in record_items),
+    )
     practice_total = sum(
         len(items) for record, items in record_items if isinstance(record, PracticeAttempt)
     )
@@ -276,6 +353,29 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
             record_map = bank_record_items.setdefault(bid, {})
             grouped = record_map.setdefault(id(record), [record, []])
             grouped[1].append((qid, item, user_answer, fallback_correct))
+
+    # Attach every exam to its immutable bank card, including white papers
+    # whose answered-item list is empty.  The Attempt bank snapshot is
+    # preferred; the live exam relation is only a legacy fallback.
+    live_exam_banks = {
+        int(exam_id): bank_id
+        for exam_id, bank_id in db.query(Exam.id, Exam.bank_id)
+        .filter(Exam.id.in_([a.exam_id for a in all_exam_attempts if a.exam_id is not None]))
+        .all()
+    }
+    for record in all_exam_attempts:
+        bid = record.bank_id_snapshot
+        if bid is None and record.exam_id is not None:
+            bid = live_exam_banks.get(int(record.exam_id))
+        if bid is None:
+            continue
+        bid = int(bid)
+        bank_map.setdefault(bid, {
+            "bank_id": bid,
+            "bank_name": record.bank_name_snapshot or "宸插垹闄ら搴?",
+            "sort_order": 10**9,
+        })
+        bank_record_items.setdefault(bid, {}).setdefault(id(record), [record, []])
 
     bank_stats = []
     for bank in sorted(bank_map.values(), key=lambda value: (value["sort_order"], value["bank_id"] or 0)):
@@ -334,3 +434,283 @@ def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = 
         },
         "banks": bank_stats,
     }
+
+
+def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
+    """Aggregate a user's dashboard from scalar answer-fact rows only."""
+    scoped = db.query(AnswerFact).filter(AnswerFact.user_id_snapshot == user_id)
+    # Type-level global metrics.
+    type_rows = scoped.with_entities(
+        AnswerFact.question_type,
+        AnswerFact.is_correct,
+        func.count(AnswerFact.id).label("total"),
+    ).group_by(AnswerFact.question_type, AnswerFact.is_correct).all()
+    global_type_stats: dict[str, dict[str, int]] = {}
+    for question_type, correct, total in type_rows:
+        stats = global_type_stats.setdefault(str(question_type), {"correct": 0, "total": 0})
+        stats["total"] += int(total or 0)
+        if correct:
+            stats["correct"] += int(total or 0)
+    global_total_questions = sum(item["total"] for item in global_type_stats.values())
+    global_total_correct = sum(item["correct"] for item in global_type_stats.values())
+    global_accuracy = round(global_total_correct / global_total_questions * 100, 1) if global_total_questions else 0.0
+
+    # Attempts with no answered items do not emit facts, but they still count
+    # as exams in the legacy dashboard.  Recover those scalar totals without
+    # loading any JSON snapshot columns.
+    exam_filter = (Attempt.user_id == user_id) | (Attempt.user_id_snapshot == user_id)
+    exam_total, exam_sum, exam_avg, exam_highest = db.query(
+        func.count(Attempt.id),
+        func.coalesce(func.sum(Attempt.score), 0),
+        func.avg(Attempt.score),
+        func.max(Attempt.score),
+    ).filter(exam_filter).one()
+    practice_total = sum(int(total or 0) for source_type, _correct, total in scoped.with_entities(
+        AnswerFact.source_type, AnswerFact.is_correct, func.count(AnswerFact.id)
+    ).filter(AnswerFact.source_type == "practice").group_by(AnswerFact.source_type, AnswerFact.is_correct).all())
+    unknown_practice_rows = db.query(PracticeAttempt.id, PracticeAttempt.total_count).filter(
+        (PracticeAttempt.user_id == user_id) | (PracticeAttempt.user_id_snapshot == user_id),
+        PracticeAttempt.bank_id_snapshot.is_(None),
+        PracticeAttempt.bank_id.is_(None),
+    ).all()
+    unknown_source_ids = [int(source_id) for source_id, _total in unknown_practice_rows]
+    fact_counts_by_source = {
+        int(source_id): int(count or 0)
+        for source_id, count in scoped.with_entities(
+            AnswerFact.source_id,
+            func.count(AnswerFact.id),
+        ).filter(
+            AnswerFact.source_type == "practice",
+            AnswerFact.source_id.in_(unknown_source_ids),
+        ).group_by(AnswerFact.source_id).all()
+    } if unknown_source_ids else {}
+    # Subtract facts for each event, not a global unknown-bank total.  This
+    # keeps partially backfilled legacy rows from being counted twice.
+    unknown_practice_total = sum(
+        max(int(total or 0) - fact_counts_by_source.get(int(source_id), 0), 0)
+        for source_id, total in unknown_practice_rows
+    )
+    practice_total += unknown_practice_total
+    wrong_questions = int(scoped.filter(AnswerFact.is_correct.is_(False)).with_entities(
+        func.count(func.distinct(AnswerFact.question_id_snapshot))
+    ).scalar() or 0)
+
+    # Per-bank/type aggregates.  Only grouped scalar rows are loaded.
+    bank_rows = scoped.with_entities(
+        AnswerFact.bank_id_snapshot,
+        AnswerFact.bank_name_snapshot,
+        AnswerFact.source_type,
+        AnswerFact.question_type,
+        AnswerFact.is_correct,
+        func.count(AnswerFact.id).label("total"),
+        func.sum(AnswerFact.awarded_score).label("score"),
+    ).group_by(
+        AnswerFact.bank_id_snapshot,
+        AnswerFact.bank_name_snapshot,
+        AnswerFact.source_type,
+        AnswerFact.question_type,
+        AnswerFact.is_correct,
+    ).all()
+    # Bank identity is the immutable ID; names are presentation snapshots.
+    # Grouping by ``(id, name)`` would split one bank after a rename.
+    current_bank_names = {
+        int(bid): name
+        for bid, name in db.query(QuestionBank.id, QuestionBank.name).all()
+    }
+    banks: dict[int | None, dict] = {}
+    for bid, bname, source_type, question_type, correct, total, score in bank_rows:
+        key = int(bid) if bid is not None else None
+        bank = banks.setdefault(key, {
+            "bank_id": bid, "bank_name": bname or "已删除题库", "practice_questions": 0,
+            "total_attempts": 0, "wrong_count": 0, "accuracy": 0.0,
+            "avg_score": 0.0, "highest_score": 0, "total_score": 0,
+            "type_stats": {}, "score_history": [], "_exam_sources": set(), "_wrong_questions": set(),
+            "_correct": 0, "_total": 0, "_raw_bank_name": bname,
+        })
+        bank["bank_id"] = key
+        if current_bank_names.get(key):
+            bank["bank_name"] = current_bank_names[key]
+        total_int = int(total or 0)
+        if source_type == "practice":
+            bank["practice_questions"] += total_int
+        type_stat = bank["type_stats"].setdefault(str(question_type), {"correct": 0, "total": 0})
+        type_stat["total"] += total_int
+        bank["_total"] += total_int
+        if correct:
+            type_stat["correct"] += total_int
+            bank["_correct"] += total_int
+        else:
+            # Count distinct questions below using a compact query; this set
+            # is populated after the grouped pass.
+            pass
+
+    # Preserve the legacy dashboard contract by including current banks with
+    # no historical answers as zero-valued rows.
+    for bid, bname in db.query(QuestionBank.id, QuestionBank.name).all():
+        banks.setdefault(int(bid), {
+            "bank_id": bid, "bank_name": bname, "practice_questions": 0,
+            "total_attempts": 0, "wrong_count": 0, "accuracy": 0.0,
+            "avg_score": 0.0, "highest_score": 0, "total_score": 0,
+            "type_stats": {}, "score_history": [], "_exam_sources": set(), "_wrong_questions": set(),
+            "_correct": 0, "_total": 0, "_raw_bank_name": bname,
+        })
+
+    if unknown_practice_total:
+        unknown_bank = banks.setdefault(None, {
+            "bank_id": None,
+            "bank_name": "已删除题库",
+            "practice_questions": 0,
+            "total_attempts": 0,
+            "wrong_count": 0,
+            "accuracy": 0.0,
+            "avg_score": 0.0,
+            "highest_score": 0,
+            "total_score": 0,
+            "type_stats": {},
+            "score_history": [],
+            "_exam_sources": set(),
+            "_wrong_questions": set(),
+            "_correct": 0,
+            "_total": 0,
+        })
+        unknown_bank["practice_questions"] += unknown_practice_total
+
+    source_bank_rows = scoped.with_entities(
+        AnswerFact.bank_id_snapshot,
+        AnswerFact.bank_name_snapshot,
+        AnswerFact.source_type,
+        AnswerFact.source_id,
+        func.sum(AnswerFact.awarded_score).label("score"),
+    ).group_by(AnswerFact.bank_id_snapshot, AnswerFact.bank_name_snapshot, AnswerFact.source_type, AnswerFact.source_id).all()
+    fact_exam_bank_by_source: dict[int, int | None] = {}
+    for bid, _bname, source_type, source_id, _score in source_bank_rows:
+        if source_type == "exam" and source_id is not None:
+            key = int(bid) if bid is not None else None
+            # Exams are created for one bank.  Preserve the first recoverable
+            # immutable bank identity for legacy rows lacking the Attempt
+            # snapshot.
+            fact_exam_bank_by_source.setdefault(int(source_id), key)
+    # White exams have no fact rows.  Add their scalar score/source to the
+    # corresponding bank card so per-bank attempt counts match the global
+    # exam contract even when every question was left unanswered.
+    scalar_exam_scores: dict[int | None, list[int]] = {}
+    scalar_attempt_rows = db.query(
+        Attempt.id,
+        Attempt.score,
+        Attempt.bank_id_snapshot,
+        Attempt.bank_name_snapshot,
+        Exam.bank_id,
+    ).outerjoin(Exam, Attempt.exam_id == Exam.id).filter(
+        (Attempt.user_id == user_id) | (Attempt.user_id_snapshot == user_id)
+    ).all()
+    for attempt_id, score, snapshot_bid, snapshot_name, live_bid in scalar_attempt_rows:
+        bid = int(snapshot_bid) if snapshot_bid is not None else (
+            int(live_bid) if live_bid is not None else fact_exam_bank_by_source.get(int(attempt_id))
+        )
+        bank = banks.setdefault(bid, {
+            "bank_id": bid,
+            "bank_name": current_bank_names.get(bid) or snapshot_name or "宸插垹闄ら搴?",
+            "practice_questions": 0,
+            "total_attempts": 0,
+            "wrong_count": 0,
+            "accuracy": 0.0,
+            "avg_score": 0.0,
+            "highest_score": 0,
+            "total_score": 0,
+            "type_stats": {},
+            "score_history": [],
+            "_exam_sources": set(),
+            "_wrong_questions": set(),
+            "_correct": 0,
+            "_total": 0,
+        })
+        bank["_exam_sources"].add(int(attempt_id))
+        # Per-bank score metrics use the same Attempt scalar as global exam
+        # metrics, once per submission (including exams that emitted facts).
+        scalar_score = int(score or 0)
+        scalar_exam_scores.setdefault(bid, []).append(scalar_score)
+    for bid, bname, source_type, source_id, score in source_bank_rows:
+        key = int(bid) if bid is not None else None
+        bank = banks.setdefault(key, {
+            "bank_id": bid, "bank_name": bname or "已删除题库", "practice_questions": 0,
+            "total_attempts": 0, "wrong_count": 0, "accuracy": 0.0,
+            "avg_score": 0.0, "highest_score": 0, "total_score": 0,
+            "type_stats": {}, "score_history": [], "_exam_sources": set(), "_wrong_questions": set(),
+            "_correct": 0, "_total": 0, "_raw_bank_name": bname,
+        })
+        bank["bank_id"] = key
+        if current_bank_names.get(key):
+            bank["bank_name"] = current_bank_names[key]
+        if source_type == "exam":
+            bank["_exam_sources"].add(int(source_id))
+    wrong_rows = scoped.filter(AnswerFact.is_correct.is_(False)).with_entities(
+        AnswerFact.bank_id_snapshot, AnswerFact.bank_name_snapshot, AnswerFact.question_id_snapshot
+    ).distinct().all()
+    for bid, bname, qid in wrong_rows:
+        bank = banks.get(int(bid) if bid is not None else None)
+        if bank is not None:
+            bank["_wrong_questions"].add(int(qid))
+
+    # Bounded source history uses scalar Attempt columns and remains compatible
+    # with deleted users/exams through immutable snapshot columns.
+    attempt_rows = db.query(
+        Attempt.id,
+        Attempt.exam_id,
+        Attempt.score,
+        Attempt.timestamp,
+        Attempt.bank_id_snapshot,
+        Exam.bank_id,
+    ).outerjoin(Exam, Attempt.exam_id == Exam.id).filter(
+        (Attempt.user_id == user_id) | (Attempt.user_id_snapshot == user_id)
+    ).order_by(Attempt.timestamp.desc()).all()
+    score_history = [
+        {"attempt_id": aid, "exam_id": exam_id, "score": score, "time": timestamp.isoformat() if timestamp else None}
+        for aid, exam_id, score, timestamp, _snapshot_bid, _live_bid in attempt_rows
+    ]
+    score_history_by_bank: dict[int | None, list[dict]] = {}
+    for item, row in zip(score_history, attempt_rows):
+        snapshot_bid, live_bid = row[4], row[5]
+        bid = int(snapshot_bid) if snapshot_bid is not None else (
+            int(live_bid) if live_bid is not None else None
+        )
+        score_history_by_bank.setdefault(bid, []).append(item)
+    score_history = score_history[:20]
+    for bank in banks.values():
+        bank["total_attempts"] = len(bank["_exam_sources"])
+        bank["wrong_count"] = len(bank["_wrong_questions"])
+        bank["accuracy"] = round(bank["_correct"] / bank["_total"] * 100, 1) if bank["_total"] else 0.0
+        scores = scalar_exam_scores.get(bank["bank_id"], [])
+        bank["avg_score"] = round(sum(scores) / len(scores), 1) if scores else 0.0
+        bank["highest_score"] = max(scores) if scores else 0
+        bank["total_score"] = sum(scores)
+        bank["score_history"] = [
+            item for item in score_history_by_bank.get(bank["bank_id"], [])
+            if item["attempt_id"] in bank["_exam_sources"]
+        ][:20]
+        for key in ("_exam_sources", "_wrong_questions", "_correct", "_total", "_raw_bank_name"):
+            bank.pop(key, None)
+
+    return {
+        "practice_questions": practice_total,
+        "global": {
+            "practice_questions": practice_total,
+            "total_attempts": int(exam_total or 0),
+            "wrong_count": wrong_questions,
+            "accuracy": global_accuracy,
+            "avg_score": round(float(exam_avg), 1) if exam_avg is not None else 0.0,
+            "highest_score": int(exam_highest or 0),
+            "total_score": int(exam_sum or 0),
+            "type_stats": global_type_stats,
+            "score_history": score_history,
+        },
+        "banks": list(banks.values()),
+    }
+
+
+@router.get("/{user_id}/dashboard")
+def dashboard(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_password_ready)):
+    require_self_or_admin(user_id, current_user)
+    return statistics_cache.get_or_compute(
+        ("users/dashboard", user_id),
+        lambda: _compute_user_dashboard(user_id, db),
+    )

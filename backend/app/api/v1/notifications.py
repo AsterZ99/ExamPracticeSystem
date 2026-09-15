@@ -6,7 +6,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import get_current_user_id, require_admin
+from app.core.security import get_ready_user_id, require_admin
 from app.core.time import now_beijing, to_utc
 from app.models.announcement import Announcement, AnnouncementRead
 from app.models.notification import Notification
@@ -85,7 +85,7 @@ def _unread_count(db: Session, user_id: int) -> int:
 def list_notifications(
     unread_only: bool = Query(False),
     limit: int = Query(50, ge=1, le=100),
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(get_ready_user_id),
     db: Session = Depends(get_db),
 ):
     query = db.query(Notification).filter(Notification.user_id == user_id)
@@ -97,7 +97,7 @@ def list_notifications(
 @router.get("/notifications/feed", response_model=NotificationFeedOut)
 def notification_feed(
     limit: int = Query(20, ge=1, le=100),
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(get_ready_user_id),
     db: Session = Depends(get_db),
 ):
     personal = db.query(Notification).filter(
@@ -127,7 +127,7 @@ def notification_feed(
 
 @router.get("/notifications/unread-count")
 def notification_unread_count(
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(get_ready_user_id),
     db: Session = Depends(get_db),
 ):
     return {"count": _unread_count(db, user_id)}
@@ -135,7 +135,7 @@ def notification_unread_count(
 
 @router.post("/notifications/read-all", status_code=status.HTTP_204_NO_CONTENT)
 def mark_all_notifications_read(
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(get_ready_user_id),
     db: Session = Depends(get_db),
 ):
     db.query(Notification).filter(
@@ -164,7 +164,7 @@ def mark_all_notifications_read(
 @router.post("/notifications/{notification_id}/read", status_code=status.HTTP_204_NO_CONTENT)
 def mark_notification_read(
     notification_id: int,
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(get_ready_user_id),
     db: Session = Depends(get_db),
 ):
     notification = db.query(Notification).filter(
@@ -182,7 +182,7 @@ def mark_notification_read(
 @router.post("/announcements/{announcement_id}/read", status_code=status.HTTP_204_NO_CONTENT)
 def mark_announcement_read(
     announcement_id: int,
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(get_ready_user_id),
     db: Session = Depends(get_db),
 ):
     announcement = db.query(Announcement).filter(Announcement.id == announcement_id).first()

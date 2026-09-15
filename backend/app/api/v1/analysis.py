@@ -1,20 +1,28 @@
 from typing import Any
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from app.core.database import get_db
+from app.core.config import settings
 from app.core.time import now_beijing
-from app.core.security import get_current_user_id, require_admin
+from app.core.security import get_ready_user_id, require_admin
 from app.models.question import Question
 from app.models.attempt import Attempt
 from app.models.practice_attempt import PracticeAttempt
 from app.models.wrong import Wrong
 from app.models.question_bank import QuestionBank
 from app.models.user import User
+from app.models.answer_fact import AnswerFact
 from app.schemas.question_bank import BankOut
-from app.services.answers import is_correct_answer, normalize_answer, update_wrong_on_incorrect
+from app.services.answers import (
+    is_correct_answer,
+    normalize_answer,
+    update_wrong_on_correct,
+    update_wrong_on_incorrect,
+)
 from app.services.history import (
     historical_answered_items,
     item_correct,
@@ -23,8 +31,13 @@ from app.services.history import (
     record_user_id,
     record_username,
 )
+from app.services.statistics_cache import invalidate_statistics_cache, statistics_cache
+from app.services.answer_facts import add_answer_facts, build_answer_facts
+from app.services.statistics_facts import collect_statistics_from_facts
+from app.services.attempt_scope import scoped_attempt_count
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
+logger = logging.getLogger(__name__)
 
 
 def _question_dict(question: Question) -> dict[str, Any]:
@@ -49,6 +62,8 @@ def _historical_item(item: dict[str, Any], question: Question | None) -> dict[st
 
 def _collect_statistics(db: Session, bank_id: int | None = None) -> dict[str, Any]:
     """Aggregate answered historical events, including deleted questions/banks."""
+    if settings.STATISTICS_FACT_READS:
+        return collect_statistics_from_facts(db, bank_id)
     current_questions = {q.id: q for q in db.query(Question).all()}
     bank_names = {bank.id: bank.name for bank in db.query(QuestionBank).all()}
     total_count: dict[int, int] = {}
@@ -59,9 +74,10 @@ def _collect_statistics(db: Session, bank_id: int | None = None) -> dict[str, An
     active_users: set[object] = set()
     exam_attempts = 0
     practice_items = 0
+    aggregate_records = 0
 
     def consume(record: Any, is_exam: bool) -> None:
-        nonlocal exam_attempts, practice_items
+        nonlocal exam_attempts, practice_items, aggregate_records
         matched = False
         user_key: object = record_user_id(record) or record_username(record)
         for qid, raw_item, user_answer, fallback_correct in historical_answered_items(record):
@@ -89,6 +105,7 @@ def _collect_statistics(db: Session, bank_id: int | None = None) -> dict[str, An
             if not is_exam:
                 practice_items += 1
         if matched:
+            aggregate_records += 1
             active_users.add(user_key)
             if is_exam:
                 exam_attempts += 1
@@ -97,6 +114,19 @@ def _collect_statistics(db: Session, bank_id: int | None = None) -> dict[str, An
         consume(attempt, True)
     for practice in db.query(PracticeAttempt).all():
         consume(practice, False)
+
+    # Exam-level metrics include submitted white papers even though they have
+    # no answered-item facts. Counting Attempt scalar rows directly keeps this
+    # legacy fallback identical to the facts path, including the shared bank
+    # attribution that decides which exams exist inside a bank.
+    exam_attempts = scoped_attempt_count(db, bank_id)
+
+    logger.info(
+        "statistics aggregate bank_id=%s records=%d answered_items=%d",
+        bank_id,
+        aggregate_records,
+        sum(total_count.values()),
+    )
 
     return {
         "total_count": total_count,
@@ -111,14 +141,13 @@ def _collect_statistics(db: Session, bank_id: int | None = None) -> dict[str, An
     }
 
 
-@router.get("/questions")
-def analysis_questions(
+def _compute_analysis_questions(
     bank_id: int | None = Query(None),
     min_attempts: int = Query(3, ge=1),
     limit: int = Query(50, ge=1, le=200),
     sort: str = Query("wrongs", pattern="^(wrongs|difficulty)$"),
     db: Session = Depends(get_db),
-    _=Depends(get_current_user_id),
+    _=Depends(get_ready_user_id),
 ):
     """Per-question analysis: correct rate & wrong frequency."""
     stats = _collect_statistics(db, bank_id)
@@ -152,11 +181,31 @@ def analysis_questions(
     return result[:limit]
 
 
-@router.get("/dashboard")
-def analysis_dashboard(
+@router.get("/questions")
+def analysis_questions(
+    bank_id: int | None = Query(None),
+    min_attempts: int = Query(3, ge=1),
+    limit: int = Query(50, ge=1, le=200),
+    sort: str = Query("wrongs", pattern="^(wrongs|difficulty)$"),
+    db: Session = Depends(get_db),
+    _=Depends(get_ready_user_id),
+):
+    return statistics_cache.get_or_compute(
+        ("analysis/questions", bank_id, min_attempts, limit, sort),
+        lambda: _compute_analysis_questions(
+            bank_id=bank_id,
+            min_attempts=min_attempts,
+            limit=limit,
+            sort=sort,
+            db=db,
+        ),
+    )
+
+
+def _compute_analysis_dashboard(
     bank_id: int | None = Query(None),
     db: Session = Depends(get_db),
-    _=Depends(get_current_user_id),
+    _=Depends(get_ready_user_id),
 ):
     """Summary dashboard stats for analysis."""
     stats = _collect_statistics(db, bank_id)
@@ -228,12 +277,26 @@ def analysis_dashboard(
     }
 
 
-@router.get("/admin-dashboard")
-def admin_dashboard(
+@router.get("/dashboard")
+def analysis_dashboard(
+    bank_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+    _=Depends(get_ready_user_id),
+):
+    return statistics_cache.get_or_compute(
+        ("analysis/dashboard", bank_id),
+        lambda: _compute_analysis_dashboard(bank_id=bank_id, db=db),
+    )
+
+
+def _compute_admin_dashboard(
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
     """Admin operational dashboard: user activity, bank usage, type accuracy, recent submissions."""
+
+    if settings.STATISTICS_FACT_READS:
+        return _compute_admin_dashboard_from_facts(db)
 
     # Parse each historical snapshot once.  The previous implementation
     # walked the same JSON snapshots separately for activity and bank usage,
@@ -245,6 +308,11 @@ def admin_dashboard(
     history.extend(
         (record, False, list(historical_answered_items(record)))
         for record in db.query(PracticeAttempt).all()
+    )
+    logger.info(
+        "statistics aggregate admin-dashboard records=%d answered_items=%d",
+        len(history),
+        sum(len(items) for _, _, items in history),
     )
 
     # 1. User activity ranking (top 20), counted from immutable events.
@@ -286,8 +354,37 @@ def admin_dashboard(
                     "bank_name": record_bank_name(record, item) or "已删除题库",
                     "attempt_count": 0,
                 }
+            historical_bank_name = record_bank_name(record, item)
+            if historical_bank_name:
+                # Prefer any immutable historical name over a deleted-bank
+                # placeholder encountered from another source row.
+                existing_name = bank_usage_map[historical_bank_id].get("bank_name")
+                if not existing_name or existing_name == "已删除题库":
+                    bank_usage_map[historical_bank_id]["bank_name"] = historical_bank_name
             bank_usage_map[historical_bank_id]["attempt_count"] += 1
-    bank_usage = list(bank_usage_map.values())
+    # Collapse historical bank-name snapshots by immutable bank ID.  A rename
+    # must not produce duplicate cards in the admin dashboard.
+    normalized_bank_usage: dict[int | None, dict[str, Any]] = {}
+    live_bank_names = {
+        int(bank_id): name
+        for bank_id, name in db.query(QuestionBank.id, QuestionBank.name).all()
+    }
+    for row in bank_usage_map.values():
+        key = int(row["bank_id"]) if row["bank_id"] is not None else None
+        merged = normalized_bank_usage.setdefault(key, {**row, "bank_id": key, "attempt_count": 0})
+        merged["attempt_count"] += int(row.get("attempt_count") or 0)
+        if row.get("bank_name"):
+            merged["bank_name"] = row["bank_name"]
+        if key in live_bank_names:
+            merged["bank_name"] = live_bank_names[key]
+    # Preserve an explicit unknown/deleted-bank bucket when legacy history
+    # contains events without a recoverable bank ID.
+    normalized_bank_usage.setdefault(None, {
+        "bank_id": None,
+        "bank_name": "已删除题库",
+        "attempt_count": 0,
+    })
+    bank_usage = list(normalized_bank_usage.values())
 
     # 3. Recent submissions (latest 20)
     recent_attempts = db.query(Attempt).order_by(Attempt.timestamp.desc()).limit(20).all()
@@ -309,6 +406,17 @@ def admin_dashboard(
         "bank_usage": bank_usage,
         "recent_submissions": recent_submissions,
     }
+
+
+@router.get("/admin-dashboard")
+def admin_dashboard(
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    return statistics_cache.get_or_compute(
+        ("analysis/admin-dashboard",),
+        lambda: _compute_admin_dashboard(db=db),
+    )
 
 
 @router.post("/generate-bank", response_model=BankOut, status_code=status.HTTP_201_CREATED)
@@ -388,14 +496,14 @@ def generate_mistake_bank(
         ))
     db.commit()
     db.refresh(bank)
+    invalidate_statistics_cache()
     return bank
 
 
-@router.get("/bank-summary")
-def bank_summary(
+def _compute_bank_summary(
     bank_id: int | None = Query(None),
     db: Session = Depends(get_db),
-    _=Depends(get_current_user_id),
+    _=Depends(get_ready_user_id),
 ):
     q_filter = []
     if bank_id:
@@ -445,6 +553,7 @@ def bank_summary(
     judge_pct = {k: round(v / judge_total * 100, 1) for k, v in judge_answers.items()} if judge_total else {}
     multiple_all_pct = round(multiple_all_select / multiple_total * 100, 1) if multiple_total else 0.0
 
+    logger.info("statistics aggregate bank-summary bank_id=%s records=%d", bank_id, len(questions))
     return {
         "type_counts": type_counts,
         "type_percentages": type_pct,
@@ -458,12 +567,180 @@ def bank_summary(
     }
 
 
+def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
+    """Compact SQL-only admin dashboard used by the facts read path."""
+    # Activity is rebuilt from source-level groups below.  Do not run an
+    # unused per-user aggregate first; that duplicate query was a measurable
+    # cost on large fact tables.
+    activity_rows = []
+    user_activity = [
+        {
+            "user_id": uid,
+            "username": username or f"用户#{uid or '已删除'}",
+            "attempt_count": int(count or 0),
+            "total_score": int(score or 0),
+        }
+        for uid, username, count, score in activity_rows
+    ]
+    # Rebuild activity from source-level groups.  Activity counts are
+    # answered-item counts (the legacy contract), while exam total_score is
+    # an Attempt-level value and must not be repeated for every fact row.
+    activity_rows = db.query(
+        AnswerFact.user_id_snapshot,
+        AnswerFact.username_snapshot,
+        AnswerFact.source_type,
+        AnswerFact.source_id,
+        func.count(AnswerFact.id).label("item_count"),
+    ).group_by(
+        AnswerFact.user_id_snapshot,
+        AnswerFact.username_snapshot,
+        AnswerFact.source_type,
+        AnswerFact.source_id,
+    ).all()
+    exam_source_ids = {
+        int(source_id)
+        for _uid, _username, source_type, source_id, _count in activity_rows
+        if source_type == "exam" and source_id is not None
+    }
+    exam_scores = {
+        int(attempt_id): int(score or 0)
+        for attempt_id, score in db.query(Attempt.id, Attempt.score)
+        .filter(Attempt.id.in_(exam_source_ids)).all()
+    } if exam_source_ids else {}
+    user_activity_map: dict[object, dict[str, Any]] = {}
+    for uid, username, source_type, source_id, item_count in activity_rows:
+        key = uid if uid is not None else username
+        row = user_activity_map.setdefault(key, {
+            "user_id": uid,
+            "username": username or (f"用户#{uid}" if uid is not None else "已删除"),
+            "attempt_count": 0,
+            "total_score": 0,
+        })
+        row["attempt_count"] += int(item_count or 0)
+        if source_type == "exam":
+            row["total_score"] += exam_scores.get(int(source_id), 0)
+        if username:
+            row["username"] = username
+    user_activity = list(user_activity_map.values())
+
+    # Collapse historical username snapshots by immutable user ID.  A rename
+    # must not create two ranking rows.
+    merged_activity: dict[object, dict[str, Any]] = {}
+    for item in user_activity:
+        key = item["user_id"] if item["user_id"] is not None else item["username"]
+        row = merged_activity.setdefault(key, {**item, "attempt_count": 0, "total_score": 0})
+        row["attempt_count"] += int(item["attempt_count"] or 0)
+        row["total_score"] += int(item["total_score"] or 0)
+        if item.get("username"):
+            row["username"] = item["username"]
+    user_activity = list(merged_activity.values())
+    user_activity.sort(key=lambda item: (-item["attempt_count"], item["user_id"] is None,
+                                         item["user_id"] or 0, item["username"]))
+    user_activity = user_activity[:20]
+
+    bank_rows = db.query(
+        AnswerFact.bank_id_snapshot,
+        AnswerFact.bank_name_snapshot,
+        func.count(AnswerFact.id).label("attempt_count"),
+    ).group_by(AnswerFact.bank_id_snapshot, AnswerFact.bank_name_snapshot).all()
+    bank_usage_map: dict[tuple[int | None, str | None], dict[str, Any]] = {
+        (bank.id, bank.name): {"bank_id": bank.id, "bank_name": bank.name, "attempt_count": 0}
+        for bank in db.query(QuestionBank.id, QuestionBank.name).order_by(QuestionBank.sort_order, QuestionBank.id).all()
+    }
+    for bid, name, count in bank_rows:
+        key = (bid, name)
+        row = bank_usage_map.setdefault(key, {"bank_id": bid, "bank_name": name or "已删除题库", "attempt_count": 0})
+        row["attempt_count"] += int(count or 0)
+    normalized_bank_usage: dict[int | None, dict[str, Any]] = {}
+    live_bank_names = {
+        int(bank_id): name
+        for bank_id, name in db.query(QuestionBank.id, QuestionBank.name).all()
+    }
+    for row in bank_usage_map.values():
+        key = int(row["bank_id"]) if row["bank_id"] is not None else None
+        merged = normalized_bank_usage.setdefault(key, {**row, "bank_id": key, "attempt_count": 0})
+        merged["attempt_count"] += int(row.get("attempt_count") or 0)
+        if row.get("bank_name") and row["bank_name"] != "已删除题库" and key not in live_bank_names:
+            merged["bank_name"] = row["bank_name"]
+        if key in live_bank_names:
+            merged["bank_name"] = live_bank_names[key]
+    # Legacy practice rows created before bank snapshots may still carry
+    # answered items that cannot be attributed to a bank.  Compute the
+    # residual per source event.  A legacy event may already have
+    # facts assigned to a historical bank; subtracting all unknown-bank facts
+    # globally would then over-count that event in the unknown bucket.
+    unknown_practice_rows = db.query(PracticeAttempt.id, PracticeAttempt.total_count).filter(
+        PracticeAttempt.bank_id_snapshot.is_(None),
+        PracticeAttempt.bank_id.is_(None),
+    ).all()
+    unknown_source_ids = [int(source_id) for source_id, _total in unknown_practice_rows]
+    fact_counts_by_source = {
+        int(source_id): int(count or 0)
+        for source_id, count in db.query(
+            AnswerFact.source_id,
+            func.count(AnswerFact.id),
+        ).filter(
+            AnswerFact.source_type == "practice",
+            AnswerFact.source_id.in_(unknown_source_ids),
+        ).group_by(AnswerFact.source_id).all()
+    } if unknown_source_ids else {}
+    unknown_delta = sum(
+        max(int(total or 0) - fact_counts_by_source.get(int(source_id), 0), 0)
+        for source_id, total in unknown_practice_rows
+    )
+    normalized_bank_usage.setdefault(None, {
+        "bank_id": None,
+        "bank_name": "已删除题库",
+        "attempt_count": 0,
+    })
+    normalized_bank_usage[None]["attempt_count"] += unknown_delta
+    bank_usage = list(normalized_bank_usage.values())
+
+    recent_rows = db.query(
+        Attempt.id,
+        Attempt.user_id,
+        Attempt.user_id_snapshot,
+        Attempt.username_snapshot,
+        Attempt.exam_id,
+        Attempt.exam_name_snapshot,
+        Attempt.score,
+        Attempt.timestamp,
+    ).order_by(Attempt.timestamp.desc()).limit(20).all()
+    recent_submissions = [
+        {
+            "attempt_id": aid,
+            "user_id": uid or uid_snapshot,
+            "username": username or "已删除用户",
+            "exam_id": exam_id,
+            "exam_name": exam_name or f"试卷#{exam_id or '已删除'}",
+            "score": score,
+            "timestamp": timestamp.isoformat() if timestamp else None,
+        }
+        for aid, uid, uid_snapshot, username, exam_id, exam_name, score, timestamp in recent_rows
+    ]
+    return {"user_activity": user_activity, "bank_usage": bank_usage, "recent_submissions": recent_submissions}
+
+
+@router.get("/bank-summary")
+def bank_summary(
+    bank_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+    _=Depends(get_ready_user_id),
+):
+    return statistics_cache.get_or_compute(
+        ("analysis/bank-summary", bank_id),
+        lambda: _compute_bank_summary(bank_id=bank_id, db=db),
+    )
+
+
 from pydantic import BaseModel, Field
 
 
 class PracticeAnswerItem(BaseModel):
     question_id: int
-    user_answer: Any
+    # Multiple-choice answers are sent as a structured array.  Keep strings
+    # for the other question types and for backwards-compatible clients.
+    user_answer: str | list[str]
     # Kept as an optional compatibility field. The server always recalculates it.
     correct: bool | None = None
 
@@ -476,23 +753,33 @@ class PracticeRecord(BaseModel):
 
 class PracticeMistake(BaseModel):
     question_id: int
-    user_answer: Any
+    user_answer: str | list[str]
 
 
-@router.post("/record-practice-attempt", status_code=status.HTTP_204_NO_CONTENT)
-def record_practice_attempt(
+def _record_practice_attempt(
     body: PracticeRecord,
-    user_id: int = Depends(get_current_user_id),
-    db: Session = Depends(get_db),
-):
-    """Record a full practice attempt (all answers, correct + wrong)."""
-    if body.event_id:
-        existing = db.query(PracticeAttempt.id).filter(
+    user_id: int,
+    db: Session,
+    *,
+    event_id: str | None = None,
+    commit: bool = True,
+) -> tuple[PracticeAttempt | None, bool]:
+    """Persist one practice event and Wrong updates.
+
+    ``commit=False`` is used by practice sessions so the immutable event,
+    Wrong state and session answer map commit atomically.  The event key is
+    supplied by the server for session answers; clients cannot replace it.
+    The boolean indicates whether a new event was inserted (rather than an
+    idempotent retry returning an existing row).
+    """
+    effective_event_id = event_id if event_id is not None else body.event_id
+    if effective_event_id:
+        existing = db.query(PracticeAttempt).filter(
             PracticeAttempt.user_id == user_id,
-            PracticeAttempt.event_id == body.event_id,
+            PracticeAttempt.event_id == effective_event_id,
         ).first()
         if existing:
-            return Response(status_code=status.HTTP_204_NO_CONTENT)
+            return existing, False
 
     question_ids = [a.question_id for a in body.answers]
     if len(question_ids) != len(set(question_ids)):
@@ -502,6 +789,7 @@ def record_practice_attempt(
         q.id: q
         for q in db.query(Question).filter(Question.id.in_(question_ids)).all()
     }
+
     missing = [qid for qid in question_ids if qid not in questions]
     if missing:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Question not found: {missing[0]}")
@@ -513,11 +801,20 @@ def record_practice_attempt(
     answers_dict = {}
     correct_count = 0
     question_snapshot = []
-    bank = db.query(QuestionBank).filter(QuestionBank.id == body.bank_id).first() if body.bank_id is not None else None
-    bank_names = {item.id: item.name for item in db.query(QuestionBank).all()}
+    # Resolve only the banks referenced by this event.  The previous code
+    # loaded every QuestionBank row for each single-question answer, which
+    # made answer latency grow with the number of banks.
+    bank_ids = {int(question.bank_id) for question in questions.values() if question.bank_id is not None}
+    if body.bank_id is not None:
+        bank_ids.add(int(body.bank_id))
+    bank_rows = db.query(QuestionBank.id, QuestionBank.name).filter(QuestionBank.id.in_(bank_ids)).all() if bank_ids else []
+    bank_names = {int(item_id): name for item_id, name in bank_rows}
+    bank_name = bank_names.get(int(body.bank_id)) if body.bank_id is not None else None
+    evaluated_answers: list[tuple[PracticeAnswerItem, Question, bool]] = []
     for a in body.answers:
         question = questions[a.question_id]
         correct = is_correct_answer(a.user_answer, question.answer, question.type)
+        evaluated_answers.append((a, question, correct))
         answers_dict[str(a.question_id)] = a.user_answer
         if correct:
             correct_count += 1
@@ -530,7 +827,7 @@ def record_practice_attempt(
             "explanation": question.explanation,
             "tags": list(question.tags or []),
             "bank_id": question.bank_id,
-            "bank_name": bank_names.get(question.bank_id) or (bank.name if bank and bank.id == question.bank_id else None),
+            "bank_name": bank_names.get(question.bank_id) or bank_name,
             "user_answer": a.user_answer,
             "correct": correct,
         })
@@ -540,40 +837,75 @@ def record_practice_attempt(
         username_snapshot=db.query(User.username).filter(User.id == user_id).scalar(),
         bank_id=body.bank_id,
         bank_id_snapshot=body.bank_id,
-        bank_name_snapshot=bank.name if bank else None,
-        event_id=body.event_id,
+        bank_name_snapshot=bank_name,
+        event_id=effective_event_id,
         answers=answers_dict,
         question_snapshot=question_snapshot,
         correct_count=correct_count,
         total_count=len(body.answers),
     )
     db.add(pa)
+    if settings.STATISTICS_FACT_WRITES:
+        # The fact source ID is the immutable PracticeAttempt ID.  Flush only
+        # in the opt-in dual-write phase so the default legacy path and its
+        # lightweight unit doubles remain unchanged.
+        db.flush()
+        add_answer_facts(
+            db,
+            build_answer_facts(
+                source_type="practice",
+                source_id=pa.id,
+                items=question_snapshot,
+                answered_at=now_beijing(),
+                user_id=user_id,
+                username=pa.username_snapshot,
+                bank_id=pa.bank_id_snapshot,
+                bank_name=pa.bank_name_snapshot,
+            ),
+        )
     # Keep practice history and the shared wrong-question state in one
     # transaction. This also removes the frontend's two-request race.
-    for a in body.answers:
-        question = questions[a.question_id]
-        if is_correct_answer(a.user_answer, question.answer, question.type):
-            continue
+    for a, question, correct in evaluated_answers:
         existing_wrong = db.query(Wrong).filter(
             Wrong.user_id == user_id, Wrong.question_id == question.id,
         ).with_for_update().first()
-        update_wrong_on_incorrect(user_id, question.id, existing_wrong, db)
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        if body.event_id and db.query(PracticeAttempt.id).filter(
-            PracticeAttempt.user_id == user_id,
-            PracticeAttempt.event_id == body.event_id,
-        ).first():
-            return Response(status_code=status.HTTP_204_NO_CONTENT)
-        raise
+        if correct:
+            update_wrong_on_correct(user_id, question.id, existing_wrong, db)
+        else:
+            update_wrong_on_incorrect(user_id, question.id, existing_wrong, db)
+    if commit:
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if effective_event_id:
+                existing = db.query(PracticeAttempt).filter(
+                    PracticeAttempt.user_id == user_id,
+                    PracticeAttempt.event_id == effective_event_id,
+                ).first()
+                if existing:
+                    return existing, False
+            raise
+    return pa, True
+
+
+@router.post("/record-practice-attempt", status_code=status.HTTP_204_NO_CONTENT)
+def record_practice_attempt(
+    body: PracticeRecord,
+    user_id: int = Depends(get_ready_user_id),
+    db: Session = Depends(get_db),
+):
+    """Record a full practice attempt (all answers, correct + wrong)."""
+    _attempt, created = _record_practice_attempt(body, user_id, db)
+    if created:
+        invalidate_statistics_cache()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/record-practice-mistakes", status_code=status.HTTP_204_NO_CONTENT)
 def record_practice_mistakes(
     body: list[PracticeMistake],
-    user_id: int = Depends(get_current_user_id),
+    user_id: int = Depends(get_ready_user_id),
     db: Session = Depends(get_db),
 ):
     """Record wrong answers from free practice into the Wrong table."""
@@ -598,3 +930,4 @@ def record_practice_mistakes(
         ).with_for_update().first()
         update_wrong_on_incorrect(user_id, m.question_id, existing, db)
     db.commit()
+    invalidate_statistics_cache()

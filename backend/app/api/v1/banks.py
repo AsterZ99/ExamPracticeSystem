@@ -3,17 +3,18 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import get_current_user_id, require_admin
+from app.core.security import get_ready_user_id, require_admin
 from app.models.question_bank import QuestionBank
 from app.models.exam import Exam
 from app.models.question import Question
 from app.schemas.question_bank import BankCreate, BankSettingsUpdate, BankUpdate, BankOut
+from app.services.statistics_cache import invalidate_statistics_cache
 
 router = APIRouter(prefix="/banks", tags=["banks"])
 
 
 @router.get("", response_model=list[BankOut])
-def list_banks(db: Session = Depends(get_db), _user_id: int = Depends(get_current_user_id)):
+def list_banks(db: Session = Depends(get_db), _user_id: int = Depends(get_ready_user_id)):
     return db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
 
 
@@ -46,11 +47,12 @@ def update_bank_settings(
         bank_by_id[body.default_bank_id].is_default = True
 
     db.commit()
+    invalidate_statistics_cache()
     return db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
 
 
 @router.get("/{bank_id}", response_model=BankOut)
-def get_bank(bank_id: int, db: Session = Depends(get_db), _user_id: int = Depends(get_current_user_id)):
+def get_bank(bank_id: int, db: Session = Depends(get_db), _user_id: int = Depends(get_ready_user_id)):
     bank = db.query(QuestionBank).filter(QuestionBank.id == bank_id).first()
     if not bank:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bank not found")
@@ -71,6 +73,7 @@ def create_bank(body: BankCreate, db: Session = Depends(get_db), _=Depends(requi
     db.add(bank)
     db.commit()
     db.refresh(bank)
+    invalidate_statistics_cache()
     return bank
 
 
@@ -87,6 +90,7 @@ def update_bank(bank_id: int, body: BankUpdate, db: Session = Depends(get_db), _
         bank.source_config = body.source_config
     db.commit()
     db.refresh(bank)
+    invalidate_statistics_cache()
     return bank
 
 
@@ -111,3 +115,4 @@ def delete_bank(bank_id: int, db: Session = Depends(get_db), _=Depends(require_a
         if replacement:
             replacement.is_default = True
     db.commit()
+    invalidate_statistics_cache()

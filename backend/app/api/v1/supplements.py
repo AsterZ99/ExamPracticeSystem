@@ -1,13 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.core.security import get_current_user, require_admin
+from app.core.security import require_password_ready, require_admin
 from app.core.time import now_beijing
 from app.models.knowledge_supplement import KnowledgeSupplement
 from app.models.question import Question
 from app.models.user import User
 from app.schemas.supplement import SupplementCreate, SupplementOut, SupplementReview
 from app.services.notifications import create_notification
+from app.services.statistics_cache import invalidate_statistics_cache
 
 router = APIRouter(tags=["supplements"])
 
@@ -17,7 +18,7 @@ def create_supplement(
     question_id: int,
     body: SupplementCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_password_ready),
 ):
     q = db.query(Question).filter(Question.id == question_id).first()
     if not q:
@@ -28,6 +29,7 @@ def create_supplement(
         KnowledgeSupplement.user_id == current_user.id,
     ).first()
 
+    approved_retracted = bool(existing and existing.status == "approved")
     if existing:
         existing.content = body.content
         existing.question_id_snapshot = question_id
@@ -66,6 +68,8 @@ def create_supplement(
         )
     db.commit()
     db.refresh(sup)
+    if approved_retracted:
+        invalidate_statistics_cache()
 
     return SupplementOut(
         id=sup.id, question_id=sup.question_id, user_id=sup.user_id,
@@ -79,7 +83,7 @@ def create_supplement(
 def get_my_supplement(
     question_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_password_ready),
 ):
     sup = db.query(KnowledgeSupplement).filter(
         KnowledgeSupplement.question_id == question_id,
@@ -183,6 +187,11 @@ def review_supplement(
 
     db.commit()
     db.refresh(sup)
+
+    # Approved supplements are included in the public contribution ranking;
+    # evict snapshots only after the review transaction has committed.
+    if body.status == "approved":
+        invalidate_statistics_cache()
 
     submitter = db.query(User).filter(User.id == sup.user_id).first() if sup.user_id is not None else None
     return SupplementOut(

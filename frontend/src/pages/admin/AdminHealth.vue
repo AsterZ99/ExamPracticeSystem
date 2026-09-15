@@ -74,6 +74,10 @@
               <span class="db-label">Ping 延迟</span>
               <span class="db-value">{{ data?.database?.ping_ms ?? '-' }} ms</span>
             </div>
+            <div class="db-row">
+              <span class="db-label">数据库时区</span>
+              <span class="db-value">{{ data?.database?.timezone || '-' }}</span>
+            </div>
           </div>
         </el-card>
         <el-card>
@@ -84,6 +88,8 @@
             <div class="db-row"><span class="db-label">平台</span><span class="db-value">{{ data?.backend?.platform }}</span></div>
             <div class="db-row"><span class="db-label">主机名</span><span class="db-value">{{ data?.backend?.hostname }}</span></div>
             <div class="db-row"><span class="db-label">启动时间</span><span class="db-value">{{ data?.backend?.startup_time }}</span></div>
+            <div class="db-row"><span class="db-label">应用时区</span><span class="db-value">{{ data?.clock?.timezone || '-' }}</span></div>
+            <div class="db-row"><span class="db-label">应用当前时间</span><span class="db-value">{{ data?.clock?.now || '-' }}</span></div>
           </div>
         </el-card>
       </el-col>
@@ -127,8 +133,9 @@ import http from '../../services/http'
 
 interface HealthData {
   status: string
-  database: { status: string; ping_ms: number | null }
+  database: { status: string; ping_ms: number | null; timezone: string | null }
   backend: { version: string; python_version: string; platform: string; hostname: string; uptime_seconds: number; startup_time: string }
+  clock: { timezone: string; now: string; utc_now: string }
   system: { cpu: { percent: number; cores: number; physical_cores: number }; memory: { total: number; available: number; percent: number; used: number }; disk: { total: number; free: number; percent: number; used: number } }
 }
 

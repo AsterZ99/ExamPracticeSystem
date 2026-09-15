@@ -58,18 +58,12 @@
     <div v-else class="retry-layout">
       <div class="retry-sidebar">
         <div class="sidebar-header">题目列表</div>
-        <div class="question-list">
-          <div
-            v-for="(q, i) in retryQuestions"
-            :key="q.id"
-            class="question-item"
-            :class="retryItemClass(i)"
-            @click="goToRetry(i)"
-          >
-            <span class="q-num">{{ i + 1 }}</span>
-            <span class="q-type-badge" :class="'badge-' + q.type">{{ typeLabel(q.type).charAt(0) }}</span>
-          </div>
-        </div>
+        <QuestionNavigator
+          :items="retryNavigatorItems"
+          :current-index="retryIndex"
+          :group-by-type="true"
+          @select="goToRetry"
+        />
       </div>
 
       <div class="retry-main">
@@ -185,6 +179,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
 import QuestionReviewDialog from '../components/QuestionReviewDialog.vue'
+import QuestionNavigator, { type NavigatorItem } from '../components/QuestionNavigator.vue'
 import 'md-editor-v3/lib/style.css'
 import { preferredBankId } from '../utils/banks'
 import { formatAnswerLines } from '../utils/answers'
@@ -222,6 +217,27 @@ const paginatedQuestions = computed(() => {
   return questions.value.slice(start, start + pageSize.value)
 })
 
+type MultipleAnswer = string | string[]
+
+function normalizeMultipleAnswer(answer: MultipleAnswer): string[] {
+  if (Array.isArray(answer)) {
+    return answer.map((item) => item.trim()).filter(Boolean)
+  }
+  try {
+    const parsed: unknown = JSON.parse(answer)
+    if (Array.isArray(parsed)) {
+      return parsed.map((item) => String(item).trim()).filter(Boolean)
+    }
+  } catch {
+    // Legacy comma-separated answers remain readable during the migration.
+  }
+  return answer.split(/[，,]/).map((item) => item.trim()).filter(Boolean)
+}
+
+function normalizedMultipleSet(answer: MultipleAnswer): Set<string> {
+  return new Set(normalizeMultipleAnswer(answer).map((item) => item.toUpperCase()))
+}
+
 const typeLabels: Record<string, string> = {
   single: '单选题',
   multiple: '多选题',
@@ -238,6 +254,28 @@ const hasMastered = computed(() => questions.value.some(q => q.mastered))
 
 const currentRetryQuestion = computed(() => retryQuestions.value[retryIndex.value] ?? { id: 0, type: '', content: '', options: [], answer: '', tags: [], bank_id: null })
 
+const retryNavigatorItems = ref<NavigatorItem[]>([])
+
+function rebuildRetryNavigatorItems() {
+  retryNavigatorItems.value = retryQuestions.value.map((question, index) => ({
+    id: question.id,
+    index,
+    type: question.type,
+    state: answeredSet.value.has(question.id) ? (correctSet.value.has(question.id) ? 'correct' : 'wrong') : 'unanswered',
+    marked: false,
+  }))
+}
+
+function refreshRetryNavigatorItem(questionId: number) {
+  const index = retryQuestions.value.findIndex((question) => question.id === questionId)
+  const item = index >= 0 ? retryNavigatorItems.value[index] : undefined
+  if (!item) return
+  retryNavigatorItems.value[index] = {
+    ...item,
+    state: answeredSet.value.has(questionId) ? (correctSet.value.has(questionId) ? 'correct' : 'wrong') : 'unanswered',
+  }
+}
+
 const retryAnswerGiven = computed(() => {
   if (!retryQuestions.value.length) return false
   const q = currentRetryQuestion.value
@@ -245,23 +283,16 @@ const retryAnswerGiven = computed(() => {
   return retryAnswer.value.trim() !== ''
 })
 
-function retryItemClass(i: number) {
-  const q = retryQuestions.value[i]
-  if (i === retryIndex.value) return 'item-current'
-  if (answeredSet.value.has(q.id)) {
-    return correctSet.value.has(q.id) ? 'item-correct' : 'item-wrong'
-  }
-  return 'item-unanswered'
-}
-
 function retryOptionClass(opt: string) {
   const q = currentRetryQuestion.value
   if (!answeredSet.value.has(q.id)) return ''
   const isCorrect = checkRetryAnswer(opt)
-  const isSelected = retryAnswers.value[String(q.id)] !== undefined &&
-    (Array.isArray(retryAnswers.value[String(q.id)])
-      ? (retryAnswers.value[String(q.id)] as string[]).includes(opt)
-      : retryAnswers.value[String(q.id)] === opt)
+  const savedAnswer = retryAnswers.value[String(q.id)]
+  const isSelected = savedAnswer !== undefined && (
+    q.type === 'multiple'
+      ? normalizedMultipleSet(savedAnswer).has(opt.trim().toUpperCase())
+      : !Array.isArray(savedAnswer) && savedAnswer === opt
+  )
   if (isCorrect) return 'correct-option'
   if (isSelected) return 'wrong-option'
   return ''
@@ -271,10 +302,7 @@ function checkRetryAnswer(opt: string): boolean {
   const q = currentRetryQuestion.value
   const correctAnswer = q.answer
   if (q.type === 'multiple') {
-    try {
-      const correctArr = JSON.parse(correctAnswer)
-      return correctArr.map((s: string) => String(s).trim().toUpperCase()).includes(opt.trim().toUpperCase())
-    } catch { return false }
+    return normalizedMultipleSet(correctAnswer).has(opt.trim().toUpperCase())
   }
   if (q.type === 'judge') {
     const n = (s: string) => s.replace(/[×✗xX]/g, '错').replace(/[✓✔√vV]/g, '对').trim()
@@ -303,13 +331,9 @@ function confirmMultipleRetry() {
   saveCurrentAnswer()
   const q = currentRetryQuestion.value
   const userAns = [...retryArrAnswer.value]
-  let correct = false
-  try {
-    const correctArr = JSON.parse(q.answer)
-    if (userAns.length === correctArr.length && userAns.every(a => correctArr.includes(a))) {
-      correct = true
-    }
-  } catch { /* ignore */ }
+  const userSet = normalizedMultipleSet(userAns)
+  const correctSet = normalizedMultipleSet(q.answer)
+  const correct = userSet.size === correctSet.size && [...userSet].every((answer) => correctSet.has(answer))
   setRetryFeedback(correct)
 }
 
@@ -338,6 +362,7 @@ function setRetryFeedback(correct: boolean) {
   const q = currentRetryQuestion.value
   answeredSet.value.add(q.id)
   if (correct) correctSet.value.add(q.id)
+  refreshRetryNavigatorItem(q.id)
   retryFeedback.value = { correct }
 }
 
@@ -412,6 +437,7 @@ async function startRetry() {
   retryFeedback.value = null
   answeredSet.value = new Set()
   correctSet.value = new Set()
+  rebuildRetryNavigatorItems()
   confirmMode.value = false
   retrying.value = true
 }
@@ -506,7 +532,9 @@ async function finishRetry() {
   try {
     const body = Object.entries(retryAnswers.value).map(([qid, ans]) => ({
       question_id: Number(qid),
-      user_answer: Array.isArray(ans) ? JSON.stringify(ans) : String(ans),
+      // Keep multiple-choice answers structured all the way to the API.  The
+      // backend still accepts legacy JSON strings from older clients.
+      user_answer: Array.isArray(ans) ? ans : String(ans),
     }))
     await http.post(`/users/${store.user.id}/wrongs/retry-submit`, body)
     ElMessage.success('重练完成！已掌握的问题将自动标记')
@@ -533,19 +561,6 @@ async function finishRetry() {
 .retry-main { flex: 1; min-width: 0; }
 
 .sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-light); flex-shrink: 0; color: var(--el-text-color-primary); }
-.question-list { padding: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; overflow-y: auto; flex: 1; align-content: flex-start; }
-.question-item { display: flex; align-items: center; justify-content: center; gap: 4px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; border: 2px solid transparent; transition: all 0.1s; color: var(--el-text-color-regular); }
-.question-item.item-unanswered { background: var(--el-fill-color-light); color: var(--el-text-color-placeholder); }
-.question-item.item-correct { background: var(--el-color-success-light-9); color: var(--el-color-success); border-color: var(--el-color-success); }
-.question-item.item-wrong { background: var(--el-color-danger-light-9); color: var(--el-color-danger); border-color: var(--el-color-danger); }
-.question-item.item-current { border-color: var(--el-color-primary); }
-.q-num { font-weight: 600; min-width: 16px; text-align: center; color: inherit; }
-.q-type-badge { font-size: 11px; opacity: 0.7; }
-.badge-single { color: #409eff; }
-.badge-multiple { color: #e6a23c; }
-.badge-judge { color: #67c23a; }
-.badge-fill { color: #909399; }
-.badge-essay { color: #9b59b6; }
 
 .top-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .progress-info { display: flex; align-items: center; gap: 12px; }
@@ -580,4 +595,9 @@ async function finishRetry() {
 
 .bottom-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
 .nav-buttons { display: flex; gap: 8px; }
+@media (max-width: 767px) {
+  .retry-layout { flex-direction: column; }
+  .retry-sidebar { width: 100%; max-height: none; position: static; }
+  .retry-main { width: 100%; }
+}
 </style>

@@ -1,0 +1,38 @@
+import { defineConfig, devices } from '@playwright/test'
+
+export default defineConfig({
+  testDir: './e2e',
+  fullyParallel: true,
+  // The first Vite transform can be expensive on a mounted workspace when
+  // all browser projects start together. Keep the timeout explicit so a
+  // cold-start failure is distinguishable from an assertion failure instead
+  // of being cut off by Playwright's 30s default.
+  timeout: 120_000,
+  expect: { timeout: 10_000 },
+  reporter: process.env.CI ? 'dot' : 'list',
+  // Build once and serve the production bundle.  A Vite development server
+  // performs dependency optimisation on the first browser request; with six
+  // projects in parallel that cold path can exceed the navigation budget and
+  // make an otherwise healthy page look unavailable.
+  // Supplying PLAYWRIGHT_BASE_URL is useful for Docker smoke runs against
+  // the already-running Nginx frontend; in that mode do not start a second
+  // local server or contend for port 4074.
+  webServer: process.env.PLAYWRIGHT_BASE_URL ? undefined : {
+    command: 'pnpm run build && pnpm exec vite preview --host 127.0.0.1 --port 4074',
+    url: 'http://127.0.0.1:4074',
+    timeout: 120000,
+    reuseExistingServer: !process.env.CI,
+  },
+  use: {
+    baseURL: process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:4074',
+    navigationTimeout: 120_000,
+    timezoneId: 'America/New_York',
+    locale: 'en-US',
+    trace: 'retain-on-failure',
+  },
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
+    { name: 'webkit', use: { ...devices['Desktop Safari'] } },
+  ],
+})

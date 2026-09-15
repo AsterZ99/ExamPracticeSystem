@@ -7,6 +7,11 @@ class AttemptSubmit(BaseModel):
     answers: dict[str, Any]
     question_ids: list[int] = Field(default_factory=list)
     session_id: int | None = None
+    # Every session-backed submit must echo the revision last observed by the
+    # client.  Keeping this required at the schema boundary means malformed
+    # or legacy requests fail with 422 before opening a transaction, so they
+    # cannot create an Attempt/Wrong row or mutate the session draft.
+    expected_revision: int = Field(..., ge=0)
 
 
 class AttemptOut(BaseModel):

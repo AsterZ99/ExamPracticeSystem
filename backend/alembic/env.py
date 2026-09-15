@@ -38,11 +38,13 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    is_sqlite = settings.DATABASE_URL.lower().startswith("sqlite")
+    connect_args = {} if is_sqlite else {"options": "-c timezone=Asia/Shanghai"}
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
-        connect_args={"options": "-c timezone=Asia/Shanghai"},
+        connect_args=connect_args,
     )
     with connectable.connect() as connection:
         context.configure(

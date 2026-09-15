@@ -35,18 +35,12 @@
   <div v-else class="practice-layout">
     <div class="practice-sidebar">
       <div class="sidebar-header">题目列表</div>
-      <div class="question-list">
-        <div
-          v-for="(q, i) in questions"
-          :key="q.id"
-          class="question-item"
-          :class="itemClass(i)"
-          @click="goTo(i)"
-        >
-          <span class="q-num">{{ i + 1 }}</span>
-          <span class="q-type-badge" :class="'badge-' + q.type">{{ typeLabel(q.type).charAt(0) }}</span>
-        </div>
-      </div>
+      <QuestionNavigator
+        :items="navigatorItems"
+        :current-index="currentIndex"
+        :group-by-type="true"
+        @select="goTo"
+      />
     </div>
 
     <div class="practice-main">
@@ -177,6 +171,7 @@ import http from '../services/http'
 import type { Question } from '../types'
 import { ElMessage } from 'element-plus'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
+import QuestionNavigator, { type NavigatorItem } from '../components/QuestionNavigator.vue'
 import { MdPreview } from 'md-editor-v3'
 import { formatAnswerLines } from '../utils/answers'
 import 'md-editor-v3/lib/style.css'
@@ -185,6 +180,7 @@ const route = useRoute()
 
 const questions = ref<Question[]>([])
 const loading = ref(true)
+const pageLoading = ref(false)
 const currentIndex = ref(0)
 const finished = ref(false)
 
@@ -194,14 +190,22 @@ const multiSelected = ref(new Set<string>())
 const fillAnswer = ref('')
 const essayAnswer = ref('')
 
+type UserAnswer = string | string[]
+
 interface AnswerState {
   correct: boolean
-  userAnswer: string
+  userAnswer: UserAnswer
 }
 const answerStates = ref<Record<number, AnswerState>>({})
 const loadError = ref('')
 const savingAnswer = ref(false)
 const eventIds = ref<Record<number, string>>({})
+const sessionId = ref<number | null>(null)
+const pageSize = ref(50)
+const totalCount = ref(0)
+const loadedPages = new Set<number>()
+const pageRequests = new Map<number, Promise<void>>()
+let navigationToken = 0
 
 const typeLabels: Record<string, string> = {
   single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题',
@@ -211,7 +215,27 @@ function typeLabel(t: string): string {
   return typeLabels[t] || t
 }
 
-const currentQuestion = computed(() => questions.value[currentIndex.value])
+const currentQuestion = computed(() => questions.value[currentIndex.value] ?? {
+  id: 0, type: '', content: '', options: [], answer: '', explanation: null, tags: [], bank_id: null,
+})
+const navigatorItems = ref<NavigatorItem[]>([])
+
+function rebuildNavigatorItems() {
+  navigatorItems.value = questions.value.map((question, index) => ({
+    id: question.id || index,
+    index,
+    type: question.type,
+    state: answerStates.value[index] ? (answerStates.value[index].correct ? 'correct' : 'wrong') : 'unanswered',
+    marked: false,
+  }))
+}
+
+function refreshNavigatorItem(index: number) {
+  const item = navigatorItems.value[index]
+  if (!item) return
+  const state = answerStates.value[index]
+  navigatorItems.value[index] = { ...item, state: state ? (state.correct ? 'correct' : 'wrong') : 'unanswered' }
+}
 
 const correctCount = computed(() => {
   return Object.values(answerStates.value).filter((s) => s.correct).length
@@ -233,41 +257,42 @@ const currentUserAnswer = computed(() => {
   return state ? state.userAnswer : ''
 })
 
-function itemClass(index: number): Record<string, boolean> {
-  const state = answerStates.value[index]
-  return {
-    'item-current': index === currentIndex.value,
-    'item-correct': state && state.correct,
-    'item-wrong': state && !state.correct,
-    'item-unanswered': !state,
+function normalizeMultipleAnswer(answer: UserAnswer): string[] {
+  if (Array.isArray(answer)) {
+    return answer.map((item) => item.trim()).filter(Boolean)
   }
-}
-
-function normalizeMultipleAnswer(answer: string): string[] {
   try {
     const parsed: unknown = JSON.parse(answer)
     if (Array.isArray(parsed)) {
-      return parsed.map((item) => String(item).trim().toUpperCase()).filter(Boolean)
+      return parsed.map((item) => String(item).trim()).filter(Boolean)
     }
   } catch {
-    // Plain comma-separated answers are also supported.
+    // Plain comma-separated answers are retained for legacy question data.
   }
-  return answer.split(/[，,]/).map((item) => item.trim().toUpperCase()).filter(Boolean)
+  return answer.split(/[，,]/).map((item) => item.trim()).filter(Boolean)
+}
+
+function normalizedMultipleSet(answer: UserAnswer): Set<string> {
+  return new Set(normalizeMultipleAnswer(answer).map((item) => item.toUpperCase()))
 }
 
 
 function optionClass(opt: string): Record<string, boolean> {
   if (!answered.value) return {}
   const q = currentQuestion.value
-  if (q.type === 'judge') return {
-    'correct-option': normalizeJudgeAnswer(q.answer) === normalizeJudgeAnswer(opt),
-    'wrong-option': normalizeJudgeAnswer(q.answer) !== normalizeJudgeAnswer(opt) && normalizeJudgeAnswer(currentUserAnswer.value) === normalizeJudgeAnswer(opt),
+  if (q.type === 'judge') {
+    const userAnswer = currentUserAnswer.value
+    const userJudgeAnswer = Array.isArray(userAnswer) ? '' : normalizeJudgeAnswer(userAnswer)
+    return {
+      'correct-option': normalizeJudgeAnswer(q.answer) === normalizeJudgeAnswer(opt),
+      'wrong-option': normalizeJudgeAnswer(q.answer) !== normalizeJudgeAnswer(opt) && userJudgeAnswer === normalizeJudgeAnswer(opt),
+    }
   }
-  const correctList = q.type === 'multiple' ? normalizeMultipleAnswer(q.answer) : [q.answer.toUpperCase()]
-  const isCorrect = correctList.includes(opt.toUpperCase())
+  const correctList = q.type === 'multiple' ? normalizedMultipleSet(q.answer) : new Set([q.answer.toUpperCase()])
+  const isCorrect = correctList.has(opt.toUpperCase())
   const isSelected = q.type === 'multiple'
-    ? currentUserAnswer.value.split(/[，,]/).map(s => s.trim().toUpperCase()).includes(opt.toUpperCase())
-    : currentUserAnswer.value.toUpperCase() === opt.toUpperCase()
+    ? normalizedMultipleSet(currentUserAnswer.value).has(opt.toUpperCase())
+    : !Array.isArray(currentUserAnswer.value) && currentUserAnswer.value.toUpperCase() === opt.toUpperCase()
   return {
     'correct-option': isCorrect,
     'wrong-option': !isCorrect && isSelected,
@@ -279,23 +304,12 @@ function normalizeJudgeAnswer(val: string): string {
   return map[val.trim()] || val.trim()
 }
 
-function checkAnswer(userAnswer: string): boolean {
-  const q = currentQuestion.value
-  if (q.type === 'multiple') {
-    const sortedUser = userAnswer.split(/[，,]/).map(s => s.trim().toUpperCase()).filter(Boolean).sort()
-    const sortedCorrect = normalizeMultipleAnswer(q.answer).sort()
-    return sortedUser.length === sortedCorrect.length &&
-      sortedUser.every((v, i) => v === sortedCorrect[i])
-  }
-  if (q.type === 'judge') return normalizeJudgeAnswer(userAnswer) === normalizeJudgeAnswer(q.answer)
-  if (q.type === 'single') return userAnswer.trim().toUpperCase() === q.answer.trim().toUpperCase()
-  return userAnswer.trim() === q.answer.trim()
-}
-
 function goTo(index: number) {
-  if (savingAnswer.value) return
+  if (savingAnswer.value || index < 0 || index >= questions.value.length) return
+  const token = ++navigationToken
   currentIndex.value = index
   restoreQuestion(index)
+  void ensurePage(index, token)
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -317,12 +331,13 @@ function restoreQuestion(index: number) {
     answered.value = true
     lastCorrect.value = state.correct
     const q = questions.value[index]
+    if (!q) return
     if (q.type === 'multiple') {
       multiSelected.value = new Set(normalizeMultipleAnswer(state.userAnswer))
     } else if (q.type === 'fill') {
-      fillAnswer.value = state.userAnswer
+      fillAnswer.value = Array.isArray(state.userAnswer) ? '' : state.userAnswer
     } else if (q.type === 'essay') {
-      essayAnswer.value = state.userAnswer
+      essayAnswer.value = Array.isArray(state.userAnswer) ? '' : state.userAnswer
     }
   } else {
     answered.value = false
@@ -333,32 +348,37 @@ function restoreQuestion(index: number) {
   }
 }
 
-async function submitAnswer(q: Question, userAnswer: string, correct: boolean): Promise<boolean> {
-  const eventId = eventIds.value[q.id] ?? `practice-${q.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+async function submitAnswer(q: Question, userAnswer: UserAnswer): Promise<{ correct: boolean; answer: string; explanation: string | null } | null> {
+  if (!sessionId.value) return null
+  const eventId = eventIds.value[q.id] ?? `practice-session-${sessionId.value}-${q.id}`
   eventIds.value[q.id] = eventId
   try {
-    await http.post('/analysis/record-practice-attempt', {
-      bank_id: Number(route.query.bank_id) || null,
+    const res = await http.post<{ correct: boolean; answer: string; explanation: string | null }>(`/practice-sessions/${sessionId.value}/answers`, {
+      question_id: q.id,
+      user_answer: userAnswer,
       event_id: eventId,
-      answers: [{ question_id: q.id, user_answer: userAnswer, correct }],
     })
-    return true
+    return res.data
   } catch {
     ElMessage.error('练习记录保存失败，请稍后重试')
-    return false
+    return null
   }
 }
 
-async function recordAnswer(userAnswer: string) {
+async function recordAnswer(userAnswer: UserAnswer) {
   if (savingAnswer.value) return
   const answerIndex = currentIndex.value
-  const correct = checkAnswer(userAnswer)
   const q = questions.value[answerIndex]
   if (!q) return
   savingAnswer.value = true
   try {
-    if (!await submitAnswer(q, userAnswer, correct)) return
+    const result = await submitAnswer(q, userAnswer)
+    if (!result) return
+    q.answer = result.answer
+    q.explanation = result.explanation
+    const correct = result.correct
     answerStates.value[answerIndex] = { correct, userAnswer }
+    refreshNavigatorItem(answerIndex)
     lastCorrect.value = correct
     answered.value = true
   } finally {
@@ -398,7 +418,7 @@ function toggleMultiple(opt: string) {
 
 async function answerMultiple() {
   if (answered.value || savingAnswer.value) return
-  const answer = Array.from(multiSelected.value).sort().join(',')
+  const answer = Array.from(multiSelected.value)
   await recordAnswer(answer)
 }
 
@@ -416,23 +436,100 @@ function finish() {
   finished.value = true
 }
 
+async function fetchPage(page: number): Promise<void> {
+  const totalPages = Math.ceil(totalCount.value / pageSize.value)
+  if (!sessionId.value || page < 0 || page >= totalPages || loadedPages.has(page)) return
+  const existing = pageRequests.get(page)
+  if (existing) return existing
+  const request = http.get<{ offset: number; limit: number; total: number; items: Array<Question & { index: number; answer: string | null; explanation: string | null; user_answer?: UserAnswer; correct?: boolean | null }> }>(`/practice-sessions/${sessionId.value}/items`, {
+    params: { offset: page * pageSize.value, limit: pageSize.value },
+  }).then((res) => {
+    for (const item of res.data.items) {
+      const index = item.index
+      const existingQuestion = questions.value[index]
+      questions.value[index] = {
+        id: item.id,
+        type: item.type,
+        content: item.content,
+        options: item.options,
+        answer: item.answer ?? existingQuestion?.answer ?? '',
+        explanation: item.explanation ?? existingQuestion?.explanation ?? null,
+        tags: item.tags || [],
+        bank_id: item.bank_id,
+      }
+      if (item.correct !== null && item.correct !== undefined && item.user_answer !== undefined) {
+        answerStates.value[index] = { correct: item.correct, userAnswer: item.user_answer }
+      }
+    }
+    loadedPages.add(page)
+    rebuildNavigatorItems()
+  }).finally(() => {
+    pageRequests.delete(page)
+  })
+  pageRequests.set(page, request)
+  return request
+}
+
+async function ensurePage(index: number, token: number): Promise<void> {
+  const page = Math.floor(index / pageSize.value)
+  pageLoading.value = !loadedPages.has(page)
+  try {
+    await fetchPage(page)
+    // Prefetch is deliberately fire-and-forget; it must never replace the
+    // current question after a rapid navigation.
+    void fetchPage(page - 1).catch(() => undefined)
+    void fetchPage(page + 1).catch(() => undefined)
+    if (token === navigationToken) restoreQuestion(index)
+  } catch {
+    if (token === navigationToken) ElMessage.error('题目分页加载失败，请稍后重试')
+  } finally {
+    if (token === navigationToken) pageLoading.value = false
+  }
+}
+
+async function initialiseSession() {
+  let id = Number(route.query.session_id)
+  if (!Number.isInteger(id) || id <= 0) {
+    const body: Record<string, unknown> = {
+      mode: 'practice',
+      types: route.query.types ? String(route.query.types).split(',').filter(Boolean) : [],
+      order: route.query.order || 'sequential',
+      limit: Number(route.query.limit) || 50,
+      bank_id: route.query.bank_id ? Number(route.query.bank_id) : null,
+      single_answer: route.query.single_answer ? String(route.query.single_answer).split(',') : [],
+      exclude_all_correct_multi: route.query.exclude_all_correct_multi === 'true',
+      judge_answer: route.query.judge_answer || null,
+      shuffle_options: route.query.shuffle_options === 'true',
+    }
+    const created = await http.post<{ practice_session_id: number }>('/practice-sessions', body)
+    id = created.data.practice_session_id
+  }
+  sessionId.value = id
+  const summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[]; answered_question_ids?: number[]; correct_question_ids?: number[] }>(`/practice-sessions/${id}`)
+  pageSize.value = summary.data.page_size || 50
+  totalCount.value = summary.data.total ?? summary.data.question_ids.length
+  questions.value = summary.data.question_ids.map((questionId, index) => ({
+    id: questionId,
+    type: summary.data.question_types[index] || '',
+    content: '', options: [], answer: '', explanation: null, tags: [], bank_id: null,
+  }))
+  const answered = new Set(summary.data.answered_question_ids || [])
+  const correct = new Set(summary.data.correct_question_ids || [])
+  for (let index = 0; index < questions.value.length; index += 1) {
+    const questionId = questions.value[index].id
+    if (answered.has(questionId)) answerStates.value[index] = { correct: correct.has(questionId), userAnswer: '' }
+  }
+  rebuildNavigatorItems()
+  await ensurePage(0, ++navigationToken)
+  if (questions.value.length === 0) finished.value = true
+}
+
 onMounted(() => document.addEventListener('keydown', onKeydown))
 onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 onMounted(async () => {
   try {
-    const params: Record<string, string> = {}
-    if (route.query.bank_id) params.bank_id = route.query.bank_id as string
-    if (route.query.types) params.types = route.query.types as string
-    if (route.query.order) params.order = route.query.order as string
-    if (route.query.limit) params.limit = route.query.limit as string
-    if (route.query.single_answer) params.single_answer = route.query.single_answer as string
-    if (route.query.exclude_all_correct_multi) params.exclude_all_correct_multi = route.query.exclude_all_correct_multi as string
-    if (route.query.judge_answer) params.judge_answer = route.query.judge_answer as string
-    if (route.query.shuffle_options) params.shuffle_options = route.query.shuffle_options as string
-    const res = await http.get('/questions/practice', { params })
-    questions.value = res.data
-    if (questions.value.length === 0) finished.value = true
+    await initialiseSession()
   } catch {
     loadError.value = '题目加载失败，请返回配置页重试'
     ElMessage.error(loadError.value)
@@ -455,19 +552,6 @@ onMounted(async () => {
 .practice-main { flex: 1; min-width: 0; }
 
 .sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-light); flex-shrink: 0; color: var(--el-text-color-primary); }
-.question-list { padding: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; overflow-y: auto; flex: 1; align-content: flex-start; }
-.question-item { display: flex; align-items: center; justify-content: center; gap: 4px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; border: 2px solid transparent; transition: all 0.1s; color: var(--el-text-color-regular); }
-.question-item.item-unanswered { background: var(--el-fill-color-light); color: var(--el-text-color-placeholder); }
-.question-item.item-correct { background: var(--el-color-success-light-9); color: var(--el-color-success); border-color: var(--el-color-success); }
-.question-item.item-wrong { background: var(--el-color-danger-light-9); color: var(--el-color-danger); border-color: var(--el-color-danger); }
-.question-item.item-current { border-color: var(--el-color-primary); }
-.q-num { font-weight: 600; min-width: 16px; text-align: center; color: inherit; }
-.q-type-badge { font-size: 11px; opacity: 0.7; }
-.badge-single { color: #409eff; }
-.badge-multiple { color: #e6a23c; }
-.badge-judge { color: #67c23a; }
-.badge-fill { color: #909399; }
-.badge-essay { color: #9b59b6; }
 
 .top-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .progress-info { display: flex; align-items: center; gap: 12px; }
@@ -502,4 +586,9 @@ onMounted(async () => {
 .explanation-title { font-weight: 600; font-size: 14px; color: var(--el-color-warning); margin-bottom: 6px; }
 .explanation-content { margin-top: 6px; }
 .supplement-wrapper { margin-top: 8px; }
+@media (max-width: 767px) {
+  .practice-layout { flex-direction: column; }
+  .practice-sidebar { width: 100%; max-height: none; position: static; }
+  .practice-main { width: 100%; }
+}
 </style>

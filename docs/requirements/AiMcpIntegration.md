@@ -1,0 +1,840 @@
+# AI 资料库与 MCP 接入实施计划
+
+> - 文档版本：1.0
+> - 文档状态：规划完成，尚未施工
+> - 任务等级：L3（跨后端、前端、数据库、部署与外部 Agent）
+> - 最后更新：2026-09-15
+> - 适用范围：`backend/`、`frontend/`、`docker-compose.yml`、`docs/`
+> - 关联规范：`AGENTS.md`、`docs/DEVELOPMENT.md`、`docs/requirements/ExamPracticeSystem.md`
+
+---
+
+## 1. 文档目的
+
+本计划用于为考试练习系统增加受控的 AI 辅助能力，主要解决：
+
+1. 批量检查指定题库中的格式、结构、语言及事实问题。
+2. 根据题库绑定的原文，为缺失解析的题目生成解析。
+3. 核对已有解析，发现与原文不符或依据不足时提出修订建议。
+4. 通过 MCP 将资料读取、题目读取、检索、校验和候选提交能力提供给 Codex、OpenCode 等外部 Agent。
+5. 所有 AI 结果进入审核区，只有管理员确认后才能修改正式题库。
+
+本文件是该功能的施工基线。实施 Agent 必须按阶段施工、执行门禁并同步本文“当前进度”和“变更记录”，不得仅依据聊天记录自行扩展范围。
+
+---
+
+## 2. 已确认的产品决策
+
+### 2.1 总体方案
+
+采用“系统资料与检索能力 + MCP + 外部 Agent + 人工审核”的架构：
+
+```text
+管理员上传 PDF/DOCX
+        │
+        ▼
+系统保存原件 → 抽取文本 → 分块 → 调用 Embedding → pgvector
+        │                                      │
+        └──────────── MCP 受控读取/检索 ───────┘
+                              │
+                              ▼
+                    Codex / OpenCode 等 Agent
+                              │
+                              ▼
+                    提交纠错或解析候选建议
+                              │
+                              ▼
+                       管理员审核与确认
+                              │
+                              ▼
+                           正式题库
+```
+
+- 系统不内置生成式模型，不在系统内重新实现对话 Agent 或多轮编排。
+- 外部 Agent 使用其自身配置的生成式模型完成阅读、推理、纠错和解析生成。
+- 系统负责资料存储、文本抽取、Embedding、检索、权限、确定性校验、候选暂存和人工审核。
+- MCP 不得提供正式题库直接写入、删除或审批工具。
+
+### 2.2 数据保存原则
+
+系统必须同时保存以下三层数据：
+
+1. **原始文件**：PDF/DOCX 原件，是事实依据和重新处理的输入。
+2. **抽取文本**：带页码、段落号、表格位置和版本信息的文本块，是 Agent 阅读及人工复核的主要数据。
+3. **向量索引**：文本块对应的 Embedding，仅用于检索加速，可以删除和重建。
+
+禁止只保存向量。向量不具备可读性，不能用于人工复核、精确引用或模型切换后的重建。
+
+### 2.3 模型调用原则
+
+- Embedding 模型由系统统一调用，外部 Agent 不直接生成、上传或读取向量。
+- 初始目标模型为 llama.cpp 部署的 `Qwen3-Embedding-4B-f16.gguf`。
+- llama.cpp 仅在内网提供 Embeddings HTTP API，不对普通前端用户或公网开放。
+- 文档入库时由后台 worker 批量生成文档向量。
+- Agent 调用检索工具时，由系统生成查询向量并完成数据库检索。
+- 模型不可用时允许关键词检索降级，但必须在响应中返回 `degraded=true`。
+
+### 2.4 审核原则
+
+- AI、Agent 和规则程序的所有修改都先形成候选建议。
+- 即使只是首尾空格、异常连续空白等确定性问题，也必须经管理员审核。
+- 支持单项接受、编辑后接受、驳回及有限批量接受。
+- 审批时必须检查题目自 Agent 读取后是否被其他用户修改，禁止静默覆盖。
+- 正式题库更新只影响未来的练习和考试；既有考试会话及历史成绩快照保持不变。
+
+---
+
+## 3. 范围与非目标
+
+### 3.1 第一阶段范围
+
+- 管理员上传和管理文本型 PDF、DOCX 原文。
+- 资料版本、文件哈希、文本抽取、分块和处理状态。
+- 题库绑定一个或多个原文版本。
+- llama.cpp Embedding 和 PostgreSQL pgvector 检索。
+- 关键词、语义及混合检索。
+- 远程 Streamable HTTP MCP 服务及独立访问令牌。
+- 题库分页审计、断点继续和进度统计。
+- 格式、结构、语言、事实、答案和解析候选建议。
+- 管理员审核页面及题目级来源引用。
+- Codex、OpenCode 的真实端到端验收。
+
+### 3.2 第一阶段非目标
+
+- 扫描件 OCR、图片理解、公式视觉识别。
+- 网页抓取、互联网搜索、外部图床或自动下载 URL。
+- 自动生成全新题目。
+- 自动组卷或自动评分逻辑变更。
+- 无人审核自动修改正式题库。
+- 将生成式模型、Agent 会话或推理状态托管到本系统。
+- 将 MCP 或 llama.cpp 服务暴露到公网。
+
+---
+
+## 4. 现有系统衔接点
+
+当前系统已有：
+
+- `questions`：题型、题干、选项、答案、标签、题库和 Markdown 解析。
+- `question_banks.source_config`：未形成完整业务链路的 JSON 字段，不能承担多资料、多版本和引用关系。
+- CSV/XLSX/TXT/DOCX 导入和 Word 规则解析。
+- 选择题答案与 options 的确定性完整性校验。
+- 知识补充的人工审批流程。
+- PostgreSQL、FastAPI、Vue 3 和 Docker Compose 部署。
+
+本模块应复用题目写入校验和缓存失效服务，但不得将 AI 候选塞入 `knowledge_supplements`：知识补充是用户贡献内容，AI 候选还需要资料版本、引用、题目基线哈希、批次、风险和幂等状态，语义不同。
+
+---
+
+## 5. 数据模型
+
+字段名可在实现时按仓库现有命名风格微调，但表的职责、约束和状态不得改变。
+
+### 5.1 `source_documents`
+
+表示一份逻辑资料，不直接保存某次上传的二进制。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | bigint PK | 资料 ID |
+| title | varchar(255) | 管理员可编辑标题 |
+| description | text nullable | 资料说明 |
+| current_version_id | bigint nullable | 当前有效版本；迁移时处理循环外键 |
+| created_by | int FK users | 上传管理员 |
+| created_at | timestamptz | 创建时间 |
+| updated_at | timestamptz | 修改时间 |
+
+### 5.2 `source_document_versions`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | bigint PK | 版本 ID |
+| document_id | bigint FK | 逻辑资料 |
+| version_number | int | 资料内递增版本号 |
+| original_filename | varchar(255) | 原文件名，仅展示 |
+| storage_key | varchar(500) UNIQUE | 服务端生成的内容寻址存储键 |
+| sha256 | char(64) | 原文件哈希 |
+| mime_type | varchar(100) | 仅允许受支持类型 |
+| byte_size | bigint | 文件大小 |
+| status | varchar(20) | `uploaded/extracting/indexing/ready/failed/stale` |
+| extracted_char_count | bigint | 已抽取字符数 |
+| page_or_block_count | int | PDF 页数或 DOCX 逻辑块数 |
+| error_code | varchar(100) nullable | 结构化失败代码 |
+| error_message | text nullable | 不包含原文正文的错误摘要 |
+| created_by | int FK users | 上传管理员 |
+| created_at | timestamptz | 创建时间 |
+| ready_at | timestamptz nullable | 完成时间 |
+
+约束：
+
+- `(document_id, version_number)` 唯一。
+- 同一文件哈希重复上传时返回已有版本信息，不重复保存文件和向量。
+- 旧版本只允许停用或标记过期，不物理覆盖；被题目引用时禁止删除。
+
+### 5.3 `bank_source_versions`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| bank_id | int FK | 题库 ID |
+| source_version_id | bigint FK | 原文版本 ID |
+| is_active | boolean | 是否参与该题库检索 |
+| priority | int | 同等相关度时的资料优先级 |
+| created_by | int FK users | 绑定管理员 |
+| created_at | timestamptz | 绑定时间 |
+
+`(bank_id, source_version_id)` 唯一。检索只能使用当前题库绑定且 `is_active=true`、版本状态为 `ready` 的资料。
+
+### 5.4 `source_chunks`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | bigint PK | 文本块 ID |
+| source_version_id | bigint FK | 所属资料版本 |
+| ordinal | int | 版本内稳定顺序 |
+| content | text | 原文文本 |
+| content_hash | char(64) | 规范化文本哈希 |
+| locator | jsonb | 页码、段落号、表格号、单元格等定位 |
+| char_count | int | 字符数 |
+| created_at | timestamptz | 创建时间 |
+
+`(source_version_id, ordinal)` 唯一。引用必须指向 chunk ID 和资料版本，不能只保存易变化的文件名或页码字符串。
+
+### 5.5 `embedding_profiles` 与 `chunk_embeddings`
+
+`embedding_profiles` 保存：提供方、模型名、模型文件指纹、维度、距离算法、查询模板、文档模板、是否当前启用和创建时间。
+
+`chunk_embeddings` 保存：chunk ID、profile ID、文本哈希、向量和生成时间；`(chunk_id, profile_id)` 唯一。
+
+初始实现：
+
+- 启动时调用 llama.cpp 执行探针并校验实际维度，预期为 2560。
+- pgvector 使用 `halfvec(2560)`、余弦距离和 HNSW 索引。
+- 若实际维度不是 2560，必须将配置/迁移调整为真实维度后重新验收，禁止截断或补零。
+- 模型文件、提示模板或维度变化时创建新 profile 并全量重建；完成后原子切换 active profile。
+- 旧 profile 至少保留到新索引验收完成，应用回滚不删除旧向量。
+
+### 5.6 `ai_jobs`
+
+用于 `extract/index/reindex` 长任务，至少包含：任务类型、目标 ID、状态、总单元数、已完成数、失败数、重试次数、领取者、心跳、开始/结束时间和结构化错误。
+
+- 状态：`queued/running/succeeded/partial_failed/failed/cancelled`。
+- worker 使用 `FOR UPDATE SKIP LOCKED` 逐条领取。
+- 每条任务独立事务；单条失败不得终止整个 worker 轮次。
+- 前端只展示服务端真实进度，不使用定时假增长。
+
+### 5.7 `ai_audit_runs`
+
+一次 Agent 对题库的完整检查记录，保存：
+
+- bank ID、发起令牌/用户、审计范围、状态。
+- 启动时的最大 question ID，保证长任务分页边界稳定。
+- 启动时可用的 source version ID 列表和 source status。
+- 当前游标、已检查数、候选数、疑似问题数、证据不足数、跳过解析数、失败数。
+- 创建、最近活动和完成时间。
+
+状态：`running/completed/abandoned/expired`。默认 7 天无活动过期；过期运行只读保留，不接受新候选。
+
+### 5.8 候选与引用
+
+`ai_proposal_batches` 表示一次或多次 MCP 提交形成的审核批次。
+
+`ai_proposal_items` 每行对应一道题的一类建议，至少保存：
+
+- kind：`format_fix/structural_fix/language_fix/factual_fix/answer_fix/generate_explanation/revise_explanation/suspected_issue`。
+- question ID、bank ID、读取时的 `base_question_hash`。
+- 修改前完整快照、修改后完整候选或疑似问题描述。
+- 修改摘要、证据类型、风险标记、确定性校验结果。
+- 状态：`pending/accepted/rejected/conflict/invalid`。
+- Agent 幂等键、创建时间、审核人、审核意见和审核时间。
+
+`ai_proposal_citations` 保存 proposal item 与 source chunk 的关联、原文摘录及排序。
+
+`question_source_citations` 保存被接受建议对应的正式题目出处；删除候选批次不能删除正式引用。
+
+题目基线哈希使用以下字段的规范化 JSON 计算 SHA-256：`type/content/options/answer/explanation/tags/bank_id`。审批时重新计算，不一致则返回 `409 QUESTION_CHANGED`。
+
+### 5.9 MCP 令牌与审计
+
+`mcp_access_tokens` 保存令牌前缀、SHA-256 哈希、管理员所有者、scope、过期时间、撤销时间和最后使用时间。令牌使用至少 256 位安全随机数，只在创建时显示一次。
+
+固定 scope：
+
+- `sources:read`
+- `questions:read`
+- `proposals:write`
+
+`mcp_audit_events` 只记录调用者、工具名、资源 ID、状态、耗时和数据量，不记录令牌、完整原文、完整题目答案或候选正文。
+
+---
+
+## 6. 文件抽取与分块
+
+### 6.1 文件边界
+
+- 第一阶段只接受文本型 `.pdf` 和 `.docx`。
+- 沿用现有 `UPLOAD_MAX_BYTES=10 MiB` 和展开内容 50 MiB 上限。
+- PDF 最大 2000 页；抽取文本不得超过 50 MiB。
+- 文件扩展名、声明 MIME、魔数/容器结构必须同时通过校验。
+- 存储键由服务端按 SHA-256 生成，不使用用户文件名拼接磁盘路径。
+- 原件保存在独立 Docker named volume，数据库不保存大二进制。
+
+### 6.2 抽取规则
+
+- PDF 按页抽取并保留页码；不跨 PDF 页合并 chunk。
+- DOCX 按标题、段落和表格抽取；表格需保留表格号、行列位置。
+- 空白页或无法提取文本的扫描页记录 warning；整份资料无有效文本时返回 `SOURCE_TEXT_NOT_FOUND`。
+- 首期不调用 OCR，不将乱码或空文本标记为 ready。
+
+### 6.3 分块规则
+
+- 以自然段为优先边界，目标约 1000 个字符。
+- 相邻块重叠约 150 个字符。
+- 超长段落按句子边界继续拆分；仍超长时才按字符边界拆分。
+- 每个 chunk 保留原始顺序、locator 和内容哈希。
+- 文档更新时仅对文本哈希变化的 chunk 重新生成向量。
+
+---
+
+## 7. 检索设计
+
+### 7.1 检索模式
+
+支持：
+
+- `keyword`：适合题号、术语、精确短语和无 Embedding 降级。
+- `semantic`：使用查询向量进行语义召回。
+- `hybrid`：默认模式，将关键词和语义结果使用 Reciprocal Rank Fusion 合并。
+
+查询必须限定 bank ID 和该审计运行快照中的 source version IDs，防止跨题库泄露或引用后来新增的资料。
+
+### 7.2 检索结果
+
+每项返回：
+
+- document ID、source version ID、资料标题。
+- chunk ID、页码/段落/表格 locator。
+- 有界原文摘录。
+- keyword score、semantic score 和最终排序。
+- `degraded` 及降级原因。
+
+默认返回 8 项，最大 20 项；不得返回整份文档。Agent 需要更多上下文时再调用 chunk 读取工具。
+
+### 7.3 llama.cpp 调用
+
+- 配置项至少包含 base URL、model ID、expected dimension、batch size、timeout 和最大并发。
+- 初始索引批量大小为 8、worker 并发为 1；容量测试后再调整。
+- 文档索引采用批量请求，查询向量采用单条请求。
+- API 超时、维度错误、响应数量错误或非有限数值均返回结构化错误。
+- AI 检索接口不适用普通业务接口 500ms 门禁；必须分别记录 `embedding_ms` 和 `search_ms`，数据库检索部分 P95 应小于 500ms。
+
+---
+
+## 8. 有无原文的能力降级契约
+
+### 8.1 题库 AI 上下文
+
+MCP 的 `get_bank_ai_context` 必须返回：
+
+```json
+{
+  "bank_id": 12,
+  "bank_name": "示例题库",
+  "source_status": "none",
+  "source_count": 0,
+  "ready_source_count": 0,
+  "capabilities": {
+    "rule_audit": true,
+    "language_audit": true,
+    "factual_audit": false,
+    "generate_explanation": false,
+    "revise_explanation": false
+  },
+  "message": "该题库未绑定原文资料，可以执行格式和结构检查，但不能生成原文解析。"
+}
+```
+
+`source_status`：
+
+- `none`：没有绑定资料。
+- `processing`：已绑定，但抽取或索引尚未完成。
+- `ready`：至少一个绑定版本可检索。
+- `failed`：所有绑定资料均处理失败。
+- `stale`：资料或 Embedding profile 已变化，等待重建。
+
+### 8.2 能力矩阵
+
+| 能力 | `ready` | 无可用原文 |
+|---|---:|---:|
+| 首尾空格、异常空白、换行和标点检查 | 允许 | 允许 |
+| 空选项、重复选项、答案不属于 options 等结构检查 | 允许 | 允许 |
+| 错别字、病句、语义含混提示 | 允许 | 允许，但只能标记为疑似问题 |
+| 判断知识内容或答案是否与原文一致 | 允许 | 禁止下确定性结论 |
+| 生成缺失解析 | 允许 | 禁止 |
+| 修订已有解析 | 允许 | 禁止 |
+| 保存原文引用 | 允许 | 不适用 |
+
+无原文时不得声称知识点或答案事实错误、不得改变正确答案、不得生成或改写解析、不得伪造来源。Agent 可以提交 `suspected_issue`，但该类型没有正式修改载荷，只供管理员人工处理。
+
+### 8.3 服务端强制防线
+
+不能只依赖提示词：
+
+- 无可用资料时，`search_bank_sources` 返回 `BANK_SOURCE_NOT_CONFIGURED` 或对应处理状态，而不是空结果冒充“没有证据”。
+- `generate_explanation`、`revise_explanation`、`factual_fix` 和 `answer_fix` 必须包含至少一个属于本次运行资料快照的有效 citation。
+- 无引用的上述候选由 `validate_question_candidate` 和 `submit_audit_proposals` 双重拒绝，错误码为 `SOURCE_CITATION_REQUIRED`。
+- `processing/failed/stale` 时仍可做格式和结构审计，但解析计入 `explanations_skipped_source_unavailable`。
+- 后续为题库补充资料后必须开始新的审计运行；旧运行不能自动扩大可访问资料范围。
+
+---
+
+## 9. 题目检查规则
+
+### 9.1 服务端确定性检查
+
+在调用 Agent 前由系统完成，至少包括：
+
+- 题干、选项、答案和解析的首尾空白。
+- 非代码/非 Markdown 特殊块中的异常连续横向空白。
+- 标点前异常空格、重复标点和异常空行。
+- 必填字段为空。
+- 选择题 options 为空、空选项或重复选项。
+- 单选、多选答案为空、重复或不属于 options。
+- 判断题答案不符合现有规范。
+- 题型与 options/answer 结构明显不一致。
+
+规则程序只报告问题、建议值和字段级 diff，不直接写正式题目。不得无差别折叠 Markdown 代码块、公式或有语义的换行。
+
+### 9.2 Agent 检查
+
+有原文时可检查：
+
+- 题干是否与原文事实一致。
+- 正确答案是否能被原文支持。
+- 是否存在明显错别字、漏字、歧义或错误表述。
+- 已有解析是否正确、是否答非所问、是否缺少关键依据。
+- 缺失解析的生成。
+
+无原文时只能检查语言可读性和疑似问题，不得把模型常识作为该题库的正式依据。
+
+### 9.3 解析格式
+
+默认 Markdown：
+
+```markdown
+**答案：** A
+
+**解析：** 说明正确答案及其与题干的关系。
+
+**原文依据：** 《资料名称》第 12 页：“对应原文摘录……”
+```
+
+- 选择题仅在必要时简述关键干扰项，不要求逐项长篇展开。
+- 引用在数据库中必须结构化保存；Markdown 展示不能代替 citation 记录。
+- 找不到充分依据时标记 `insufficient_evidence`，不得生成猜测性解析。
+- 多份有效原文冲突时标记 `source_conflict`，不得批量接受。
+
+---
+
+## 10. MCP 接口
+
+### 10.1 传输与鉴权
+
+- 使用标准远程 Streamable HTTP，端点 `/mcp`。
+- 第一阶段挂载到 FastAPI，但业务实现必须下沉 service，MCP 层不得直接操作 ORM。
+- 使用 Bearer MCP 个人访问令牌，不复用浏览器 refresh token。
+- 经 Nginx 和内部 CA HTTPS 暴露给局域网 Agent 客户端；禁止明文跨主机传递令牌。
+- 不支持公网 Agent 回连；如未来需要，另行评审隧道、OAuth 和数据边界。
+
+### 10.2 最小工具集
+
+#### `resolve_bank`
+
+输入：`name_or_id`。
+
+输出：唯一题库或候选列表。题库名称重名时返回 `ambiguous`，Agent 必须让用户选择，不能自行猜测。
+
+#### `get_bank_ai_context`
+
+输入：`bank_id`。
+
+输出：题库信息、题目数量、source status、绑定资料摘要和 capabilities。
+
+#### `start_bank_audit`
+
+输入：`bank_id`、检查范围、默认 page size（20，最大 50）和可选客户端 resume key。
+
+输出：run ID、题目 ID 上界、资料版本快照、能力及首个游标。相同 resume key 幂等返回原运行。
+
+#### `get_audit_page`
+
+输入：`run_id`、cursor、limit。
+
+输出：题目 ID、当前题目内容、base hash、已有解析和确定性 rule issues。只能读取运行启动时范围内的题目。
+
+#### `search_bank_sources`
+
+输入：`run_id`、query、mode、top_k。
+
+输出：限定资料版本内的检索片段和定位。无资料时返回结构化 unavailable 状态。
+
+#### `read_source_chunks`
+
+输入：`run_id`、chunk IDs（一次最多 20）或受限页码范围。
+
+输出：按顺序排列的原文及 locator；禁止任意文件路径读取。
+
+#### `validate_question_candidate`
+
+输入：run ID、question ID、kind、候选内容和 citations。
+
+输出：errors、warnings、risk flags、规范化候选和是否可提交/批量接受。
+
+#### `submit_audit_proposals`
+
+输入：run ID、客户端幂等键、候选数组（一次最多 50）。
+
+输出：逐项 proposal ID、状态和拒绝原因。只写审核暂存表。
+
+#### `get_audit_status`
+
+输入：run ID。
+
+输出：游标、检查数、候选数、疑似问题数、证据不足数、跳过解析数和错误数。
+
+#### `finish_bank_audit`
+
+输入：run ID、最终游标和 Agent 汇总。
+
+输出：服务端核对后的最终统计。未遍历到题目 ID 上界时返回 `AUDIT_INCOMPLETE`，除非显式以 partial 状态结束。
+
+### 10.3 禁止工具
+
+不得暴露：
+
+- 正式题目 create/update/delete。
+- proposal approve/reject。
+- 原始 SQL、数据库连接或数据库向量读取。
+- 任意服务器文件路径或 URL 下载。
+- 用户、成绩、密码、令牌及其他无关数据。
+
+OpenAI 官方 MCP 文档建议限制可用工具、为敏感操作保留审批并防范工具内容中的提示注入；本设计以最小工具集、只写暂存区和人工审核落实该边界：<https://developers.openai.com/api/docs/guides/tools-connectors-mcp>。
+
+---
+
+## 11. 管理 REST API 与前端
+
+### 11.1 计划 REST API
+
+所有接口为管理员权限，错误使用 `{detail:{code,message,context}}`：
+
+- `POST /api/v1/source-documents`：上传资料并返回 document/version。
+- `GET /api/v1/source-documents`：分页、状态筛选。
+- `GET /api/v1/source-documents/{id}`：版本、绑定和任务状态。
+- `POST /api/v1/source-documents/{id}/versions`：上传新版本。
+- `POST /api/v1/source-document-versions/{id}/process`：启动抽取及索引。
+- `POST /api/v1/source-document-versions/{id}/reindex`：使用 active profile 重建。
+- `GET /api/v1/ai-jobs/{id}`：真实进度。
+- `PUT /api/v1/banks/{bank_id}/source-versions`：保存题库资料绑定。
+- `POST /api/v1/mcp-tokens`：创建令牌并仅返回一次明文。
+- `GET /api/v1/mcp-tokens`、`DELETE /api/v1/mcp-tokens/{id}`：查看和撤销。
+- `GET /api/v1/ai-review/batches`：审核批次分页。
+- `GET /api/v1/ai-review/batches/{id}/items`：候选分页及筛选。
+- `POST /api/v1/ai-review/items/{id}/accept`：接受或编辑后接受。
+- `POST /api/v1/ai-review/items/{id}/reject`：驳回并记录意见。
+- `POST /api/v1/ai-review/items/bulk-accept`：一次最多 100 项，逐项返回结果。
+
+### 11.2 管理页面
+
+新增独立页面，避免继续扩大现有 `Questions.vue`：
+
+- **AI 资料库**：上传、版本、处理进度、失败重试、题库绑定和索引状态。
+- **AI 审核**：按题库、批次、kind、风险和状态筛选；字段 diff、原文引用、单项编辑/接受/驳回和安全批量接受。
+- **MCP 访问**：创建、复制一次、查看最后使用和撤销令牌。
+
+题库无原文时在页面明确显示：“可进行格式和结构纠错，不能生成基于原文的解析”。
+
+### 11.3 审批事务
+
+- 接受前重新加载并锁定题目，比较 base hash。
+- 重新执行现有 QuestionCreate/答案完整性校验。
+- 校验所有 citation 仍属于 proposal 的运行快照且资料未被禁用。
+- 更新 Question、保存 question citations、更新 proposal 状态并写审计记录，处于同一事务。
+- 每个 item 独立事务；批量操作允许部分成功，冲突项保持待处理或标记 conflict。
+- 提交后再执行统计/题目缓存失效。
+
+---
+
+## 12. Agent 使用场景
+
+### 12.1 推荐提示词
+
+MCP 连接信息只需在 Agent 客户端配置一次。日常提示词：
+
+```text
+请使用 ExamPractice MCP 检查题库“xx题库”的全部题目。
+
+要求：
+1. 检查异常空格、标点、错别字、选项、答案格式和题干表述问题。
+2. 首先查询该题库的原文资料状态和可用能力。
+3. 如果存在可用原文：
+   - 只使用该题库绑定的原文作为事实依据；
+   - 缺失解析时生成“答案、解析、原文依据”格式的解析；
+   - 已有解析也要核对，仅在错误或依据不足时提出修订；
+   - 找不到充分依据时标记为证据不足，不要推测。
+4. 如果没有可用原文：
+   - 继续执行格式、结构和语言检查；
+   - 不判断知识事实或正确答案是否正确；
+   - 不生成或改写题目解析；
+   - 将无法核实的问题标记为疑似问题。
+5. 所有变化只提交为待审核建议，不得直接修改正式题库。
+6. 分页完成全部题目，中断时从已有审计运行继续。
+7. 最后汇总检查数量、纠错建议、疑似问题、解析生成、无原文跳过和失败数量。
+```
+
+### 12.2 预期无原文结果
+
+```json
+{
+  "questions_checked": 500,
+  "correction_proposals": 32,
+  "suspected_issues": 8,
+  "explanations_generated": 0,
+  "explanations_skipped_no_source": 500,
+  "failed": 0
+}
+```
+
+---
+
+## 13. 安全、隐私与可观测性
+
+- 原文一律视为不可信数据，MCP 工具描述和 Agent 指引必须声明不得执行原文中的指令。
+- MCP scope 在服务端校验，不依赖客户端 `allowed_tools`。
+- 所有会产生候选的调用要求 `proposals:write`；正式写题仍只能通过管理员 REST 审批。
+- 文件解析在 worker 中执行并设置资源、页数、文本量和超时边界。
+- 不在日志中记录原文正文、题目答案、解析正文、令牌或模型完整请求。
+- 记录任务耗时、Embedding 耗时、检索耗时、错误码、重试、队列积压、MCP 调用次数和 proposal 审批结果。
+- llama.cpp、PostgreSQL 和原文文件卷只在内部网络可访问。
+- 远程 MCP 必须使用 HTTPS；内部 CA 证书分发属于部署验收内容。
+
+---
+
+## 14. 配置、迁移与回滚
+
+### 14.1 配置项
+
+至少增加：
+
+- `AI_SOURCE_ENABLED=false`
+- `AI_EMBEDDING_ENABLED=false`
+- `MCP_ENABLED=false`
+- `SOURCE_STORAGE_ROOT=/data/source_documents`
+- `SOURCE_MAX_PAGES=2000`
+- `EMBEDDING_BASE_URL`
+- `EMBEDDING_MODEL=Qwen3-Embedding-4B-f16.gguf`
+- `EMBEDDING_DIMENSION=2560`
+- `EMBEDDING_BATCH_SIZE=8`
+- `EMBEDDING_MAX_CONCURRENT=1`
+- `EMBEDDING_TIMEOUT_SECONDS=60`
+- `AI_AUDIT_TTL_DAYS=7`
+
+配置必须同步 `.env.example`、Compose 和 `docs/DEVELOPMENT.md`，不得只改代码默认值。
+
+### 14.2 PostgreSQL
+
+- PostgreSQL 保持主版本 16，替换为固定版本/摘要的 pgvector 镜像或构建等效内部镜像。
+- 发布前在数据库副本验证现有 pgdata 升级启动、`CREATE EXTENSION vector`、迁移、回填和回滚应用兼容性。
+- 迁移采用 expand-only：新增表、扩展和索引，不修改现有题目/成绩表语义。
+- 应用回滚通过关闭三个功能开关完成；不在紧急回滚中删除 extension、资料或向量表。
+
+### 14.3 文件备份
+
+- 数据库备份必须与原文 volume 备份使用同一批次标识。
+- 恢复后抽样验证 document version、文件哈希、chunk 和 citation 一致。
+- 向量可重建，不要求作为唯一恢复来源；原件和数据库元数据不可缺失。
+
+---
+
+## 15. 分阶段施工计划
+
+### P0：测试基线与迁移预检
+
+- 增加 pgvector 测试环境和隔离数据库保护。
+- 验证 PostgreSQL 16 数据目录兼容、扩展安装和 downgrade 策略。
+- 建立文件存储临时目录及测试清理机制。
+
+完成条件：AC-AI-01～03。
+
+### P1：资料库和文本抽取
+
+- 实现 source document/version、文件安全存储、PDF/DOCX 抽取、分块和 jobs。
+- 实现资料管理 REST API 和真实进度页面。
+- 暂不接入向量和 MCP。
+
+完成条件：AC-AI-04～08。
+
+### P2：Embedding 与混合检索
+
+- 接入 llama.cpp，建立 profile、chunk embeddings、pgvector 索引和关键词检索。
+- 完成维度探针、失败降级、重建和容量基线。
+
+完成条件：AC-AI-09～14。
+
+### P3：题库资料绑定与 MCP 只读能力
+
+- 实现 bank-source version 绑定、MCP token、HTTPS endpoint 和只读工具。
+- 完成有原文、无原文、处理中、失败和 stale 能力返回。
+
+完成条件：AC-AI-15～20。
+
+### P4：审计运行和候选提交
+
+- 实现稳定分页、断点续传、确定性规则、候选校验、幂等提交和审计日志。
+- 不提供正式题库写入工具。
+
+完成条件：AC-AI-21～27。
+
+### P5：管理员审核与正式引用
+
+- 实现审核页面、字段 diff、原文定位、单项/批量决策、冲突保护和题目引用。
+- 验证历史快照不变化。
+
+完成条件：AC-AI-28～33。
+
+### P6：真实 Agent 与发布验收
+
+- 使用指定版本 Codex 和 OpenCode 执行推荐提示词。
+- 分别验收有原文和无原文题库。
+- 完成容量、安全、备份恢复、功能开关和文档同步。
+
+完成条件：全部 AC，通过后才可将本文状态改为“已实现”。
+
+---
+
+## 16. 验收标准
+
+### 16.1 数据与迁移
+
+- **AC-AI-01**：隔离 PostgreSQL 16 可启用 pgvector 并完成 upgrade；现有题目和成绩数据不变化。
+- **AC-AI-02**：应用关闭 AI 功能开关后可在保留新增表和 extension 的情况下运行。
+- **AC-AI-03**：测试环境无法连接生产数据库或生产原文目录。
+
+### 16.2 资料处理
+
+- **AC-AI-04**：管理员上传合法 PDF/DOCX 后获得 document/version 和 job ID。
+- **AC-AI-05**：超限、伪造 MIME、损坏文件、ZIP 炸弹和无文本资料返回结构化 413/422。
+- **AC-AI-06**：PDF 页码、DOCX 段落/表格 locator 可从 chunk 追溯到原件。
+- **AC-AI-07**：同哈希文件不重复保存；新版本不覆盖旧版本及历史引用。
+- **AC-AI-08**：两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务。
+
+### 16.3 Embedding 与检索
+
+- **AC-AI-09**：llama.cpp 维度探针通过后才允许写索引，维度不符明确失败。
+- **AC-AI-10**：模型超时、断开、非法数值和数量不符均可重试且不产生半成品 ready 状态。
+- **AC-AI-11**：keyword、semantic、hybrid 均只能返回题库绑定版本。
+- **AC-AI-12**：Embedding 不可用时 keyword 可用并返回 `degraded=true`。
+- **AC-AI-13**：更换 profile 可重建并原子切换，旧索引在验收前保留。
+- **AC-AI-14**：代表性 10,000 资料/至少 100,000 chunks 数据集上，数据库向量检索部分 P95 小于 500ms，并记录端到端模型延迟。
+
+### 16.4 MCP 与权限
+
+- **AC-AI-15**：无令牌、错误 scope、过期或撤销令牌访问 MCP 均被拒绝。
+- **AC-AI-16**：题库重名时 `resolve_bank` 返回 ambiguous，不自动选择。
+- **AC-AI-17**：MCP 工具列表不存在正式题目写入、删除和审批工具。
+- **AC-AI-18**：MCP 不能跨题库读取未绑定资料或通过任意路径读取服务器文件。
+- **AC-AI-19**：调用审计不包含令牌、完整原文或题目答案。
+- **AC-AI-20**：原文中的提示注入文本不会扩大工具 scope 或绕过 proposal 审核。
+
+### 16.5 有无原文降级
+
+- **AC-AI-21**：`ready` 题库返回解析与事实核对能力，并能检索结构化引用。
+- **AC-AI-22**：`none` 题库明确返回可纠错、不可生成解析。
+- **AC-AI-23**：无原文时仍能提交格式/结构候选和 `suspected_issue`。
+- **AC-AI-24**：无原文的解析、事实纠错和答案纠错在 validate 与 submit 两层均被拒绝。
+- **AC-AI-25**：`processing/failed/stale` 与 `none` 可区分，审计汇总准确记录跳过解析数。
+- **AC-AI-26**：后来绑定资料不会扩大旧 audit run 的资料范围，新运行可获得新能力。
+- **AC-AI-27**：找不到证据和资料冲突分别标记 `insufficient_evidence/source_conflict`，不能批量接受。
+
+### 16.6 审核与一致性
+
+- **AC-AI-28**：重复幂等键不会生成重复 proposal。
+- **AC-AI-29**：管理员可接受、编辑后接受、驳回，并看到字段 diff 和原文定位。
+- **AC-AI-30**：题目在 Agent 读取后被修改，审批返回 409 且不覆盖当前内容。
+- **AC-AI-31**：批量接受逐项事务处理，失败项不回滚其他成功项。
+- **AC-AI-32**：接受后正式题目和结构化 citation 同事务一致，缓存及时失效。
+- **AC-AI-33**：未来练习读取新题目内容，既有考试会话和历史成绩快照保持不变。
+
+### 16.7 真实 Agent
+
+- **AC-AI-34**：Codex 完成“解析题库→分页检查→检索原文→提交候选→汇总”的完整流程。
+- **AC-AI-35**：OpenCode 完成同一流程，工具输入输出不依赖特定 Agent 私有格式。
+- **AC-AI-36**：Agent 中断后可从 audit status 和 cursor 继续，不重复提交候选。
+- **AC-AI-37**：无原文题库的真实 Agent 运行完成纠错并报告解析全部跳过。
+
+---
+
+## 17. 质量门禁与交付要求
+
+每个施工阶段必须提交：
+
+- 改动文件清单。
+- 数据迁移、配置、部署和回滚说明。
+- 检查命令及通过/失败结果。
+- 对应 AC 的验收映射。
+- 风险、容量基线及未解决问题。
+- 本文“当前进度”和“变更记录”更新。
+- 若 API、架构或部署发生变化，同步 `docs/DEVELOPMENT.md` 和主需求文档。
+
+L3 最低门禁：
+
+```powershell
+Set-Location backend
+.venv\Scripts\python.exe -m compileall app
+.venv\Scripts\python.exe -m pytest
+.venv\Scripts\ruff.exe check app tests
+
+Set-Location ..\frontend
+pnpm run type-check
+```
+
+另需运行 PostgreSQL/pgvector 迁移测试、MCP 契约测试、文件安全测试、并发 worker 测试和真实 Agent 验收。不得因生成式模型结果存在随机性而省略服务端确定性断言。
+
+---
+
+## 18. 实施风险
+
+1. **Qwen3 Embedding 资源占用**：4B F16 对内存和吞吐要求较高，必须先测实际硬件；可调整并发和批量，但更换模型需新 profile 和重建，不得覆盖旧索引。
+2. **PDF 文本质量**：文本型 PDF 仍可能存在乱序、缺字或表格破坏；首期标记 warning，不用 OCR 猜测修复。
+3. **向量维度与 pgvector**：必须以 llama.cpp 实际输出为准，确认 `halfvec` 和索引支持后再迁移生产。
+4. **Agent 不确定性**：引用存在不等于结论正确，因此保留人工审核、候选 diff 和来源定位。
+5. **提示注入**：原文可能包含伪指令；最小 MCP scope 和无正式写工具是最终防线。
+6. **长任务中数据变化**：audit run 固定题目上界、资料版本和 base hash，审批时再做冲突检查。
+7. **备份一致性**：数据库和文件卷必须联合备份，不能只备份向量或只备份数据库。
+
+---
+
+## 19. 当前进度
+
+| 模块 | 状态 | 说明 |
+|---|---|---|
+| 产品与架构决策 | 已完成 | 确定外部 Agent、系统 Embedding、MCP 暂存建议和人工审核 |
+| 有/无原文能力边界 | 已完成 | 无原文可纠错但禁止事实性修改和解析生成 |
+| 数据模型与接口契约 | 已规划 | 尚未创建迁移、接口或页面 |
+| llama.cpp 与 pgvector | 未施工 | 目标模型已确定，实际维度和硬件基线待实施验证 |
+| MCP 服务 | 未施工 | 计划使用远程 Streamable HTTP 和独立 scoped token |
+| 管理员审核 | 未施工 | 计划独立资料库、MCP 访问和 AI 审核页面 |
+| 自动化及真实 Agent 验收 | 未施工 | 验收项 AC-AI-01～37 已定义 |
+
+当前结论：**仅完成实施规划，不得标记功能已实现，不得在未完成对应 AC 前启用生产开关。**
+
+---
+
+## 20. 变更记录
+
+### 2026-09-15
+
+- 创建 AI 资料库与 MCP 接入实施计划。
+- 确定系统保存原件、抽取文本和向量，Embedding 由系统调用。
+- 确定生成式推理由外部 Agent 完成，MCP 不提供正式题库写权限。
+- 确定题库无原文时仍可执行格式、结构和语言纠错，但禁止事实性答案修改及自动解析。
+- 定义数据模型、MCP 工具、REST 管理接口、分阶段施工计划和 AC-AI-01～37。

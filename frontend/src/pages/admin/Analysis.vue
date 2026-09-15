@@ -168,7 +168,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useUserStore } from '../../store/user'
 import http from '../../services/http'
 import type { AnalysisDashboard, AnalysisQuestion, Question, QuestionBank } from '../../types'
@@ -189,6 +189,12 @@ function typeLabel(t: string): string {
 
 const store = useUserStore()
 const loading = ref(false)
+let fetchController: AbortController | null = null
+let reviewController: AbortController | null = null
+const lifecycleController = new AbortController()
+let fetchTimer: ReturnType<typeof setTimeout> | null = null
+let inFlightKey: string | null = null
+let inFlightPromise: Promise<void> | null = null
 const generating = ref(false)
 const reviewVisible = ref(false)
 const reviewLoading = ref(false)
@@ -271,26 +277,57 @@ async function viewQuestion(row: AnalysisQuestion) {
   reviewQuestion.value = null
   reviewVisible.value = true
   reviewLoading.value = true
+  reviewController?.abort()
+  const controller = new AbortController()
+  reviewController = controller
   try {
-    const res = await http.get<Question>(`/questions/${row.question_id}`)
+    const res = await http.get<Question>(`/questions/${row.question_id}`, { signal: reviewController.signal })
     reviewQuestion.value = res.data
+  } catch (error) {
+    if (!controller.signal.aborted) throw error
   } finally {
-    reviewLoading.value = false
+    if (!controller.signal.aborted) reviewLoading.value = false
   }
 }
 
-async function fetchData() {
+function scheduleFetch() {
+  if (fetchTimer) clearTimeout(fetchTimer)
+  fetchTimer = setTimeout(() => { void runFetchData() }, 300)
+}
+
+function fetchData() {
+  scheduleFetch()
+}
+
+async function runFetchData() {
+  const key = String(bankFilter.value ?? '')
+  if (inFlightPromise && inFlightKey === key) return inFlightPromise
+  fetchController?.abort()
+  const controller = new AbortController()
+  fetchController = controller
+  inFlightKey = key
   loading.value = true
-  try {
+  const promise = (async () => {
     const params = { bank_id: bankFilter.value ?? undefined }
     const [dashRes, structRes] = await Promise.all([
-      http.get('/analysis/dashboard', { params }),
-      http.get('/analysis/bank-summary', { params }),
+      http.get('/analysis/dashboard', { params, signal: controller.signal }),
+      http.get('/analysis/bank-summary', { params, signal: controller.signal }),
     ])
+    if (controller.signal.aborted) return
     dash.value = dashRes.data
     struct.value = structRes.data
+  })()
+  inFlightPromise = promise
+  try {
+    await promise
+  } catch (error) {
+    if (!controller.signal.aborted) throw error
   } finally {
-    loading.value = false
+    if (inFlightPromise === promise) {
+      inFlightPromise = null
+      inFlightKey = null
+    }
+    if (!controller.signal.aborted) loading.value = false
   }
 }
 
@@ -314,12 +351,24 @@ async function generateBank() {
 }
 
 onMounted(async () => {
-  const bankRes = await http.get<QuestionBank[]>('/banks')
-  banks.value = bankRes.data
-  const defaultBankId = preferredBankId(banks.value)
-  bankFilter.value = defaultBankId
-  genForm.sourceBankId = defaultBankId
-  await fetchData()
+  try {
+    const bankRes = await http.get<QuestionBank[]>('/banks', { signal: lifecycleController.signal })
+    if (lifecycleController.signal.aborted) return
+    banks.value = bankRes.data
+    const defaultBankId = preferredBankId(banks.value)
+    bankFilter.value = defaultBankId
+    genForm.sourceBankId = defaultBankId
+    await runFetchData()
+  } catch (error) {
+    if (!lifecycleController.signal.aborted) throw error
+  }
+})
+
+onUnmounted(() => {
+  if (fetchTimer) clearTimeout(fetchTimer)
+  fetchController?.abort()
+  reviewController?.abort()
+  lifecycleController.abort()
 })
 </script>
 

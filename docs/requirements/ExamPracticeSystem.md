@@ -18,6 +18,16 @@
 - 练习完成后展示总结（正确数、错误数、正确率），可继续练习或返回首页
 
 ---
+
+### 2026-09-14 G1-G5 变更记录
+
+- 交卷接口现在要求 `expected_revision` 为非负整数；缺失字段在请求校验阶段返回 422，旧版本返回 409 `DRAFT_CONFLICT`，不会覆盖服务端草稿或生成成绩记录。
+- 到期结算 worker 改为逐条锁定、逐条事务提交，失败会隔离并在下一轮重试，同时输出领取/成功/隔离/失败及延迟指标。
+- 统计排行榜、管理员看板和个人看板在 facts 读取开关开启时改用 `answer_facts` SQL 聚合；旧 JSON 聚合仅作为回滚路径。
+- 练习会话创建增加用户级 advisory lock；单题作答题库查询改为按实际 bank_id 的列投影。
+- Alembic 024 在唯一索引前增加重复 `session_id` 只读预检，重复时中止迁移并提示人工处理。
+
+验收：后端 compileall、57 项 unittest、Docker backend build、API smoke、统计入口 200 和 Alembic 027 head 已通过；G6 工具链、三浏览器时间及生产容量验收待完成。
 ### 2.1 用户系统
 - 用户注册 / 登录 / 登出（登录注册同页面切换）
 - 权限管理：
@@ -441,15 +451,23 @@
 
 ## 8. 当前进度与变更记录
 
+> 2026-09-13 OPT-06 已完成代码施工：自动组卷新增剪枝搜索与均衡分布筛选；新增 `POST /exams/compose-preview` 签名预览凭证，创建/编辑自动试卷校验用户、配置、有效期和实时库存，库存变化返回 409；前端组卷对话框支持预览、重新随机及分布明细。待浏览器端交互和边界 token 验收。
+
+> 2026-09-14 F4/F5 代码施工完成：练习会话默认创建只取题目 ID/题型，作答使用服务端幂等键并将历史记录、错题和会话答案放在同一事务；选择题创建、编辑、导入预览和最终导入统一校验答案非空、唯一及 options 归属，审计脚本区分阻断问题与旧客户端 warning。F3 统计兼容接口也已纳入统一缓存/并发保护。F3 的 AC-FIX-11～14、F4 的 AC-FIX-15～19 及 F5 的导入边界验收已通过；F5 的 47 条旧客户端逗号选项 warning 仍需管理员决定处置。
+
+> 2026-09-14 F3 运行验收补充：Docker Desktop 混合探针同时发起 30 个 `/pk/rankings` 请求和业务写入，统计与业务请求均返回 2xx。练习保存 P95 为 0.2821 秒（统计 P95 0.2399 秒），重复考试交卷 P95 为 0.2736 秒（统计 P95 0.2494 秒），均低于 500ms 门禁。压力脚本新增 `--business-body-file`，规避 PowerShell JSON 引号转义；探针会话已定向删除。并发超限 429/Retry-After 与写入失效可见性已补验，F3 AC-FIX-11～14 全部通过。
+
 ### 当前进度
 | 模块 | 状态 | 说明 |
 |------|------|------|
-| 用户系统 | 已实现 | 注册/登录/JWT 认证、access/refresh token 自动续期、交卷状态恢复、管理员用户管理 |
+| 优化专项施工计划 | 第四轮复审后继续施工，暂缓发布 | 当前执行基线为 `Review4ConstructionPlan.md` S0～S6、AC-REV4-1～28；优先修复分题库排行榜语义和非空全题库 CI，再完成有界 SQL、真实并发/迁移、三浏览器业务回归和生产容量签字 |
+| 用户系统 | 已实现 | 注册/登录/JWT 认证、access/refresh token 自动续期、服务端 token_version 撤销、强制改密门禁、交卷状态恢复、管理员用户管理 |
 | 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览、题目去重、Word → CSV 半自动转换；支持管理员自定义题库顺序和默认题库；手动创建/编辑题目保留 bank_id |
-| 组卷与练习 | 已实现 | 题库归属、手动/自动组卷、按总分100计算自动题数、自动抽题、按题型分组导航、计时、交卷、结果回顾；正式考试通过 session 固定题目和服务端截止时间 |
-| 考试会话与答案安全 | 已实现 | `/start` 创建服务端会话并冻结题目/答案/解析/分值；开始考试响应隐藏答案和解析，提交后按服务端快照返回结果 |
-| 历史成绩与统计一致性 | 已实现 | 迁移 014 回填旧 Attempt 题目快照，迁移 017 增加用户/试卷/题库/练习题目历史快照；删除实体不会删除成绩、练习题数、分析和排行榜来源 |
-| 练习记录与数据完整性 | 已实现 | 练习记录服务端重判并与错题更新同事务提交；`event_id` 幂等；题库被题目或试卷引用时禁止删除；管理员初始/重置密码首次登录必须修改 |
+| 上传安全边界 | 代码及运行验收通过，待归档 | CSV/XLSX/TXT/DOCX 分块读取、MIME/ZIP 防护、解压/条目/行数上限；Nginx 与前端选择器统一 10 MiB；直连及代理超限/损坏文件已实测返回结构化 413/422 |
+| 组卷与练习 | 部分实现，待专项验收 | 自动组卷已改为均衡候选随机并增加签名预览；练习会话默认创建仅扫描 ID/题型并分页取正文，服务端幂等和单事务已施工，F4 AC-FIX-15～19 已验收，F5 导入/存量审计仍待验收 |
+| 考试会话与答案安全 | F1/F2 专项验收通过，待归档 | `/start`、唯一活动会话、统一结算服务、到期草稿结算、Attempt.answers 最终答案快照，以及草稿 revision 乐观锁、双标签页冲突处理和标记恢复均已通过 AC-FIX-1～10 |
+| 历史成绩与统计一致性 | 修复中，facts 双写开启/读取关闭 | 全局对账通过，但 `bank_id=553` 的总分、平均分和 activity 新旧不一致；旧路径漏计题库白卷，facts activity 存在历史事实归属/覆盖缺口。迁移已到030，逐题库对账完成前不得开启 facts 读取 |
+| 练习记录与数据完整性 | 部分实现，待专项验收 | 服务端重判、结构化多选、答案归属校验、服务端固定幂等键及 PracticeAttempt/Wrong/session.answers 单事务已施工；F4 大库/并发已验收，F5 仍需导入和存量审计验收 |
 | 试卷创建 | 已实现 | 用户/管理员均可选择题库并配置题型、题数、分值，总分校验为 100 |
 | 试卷删除、重命名与组卷配置编辑 | 已实现 | 用户可删除/重命名自己的试卷；管理员可删除/重命名任意试卷；管理员或创建者可编辑 sections、自动组卷和打乱选项；删除时清理组卷结构，但 attempts 通过 SET NULL 保留历史成绩 |
 | 前端中文本地化 | 已实现 | 题型英文→中文映射、角色/状态中文、ID→编号、格式提示中文、Python 标签等 |
@@ -457,7 +475,7 @@
 | 暗色模式左侧栏修复 | 已实现 | 考试/练习/浏览左侧题号列表颜色改用 CSS 变量，适配黑夜/护眼模式 |
 | 默认题库与排序 | 已实现 | 迁移 016 增加题库顺序/默认标记；管理员可在题库管理页调整顺序和默认题库，用户选择器读取该配置；不再自动创建名为“默认题库”的业务题库 |
 | 错题本 | 已实现 | 自动记录、并发安全重复计数、掌握状态复位、按题库筛选、删除、重练；列表可查看题目、答案、解析和错题记录，并提交知识补充 |
-| 排行榜 | 已实现 | 左栏（按题库筛选）：总分/平均分/正确率/练习题数；右栏（全局）：贡献榜/活跃度榜；正确率合并考试+练习，最低10题门槛 |
+| 排行榜 | 已实现主体，分题库统计修复中 | 左栏按题库筛选、右栏全局榜卡和最低答题门槛已实现；第四轮复审确认 bank 553 总分/平均分/activity 新旧不一致，按 AC-REV4-4～12 修复和逐题库对账 |
 | 个人看板 | 已实现 | 上排全局总览统计卡片（含练习题数）+ 下方题库筛选器 + 选中题库统计卡片（含练习题数）+ 题型正确率 + 得分历史 |
 | 自由练习 | 已实现 | 选择题库、按题型筛选（默认全量）、按答案选项筛选（单选题支持多选）、顺序/乱序、逐题即时反馈、左栏题目列表回溯、总结页 |
 | 背题模式 | 已实现 | 选择题库、按题型筛选（默认全量）、按答案选项筛选（单选题支持多选）、逐题浏览查看答案与解析、知识补充 |
@@ -469,10 +487,10 @@
 | 通知与公告 | 已实现 | 知识补充提交自动提醒管理员，采纳/驳回自动通知提交用户并展示审批意见；管理员可发布全局公告，用户通过顶部通知中心查看、单条标记或一键全部已读；未读红点采用固定触发区，不参与顶部布局挤占 |
 | 更新日志 | 已实现 | 所有登录用户可查看结构化版本更新记录；页面使用主题变量适配白天/黑夜/护眼模式 |
 | 需求与 BUG 反馈 | 已实现 | 所有登录用户可浏览全部提报、提交 BUG/功能需求并留言；管理员可处理状态、回复并通过站内通知反馈 |
-| 时间与操作记录 | 已实现 | 数据库连接、Docker PostgreSQL 会话、后端日志和前端时间展示统一使用 `Asia/Shanghai`；历史 `timestamptz` 数据无需迁移，公告时间输入也按北京时间解析 |
+| 时间与操作记录 | 基础契约已实现，待真实页面三浏览器验收 | 代码、PostgreSQL和运行实例统一使用 `Asia/Shanghai`，时间工具单测通过；Playwright 当前仅直接测试 `Intl`，仍需在非北京时间的三浏览器断言真实应用页面 |
 | 部署 | 已实现 | Docker Compose 部署，前端访问端口 4074 |
 | 自动初始化 | 已实现 | 后端启动时自动执行 Alembic 迁移（`alembic upgrade head`）+ 数据回填 + 种子管理员；初始密码由 `ADMIN_PASSWORD` 提供，首次登录强制修改 |
-| 左侧导航栏滚动适配 | 已实现 | 考试/练习/背题模式左侧题目栏增加 max-height + overflow-y 滚动，sticky 定位 |
+| 左侧导航栏滚动适配 | 功能已实现，自动化证据待补 | 共享导航已窗口化、支持题型分组和四/五位题号；历史 Edge canary 有通过记录，但当前 Playwright 未覆盖1000/5000/10000题、375px视口、DOM上限和横向溢出，按 AC-REV4-22～25补齐 |
 | 交卷按钮位置优化 | 已实现 | 考试模式交卷按钮从页面底部移至顶部栏 |
 | 错题本一键清空 | 已实现 | 新增「清空错题」按钮 + 后端 DELETE /users/{id}/wrongs 批量删除 |
 | 错题记录机制优化 | 已实现 | 前端未作答题目（未选选项/未填空）不再计入错题本 |
@@ -492,7 +510,7 @@
 | 创建试卷题数保护 | 已实现 | 创建试卷对话框显示所选题库各题型可用题数，配置题数超限时红色警告并禁止创建（后端 `create_exam` 原有 400 校验兜底） |
 | 官方试卷成绩查看 | 已实现 | 组卷列表官方试卷段新增「成绩」按钮（仅管理员），弹窗展示参与人数、平均分和全员成绩排名（复用 GET /exams/{id}/rankings） |
 | 易错题库生成修复 | 已实现 | `POST /analysis/generate-bank` 将命中的易错题目复制进新题库（原题库不动），不再产生空壳题库；`source_config` 继续记录分析源与来源题目 ID |
-| 多选题答案判分/展示修复 | 已实现 | 历史详情（GET /attempts/{id}）、成绩 CSV 导出、交卷响应统一改用原始 JSON 值判分，多选数组不再因 `str()` 变成 Python repr 导致恒判错；展示层序列化为逗号分隔文本（前端已兼容） |
+| 多选题答案判分/展示修复 | 代码已施工，待数据闭环 | 新提交使用数组契约并统一服务端重判；创建/编辑/导入已拒绝空、重复及不属于 options 的答案，审计阻断问题为 0；发布前以最新审计为准，最近记录为68条旧客户端逗号选项 warning，需管理员逐条修订或具名风险接受 |
 | 组卷重复题型校验 | 已实现 | `POST /exams` 拒绝含重复 `question_type` 的 sections，保证按题型取每题分值时总分恒等于配置总分 |
 | 学情分析活跃用户口径修复 | 已实现 | `/analysis/dashboard` 带 bank_id 筛选时，练习侧与考试侧口径一致：仅命中该题库题目的练习记录才计入活跃用户 |
 | 错题重练知识补充 | 已实现 | 错题本重练模式与练习/考试/背题模式对齐：每题作答并即时反馈后展示 Markdown 解析，并可提交知识补充（复用 `SupplementSubmit.vue`，按题号 key 隔离编辑状态）；后端接口无需改动 |
@@ -500,18 +518,23 @@
 ### 待验收与风险
 | 项目 | 状态 | 说明 |
 |------|------|------|
-| 核心 API 自动化验收 | 已补充 | `scripts/smoke-api.py` 已覆盖核心 API 链路及本次修复专项；前端视觉交互与计时器 AC18-AC22 仍需浏览器手工验收 |
+| 核心 API 自动化验收 | 已补充但未闭环 | `scripts/smoke-api.py` 与后端单测覆盖基础链路；CI facts 对账目前只检查全局且缺少非空业务 fixture，PostgreSQL worker/迁移专项和前端核心 Playwright 场景仍需按 AC-REV4 补齐 |
 | README/开发文档一致性 | 已整理 | 2026-05-24 已统一启动端口、默认账号、自动建表说明和文档职责 |
 | 局域网并发验证 | 待实测 | 需求目标为几十人同时使用，需在真实部署环境或压测环境验证 |
-| 迁移机制 | 已改进 | 已用 Alembic 版本化迁移替代 `_migrate()`；迁移 013/014 提供考试会话、提交快照、错题唯一约束、练习事件幂等、旧成绩回填、题库引用保护和首次改密标记 |
+| 迁移机制 | 已改进 | 已用 Alembic 版本化迁移替代 `_migrate()`；迁移 013/014 提供考试会话、提交快照、错题唯一约束、练习事件幂等、旧成绩回填、题库引用保护和首次改密标记；022/023 增加考试草稿与大题量练习会话，024 约束每个考试 session 至多一条 Attempt |
 | 答题页布局自适应 | 已优化 | 2026-05-28 考试/练习/背题/历史详情页面侧栏宽度改用 `clamp()` 响应式，题号网格改用 `auto-fill`，充分利用横向空间 |
+| 2026-09-15 第四轮复审 | 发布阻断 | 分题库排行榜、全题库非空CI、有界统计SQL、真实worker/迁移、三浏览器业务场景、warning处置和生产容量均未全部通过；执行 `Review4ConstructionPlan.md` S0～S6 |
+| 运行时性能基线 | 开发机只读基线已有，生产副本待实测 | 开发机30/100并发统计无5xx，但facts路径仍物化无界ID/用户集合；需在脱敏生产副本同时记录统计与交卷P50/P95/P99、连接池、RSS、429/5xx和worker积压恢复 |
 
 ### 任务记录模板
 后续每次开发或修复任务完成后，按以下格式追加记录：
 
 | 日期 | 任务 | 等级 | 改动文件 | 检查命令及结果 | 验收映射 | 风险/后续 |
 |------|------|------|----------|----------------|----------|-----------|
+| 2026-09-15 | 第四轮只读复审并生成最新施工基线 | L3（文档） | `README.md`、`docs/requirements/{Review4ConstructionPlan.md,FutureImprovements.md,ExamPracticeSystem.md}`、`docs/DEVELOPMENT.md` | 复审证据：compileall/Ruff/生产构建/pip-audit/Vitest通过；unittest 64项（61通过/3跳过）；pytest 61 passed/3 skipped；`bank_id=553` verifier非零且三榜不一致；文档完成后执行 `git diff --check` | AC-REV4-1～28施工基线；本次仅生成施工文档，不代表代码问题已修复 | 继续保持 facts writes=true/reads=false；禁止在业务库执行造数、迁移破坏性测试或压力写入 |
 | YYYY-MM-DD | 简述任务 | L1/L2/L3 | 文件列表 | 命令：通过/失败原因 | ACx/手工验证项 | 无/具体风险 |
+| 2026-09-12 | 将用户反馈和全项目审计整理为完整优化施工基线：定义 14 个风险、14 个 OPT 子任务、数据/API 契约、分批顺序、迁移回滚、性能目标和验收总矩阵 | L3（文档） | docs/requirements/{OptimizationConstructionPlan.md,FutureImprovements.md,ExamPracticeSystem.md}、README.md | `git diff --check`、文档入口/标题/问题编号检查：通过 | AC-OPT00～AC-OPT13 施工基线；本次只交付计划，不代表功能已完成 | Docker Desktop 未运行，真实数据性能基线和所有代码级 AC 均需后续逐任务执行 |
+| 2026-09-12 | OPT-01 多选判分与错题 streak：多选答案改为结构化数组传输，保留历史字符串兼容；创建/编辑/导入拒绝重复选项；普通练习答对与答错在同一事务更新 Wrong 状态；新增只读题目完整性审计 | L2 | backend/app/{api/v1/{analysis.py,questions.py},schemas/question.py,services/answers.py}、backend/tests/{__init__.py,test_answers.py}、frontend/src/pages/{PracticeSession.vue,Wrongs.vue}、scripts/{audit_question_integrity.py,smoke-api.py}、backend/{pyproject.toml,uv.lock}、docs/* | `backend/.venv/Scripts/python.exe -m compileall -q app ../scripts/audit_question_integrity.py`：通过；`python -m unittest discover -s tests -v`：通过（12 项）；`python -m py_compile scripts/smoke-api.py`：通过；前端 `corepack pnpm run type-check`：通过；`corepack pnpm run build`：通过；`uv lock --check`：通过；`docker compose config --quiet`：通过；Docker backend/frontend 重建：通过；`smoke-api.py`（含逗号选项、导入重复校验、streak）：通过；历史快照/知识补充/解析回归：通过；`git diff --check`：通过 | AC-OPT01-1～AC-OPT01-6 已由单元测试、API smoke 和代码检查覆盖；真实浏览器交互验收待补 | 构建提示既有大 chunk 警告；审计脚本只读输出，需管理员确认后人工修复异常题目；尚未进行并发压力测试 |
 | 2026-09-09 | 错题详情与知识补充入口、管理员待审批提示 | L2 | backend/app/api/v1/supplements.py、frontend/src/components/QuestionReviewDialog.vue、frontend/src/pages/Wrongs.vue、frontend/src/pages/admin/Analysis.vue、frontend/src/pages/admin/AdminSupplements.vue、frontend/src/App.vue、scripts/test_supplement.py、docs/* | `compileall`：通过；`pnpm run type-check`：通过；`pnpm run build`：通过；`docker compose build backend`：通过；Alembic `015 (head)`：通过；健康检查：通过；专项 `test_supplement.py`：通过（包含待审批数量接口）；`git diff --check`：通过 | AC31；错题本/学情分析详情和管理员导航角标需浏览器人工验收 | 导航角标按 30 秒轮询更新；测试数据未自动清理 |
 | 2026-09-09 | 统计与历史数据保留：新增用户/试卷/题库/题目快照，删除实体不再清除考试成绩和自由练习记录；统计、个人看板、管理员看板、排行榜统一按历史快照聚合；组卷排行榜每个用户取最佳成绩；统一每题 `score` 为实际得分并增加 `max_score` | L3 | backend/alembic/versions/017_historical_learning_snapshots.py、backend/app/services/history.py、backend/app/{api/v1/{analysis.py,attempts.py,exams.py,rankings.py,supplements.py,users.py},models/{attempt.py,exam.py,knowledge_supplement.py,practice_attempt.py},schemas/{attempt.py,supplement.py}}、frontend/src/{pages/AttemptDetail.vue,types/index.ts}、scripts/test_historical_snapshots.py、docs/* | `compileall`：通过；`pnpm run type-check`：通过；Alembic `017 (head)`：通过；`smoke-api.py`：通过；`test_historical_snapshots.py`：通过；`test_supplement.py`：通过；`test_explanation_comments.py`：通过；组卷排行重复用户回归：通过；`git diff --check`：通过 | AC15-AC17、AC26-AC28；补充验收：删除用户/试卷/题目/题库后历史详情、题目分析、题库筛选、练习榜仍保留；每题错误得分为 0，`max_score` 保留满分 | Docker 镜像重建已成功；测试数据未自动清理 |
 | 2026-09-09 | 补充试卷删除后的个人数据回归：删除试卷后，在用户仍存在时验证个人看板的考试次数、总分、题库统计和学情分析考试次数仍保留 | L2 | scripts/test_historical_snapshots.py、docs/DEVELOPMENT.md、docs/requirements/ExamPracticeSystem.md | `test_historical_snapshots.py`：通过；`git diff --check`：通过 | 试卷删除不影响个人页面和相关统计 | 测试数据未自动清理 |
@@ -570,6 +593,10 @@
 | 2026-08-06 | 导出接口 500 修复 + 导出按钮移入成绩弹窗：`export_exam_results` 误用 `a.answers not in accuracy_by_user`（dict 不可哈希触发 TypeError），改为 `a.user_id not in accuracy_by_user`；官方试卷操作列移除「导出成绩」按钮，移至「成绩」弹窗 footer | L2 | backend/app/api/v1/exams.py、frontend/src/pages/ExamList.vue、docs/* | 后端 compileall：通过；前端 type-check：通过；API 实测 GET /exams/10/export 返回 200 且 CSV 内容正确 | 手工验证：成绩弹窗内导出 CSV 下载正常；操作列按钮布局正常 | 无 |
 
 ### 变更记录
+
+| 2026-09-13 | OPT-06 自动组卷均衡随机与预览 | L3 | `backend/app/api/v1/exams.py`、`backend/app/schemas/exam.py`、`frontend/src/pages/ExamList.vue`、`backend/tests/test_exam_composition.py`、`scripts/smoke-api.py` | 后端剪枝搜索、100 分/库存校验、`composition_token` 预览确认；前端预览表格与重新随机 | AC-OPT06-1/2/3/4 已由单元测试、构建和 smoke 覆盖；AC-OPT06-5/6 待补 token 边界与库存并发验收 | 大库存极端分值组合仍需性能基线；浏览器人工验收待执行 |
+| 2026-09-14 | OPT-01/F5 选择题答案完整性校验 | L3 | `backend/app/services/answers.py`、`backend/app/api/v1/questions.py`、`scripts/audit_question_integrity.py`、`backend/tests/test_answers.py`、docs/* | `compileall`：通过；后端 unittest 41 项：通过；Docker backend 重建与 API smoke：通过；创建/编辑非法答案实测 400 结构化错误；审计运行库阻断问题 0、warning 47 | AC-FIX-20/21 已由共享函数、单元测试和 CRUD 实测覆盖；AC-FIX-22 已输出只读审计报告，需管理员确认 warning 处置后归档 | 审计发现 47 条旧客户端逗号选项 warning，未自动修改存量题；导入 multipart 预览/最终导入浏览器验收待补 |
+| 2026-09-14 | OPT-11/OPT-13 Docker 运行验收与回填 | L3 | `scripts/backfill_answer_facts.py`、`scripts/verify_answer_facts.py`、`backend/app/services/statistics_facts.py`、`backend/alembic/versions/027_answer_fact_content_snapshot.py`、`docs/*` | Alembic `027 (head)`；answer_facts 当前 1,302 条，覆盖 568 exam + 470 practice rows，旧新统计 1,302 answered items/539 questions 全指标一致；facts 开关 canary 双开后 API smoke 通过；统计 100 路并发全 200（P95 0.80s）；上传直连/代理超限均 413，伪造 MIME/损坏 XLSX 422，ZIP 炸弹/100,001 行 CSV 413；后端 56 项 unittest（兼容开关关闭）通过、compileall/脚本 py_compile 通过 | AC-OPT11-1/2/3、AC-OPT13-1/2/3；回填脚本改为 ID 分页和派生列 upsert，旧无快照练习可重建且重复运行幂等；题干快照保持历史一致 | 本地 canary 已开启两个 facts 开关；生产需先在副本回填并对账再切读；浏览器人工验收和生产并发上传内存峰值仍待执行 |
 | 日期 | 变更内容 |
 |------|---------|
 | 2026-09-03 | 修复兼容旧客户端的 `GET /exams/{id}/questions` 答案泄露：仍返回随机题目、选项和分值，但答案与解析统一脱敏；API smoke 新增对应断言。 |
@@ -778,6 +805,13 @@
 
 ---
 
+### 2026-09-13 OPT-09 大题量会话化与按需加载（阶段性交付，待修复）
+
+- 新增 `practice_sessions` 与 Alembic 023，配置提交后由服务端固定题目 ID/题型顺序并保存筛选条件、选项随机种子、答案状态和过期时间；默认单用户 3 个活动会话、120 分钟 TTL、每页 50 题。
+- 新增会话创建、元数据、按索引分页、单题判分和删除接口。创建响应不包含题目全文；练习模式提交前隐藏答案，提交后由服务端判分并返回答案/解析；背题模式分页直接返回答案。
+- 练习/背题配置及答题页改用会话化接口，前端只保留全量题号元数据，当前页按需获取并预取相邻页；页请求去重与导航序号避免快速跳转时旧响应覆盖当前题。旧查询参数链接仍可兼容创建新会话。
+- 复审结论：分页正文与固定顺序已经实现，但创建会话仍全量加载候选 options/answer，客户端可覆盖 event_id，PracticeAttempt/Wrong 与 session.answers 未在同一事务；状态退回待修复，对应 AC-FIX-15～19。
+
 ## 10. 附加说明
 - 所有功能需局域网内可访问
 - 支持多用户同时操作（PostgreSQL 事务保障并发）
@@ -817,4 +851,207 @@
 | 2026-09-10 | 优化首页与统计页面响应，并统一多选答案逐项换行展示：`/about` 采用 5 秒进程内缓存和非阻塞 CPU 采样；个人/管理员看板复用已解析的历史快照；题库去重详情、考试结果、错题/练习/背题和知识审批统一使用答案格式化工具 | L3 | backend/app/api/v1/{about.py,analysis.py,questions.py,users.py}、frontend/src/{App.vue,utils/{time.ts,answers.ts},components/QuestionReviewDialog.vue,pages/{BrowseSession.vue,ExamDetail.vue,PracticeSession.vue,Wrongs.vue,admin/{Questions.vue,AdminSupplements.vue}}}、docs/* | `docker compose up -d --build backend frontend`：通过；`/about` 首次约 55ms、缓存请求约 8ms；最终逐项接口：`/about` 23ms、`/analysis/dashboard` 27ms、`/analysis/questions` 26ms、`/analysis/admin-dashboard` 27ms、个人看板 38ms、排行榜汇总 22ms；`compileall`、`pnpm run type-check`、`docker compose config --quiet`、`git diff --check`、smoke/知识补充/历史快照/解析快照回归：全部通过 | AC：首页统计加载、统计页响应和多选答案可读性；首页资源采样不再阻塞请求；删除用户/题库后的历史统计口径保持不变 | 首页/统计页尚需真实内网多用户并发压测；浏览器主题及多选换行建议人工验收 |
 | 2026-09-10 | 完善日志系统并在管理员健康页增加日志查看/导出：修复 Alembic 覆盖应用日志配置，统一应用与 Uvicorn 日志格式和北京时间；增加最近 5000 条内存环形日志、限定数量 API、自动滚动日志面板和纯文本导出；Docker 日志按 10 MB × 3 轮转；PostgreSQL 设置 `log_timezone=Asia/Shanghai`；移除题库导入日志中的答案、解析和 SQL 参数 | L3 | backend/{alembic/env.py,app/{main.py,api/v1/about.py,api/v1/questions.py,core/logging_config.py}}、docker-compose.yml、frontend/src/pages/admin/AdminHealth.vue、scripts/smoke-api.py、docs/* | `docker compose up -d --build backend frontend`：通过；容器实测应用/Uvicorn 请求日志和北京时间显示正常；`SHOW timezone/log_timezone` 均为 `Asia/Shanghai`；`compileall`、`pnpm run type-check`、`py_compile smoke-api.py`、`docker compose config --quiet`、`git diff --check`：通过；smoke/知识补充/历史快照/解析快照回归：全部通过；日志接口限流、管理员导出、普通用户 403：通过 | AC42；健康页默认自动滚动、可暂停、可选 100/200/500/1000 条并可导出 `.log`；应用日志不再被迁移配置吞掉，题库敏感内容不写入日志 | 内存日志仅覆盖当前后端进程，多个 worker 日志不汇总；浏览器视觉和长时间轮转效果仍建议人工验收 |
 
-最后更新：2026-09-10
+| 2026-09-12 | 实施 OPT-02 鉴权/JWT 生命周期加固：users 增加 `token_version`（迁移 021）；JWT 统一包含 `sub/type/exp/iat/ver` 并在每次受保护请求校验用户和版本；密码修改、管理员重置和申请处理递增版本并撤销旧 token；强制改密用户访问业务接口返回 403 `PASSWORD_CHANGE_REQUIRED`；修改密码返回新 access/refresh token 对；补充鉴权单元测试和 smoke 回归 | L3 | backend/app/{core/security.py,models/user.py,api/v1/{users.py,about.py,analysis.py,attempts.py,banks.py,exams.py,feedback.py,notifications.py,questions.py,rankings.py,supplements.py,wrongs.py}}、backend/alembic/versions/021_add_token_version_to_users.py、backend/tests/test_security.py、frontend/src/{App.vue,services/http.ts,store/user.ts}、scripts/smoke-api.py、docs/* | `compileall`：通过；后端 unittest 17 项：通过；Docker backend/frontend 构建：通过；Alembic `021 (head)`：通过；API smoke（token 类型错误、强制改密门禁、旧 token 撤销、删除用户旧 token、新 token 可用性）：通过；`docker compose config --quiet`、`git diff --check`：通过 | AC-OPT02-1～AC-OPT02-5；删除用户/密码重置/密码修改后旧 token 均返回 401；统一业务依赖 password-ready；前端更新新 token 并显示强制改密提示 | 旧版本 token 不含 `ver` 将统一失效；token_version 依赖共享数据库和相同 SECRET_KEY；真实浏览器交互和多实例并发仍需后续验收 |
+
+### 2026-09-12 OPT-03 统计接口止血（历史记录；F3 代码已补齐，待专项验收）
+
+- **改动**：新增统计 TTL/single-flight 缓存、并发上限与 429/504 保护；考试/练习写入成功后主动失效；SQLAlchemy 连接池参数改为可配置。
+- **前端**：学情分析和排行榜筛选使用 300ms 防抖、AbortController 取消旧请求、复用相同参数的进行中 Promise，并在卸载时取消。
+- **复审结论（施工前）**：兼容 `GET /pk/rankings` 未使用相同缓存/并发保护，仍可触发全量历史扫描；该旁路已由 2026-09-14 F3 修复，AC-FIX-11～14 随后完成运行环境验收。
+
+### 2026-09-13 OPT-04 依赖安全升级（代码施工完成）
+
+- 前端移除 `xlsx@0.18.5` 运行时依赖，XLSX 表头由后端预览接口统一解析；升级 `axios@1.20.0`，并通过 `pnpm-workspace.yaml` 固定 `linkify-it@5.0.2`、`nanoid@3.3.19`、`postcss@8.5.28`。
+- 后端移除 `python-jose/ecdsa` 风险链并切换 `PyJWT@2.14.0`；升级 FastAPI `0.141.1`、Starlette `1.3.1`、python-multipart `0.0.32`，重新生成 `uv.lock`。
+- 验收：后端 unittest 22 项、compileall、Docker backend/frontend 构建、API smoke、30 并发统计压测通过；前端 `pnpm audit` high/critical 均为 0，后端 OSV 锁定依赖审计无已知漏洞。
+- 遗留：本地 `pip-audit` 因 PyPI 网络超时未完成，需在 CI 网络节点重试；真实浏览器和内网并发验收仍按 OPT-03 计划执行。
+
+### 2026-09-13 OPT-05 考试活动会话与服务端草稿（待修复，发布阻断）
+
+- `exam_sessions` 迁移 022 增加 `status`、`draft_answers`、`marked_question_ids`、`draft_updated_at`、`submission_reason`，并建立 `(user_id, exam_id) WHERE status='active'` 唯一索引；启动时回填历史状态并保留原始快照。
+- `POST /exams/{exam_id}/start` 对未过期活动会话幂等复用，并在并发创建时依靠唯一索引返回胜者；新增 `PUT /exams/{exam_id}/sessions/{session_id}/draft` 校验快照题目 ID、保存答案与标记状态。
+- 交卷按服务端草稿合并答案，截止时间后忽略未保存的新答案，记录 `manual/timeout` 原因；重复交卷从唯一 Attempt 快照返回同一结果。后台每 30 秒扫描并标记过期活动会话，服务重启后可继续维护。
+- 前端考试页启动时恢复服务端草稿，答案变更 500ms 防抖同步；新增“标记不确定”按钮、导航标记样式，并保留 sessionStorage 断网缓冲。
+- 复审结论：后台扫描只标记 `expired`，没有自动生成 Attempt；Attempt.answers 保存的不是实际判分使用的 `submitted_answers`；草稿没有 revision，离线取消标记恢复也可能失败。完成 AC-FIX-1～10 前不得发布。
+
+### 2026-09-13 OPT-05/F1 统一考试结算（代码已施工，待专项验收）
+
+- 新增 `finalize_exam_session()` 服务，手动交卷、开始新会话前的到期处理和后台 30 秒扫描统一走同一事务；事务内写入 session 状态、唯一 Attempt 和 Wrong 状态，提交成功后失效统计缓存。
+- 到期会话按最后成功保存的服务端草稿结算为 `submitted`/`timeout`；截止点后到达的草稿请求也先触发同一结算再返回 409；无法安全解析的历史快照才保留 `expired`，避免无成绩“假结算”。
+- `Attempt.answers`、`question_snapshot.user_answer`、响应明细和分数均来自同一个最终答案对象；新增 Alembic 024 对非空 `attempts.session_id` 建立唯一索引，重复提交返回既有 Attempt。
+- 新增 4 项服务层单元测试；本机 33 项 unittest、compileall 通过，并在运行数据库中注入到期会话验证后台生成唯一 Attempt。AC-FIX-1～5 的 20 并发、重启恢复和 Wrong 更新次数专项仍待完成；草稿 revision 已由 F2 施工，详见下节。
+
+### 2026-09-13 OPT-05/F2 草稿 revision 乐观锁与前端冲突处理（代码施工完成，待专项验收）
+
+- 新增迁移 `025_exam_session_draft_revision.py`，`exam_sessions.revision` 从 0 开始单调递增；草稿接口要求 `expected_revision`，行锁后进行版本校验，旧版本返回结构化 `409 DRAFT_CONFLICT`（包含服务器 revision、答案和标记）且不改写数据。
+- 草稿写入改为完整快照替换，响应返回新 revision；`ExamSessionOut`/`ExamSessionDraftOut` 同步暴露 revision。截止后的草稿请求仍先触发统一 timeout 结算，再返回 `SESSION_EXPIRED`。
+- `ExamDetail.vue` 持久化 revision/dirty 状态，切题、页面隐藏、交卷前立即尝试同步；同步失败/冲突持续显示状态，并提供显式采用服务器或保留本地重试操作。恢复时服务器较新 revision 胜出，离线取消标记不会被旧服务端并集重新加入。
+- 新增 revision 成功递增、旧版本 409 且不覆盖的后端测试；本机 33 项 unittest 与 compileall 通过。Docker/真实双标签页和离线刷新验收待运行环境完成，AC-FIX-6～10 暂不归档。
+
+### 2026-09-14 OPT-03/F3 统计兼容接口保护（专项验收通过，待归档）
+
+- 兼容 `GET /pk/rankings` 与 `/pk/rankings/summary` 共享 `("pk/rankings", bank_id)` 快照 key；试卷排行榜也经同一统计 semaphore，避免旧客户端绕过 single-flight。
+- 题库/题目增删改、错题状态变更、知识补充审批和用户删除在事务提交后失效统计缓存；失效期间运行中的旧聚合不会重新写入缓存。
+- `scripts/stress-statistics.py` 增加并行业务探针（可用于保存草稿/交卷）及 P95 阈值，业务 P95 默认 500ms 超标时返回非零退出码；新增 `--business-body-file` 以兼容 PowerShell 等 shell 的 JSON 引号传递。
+- 运行验收：30 路交错 `/pk/rankings` 与 `/pk/rankings/summary` 均返回 200；30 个不同统计 key 中 15 个在并发上限触发 429 且携带 `Retry-After: 1`；统计压力下练习保存 P95 0.2821 秒、重复交卷 P95 0.2736 秒；写入后排行榜汇总立即反映新增练习次数。AC-FIX-11～14 全部通过，F3 待归档。
+
+### 2026-09-14 OPT-09/F4 大题量练习会话一致性（专项验收通过，待归档）
+
+- 默认创建练习会话只查询候选题目的 `id/type`，不把题库 options/answer 全量加载进 Python；单选答案和判断筛选下推 PostgreSQL，`exclude_all_correct_multi` 保留兼容元数据路径；选中题目的正文和答案继续由分页接口按需返回。
+- 会话作答前锁定服务端 session 行，忽略客户端 event_id 并按 `session_id/question_id` 派生唯一键；PracticeAttempt、Wrong 与 session.answers 在同一事务提交，失败统一回滚。
+- 新增练习会话候选查询和事务契约测试，本机 unittest 共 43 项通过；隔离 10000 题库实测创建 50 题会话摘要约 48.6ms，EXPLAIN 仅投影 `id/type` 并走 `ix_questions_bank_id`。Docker 运行库 20 路同题并发全部返回 200，统计总答题次数和 Wrong 计数各仅增加 1；事务失败回滚由单元测试覆盖。AC-FIX-15～19 已全部通过，F4 待归档。
+
+### 2026-09-14 OPT-01/F5 选择题答案完整性校验（代码施工完成，待专项验收）
+
+- 新增共享 `validate_choice_options()`/`validate_choice_answer()`：单选答案必须唯一且属于 options，多选答案必须为非空、无重复且全部属于 options；创建和编辑接口返回结构化 `400 {detail:{code,message,context}}`。
+- 导入预览和最终导入复用同一校验函数，兼容选项字母、JSON 数组和逗号分隔旧格式；修复选项文本自身含逗号时被误识别为字母的问题。
+- `scripts/audit_question_integrity.py` 改为只读调用共享校验，阻断问题与旧客户端逗号选项 warning 分开统计；运行库当前阻断问题数为 0、warning 47 条，未自动改写任何存量数据。
+- 新增选择题归属、空答案、重复答案、导入路径和逗号选项回归测试；本机后端 unittest 共 43 项、compileall 通过，Docker 后端重建和 API smoke 通过。Docker multipart 实测非法单选预览返回 200 校验错误、最终导入返回 201 且 imported=0/skipped=1，未写入无效题目；AC-FIX-20～21 已验证，AC-FIX-22 仍需管理员确认 47 条 warning 的处置。
+
+### 2026-09-14 OPT-07/OPT-08/F6 导航边界与鉴权门禁修复（代码施工完成，待浏览器验收）
+
+- `QuestionNavigator.vue` 的虚拟窗口现在把题型组标题和题目行纳入同一固定高度模型，当前题滚动位置与非虚拟分支一致；超过 300 项仍只渲染窗口行。
+- 练习/背题分页预取增加负页和总页数边界，第一页不再请求负 offset，最后一页不再请求不存在的下一页。
+- `/about` 改用 `require_password_ready`，强制改密用户返回 `403 PASSWORD_CHANGE_REQUIRED`；前端提示修复为正常中文。删除自动组卷函数中 return 后不可达的旧 DP 代码，保留单一实现。
+- 验收：前端 Docker `vue-tsc -b`/Vite build 通过；强制改密 API 实测 403；smoke、后端 compileall 和 43 项 unittest 通过。AC-FIX-23～27 的 1000/5000/10000 题浏览器、键盘和跨标签页验收待补。
+
+### 2026-09-14 OPT-12 测试辅助模块边界修复（代码施工完成，待 CI 验收）
+
+- 新增 `backend/app/services/question_integrity.py`，集中提供只读题目答案/选项审计函数；`scripts/audit_question_integrity.py` 仅保留数据库遍历与 JSON 输出，后端单元测试直接从 `app.services` 导入，不再依赖仓库根目录 `scripts` 包。
+- 本机 56 项 unittest、`compileall` 和脚本 `py_compile` 通过；生产 backend 镜像继续采用 `--no-dev` 最小运行时，测试文件由独立 CI 测试环境执行。`.github/workflows/quality-gates.yml` 已补齐 PostgreSQL 迁移和基础前后端门禁；pytest/Vitest/Playwright/Ruff 仍待工具链接入。
+
+### 2026-09-13 OPT-06 自动组卷均衡随机与预览（代码施工完成）
+
+- 新增剪枝搜索算法：固定总分 100，按库存限制每类题数，三类及以上题型过滤单类超过 60 分的分布，并从均衡候选中使用 `secrets.choice` 随机选择；候选数量独立由标量 DP 统计。
+- 新增 `POST /exams/compose-preview`，返回 `resolved_sections`、分项小计、总题数、库存、候选数、随机标志、警告和十分钟用户绑定 `composition_token`。
+- 自动创建/编辑复核签名、用户、配置、有效期和实时库存；库存变化返回结构化 `PREVIEW_INVENTORY_CHANGED`/409，防止创建半成品试卷。`AUTO_COMPOSE_PREVIEW_REQUIRED` 默认开启。
+- 前端组卷对话框增加预览明细和“重新随机”，配置变化自动使旧凭证失效；smoke 增加预览及篡改 token 断言。
+- 验收：后端 27 项 unittest、compileall、Docker 构建、API smoke、统计 30 并发和前端 type-check/build 通过；已手工验证篡改 token 返回 `PREVIEW_INVALID`、库存变化返回 409；浏览器人工交互、过期/跨用户 token 及库存并发验收待补。
+
+### 2026-09-13 OPT-07 考试题目标记（阶段性交付，待修复）
+
+- 导航格和题目标题支持标记/取消标记，标记状态与答案状态并行展示并写入服务端草稿；导航项增加 `aria-label`，不依赖颜色表达。
+- 增加“下一道标记题”和“只看标记”入口，按题目顺序循环跳转；无标记时显示空状态。
+- 交卷确认框显示未答题数与已标记题数，标记不参与答题计数或评分。
+- 验收：前端 Docker 构建内 `vue-tsc -b`/Vite build 通过；浏览器刷新、键盘焦点和主题对比度待人工验收。
+- 复审结论：本地与服务端标记通过并集合并，无法表达离线“取消标记”；与 OPT-05 revision 一并修复并覆盖同步失败恢复。
+
+### 2026-09-13 OPT-08 共享虚拟化题目导航（阶段性交付，待修复）
+
+- 新增 `frontend/src/components/QuestionNavigator.vue`，统一考试、自由练习、背题和错题重练的题号导航；题号、题型、答题状态和标记状态通过类型化 `NavigatorItem` 传入。
+- 题号单行固定高度并设置最小宽度，四位及以上题号自动隐藏题型短徽标；标记使用独立角标/描边，支持 `aria-label`、Enter/Space 键盘操作和当前题自动滚入。
+- 导航支持题号跳转、全部/未答/已标记筛选；超过 300 项启用固定行高窗口化渲染，避免导航 DOM 随题目总数线性增长。四个使用页面在移动端释放固定侧栏，题目正文不再被挤出视口。
+- 复审结论：窗口化和四位题号适配已实现，但虚拟分支未使用题型 groups，混排题目滚动位置模型也不一致；完成 AC-FIX-23～24 和大题量浏览器验收后方可归档。
+
+### 2026-09-13 优化专项代码复审与修复排期
+
+- **任务等级**：L3。
+- **审查范围**：021～023 迁移、鉴权、判分、考试/练习会话、统计缓存、自动组卷、题目标记、虚拟导航和北京时间相关改动。
+- **结论**：发现 1 个 P0、3 个 P1 及若干 P2/P3 问题；当前版本暂缓发布。详细诊断、F1～F6 修复批次及 AC-FIX-1～27 见 `docs/requirements/OptimizationConstructionPlan.md` 第 27 节，问题登记见 `FutureImprovements.md` Q4/Q6/Q11～Q14。
+- **本轮文件**：仅更新 `docs/requirements/OptimizationConstructionPlan.md`、`docs/requirements/FutureImprovements.md`、`docs/requirements/ExamPracticeSystem.md`，未修改业务代码或数据库。
+- **检查结果**：文档引用和状态一致性检查、`git diff --check`；代码审查时已确认 Python compileall、本机 27 项 unittest、Docker 前后端构建通过，Alembic 为 `023 (head)`。Docker 镜像内 unittest 因 `scripts` 不在 backend 构建上下文而未完整通过，已登记为待修复测试复现问题。
+- **验收映射**：本轮目标是将所有未解决问题重新登记并形成可施工、可验收计划；Q4/Q6/Q11～Q14、F1～F6、AC-FIX-1～27 已逐项映射。
+- **风险/后续**：下一任务从 F1 统一考试结算开始，随后处理 F2 草稿 revision；不得跳过事务竞争测试或提前恢复“已完成”状态。
+
+### 2026-09-14 OPT-11 答题事实表第一阶段（Docker 回填与对账通过）
+
+新增迁移 026/027 `answer_facts` 及题干快照；考试/练习结算支持由
+`STATISTICS_FACT_WRITES` 控制的同事务双写，新增批量可续跑脚本
+`scripts/backfill_answer_facts.py`。`STATISTICS_FACT_READS` 开启后，学情分析和
+题目分析使用 PostgreSQL 聚合；Docker PostgreSQL 已升级到 `026 (head)`，回填 561 条
+考试记录和 470 条练习记录，旧新聚合全量对账（1,302 answered items/539 questions）一致。
+排行榜和个人看板仍沿用旧 JSON 读取路径，保留回滚面。
+
+验收：`answer_facts` 生成/SQL 聚合单元测试、后端 compileall 和脚本 py_compile 通过；
+`scripts/verify_answer_facts.py` 返回 `match=true`，可用非零码阻断不一致切换；facts
+双写/切读 canary 下 API smoke 通过。回填采用 ID 分页，兼容无快照旧练习并支持幂等重跑。
+
+同时新增 `.github/workflows/quality-gates.yml`，在 Pull Request 中复现后端
+compileall/unittest、PostgreSQL Alembic 升级、前端 type-check/build/audit、Compose
+配置和 diff 检查；pytest/Vitest/Playwright/Ruff 仍列为后续门禁。
+
+### 2026-09-14 OPT-13 上传边界与内存保护（代码及运行验收通过）
+
+- 新增 `backend/app/services/upload_limits.py`，对 CSV/XLSX/TXT/DOCX 采用分块读取、压缩包元数据检查、解压大小/条目数和题目行数上限；超限统一返回 413 `UPLOAD_TOO_LARGE`，损坏压缩包返回 422 `INVALID_UPLOAD`。
+- Nginx `client_max_body_size`、后端 `UPLOAD_MAX_BYTES` 和管理端选择器统一为 10 MiB；`.env.example` 与 Compose 已同步 `UPLOAD_*` 参数。新增 4 项后端单元测试覆盖分块读取、压缩炸弹、条目及行数限制。
+- 本轮 AC 映射：AC-OPT13-1（代理/后端结构化边界）、AC-OPT13-2（分块读取与解压上限）、AC-OPT13-3（伪造/异常压缩包拒绝）均已覆盖。Docker 直连和 Nginx 代理超过 10 MiB 均返回 413；错误 MIME/损坏 XLSX 返回 422；60 MiB 解压 ZIP 炸弹和 100,001 行 CSV 均在解析前被 413 拒绝。生产副本仍建议补测并发上传内存峰值。
+
+### 2026-09-14 OPT-10 北京时间契约测试
+
+- 新增 `backend/tests/test_time_contracts.py`，覆盖带时区时间转换、无时区用户输入按北京时间解释及 `None` 保持；与既有 `app.core.time`、PostgreSQL `Asia/Shanghai` 连接设置共同作为 API 时间契约基线。三浏览器显示与历史数据抽样仍待 Docker/浏览器环境验收。
+
+### 2026-09-14 F1/F2/F6 浏览器专项验收与质量门禁修复
+
+- Docker Edge headless 验收覆盖考试题目标记/取消、草稿服务端保存、断网取消标记后恢复网络并刷新；刷新后题目保持未标记，服务端 revision 从 1 推进至 2。
+- 对 1000、5000、10000 题背题会话逐项检查：四类题型分组标题均存在，虚拟导航仅挂载 124～129 个题格；题号跳转、ArrowRight 键盘导航及 375px 视口无横向溢出。
+- 修复 facts canary 开启时过期结算单元测试对可选 `AnswerFact` 行的错误计数；维护脚本中的未闭合字符串已修复，脚本编译门禁恢复。Alembic 运行版本为 `027 (head)`。
+- 验收映射：F2/AC-FIX-8～9（标记、离线取消恢复）、F6/AC-FIX-23～24（大题量分组、窗口化、跳转、移动端）；双标签页冲突、考试超时/重启仍列发布阻断。
+
+### 2026-09-14 F1/F2/F6 专项复验完成（待归档）
+
+- **双标签页冲突**：Edge CDP 两个页面同时打开试卷 490。Tab1 将草稿推进至 revision=1，Tab2 使用旧 revision 保存时收到结构化 `409 DRAFT_CONFLICT`；页面展示冲突提示，并分别验证“使用服务端草稿”和“保留本地并重试”，最终服务端 revision=3、标记集合为显式空集合。
+- **超时与重启**：会话 635 设为过期后由 30 秒 worker 结算为 `submitted/timeout`，重复 sweep 返回 0 且 Attempt 保持 1；会话 636 在 backend 重启前设为过期，重启后的启动 sweep 结算成功且同样只有 1 条 Attempt。
+- **并发交卷**：会话 646 先保存答案并设置过期，同时发起 20 路相同答案 `POST /exams/490/submit` 与 expiry worker，20 次均返回 200；数据库仅生成 1 条 `submitted/timeout` Attempt，每道错题 Wrong 仅新增 1 次，Attempt.answers 与 question_snapshot.user_answer 一致。
+- **验收映射**：AC-FIX-1～5（统一结算、唯一 Attempt、Wrong 与答案快照）、AC-FIX-6～10（revision 冲突、双标签页、同步状态、离线取消恢复）现已通过；结合上一条记录中的大题量浏览器结果，AC-FIX-23～27 亦通过。F1/F2/F6 可进入归档，发布仍受 F5 warning、CI/依赖、跨浏览器时间和生产容量复测门禁约束。
+- **验证命令**：`docker compose exec -T db psql ...`（会话/Attempt 对账）、20 路并发 API 探针、Edge CDP 页面回放、`docker compose restart backend` 后复查；后端 `compileall`、56 项 unittest、脚本 `py_compile`、前后端 Docker build、API smoke、`docker compose config --quiet`、`git diff --check` 均通过。
+- **风险与后续**：临时数据 exam=490、bank=553、session=635/636/637/646 保留用于回归，清理时按 ID 定向删除；不得使用 `down -v`。生产副本仍需补测 worker 延迟、数据库锁等待、跨浏览器时区和并发上传内存峰值。
+
+### 2026-09-14 第二轮代码复验与后续施工计划
+
+- **复验结论**：原 56 项 unittest、前后端 Docker build、Alembic 027、唯一索引、事实表对账、双标签页及大题量场景结果仍有效；但完整发布契约尚未闭环，暂缓生产发布。
+- **重新打开问题**：会话交卷的 `expected_revision` 仍可省略；到期 worker 一次锁定全部会话后逐条提交，会提前释放剩余行锁且单条未知异常会中断批次；排行榜、管理员看板和个人看板仍全量解析历史 JSON；练习会话活动数限制不是原子准入；迁移 024 缺少存量重复预检。
+- **数据复核**：AnswerFact 与旧统计在当前 573 道题上对账一致；题目完整性阻断问题为 0，旧客户端逗号选项 warning 当前为 58 条。
+- **后续施工**：新增 G1～G6 与 AC-REV2-1～18，依次完成交卷版本强约束、worker 事务重构、剩余统计 SQL 化、练习并发准入、数据/迁移门禁及最终工具链/生产副本验收，详见 `OptimizationConstructionPlan.md` 第 28 节。
+- **本次文档改动**：仅更新施工计划、问题台账和工程发布状态，未修改业务代码或数据库。
+
+### 2026-09-15 OPT-10/G6 时区链路运行核验
+
+- 在运行中的 Docker 环境核对 backend `TZ=Asia/Shanghai`、Python 本地/UTC/`now_beijing()`、PostgreSQL `SHOW TimeZone` 及 ORM/API 抽样时间；结果为同一瞬时点的 `08:xx+08:00` 与 `00:xx+00:00`，未发现重复加 8 小时。
+- `docker compose logs --timestamps` 外层前缀为 UTC `Z`，应用日志正文为北京时间；已记录为容器元数据差异，不作为业务时间偏移依据。
+- `/about/health` 新增数据库会话时区和应用时钟诊断字段，管理员健康页同步展示；时间转换幂等回归测试覆盖服务器本地时区已为北京时间的场景。
+- 新增只读 `scripts/audit_time_contract.py`；当前运行库报告 `status=ok`、`issues=[]`、全部时间列为 `timestamp with time zone`、无待复核的 naive 列。脚本若发现显式 `TZ` 或数据库会话时区偏离 `Asia/Shanghai`，或有数据的 `timestamp without time zone` 列，以退出码 `2` 阻断自动迁移，不会打印历史行值或修改数据（仅输出当前运行时对照时钟）。
+- **检查结果**：Docker 运行时抽样通过；backend compileall、58 项 unittest、全部脚本 py_compile、前后端 Docker build（含前端 type-check）、加入时钟断言的 API smoke、API 健康接口、Compose 配置和 `git diff --check` 均通过。三浏览器时区矩阵、历史无时区数据抽样及生产副本容量仍为 G6 待验收项。
+- **验收映射**：AC-OPT10-1 已补强；AC-OPT10-2/4、AC-REV2-18 仍不得标记完成。无证据不得对历史时间批量平移。
+
+### 2026-09-15 第三轮复审与后续施工文档
+
+- **复审结论**：暂缓生产发布。当前 facts 读写均开启，但总分/平均分排行榜会漏算白卷；当前 678 条 Attempt 中有 149 条白卷无 AnswerFact，新旧排行榜已复现不一致。
+- **新增问题**：Q22 facts 排行榜漏算白卷、Q23 改名后统计拆行、Q24 facts 新路径未进入有效 CI 对账、Q25 统计 SQL 仍有大表 Python 物化。
+- **已通过基线**：后端 58 项 unittest、compileall、维护脚本编译、前后端 Docker build、Compose、Alembic 027、北京时间只读审计通过；题目审计为 0 个阻断问题、67 条 warning。
+- **后续施工**：新增 `docs/requirements/Review3ConstructionPlan.md`，定义 R0～R6、AC-REV3-1～25、回滚方案、检查命令和最终发布判定。排行榜修复前应保持 facts 双写并关闭 facts 读取；环境调整由独立部署任务执行。
+- **本次改动范围**：仅更新需求、问题台账和施工文档，不修改业务代码、数据库或当前运行配置。
+
+### 2026-09-15 第四批施工记录（质量门禁与 024 迁移演练）
+
+- 清理 7 个 Ruff F401/F841 并将 Ruff 门禁固定为稳定 `F` 规则；backend compileall、63 项 unittest（3 skipped）、pytest（60 passed/3 skipped）、Ruff 和 `pip-audit --strict`（无已知漏洞）通过，facts off/on 两组均通过。
+- Playwright webServer 改为显式 Vite 命令；前端 Docker、CI 和 `package.json` 固定 pnpm 10.15.1，解决 pnpm latest 在锁文件新包上的最小发布时间策略失败。前端镜像生产构建通过，配置解析出三浏览器 6 个用例；完整浏览器运行仍由 Ubuntu CI 提供依赖。
+- CI 增加 facts off/on 后端矩阵、read-enabled 回填/对账步骤，并将 whitespace 检查改为 PR base/push before 到 HEAD。
+- 在隔离数据库 `exam_system_r4_migration` 完成 024 重复 session 演练：首次升级以 `session_id=1 count=2` 退出码 1 停止，版本保持 023，2 条成绩和为 165；人工仅解除一条 session 绑定后重跑至 030，唯一索引存在且成绩仍为 2 条/165 分。
+- **当前状态**：继续施工、暂缓正式发布。已将验证镜像切换到 Docker 运行实例，backend 启动迁移保持 `030 (head)`，当前事实表策略为双写开启/读取关闭；未执行 `down -v` 或业务库清理。尚未完成的门禁为 GitHub Ubuntu 三浏览器真实回归、生产副本混合容量/P95-P99、题目 warning 逐条风险接受及发布候选签字。
+
+最后更新：2026-09-15
+### 2026-09-15 施工记录：facts 排行榜 SQL 聚合与并发门禁
+
+- `rankings.py` facts 路径改为 PostgreSQL 按用户聚合 Attempt 标量字段，白卷计入考试次数/总分/平均分，避免加载历史 JSON。
+- 新增 `backend/tests/conftest.py` 和同用户多次考试回归；本地 unittest 64 项通过（3 项按环境跳过），pytest 61 passed/3 skipped，Ruff 通过。
+- 隔离 PostgreSQL `exam_system_r4_ci` facts off/on 并发测试均通过；业务库 facts 对账 `match=true`，Alembic `030 (head)`，时间审计无问题。
+- 本批仍保持施工状态，未切换生产 facts reads；三浏览器 CI、生产副本混合压测、warning 风险接受及发布签字继续作为门禁。
+### 2026-09-15 Playwright 冷启动修复
+
+- `frontend/playwright.config.ts` 现由 `webServer` 先构建并以 `vite preview` 提供生产 bundle，避免 Vite 首次依赖优化（实测约 106 秒）触发导航误报；增加 120 秒导航/用例超时和 10 秒断言超时。
+- `frontend/e2e/smoke.spec.ts` 的重定向用例等待文档 commit，北京时间用例等待 DOMContentLoaded；Playwright 运行产物目录已加入 `.gitignore`。
+- 本地后端 `compileall`、pytest `61 passed/3 skipped`、Ruff 和 `git diff --check` 通过；三浏览器最终结果仍以 GitHub Ubuntu CI 为准。
+- `scripts/stress-statistics.py` 现同时输出统计/业务请求 P95 与 P99；该工具保持只读，生产副本混合压测仍需单独记录 5xx、连接池等待、worker 积压和 RSS。
+- 本轮 Docker 只读统计基线为 30 并发 P95/P99 `0.5951/0.5988s`、100 并发 `1.2821/1.2864s`，均全部 200；backend 资源快照约 `174.8MiB`。该数据仅作施工基线，不能替代生产副本验收。
+- `frontend/tsconfig.node.json` 已纳入 `playwright.config.ts`，常规前端 type-check 会覆盖测试配置。
+
+### 2026-09-15 第四轮复审与最新施工文档
+
+- **复审结论**：仍不可发布。运行实例继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`，Alembic 为 `030 (head)`。
+- **正确性证据**：全局 facts 对账通过，但对 `bank_id=553` 的只读 verifier 返回非零；总分、平均分和 activity 三张榜卡不一致。旧路径漏计题库白卷，facts activity 仍有历史事实归属/覆盖缺口。
+- **门禁缺口**：CI verifier 没有逐题库且缺少非空白卷/改名/删除 fixture；worker测试关闭 facts 写入并未覆盖可重试数据库异常、下一轮恢复或手动交卷竞争；024真实 PostgreSQL迁移未进入CI；统计仍有大集合Python物化；Playwright只有两个基础smoke。
+- **本轮已通过**：后端compileall/Ruff，unittest 64项（61通过、3跳过），pytest 61 passed/3 skipped，`pip-audit --strict`，前后端生产镜像构建，Vitest 3项和`git diff --check`。
+- **后续施工**：新增 `Review4ConstructionPlan.md`，定义 S0～S6、AC-REV4-1～28、隔离数据库要求、回滚策略和发布矩阵。S1/S2未通过前不得开启facts读取，S0～S6未全部签字前不得正式发布。
+- **改动范围**：本批仅更新文档，没有修改业务代码或数据库。
+
+最后更新：2026-09-15

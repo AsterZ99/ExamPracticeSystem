@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 import time
 from pathlib import Path
@@ -16,6 +17,7 @@ from app.core.security import hash_password
 from app.core.logging_config import setup_logging
 from app.core.config import settings
 from app.models.user import User
+from app.services.exam_sessions import expire_active_sessions_once
 import app.models  # noqa: F401 - register models
 
 setup_logging()
@@ -48,7 +50,27 @@ def _seed_admin():
 async def lifespan(app: FastAPI):
     _run_alembic_migrations()
     _seed_admin()
-    yield
+    stop_event = asyncio.Event()
+
+    async def expire_loop() -> None:
+        while not stop_event.is_set():
+            try:
+                finalized = await asyncio.to_thread(expire_active_sessions_once)
+                if finalized:
+                    logger.info("Finalized %s timed-out exam sessions", finalized)
+            except Exception:
+                logger.exception("Exam session expiry sweep failed")
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=30)
+            except asyncio.TimeoutError:
+                continue
+
+    expiry_task = asyncio.create_task(expire_loop(), name="exam-session-expiry")
+    try:
+        yield
+    finally:
+        stop_event.set()
+        await expiry_task
 
 
 app = FastAPI(title="Exam Practice System", version="1.0.0", lifespan=lifespan)
@@ -63,6 +85,39 @@ app.add_middleware(
 
 
 _QUIET_REQUEST_PATHS = {"/api/v1/about/health", "/api/v1/about/health/logs", "/api/v1/about/health/logs/export"}
+_UPLOAD_PATH_PREFIXES = (
+    "/api/v1/questions/import",
+    "/api/v1/questions/convert-word",
+)
+
+
+@app.middleware("http")
+async def reject_oversized_upload_requests(request: Request, call_next):
+    """Fail fast on known-sized upload requests before multipart parsing.
+
+    The Content-Length includes multipart headers and form fields, so allow a
+    small envelope around the configured file limit.  Chunked requests still
+    receive the authoritative check in ``upload_limits.read_limited``.
+    """
+    if request.url.path.startswith(_UPLOAD_PATH_PREFIXES):
+        raw_length = request.headers.get("content-length")
+        if raw_length:
+            try:
+                content_length = int(raw_length)
+            except ValueError:
+                content_length = 0
+            if content_length > settings.UPLOAD_MAX_BYTES + 256 * 1024:
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "detail": {
+                            "code": "UPLOAD_TOO_LARGE",
+                            "message": "上传请求超过允许大小",
+                            "context": {"max_bytes": settings.UPLOAD_MAX_BYTES},
+                        }
+                    },
+                )
+    return await call_next(request)
 
 
 @app.middleware("http")

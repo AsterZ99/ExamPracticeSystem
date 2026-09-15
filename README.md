@@ -25,6 +25,7 @@ docker compose up -d --build
 ```
 
 管理员账号固定为 `admin`，初始密码使用 `.env` 中的 `ADMIN_PASSWORD`；首次登录会强制修改密码。
+JWT access/refresh token 带有服务端撤销版本；修改或重置密码后旧 token 会立即失效，强制改密用户只能先完成密码修改。
 
 ### 手动启动
 
@@ -40,6 +41,10 @@ pnpm install
 pnpm run dev
 # 访问 http://127.0.0.1:5173
 ```
+
+统计事实表迁移 026/027（含题干快照）的 `STATISTICS_FACT_WRITES` / `STATISTICS_FACT_READS` 默认关闭。
+启用读取前请在隔离 PostgreSQL 数据库运行 `scripts/backfill_answer_facts.py` 并完成
+新旧聚合对账；回滚顺序见 `docs/DEVELOPMENT.md`。
 
 > 手动启动需要 PostgreSQL，并需在 `.env` 或进程环境中提供 `SECRET_KEY`、`ADMIN_PASSWORD` 和 `DATABASE_URL`。也可 `docker compose up -d db` 仅启动数据库容器。后端启动时会自动执行迁移并种子管理员。
 
@@ -294,6 +299,9 @@ sed -i 's/\r$//' scripts/backup.sh scripts/restore.sh
 
 - `docs/DEVELOPMENT.md` — 工程规范、部署、调试指南
 - `docs/requirements/ExamPracticeSystem.md` — 业务需求、验收标准、进度和变更记录
+- `docs/requirements/Review4ConstructionPlan.md` — 2026-09-15 第四轮复审后的当前施工、验收、灰度与发布基线
+- `docs/requirements/OptimizationConstructionPlan.md` — 2026-09-12 稳定性、性能、安全、考试与大题量专项施工计划
+- `docs/requirements/FutureImprovements.md` — 待开发需求、已知问题和验收风险池
 - `AGENTS.md` — AI 协作规范
 
 文档职责约定：

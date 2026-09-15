@@ -9,9 +9,44 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    # SQLAlchemy pool controls are configurable so deployments can tune
+    # connection pressure independently from application code.
+    DB_POOL_PRE_PING: bool = True
+    DB_POOL_SIZE: int = Field(10, ge=1, le=100)
+    DB_MAX_OVERFLOW: int = Field(10, ge=0, le=200)
+    DB_POOL_TIMEOUT: float = Field(5.0, gt=0, le=300)
+    STATISTICS_CACHE_TTL_SECONDS: float = Field(15.0, ge=0, le=3600)
+    STATISTICS_CACHE_MAX_ENTRIES: int = Field(256, ge=1, le=10_000)
+    STATISTICS_CACHE_MAX_CONCURRENT: int = Field(2, ge=1, le=32)
+    STATISTICS_CACHE_WAIT_TIMEOUT_SECONDS: float = Field(5.0, gt=0, le=60)
+    STATISTICS_CACHE_ENQUEUE_TIMEOUT_SECONDS: float = Field(0.2, gt=0, le=5)
+    # OPT-11 is staged behind explicit flags.  Writes remain off until the
+    # migration/backfill parity check is complete; reads must not be enabled
+    # before facts are populated in every deployment.
+    STATISTICS_FACT_WRITES: bool = False
+    STATISTICS_FACT_READS: bool = False
+    # Require a signed automatic-composition preview before persistence.  It
+    # can be disabled temporarily during a staged rollback, but remains on by
+    # default for new deployments.
+    AUTO_COMPOSE_PREVIEW_REQUIRED: bool = True
+    # Practice sessions keep only IDs server-side and expire automatically.
+    PRACTICE_SESSION_MAX_ACTIVE: int = Field(3, ge=1, le=20)
+    PRACTICE_SESSION_TTL_MINUTES: int = Field(120, ge=5, le=24 * 60)
+    PRACTICE_SESSION_PAGE_SIZE: int = Field(50, ge=10, le=200)
+    # Upload limits are intentionally explicit and shared by the API and the
+    # reverse proxy.  The parser reads files in chunks and validates ZIP
+    # metadata before openpyxl/python-docx gets a chance to expand it.
+    UPLOAD_MAX_BYTES: int = Field(10 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    UPLOAD_MAX_UNCOMPRESSED_BYTES: int = Field(50 * 1024 * 1024, ge=1024, le=500 * 1024 * 1024)
+    UPLOAD_MAX_ARCHIVE_MEMBERS: int = Field(20_000, ge=10, le=200_000)
+    UPLOAD_MAX_ROWS: int = Field(100_000, ge=100, le=1_000_000)
 
     class Config:
         env_file = ".env"
+        # The repository root .env also carries Docker-only POSTGRES_*/port
+        # variables.  Ignore those unrelated settings when maintenance
+        # scripts load the same file from the project root.
+        extra = "ignore"
 
 
 settings = Settings()

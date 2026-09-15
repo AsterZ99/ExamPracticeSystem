@@ -18,18 +18,12 @@
   <div v-else class="browse-layout">
     <div class="browse-sidebar">
       <div class="sidebar-header">题目列表</div>
-      <div class="question-list">
-        <div
-          v-for="(q, i) in questions"
-          :key="q.id"
-          class="question-item"
-          :class="{ 'item-current': i === currentIndex }"
-          @click="goTo(i)"
-        >
-          <span class="q-num">{{ i + 1 }}</span>
-          <span class="q-type-badge" :class="'badge-' + q.type">{{ typeLabel(q.type).charAt(0) }}</span>
-        </div>
-      </div>
+      <QuestionNavigator
+        :items="navigatorItems"
+        :current-index="currentIndex"
+        :group-by-type="true"
+        @select="goTo"
+      />
     </div>
 
     <div class="browse-main">
@@ -84,6 +78,7 @@ import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { Question } from '../types'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
+import QuestionNavigator, { type NavigatorItem } from '../components/QuestionNavigator.vue'
 import { MdPreview } from 'md-editor-v3'
 import { formatAnswerLines } from '../utils/answers'
 import 'md-editor-v3/lib/style.css'
@@ -91,8 +86,15 @@ import 'md-editor-v3/lib/style.css'
 const route = useRoute()
 const questions = ref<Question[]>([])
 const loading = ref(true)
+const pageLoading = ref(false)
 const currentIndex = ref(0)
 const loadError = ref('')
+const sessionId = ref<number | null>(null)
+const pageSize = ref(50)
+const totalCount = ref(0)
+const loadedPages = new Set<number>()
+const pageRequests = new Map<number, Promise<void>>()
+let navigationToken = 0
 
 const typeLabels: Record<string, string> = {
   single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题',
@@ -102,10 +104,23 @@ function typeLabel(t: string): string {
   return typeLabels[t] || t
 }
 
-const currentQuestion = computed(() => questions.value[currentIndex.value])
+const currentQuestion = computed(() => questions.value[currentIndex.value] ?? {
+  id: 0, type: '', content: '', options: [], answer: '', explanation: null, tags: [], bank_id: null,
+})
+const navigatorItems = computed<NavigatorItem[]>(() => questions.value.map((question, index) => ({
+  id: question.id || index,
+  index,
+  type: question.type,
+  state: 'unanswered',
+  marked: false,
+})))
 
 function goTo(i: number) {
-  if (i >= 0 && i < questions.value.length) currentIndex.value = i
+  if (i >= 0 && i < questions.value.length) {
+    const token = ++navigationToken
+    currentIndex.value = i
+    void ensurePage(i, token)
+  }
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -126,21 +141,77 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 onMounted(async () => {
   try {
-    const params: Record<string, string> = {}
-    if (route.query.bank_id) params.bank_id = route.query.bank_id as string
-    if (route.query.types) params.types = route.query.types as string
-    if (route.query.limit) params.limit = route.query.limit as string
-    if (route.query.single_answer) params.single_answer = route.query.single_answer as string
-    if (route.query.exclude_all_correct_multi) params.exclude_all_correct_multi = route.query.exclude_all_correct_multi as string
-    if (route.query.judge_answer) params.judge_answer = route.query.judge_answer as string
-  const res = await http.get('/questions/practice', { params })
-  questions.value = res.data
+    let id = Number(route.query.session_id)
+    if (!Number.isInteger(id) || id <= 0) {
+      const created = await http.post<{ practice_session_id: number }>('/practice-sessions', {
+        mode: 'browse',
+        bank_id: route.query.bank_id ? Number(route.query.bank_id) : null,
+        types: route.query.types ? String(route.query.types).split(',').filter(Boolean) : [],
+        order: 'sequential',
+        limit: Number(route.query.limit) || 100,
+        single_answer: route.query.single_answer ? String(route.query.single_answer).split(',') : [],
+        exclude_all_correct_multi: route.query.exclude_all_correct_multi === 'true',
+        judge_answer: route.query.judge_answer || null,
+      })
+      id = created.data.practice_session_id
+    }
+    sessionId.value = id
+    const summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[] }>(`/practice-sessions/${id}`)
+    pageSize.value = summary.data.page_size || 50
+    totalCount.value = summary.data.total ?? summary.data.question_ids.length
+    questions.value = summary.data.question_ids.map((questionId, index) => ({
+      id: questionId,
+      type: summary.data.question_types[index] || '',
+      content: '', options: [], answer: '', explanation: null, tags: [], bank_id: null,
+    }))
+    await ensurePage(0, ++navigationToken)
   } catch {
     loadError.value = '题目加载失败，请返回配置页重试'
   } finally {
     loading.value = false
   }
 })
+
+async function fetchPage(page: number): Promise<void> {
+  const totalPages = Math.ceil(totalCount.value / pageSize.value)
+  if (!sessionId.value || page < 0 || page >= totalPages || loadedPages.has(page)) return
+  const existing = pageRequests.get(page)
+  if (existing) return existing
+  const request = http.get<{ items: Array<{ index: number; id: number; type: string; content: string; options: string[] | null; answer: string | null; explanation: string | null; tags: string[]; bank_id: number | null }> }>(`/practice-sessions/${sessionId.value}/items`, {
+    params: { offset: page * pageSize.value, limit: pageSize.value },
+  }).then((res) => {
+    for (const item of res.data.items) {
+      const old = questions.value[item.index]
+      questions.value[item.index] = {
+        id: item.id,
+        type: item.type,
+        content: item.content,
+        options: item.options,
+        answer: item.answer ?? old?.answer ?? '',
+        explanation: item.explanation ?? old?.explanation ?? null,
+        tags: item.tags || [],
+        bank_id: item.bank_id,
+      }
+    }
+    loadedPages.add(page)
+  }).finally(() => pageRequests.delete(page))
+  pageRequests.set(page, request)
+  return request
+}
+
+async function ensurePage(index: number, token: number): Promise<void> {
+  const page = Math.floor(index / pageSize.value)
+  pageLoading.value = !loadedPages.has(page)
+  try {
+    await fetchPage(page)
+    void fetchPage(page - 1).catch(() => undefined)
+    void fetchPage(page + 1).catch(() => undefined)
+  } catch {
+    if (token === navigationToken) loadError.value = '题目分页加载失败，请稍后重试'
+  } finally {
+    if (token === navigationToken) pageLoading.value = false
+  }
+}
 </script>
 
 <style scoped>
@@ -149,16 +220,6 @@ onMounted(async () => {
 .browse-sidebar { width: clamp(180px, 25vw, 400px); flex-shrink: 0; border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; }
 .browse-main { flex: 1; min-width: 0; }
 .sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-light); flex-shrink: 0; color: var(--el-text-color-primary); }
-.question-list { padding: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; overflow-y: auto; flex: 1; align-content: flex-start; }
-.question-item { display: flex; align-items: center; justify-content: center; gap: 4px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; border: 2px solid transparent; background: var(--el-fill-color-light); color: var(--el-text-color-placeholder); }
-.question-item.item-current { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); color: var(--el-color-primary); }
-.q-num { font-weight: 600; min-width: 16px; text-align: center; color: inherit; }
-.q-type-badge { font-size: 11px; }
-.badge-single { color: #409eff; }
-.badge-multiple { color: #e6a23c; }
-.badge-judge { color: #67c23a; }
-.badge-fill { color: #909399; }
-.badge-essay { color: #9b59b6; }
 .top-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .q-position { font-size: 16px; font-weight: 600; }
 .question-card { margin-bottom: 16px; }
@@ -175,4 +236,9 @@ onMounted(async () => {
 .supplement-wrapper { margin-top: 8px; }
 .bottom-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
 .nav-buttons { display: flex; gap: 8px; }
+@media (max-width: 767px) {
+  .browse-layout { flex-direction: column; }
+  .browse-sidebar { width: 100%; max-height: none; position: static; }
+  .browse-main { width: 100%; }
+}
 </style>

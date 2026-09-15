@@ -165,6 +165,37 @@
         </div>
 
         <el-divider />
+        <div v-if="form.mode === 'auto'" class="compose-preview-panel">
+          <div class="preview-actions">
+            <el-button
+              type="primary"
+              plain
+              :disabled="!canPreview"
+              :loading="previewLoading"
+              @click="requestCompositionPreview"
+            >
+              {{ compositionPreview ? '重新随机' : '预览组卷' }}
+            </el-button>
+            <span v-if="compositionPreview" class="preview-meta">
+              共 {{ compositionPreview.total_questions }} 题，{{ compositionPreview.subtotal_score }} 分；
+              {{ compositionPreview.randomized ? `可行分布 ${compositionPreview.candidate_count} 种` : '当前配置只有一种可行分布' }}
+            </span>
+          </div>
+          <el-alert v-if="previewError" :title="previewError" type="error" :closable="false" show-icon style="margin:10px 0" />
+          <el-table v-if="compositionPreview" :data="compositionPreview.resolved_sections" border size="small" style="margin-top:10px">
+            <el-table-column prop="question_type" label="题型">
+              <template #default="{ row }">{{ typeLabel(row.question_type) }}</template>
+            </el-table-column>
+            <el-table-column prop="question_count" label="题数" width="70" />
+            <el-table-column prop="score_per_question" label="单题分" width="80" />
+            <el-table-column prop="subtotal_score" label="小计" width="80" />
+            <el-table-column prop="available_count" label="库存" width="80" />
+          </el-table>
+          <div v-if="compositionPreview?.warnings.length" class="preview-warning">
+            {{ compositionPreview.warnings.join('；') }}
+          </div>
+        </div>
+        <el-divider v-if="form.mode === 'auto'" />
         <div class="total-row">
           <strong v-if="form.mode === 'auto'">目标总分：100 分</strong>
           <template v-else>
@@ -292,9 +323,31 @@ interface SectionDraft {
   score: number
 }
 
+interface CompositionPreviewSection {
+  question_type: string
+  question_count: number
+  score_per_question: number
+  subtotal_score: number
+  available_count: number
+}
+
+interface CompositionPreview {
+  resolved_sections: CompositionPreviewSection[]
+  subtotal_score: number
+  total_questions: number
+  available_counts: Record<string, number>
+  candidate_count: number
+  randomized: boolean
+  warnings: string[]
+  composition_token: string
+}
+
 // --- Feature A: Bank stats for question count protection ---
 const bankStats = ref<Record<string, number>>({})
 const statsLoading = ref(false)
+const compositionPreview = ref<CompositionPreview | null>(null)
+const previewLoading = ref(false)
+const previewError = ref('')
 
 async function loadBankStats(bankId: number) {
   statsLoading.value = true
@@ -379,11 +432,16 @@ const form = ref({
 
 const totalScore = computed(() => form.value.sections.reduce((s, sec) => s + sec.count * sec.score, 0))
 
+const canPreview = computed(() => {
+  if (form.value.mode !== 'auto' || !form.value.bank_id || statsLoading.value) return false
+  return form.value.sections.some((section) => section.enabled && section.score >= 1)
+})
+
 const canCreate = computed(() => {
   if (!form.value.bank_id) return false
   if (!form.value.name.trim()) return false
   if (form.value.mode === 'auto') {
-    return !statsLoading.value && form.value.sections.some((s) => s.enabled)
+    return !statsLoading.value && form.value.sections.some((s) => s.enabled) && Boolean(compositionPreview.value?.composition_token)
   }
   if (totalScore.value !== 100) return false
   // Block if any section exceeds available bank questions
@@ -402,6 +460,47 @@ watch(() => form.value.bank_id, (newBankId) => {
     bankStats.value = {}
   }
 })
+
+// Any configuration change invalidates the previous signed preview.  This
+// prevents submitting a token for a stale score/type/bank combination.
+watch(
+  () => JSON.stringify({
+    bank_id: form.value.bank_id,
+    mode: form.value.mode,
+    sections: form.value.sections.map((section) => ({ type: section.type, enabled: section.enabled, score: section.score })),
+  }),
+  () => {
+    compositionPreview.value = null
+    previewError.value = ''
+  },
+)
+
+async function requestCompositionPreview() {
+  if (!canPreview.value || !form.value.bank_id) return
+  previewLoading.value = true
+  previewError.value = ''
+  try {
+    const sections = form.value.sections
+      .filter((section) => section.enabled)
+      .map((section) => ({ question_type: section.type, score_per_question: section.score }))
+    const response = await http.post<CompositionPreview>('/exams/compose-preview', {
+      bank_id: form.value.bank_id,
+      sections,
+    })
+    compositionPreview.value = response.data
+  } catch (error: unknown) {
+    const raw = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+    if (typeof raw === 'object' && raw !== null && 'message' in raw) {
+      previewError.value = String((raw as { message?: unknown }).message || '组卷预览失败')
+    } else if (typeof raw === 'string') {
+      previewError.value = raw
+    } else {
+      previewError.value = '组卷预览失败，请检查题型、分值和题库库存'
+    }
+  } finally {
+    previewLoading.value = false
+  }
+}
 
 const formatTime = formatBeijingDateTime
 
@@ -423,6 +522,8 @@ function bankName(id: number | null): string {
 }
 
 function openCreate(official: boolean) {
+  compositionPreview.value = null
+  previewError.value = ''
   editingExam.value = null
   createMode.value = official ? 'official' : 'personal'
   form.value.name = ''
@@ -439,6 +540,8 @@ function openCreate(official: boolean) {
 }
 
 function openEdit(exam: Exam) {
+  compositionPreview.value = null
+  previewError.value = ''
   if (!canEditExam(exam) || !exam.sections?.length) return
   editingExam.value = exam
   form.value.name = exam.name
@@ -491,6 +594,10 @@ async function exportResults(examId: number) {
 }
 
 async function saveExam() {
+  if (form.value.mode === 'auto' && !compositionPreview.value?.composition_token) {
+    ElMessage.warning('请先预览组卷分布')
+    return
+  }
   creating.value = true
   try {
     const activeSections = form.value.sections.filter((s) => form.value.mode === 'auto' ? s.enabled : s.count > 0)
@@ -504,6 +611,7 @@ async function saveExam() {
       sections,
       auto_compose: form.value.mode === 'auto',
       shuffle_options: form.value.shuffleOptions,
+      ...(form.value.mode === 'auto' ? { composition_token: compositionPreview.value?.composition_token } : {}),
     }
     if (editingExam.value) {
       await http.put(`/exams/${editingExam.value.id}`, payload)
@@ -596,4 +704,8 @@ async function handleDelete(exam: Exam) {
 .over-limit-input :deep(.el-input__wrapper) { box-shadow: 0 0 0 1px var(--el-color-danger) inset; }
 .over-limit-warning { color: var(--el-color-danger); font-size: 12px; margin-left: 8px; white-space: nowrap; }
 .rankings-summary { margin-bottom: 16px; font-size: 14px; color: var(--el-text-color-regular); }
+.compose-preview-panel { margin: 12px 0; padding: 12px; border: 1px solid var(--el-border-color-light); border-radius: 6px; background: var(--el-fill-color-lighter); }
+.preview-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.preview-meta { color: var(--el-text-color-secondary); font-size: 13px; }
+.preview-warning { margin-top: 8px; color: var(--el-color-warning-dark-2); font-size: 13px; }
 </style>

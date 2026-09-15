@@ -1,6 +1,6 @@
 import time
 import platform
-from datetime import datetime
+from datetime import datetime, timezone
 
 import psutil
 from fastapi import APIRouter, Depends, Query, Response
@@ -8,9 +8,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from app.core.database import get_db, engine
-from app.core.security import get_current_user, require_admin
+from app.core.security import require_password_ready, require_admin
 from app.core.logging_config import format_recent_logs, get_recent_logs
-from app.core.time import BEIJING_TZ
+from app.core.time import BEIJING_TZ, now_beijing
 from app.models.user import User
 from app.models.question_bank import QuestionBank
 from app.models.question import Question
@@ -40,7 +40,7 @@ except Exception:
 
 
 @router.get("")
-def get_about(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def get_about(db: Session = Depends(get_db), current_user: User = Depends(require_password_ready)):
     global _about_cache
     now = time.monotonic()
     if _about_cache is not None and now - _about_cache[0] < _ABOUT_CACHE_TTL_SECONDS:
@@ -83,10 +83,16 @@ def get_about(db: Session = Depends(get_db), current_user: User = Depends(get_cu
 def get_health(_=Depends(require_admin)):
     db_status = "disconnected"
     db_ping_ms = None
+    db_timezone = None
+    current_clock = now_beijing()
     try:
         start = time.perf_counter()
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
+            # Expose the session timezone so an administrator can distinguish
+            # an actual clock problem from a display/conversion problem.
+            if engine.dialect.name == "postgresql":
+                db_timezone = conn.execute(text("SHOW TIME ZONE")).scalar()
         db_ping_ms = round((time.perf_counter() - start) * 1000, 1)
         db_status = "connected"
     except Exception:
@@ -98,7 +104,7 @@ def get_health(_=Depends(require_admin)):
 
     return {
         "status": "healthy" if db_status == "connected" else "degraded",
-        "database": {"status": db_status, "ping_ms": db_ping_ms},
+        "database": {"status": db_status, "ping_ms": db_ping_ms, "timezone": db_timezone},
         "backend": {
             "version": _BACKEND_VERSION,
             "python_version": platform.python_version(),
@@ -106,6 +112,13 @@ def get_health(_=Depends(require_admin)):
             "hostname": platform.node(),
             "uptime_seconds": uptime,
             "startup_time": datetime.fromtimestamp(_process_start_time, tz=BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+        },
+        "clock": {
+            "timezone": BEIJING_TZ.key,
+            "now": current_clock.isoformat(),
+            # Protocol/diagnostic reference only; both values describe the
+            # same instant and make accidental double conversion observable.
+            "utc_now": current_clock.astimezone(timezone.utc).isoformat(),
         },
         "system": {
             "cpu": {"percent": psutil.cpu_percent(interval=None), "cores": psutil.cpu_count(logical=True), "physical_cores": psutil.cpu_count(logical=False)},

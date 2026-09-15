@@ -47,7 +47,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import http from '../services/http'
 import type { Ranking, QuestionBank } from '../types'
 import { preferredBankId } from '../utils/banks'
@@ -73,6 +73,11 @@ const rightCards = ref<RankCard[]>([
 
 const banks = ref<QuestionBank[]>([])
 const bankId = ref<number | null>(null)
+let fetchController: AbortController | null = null
+const lifecycleController = new AbortController()
+let fetchTimer: ReturnType<typeof setTimeout> | null = null
+let inFlightKey: string | null = null
+let inFlightPromise: Promise<void> | null = null
 
 function rankBadge(rank: number) {
   if (rank === 1) return '#1'
@@ -86,26 +91,60 @@ function topRankClass(rank: number) {
   return ''
 }
 
-async function fetchRankings() {
+function fetchRankings() {
+  if (fetchTimer) clearTimeout(fetchTimer)
+  fetchTimer = setTimeout(() => { void runFetchRankings() }, 300)
+}
+
+async function runFetchRankings() {
+  const key = String(bankId.value ?? '')
+  if (inFlightPromise && inFlightKey === key) return inFlightPromise
+  fetchController?.abort()
+  const controller = new AbortController()
+  fetchController = controller
+  inFlightKey = key
   const cards = [...leftCards.value, ...rightCards.value]
   cards.forEach((card) => (card.loading = true))
-  try {
+  const promise = (async () => {
     const params = bankId.value === null ? undefined : { bank_id: bankId.value }
-    const res = await http.get('/pk/rankings/summary', { params })
+    const res = await http.get('/pk/rankings/summary', { params, signal: controller.signal })
+    if (controller.signal.aborted) return
     const summary = res.data as Record<string, Ranking[]>
     cards.forEach((card) => {
       card.data = summary[card.type] ?? []
     })
+  })()
+  inFlightPromise = promise
+  try {
+    await promise
+  } catch (error) {
+    if (!controller.signal.aborted) throw error
   } finally {
-    cards.forEach((card) => (card.loading = false))
+    if (inFlightPromise === promise) {
+      inFlightPromise = null
+      inFlightKey = null
+    }
+    if (!controller.signal.aborted) cards.forEach((card) => (card.loading = false))
   }
 }
 
 onMounted(async () => {
-  const bankRes = await http.get('/banks')
-  banks.value = bankRes.data
-  bankId.value = preferredBankId(banks.value)
-  await fetchRankings()
+  try {
+    const bankRes = await http.get('/banks', { signal: lifecycleController.signal })
+    if (lifecycleController.signal.aborted) return
+    banks.value = bankRes.data
+    bankId.value = preferredBankId(banks.value)
+    if (fetchTimer) clearTimeout(fetchTimer)
+    await runFetchRankings()
+  } catch (error) {
+    if (!lifecycleController.signal.aborted) throw error
+  }
+})
+
+onUnmounted(() => {
+  if (fetchTimer) clearTimeout(fetchTimer)
+  fetchController?.abort()
+  lifecycleController.abort()
 })
 </script>
 

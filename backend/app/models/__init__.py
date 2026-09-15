@@ -13,5 +13,7 @@ from app.models.notification import Notification
 from app.models.announcement import Announcement, AnnouncementRead
 from app.models.feedback import Feedback
 from app.models.feedback_comment import FeedbackComment
+from app.models.practice_session import PracticeSession
+from app.models.answer_fact import AnswerFact
 
-__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt", "ExamSession", "Notification", "Announcement", "AnnouncementRead", "Feedback", "FeedbackComment"]
+__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt", "PracticeSession", "ExamSession", "AnswerFact", "Notification", "Announcement", "AnnouncementRead", "Feedback", "FeedbackComment"]

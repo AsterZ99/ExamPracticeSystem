@@ -94,7 +94,8 @@ const singleAnswer = ref<string[]>([])
 const excludeAllCorrect = ref(false)
 const judgeAnswer = ref('')
 
-const canStart = computed(() => bankId.value && selectedTypes.value.length > 0 && count.value > 0)
+const canStart = computed(() => Boolean(bankId.value && selectedTypes.value.length > 0 && count.value > 0))
+const starting = ref(false)
 
 function filterParams(): Record<string, string> {
   const p: Record<string, string> = {}
@@ -132,17 +133,25 @@ async function updateCount() {
 
 watch([selectedTypes, singleAnswer, excludeAllCorrect, judgeAnswer], () => { updateCount() })
 
-function start() {
-  router.push({
-    name: 'PracticeSession',
-    query: {
-      bank_id: String(bankId.value),
-      types: selectedTypes.value.join(','),
+async function start() {
+  if (!canStart.value || starting.value) return
+  starting.value = true
+  try {
+    const res = await http.post<{ practice_session_id: number }>('/practice-sessions', {
+      mode: 'practice',
+      bank_id: bankId.value,
+      types: selectedTypes.value,
       order: order.value,
-      limit: String(count.value),
-      ...filterParams(),
-    },
-  })
+      limit: count.value,
+      single_answer: singleAnswer.value,
+      exclude_all_correct_multi: excludeAllCorrect.value,
+      judge_answer: judgeAnswer.value || null,
+      shuffle_options: shuffleOptions.value,
+    })
+    await router.push({ name: 'PracticeSession', query: { session_id: String(res.data.practice_session_id) } })
+  } finally {
+    starting.value = false
+  }
 }
 </script>
 

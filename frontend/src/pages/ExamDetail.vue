@@ -14,6 +14,9 @@
         </span>
         <span class="exam-progress">已答 {{ answeredCount }} / {{ questions.length }} 题</span>
         <el-button v-if="!submitted" type="primary" size="small" @click="submit" :loading="submitting">提交答案</el-button>
+        <el-tag v-if="!submitted && draftSyncStatus !== 'synced'" size="small" effect="plain" :type="draftStatusTagType">
+          {{ draftStatusLabel }}
+        </el-tag>
         <template v-if="submitted">
           <el-button v-if="isAdmin" size="small" type="success" @click="exportResults">导出成绩 CSV</el-button>
           <el-button size="small" @click="$router.push('/exams')">返回考试列表</el-button>
@@ -30,32 +33,34 @@
     </el-result>
 
     <div v-else class="exam-body">
+      <el-alert
+        v-if="!submitted && draftSyncStatus === 'conflict'"
+        class="draft-conflict-alert"
+        type="warning"
+        :closable="false"
+        title="Draft conflict: choose which version to keep"
+      >
+        <template #default>
+          <div class="draft-conflict-actions">
+            <span>Another tab saved a newer draft.</span>
+            <el-button size="small" @click="acceptServerDraft">Use server draft</el-button>
+            <el-button size="small" type="warning" @click="keepLocalDraft">Keep local and retry</el-button>
+          </div>
+        </template>
+      </el-alert>
       <el-card class="nav-panel" shadow="never">
         <template #header>题目导航</template>
-        <div v-for="grp in questionGroups" :key="grp.label" class="nav-section">
-          <div class="nav-section-title">{{ grp.label }}（{{ grp.questions.length }}题）</div>
-          <div class="question-grid">
-            <div
-              v-for="item in grp.questions"
-              :key="item.question.id"
-              class="q-cell"
-              :class="cellClass(item.question.id, item.index)"
-              @click="goTo(item.index)"
-            >
-              <span class="q-num">{{ item.index + 1 }}</span>
-            </div>
-          </div>
+        <div class="nav-tools" v-if="!submitted">
+          <el-button size="small" text @click="nextMarked" :disabled="markedCount === 0">下一道标记题</el-button>
         </div>
-        <el-divider />
-        <div class="legend" v-if="!submitted">
-          <span><span class="dot current-dot" /> 当前</span>
-          <span><span class="dot answered-dot" /> 已答</span>
-          <span><span class="dot unanswered-dot" /> 未答</span>
-        </div>
-        <div class="legend" v-else>
-          <span><span class="dot correct-dot" /> 正确</span>
-          <span><span class="dot wrong-dot" /> 错误</span>
-        </div>
+        <QuestionNavigator
+          :items="navigatorItems"
+          :current-index="currentIndex"
+          :group-by-type="true"
+          :filter="navFilter"
+          @select="goTo"
+          @filter-change="navFilter = $event"
+        />
       </el-card>
 
       <el-card class="question-panel" shadow="never">
@@ -67,6 +72,9 @@
             <el-tag v-if="submitted" :type="detail?.correct ? 'success' : 'danger'" size="small">
               {{ detail?.correct ? '正确' : '错误' }}
             </el-tag>
+            <el-button v-if="!submitted" size="small" text :type="isMarked(question.id) ? 'warning' : 'default'" @click="toggleMarked(question.id)">
+              {{ isMarked(question.id) ? '取消标记' : '标记不确定' }}
+            </el-button>
           </div>
         </template>
 
@@ -125,13 +133,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, unref } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import http from '../services/http'
 import { useUserStore } from '../store/user'
 import type { Exam, ExamQuestion, Question } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
+import QuestionNavigator, { type NavigatorFilter, type NavigatorItem } from '../components/QuestionNavigator.vue'
 import { MdPreview } from 'md-editor-v3'
 import { formatAnswerLines } from '../utils/answers'
 import 'md-editor-v3/lib/style.css'
@@ -145,11 +154,6 @@ interface Detail {
   explanation: string | null
 }
 
-interface QuestionGroup {
-  label: string
-  questions: { question: Question; index: number }[]
-}
-
 interface ExamDraft {
   userId: number
   examId: number
@@ -157,6 +161,9 @@ interface ExamDraft {
   expiresAt: string
   questions: ExamQuestion[]
   answers: Record<string, string | string[]>
+  markedQuestionIds: number[]
+  revision: number
+  dirty?: boolean
 }
 
 const route = useRoute()
@@ -177,7 +184,17 @@ const currentIndex = ref(0)
 const remaining = ref(0)
 const sessionId = ref<number | null>(null)
 const expiresAt = ref('')
+const markedQuestionIds = ref<number[]>([])
+const draftRevision = ref(0)
+const draftDirty = ref(false)
+const draftSyncStatus = ref<'synced' | 'pending' | 'syncing' | 'conflict' | 'error'>('synced')
+const draftConflict = ref<{ revision: number; answers: Record<string, string | string[]>; markedQuestionIds: number[] } | null>(null)
+const navFilter = ref<NavigatorFilter>('all')
 let timer: ReturnType<typeof setInterval> | null = null
+let draftSyncTimer: ReturnType<typeof setTimeout> | null = null
+let draftSyncInFlight = false
+let draftSyncQueued = false
+let draftSyncPromise: Promise<boolean> | null = null
 
 const typeLabels: Record<string, string> = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', essay: '简答题' }
 
@@ -186,21 +203,49 @@ const question = computed<ExamQuestion>(() => questions.value[currentIndex.value
 const detail = computed(() => result.value?.details.find((d) => d.question_id === question.value.id))
 
 const answeredCount = computed(() => questions.value.filter((q) => isAnswered(q.id)).length)
+const markedCount = computed(() => markedQuestionIds.value.length)
+const unansweredCount = computed(() => questions.value.length - answeredCount.value)
+const draftStatusLabel = computed(() => ({
+  synced: '草稿已同步',
+  pending: '草稿待同步',
+  syncing: '草稿同步中',
+  conflict: '草稿有冲突',
+  error: '草稿同步失败',
+}[draftSyncStatus.value]))
+const draftStatusTagTypes: Record<typeof draftSyncStatus.value, 'success' | 'warning' | 'danger' | 'info'> = {
+  synced: 'success', pending: 'warning', syncing: 'info', conflict: 'danger', error: 'danger',
+}
+const draftStatusTagType = computed(() => draftStatusTagTypes[draftSyncStatus.value])
 
 const allQuestionIds = computed(() => questions.value.map((q) => q.id))
+const resultDetailMap = computed(() => new Map((result.value?.details || []).map((entry) => [entry.question_id, entry])))
+const questionIndexMap = computed(() => new Map(questions.value.map((item, index) => [item.id, index])))
+const navigatorItems = ref<NavigatorItem[]>([])
 
-const questionGroups = computed(() => {
-  const groups: QuestionGroup[] = []
-  for (const type of ['single', 'multiple', 'judge', 'fill', 'essay']) {
-    const qs = questions.value
-      .map((question, index) => ({ question, index }))
-      .filter((item) => item.question.type === type)
-    if (qs.length > 0) {
-      groups.push({ label: typeLabels[type] || type, questions: qs })
+function rebuildNavigatorItems() {
+  navigatorItems.value = questions.value.map((item, index) => {
+    const resultDetail = resultDetailMap.value.get(item.id)
+    return {
+      id: item.id,
+      index,
+      type: item.type,
+      state: submitted.value && resultDetail ? (resultDetail.correct ? 'correct' : 'wrong') : (isAnswered(item.id) ? 'answered' : 'unanswered'),
+      marked: isMarked(item.id),
     }
+  })
+}
+
+function refreshNavigatorItem(qid: number) {
+  const index = questionIndexMap.value.get(qid)
+  if (index === undefined || !navigatorItems.value[index]) return
+  const item = navigatorItems.value[index]
+  const resultDetail = resultDetailMap.value.get(qid)
+  navigatorItems.value[index] = {
+    ...item,
+    state: submitted.value && resultDetail ? (resultDetail.correct ? 'correct' : 'wrong') : (isAnswered(qid) ? 'answered' : 'unanswered'),
+    marked: isMarked(qid),
   }
-  return groups
-})
+}
 
 function isAnswered(qid: number): boolean {
   const a = answers.value[String(qid)]
@@ -216,7 +261,8 @@ function getAnswer(qid: number): string {
 
 function setAnswer(qid: number, val: string) {
   answers.value[String(qid)] = val
-  saveDraft()
+  refreshNavigatorItem(qid)
+  markDraftDirty()
 }
 
 function getArrAnswer(qid: number): string[] {
@@ -226,19 +272,35 @@ function getArrAnswer(qid: number): string[] {
 
 function setArrAnswer(qid: number, val: string[]) {
   answers.value[String(qid)] = val
-  saveDraft()
+  refreshNavigatorItem(qid)
+  markDraftDirty()
 }
 
 function selectAllMultiple(q: Question) {
   if (submitted.value) return
   answers.value[String(q.id)] = [...(q.options || [])]
-  saveDraft()
+  refreshNavigatorItem(q.id)
+  markDraftDirty()
 }
 
 function clearMultiple(q: Question) {
   if (submitted.value) return
   answers.value[String(q.id)] = []
-  saveDraft()
+  refreshNavigatorItem(q.id)
+  markDraftDirty()
+}
+
+function isMarked(qid: number): boolean {
+  return markedQuestionIds.value.includes(qid)
+}
+
+function toggleMarked(qid: number) {
+  if (submitted.value) return
+  markedQuestionIds.value = isMarked(qid)
+    ? markedQuestionIds.value.filter((id) => id !== qid)
+    : [...markedQuestionIds.value, qid]
+  refreshNavigatorItem(qid)
+  markDraftDirty()
 }
 
 function draftStorageKey(): string {
@@ -249,7 +311,26 @@ function clearDraft() {
   sessionStorage.removeItem(draftStorageKey())
 }
 
-function saveDraft() {
+interface DraftResponse {
+  session_id: number
+  exam_id: number
+  status: string
+  revision: number
+  draft_answers: Record<string, string | string[]>
+  marked_question_ids: number[]
+  draft_updated_at: string | null
+}
+
+type DraftErrorResponse = {
+  status?: number
+  data?: { detail?: unknown }
+}
+
+function cloneAnswers(value: Record<string, string | string[]>): Record<string, string | string[]> {
+  return Object.fromEntries(Object.entries(value).map(([key, answer]) => [key, Array.isArray(answer) ? [...answer] : answer]))
+}
+
+function persistLocalDraft() {
   if (sessionId.value === null || questions.value.length === 0 || !userStore.user) return
   const draft: ExamDraft = {
     userId: userStore.user.id,
@@ -257,13 +338,156 @@ function saveDraft() {
     sessionId: sessionId.value,
     expiresAt: expiresAt.value,
     questions: questions.value,
-    answers: answers.value,
+    answers: cloneAnswers(answers.value),
+    markedQuestionIds: [...markedQuestionIds.value],
+    revision: draftRevision.value,
+    dirty: draftDirty.value,
   }
   sessionStorage.setItem(draftStorageKey(), JSON.stringify(draft))
 }
 
-function restoreDraft(): boolean {
+function markDraftDirty() {
+  draftDirty.value = true
+  if (draftSyncStatus.value !== 'conflict') draftSyncStatus.value = 'pending'
+  persistLocalDraft()
+  scheduleServerDraftSync()
+}
+
+function scheduleServerDraftSync(delay = 500) {
+  if (submitted.value || sessionId.value === null || !draftDirty.value) return
+  if (draftSyncTimer) clearTimeout(draftSyncTimer)
+  draftSyncTimer = setTimeout(() => { void syncServerDraft() }, delay)
+}
+
+function isSameDraft(
+  leftAnswers: Record<string, string | string[]>,
+  leftMarked: number[],
+  rightAnswers: Record<string, string | string[]>,
+  rightMarked: number[],
+): boolean {
+  return JSON.stringify(leftAnswers) === JSON.stringify(rightAnswers)
+    && JSON.stringify(leftMarked) === JSON.stringify(rightMarked)
+}
+
+function parseDraftConflict(error: unknown): DraftErrorResponse | null {
+  const response = (error as { response?: DraftErrorResponse })?.response
+  if (response?.status !== 409) return null
+  return response
+}
+
+function syncServerDraft(): Promise<boolean> {
+  if (submitted.value || sessionId.value === null || !draftDirty.value) return Promise.resolve(true)
+  if (draftSyncInFlight) {
+    draftSyncQueued = true
+    return draftSyncPromise ?? Promise.resolve(false)
+  }
+
+  const syncSessionId = sessionId.value
+  const payloadAnswers = cloneAnswers(answers.value)
+  const payloadMarked = [...markedQuestionIds.value]
+  const expectedRevision = draftRevision.value
+  draftSyncInFlight = true
+  draftSyncStatus.value = 'syncing'
+  const promise = (async () => {
+    let accepted = false
+    try {
+      const response = await http.put<DraftResponse>(`/exams/${examId.value}/sessions/${syncSessionId}/draft`, {
+        answers: payloadAnswers,
+        marked_question_ids: payloadMarked,
+        expected_revision: expectedRevision,
+      })
+      draftRevision.value = Number(response.data.revision)
+      accepted = true
+      if (isSameDraft(answers.value, markedQuestionIds.value, payloadAnswers, payloadMarked)) {
+        draftDirty.value = false
+        draftSyncStatus.value = 'synced'
+      } else {
+        draftDirty.value = true
+        draftSyncStatus.value = 'pending'
+        draftSyncQueued = true
+      }
+      persistLocalDraft()
+    } catch (error: unknown) {
+      const response = parseDraftConflict(error)
+      const detail = response?.data?.detail
+      if (detail && typeof detail === 'object' && 'code' in detail && (detail as { code?: unknown }).code === 'DRAFT_CONFLICT') {
+        const context = (detail as { context?: unknown }).context
+        if (context && typeof context === 'object') {
+          const value = context as { server_revision?: unknown; server_answers?: unknown; server_marked_question_ids?: unknown }
+          const revision = Number(value.server_revision)
+          const serverAnswers = value.server_answers
+          const serverMarked = value.server_marked_question_ids
+          if (Number.isInteger(revision) && revision >= 0 && serverAnswers && typeof serverAnswers === 'object' && Array.isArray(serverMarked)) {
+            draftConflict.value = {
+              revision,
+              answers: cloneAnswers(serverAnswers as Record<string, string | string[]>),
+              markedQuestionIds: serverMarked.map((id) => Number(id)).filter(Number.isInteger),
+            }
+            draftSyncStatus.value = 'conflict'
+            draftDirty.value = true
+            persistLocalDraft()
+            return false
+          }
+        }
+      }
+      draftSyncStatus.value = 'error'
+      draftDirty.value = true
+      persistLocalDraft()
+      console.warn('exam draft sync failed', error)
+    } finally {
+      draftSyncInFlight = false
+      draftSyncPromise = null
+      if (draftSyncQueued) {
+        draftSyncQueued = false
+        if (draftDirty.value && draftSyncStatus.value !== 'conflict') scheduleServerDraftSync(0)
+      }
+    }
+    return accepted
+  })()
+  draftSyncPromise = promise
+  return promise
+}
+
+function acceptServerDraft() {
+  const conflict = draftConflict.value
+  if (!conflict) return
+  answers.value = cloneAnswers(conflict.answers)
+  markedQuestionIds.value = [...conflict.markedQuestionIds]
+  draftRevision.value = conflict.revision
+  draftConflict.value = null
+  draftDirty.value = false
+  draftSyncStatus.value = 'synced'
+  rebuildNavigatorItems()
+  persistLocalDraft()
+}
+
+function keepLocalDraft() {
+  const conflict = draftConflict.value
+  if (!conflict) return
+  draftRevision.value = conflict.revision
+  draftConflict.value = null
+  draftDirty.value = true
+  draftSyncStatus.value = 'pending'
+  persistLocalDraft()
+  scheduleServerDraftSync(0)
+}
+
+async function flushDraftSync(): Promise<boolean> {
+  for (let attempt = 0; attempt < 3 && draftDirty.value; attempt += 1) {
+    const synced = await syncServerDraft()
+    if (draftSyncStatus.value === 'conflict') return false
+    if (synced && !draftDirty.value) return true
+  }
+  return !draftDirty.value && draftSyncStatus.value !== 'conflict'
+}
+
+function restoreDraft(serverRevision: number, serverAnswers: Record<string, string | string[]>, serverMarked: number[]): boolean {
   const raw = sessionStorage.getItem(draftStorageKey())
+  draftRevision.value = serverRevision
+  answers.value = cloneAnswers(serverAnswers)
+  markedQuestionIds.value = [...serverMarked]
+  draftDirty.value = false
+  draftSyncStatus.value = 'synced'
   if (!raw) return false
   try {
     const draft = JSON.parse(raw) as ExamDraft
@@ -271,6 +495,7 @@ function restoreDraft(): boolean {
     if (
       draft.examId !== examId.value
       || draft.userId !== userStore.user?.id
+      || draft.sessionId !== sessionId.value
       || !draft.questions?.length
       || Number.isNaN(expiry)
       || expiry <= Date.now()
@@ -278,10 +503,37 @@ function restoreDraft(): boolean {
       clearDraft()
       return false
     }
-    sessionId.value = draft.sessionId
-    expiresAt.value = draft.expiresAt
+    const localRevision = Number.isInteger(draft.revision) ? draft.revision : 0
+    // A newer server revision wins over stale storage, including marked
+    // questions.  Equal revisions may restore a locally dirty offline edit.
+    if (localRevision < serverRevision) {
+      if (draft.dirty === true) {
+        // An unsynchronised local edit must never disappear silently when
+        // another tab has already advanced the server revision.  Keep it
+        // visible and offer the same explicit server/local choice as a live
+        // 409 response.
+        questions.value = draft.questions
+        answers.value = cloneAnswers(draft.answers || {})
+        markedQuestionIds.value = Array.isArray(draft.markedQuestionIds) ? [...draft.markedQuestionIds] : []
+        draftConflict.value = {
+          revision: serverRevision,
+          answers: cloneAnswers(serverAnswers),
+          markedQuestionIds: [...serverMarked],
+        }
+        draftDirty.value = true
+        draftSyncStatus.value = 'conflict'
+        persistLocalDraft()
+        return true
+      }
+      clearDraft()
+      return false
+    }
     questions.value = draft.questions
-    answers.value = draft.answers || {}
+    answers.value = cloneAnswers(draft.answers || serverAnswers)
+    markedQuestionIds.value = Array.isArray(draft.markedQuestionIds) ? [...draft.markedQuestionIds] : [...serverMarked]
+    draftDirty.value = localRevision > serverRevision || draft.dirty === true
+    draftSyncStatus.value = draftDirty.value ? 'pending' : 'synced'
+    persistLocalDraft()
     return true
   } catch {
     clearDraft()
@@ -303,17 +555,6 @@ function normalizeMultipleAnswer(answer: string): string[] {
 
 function isCorrectMultipleOption(q: Question, option: string): boolean {
   return normalizeMultipleAnswer(q.answer).includes(option)
-}
-
-function cellClass(qid: number, i: number): Record<string, boolean> {
-  const d = result.value?.details.find((x) => x.question_id === qid)
-  const done = unref(submitted)
-  return {
-    current: currentIndex.value === i,
-    'correct-cell': done && d?.correct === true,
-    'wrong-cell': done && d?.correct === false,
-    answered: !done && isAnswered(qid),
-  }
 }
 
 function typeLabel(t: string): string {
@@ -342,11 +583,26 @@ function formatTime(sec: number): string {
 }
 
 function goTo(i: number) {
-  if (i >= 0 && i < questions.value.length) currentIndex.value = i
+  if (i >= 0 && i < questions.value.length) {
+    currentIndex.value = i
+    if (!submitted.value) void syncServerDraft()
+  }
 }
 
 function prev() { goTo(currentIndex.value - 1) }
 function next() { goTo(currentIndex.value + 1) }
+
+function nextMarked() {
+  if (markedCount.value === 0 || questions.value.length === 0) return
+  const marked = new Set(markedQuestionIds.value)
+  for (let offset = 1; offset <= questions.value.length; offset += 1) {
+    const index = (currentIndex.value + offset) % questions.value.length
+    if (marked.has(questions.value[index].id)) {
+      goTo(index)
+      return
+    }
+  }
+}
 
 function onKeydown(e: KeyboardEvent) {
   if (loading.value) return
@@ -359,19 +615,42 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-onMounted(() => document.addEventListener('keydown', onKeydown))
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden' && !submitted.value) {
+    persistLocalDraft()
+    void syncServerDraft()
+  }
+}
+
+function onOnline() {
+  if (submitted.value || !draftDirty.value) return
+  if (draftSyncStatus.value !== 'conflict') draftSyncStatus.value = 'pending'
+  scheduleServerDraftSync(0)
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', onKeydown)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('online', onOnline)
+})
 
 onMounted(async () => {
   try {
     const examRes = await http.get(`/exams/${examId.value}`)
     exam.value = examRes.data
-    if (!restoreDraft()) {
-      const sessionRes = await http.post(`/exams/${examId.value}/start`)
-      sessionId.value = sessionRes.data.session_id
-      expiresAt.value = sessionRes.data.expires_at
-      questions.value = sessionRes.data.questions
-      saveDraft()
-    }
+    const sessionRes = await http.post(`/exams/${examId.value}/start`)
+    sessionId.value = sessionRes.data.session_id
+    expiresAt.value = sessionRes.data.expires_at
+    questions.value = sessionRes.data.questions
+    draftRevision.value = Number.isInteger(sessionRes.data.revision) ? sessionRes.data.revision : 0
+    const serverAnswers = (sessionRes.data.draft_answers || {}) as Record<string, string | string[]>
+    const serverMarked = Array.isArray(sessionRes.data.marked_question_ids)
+      ? sessionRes.data.marked_question_ids.map((id: unknown) => Number(id)).filter(Number.isInteger)
+      : []
+    const restored = restoreDraft(draftRevision.value, serverAnswers, serverMarked)
+    rebuildNavigatorItems()
+    persistLocalDraft()
+    if (restored && draftDirty.value) void syncServerDraft()
     updateRemaining()
 
     timer = setInterval(() => {
@@ -394,7 +673,17 @@ onMounted(async () => {
 
 onUnmounted(() => {
   document.removeEventListener('keydown', onKeydown)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('online', onOnline)
+  if (!submitted.value && draftDirty.value) {
+    persistLocalDraft()
+    void syncServerDraft()
+  }
   clearTimer()
+  if (draftSyncTimer) {
+    clearTimeout(draftSyncTimer)
+    draftSyncTimer = null
+  }
 })
 
 function clearTimer() {
@@ -421,11 +710,23 @@ async function doSubmit() {
   }
   submitting.value = true
   try {
-    saveDraft()
+    // A submit must observe the latest server revision first.  Conflicts are
+    // surfaced to the user and block submission until explicitly resolved;
+    // transient network failures remain recoverable through the submit body.
+    const synced = await flushDraftSync()
+    if (draftSyncStatus.value === 'conflict') {
+      ElMessage.warning('草稿版本冲突，请先选择保留服务器或本地答案')
+      return
+    }
+    if (!synced && draftDirty.value) {
+      ElMessage.warning('草稿暂未同步，将继续尝试提交当前答案')
+    }
+    persistLocalDraft()
     const res = await http.post(`/exams/${examId.value}/submit`, {
-      answers: answers.value,
+      answers: cloneAnswers(answers.value),
       question_ids: allQuestionIds.value,
       session_id: sessionId.value,
+      expected_revision: draftRevision.value,
     })
     const submission = res.data as { score: number; total: number; details: Detail[] }
     result.value = submission
@@ -439,16 +740,35 @@ async function doSubmit() {
         : item
     })
     submitted.value = true
+    navFilter.value = 'all'
+    rebuildNavigatorItems()
     clearDraft()
     clearTimer()
   } catch (error: unknown) {
-    const response = (error as { response?: { status?: number; data?: { detail?: string } } })?.response
+    const response = (error as { response?: { status?: number; data?: { detail?: unknown } } })?.response
     if (response?.status === 401) {
       ElMessage.warning('登录状态已失效，答案已暂存；请重新登录后继续交卷')
       await router.push({ path: '/login', query: { redirect: route.fullPath } })
-    } else if (response?.status === 400 && response.data?.detail === 'Exam session has expired') {
+    } else if (response?.status === 409 && response.data?.detail && typeof response.data.detail === 'object' && (response.data.detail as { code?: unknown }).code === 'SESSION_EXPIRED') {
       clearDraft()
       ElMessage.error('考试已超时，无法继续交卷')
+    } else if (response?.status === 409 && response.data?.detail && typeof response.data.detail === 'object' && (response.data.detail as { code?: unknown }).code === 'DRAFT_CONFLICT') {
+      const context = (response.data.detail as { context?: unknown }).context
+      if (context && typeof context === 'object') {
+        const value = context as { server_revision?: unknown; server_answers?: unknown; server_marked_question_ids?: unknown }
+        const serverRevision = Number(value.server_revision)
+        if (Number.isInteger(serverRevision) && value.server_answers && typeof value.server_answers === 'object' && Array.isArray(value.server_marked_question_ids)) {
+          draftConflict.value = {
+            revision: serverRevision,
+            answers: cloneAnswers(value.server_answers as Record<string, string | string[]>),
+            markedQuestionIds: value.server_marked_question_ids.map((id) => Number(id)).filter(Number.isInteger),
+          }
+          draftSyncStatus.value = 'conflict'
+          draftDirty.value = true
+          persistLocalDraft()
+        }
+      }
+      ElMessage.warning('草稿版本冲突，请先选择保留服务器或本地答案')
     } else {
       ElMessage.error('提交失败，请稍后重试')
     }
@@ -470,7 +790,10 @@ async function exportResults() {
 async function submit() {
   if (submitted.value || submitting.value) return
   try {
-    await ElMessageBox.confirm('确定提交答案吗？', '提示')
+    await ElMessageBox.confirm(
+      `确定提交答案吗？未答 ${unansweredCount.value} 题，已标记 ${markedCount.value} 题。`,
+      '提交确认',
+    )
   } catch { return }
   await doSubmit()
 }
@@ -486,20 +809,13 @@ async function submit() {
 .exam-timer.warning { color: var(--el-color-warning); animation: pulse 1s infinite; }
 .exam-score { font-size: 18px; font-weight: bold; color: var(--el-color-success); }
 .exam-progress { color: var(--el-text-color-secondary); font-size: 13px; }
+.draft-conflict-alert { width: 100%; flex: 1 0 100%; }
+.draft-conflict-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
 .loading-wrap { padding: 40px 0; }
-.exam-body { display: flex; gap: 16px; align-items: flex-start; }
+.exam-body { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
 .nav-panel { width: clamp(220px, 28vw, 420px); flex-shrink: 0; max-height: calc(100vh - 160px); overflow-y: auto; position: sticky; top: 12px; }
-.nav-section { margin-bottom: 12px; }
-.nav-section-title { font-size: 12px; font-weight: 600; color: var(--el-text-color-secondary); margin-bottom: 4px; padding-left: 2px; }
-.question-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 4px; }
-.q-cell { display: flex; align-items: center; justify-content: center; padding: 6px 4px; border-radius: 6px; cursor: pointer; font-size: 12px; transition: all 0.15s; border: 2px solid transparent; }
-.q-cell:hover { opacity: 0.8; }
-.q-cell.unanswered { background: var(--el-fill-color-light); color: var(--el-text-color-regular); }
-.q-cell.answered { background: var(--el-color-success-light-9); color: var(--el-color-success); }
-.q-cell.current { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-.q-cell.correct-cell { background: var(--el-color-success-light-9); color: var(--el-color-success); border-color: var(--el-color-success); }
-.q-cell.wrong-cell { background: var(--el-color-danger-light-9); color: var(--el-color-danger); border-color: var(--el-color-danger); }
+.nav-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -4px 0 10px; flex-wrap: wrap; }
 .q-num { font-weight: 700; font-size: 14px; }
 .legend { display: flex; gap: 12px; font-size: 12px; color: var(--el-text-color-secondary); }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
@@ -521,4 +837,9 @@ async function submit() {
 .explanation-title { font-weight: 600; font-size: 14px; color: var(--el-color-warning); margin-bottom: 6px; }
 .explanation-content { margin-top: 6px; }
 .supplement-wrapper { margin-top: 8px; }
+@media (max-width: 767px) {
+  .exam-body { flex-direction: column; }
+  .nav-panel { width: 100%; max-height: none; position: static; }
+  .question-panel { width: 100%; box-sizing: border-box; }
+}
 </style>

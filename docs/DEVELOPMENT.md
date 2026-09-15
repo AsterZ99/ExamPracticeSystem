@@ -3,6 +3,14 @@
 
 ---
 
+## 2026-09-14 G1-G5 工程约束更新
+
+- `POST /exams/{exam_id}/submit` 的会话请求必须携带非负 `expected_revision`；schema 缺失返回 422，revision 冲突返回 409 `DRAFT_CONFLICT`。任何兼容旧客户端的入口必须显式配置并设置下线日期，不得在主接口静默绕过。
+- 到期 worker 必须使用 `FOR UPDATE SKIP LOCKED` 逐条领取并在独立事务中结算；单条异常不得终止整轮，日志不得包含答题内容。
+- 统计看板在 `STATISTICS_FACT_READS=true` 时使用 `answer_facts` SQL 聚合；缓存仅为加速层，旧 JSON 路径保留为回滚开关。
+- 练习会话活动数检查需在 PostgreSQL 用户级事务锁内完成；题库查询按实际 bank_id 投影，禁止单题作答加载全量题库。
+- 迁移新增唯一索引前必须执行只读重复预检，发现重复时停止并保留历史成绩。
+
 ## 1. 项目概述
 - **系统类型**：局域网网页考试练习平台  
 - **前端技术栈**：Vue 3 + TypeScript + Pinia + Vue Router + Axios + Element Plus  
@@ -75,11 +83,11 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ├── backend/             # FastAPI 后端
 │   ├── app/
 │   │   ├── main.py         # FastAPI 启动入口（lifespan: 建表 + Alembic 迁移 + 数据回填 + 种子管理员）
-│   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis, supplements, notifications, feedback）
+│   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis, supplements, notifications, feedback, practice_sessions）
 │   │   ├── core/           # 配置、数据库引擎、JWT 安全
 │   │   ├── models/         # SQLAlchemy ORM 模型（含考试、错题、知识补充、通知、公告和反馈）
 │   │   ├── schemas/        # Pydantic 请求/响应（含考试结果、知识补充、通知、反馈和导入预览）
-│   │   ├── services/       # 核心业务逻辑
+│   │   ├── services/       # 核心业务逻辑（含答案判分、统计缓存、题目完整性审计）
 │   │   └── utils/          # 工具类
 │   ├── alembic/            # Alembic 数据库迁移
 │   │   ├── env.py          # 迁移环境配置（复用项目 engine 和 Base.metadata）
@@ -96,7 +104,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   │   ├── components/     # 可复用组件
 │   │   │   ├── SupplementSubmit.vue  # 知识补充提交组件
 │   │   │   ├── QuestionReviewDialog.vue # 题目/错题详情与知识补充
-│   │   │   └── NotificationCenter.vue # 用户通知中心（未读红点与一键已读）
+│   │   │   ├── NotificationCenter.vue # 用户通知中心（未读红点与一键已读）
+│   │   │   ├── QuestionNavigator.vue # 共享题号导航（大题量窗口化）
 │   │   │   ├── Changelog.vue # 更新日志
 │   │   │   └── Feedback.vue # 公共需求/BUG 反馈墙与留言
 │   │   ├── pages/          # 页面组件
@@ -144,6 +153,8 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   ├── restore.ps1         # Windows 数据库恢复
 │   ├── restore.sh          # Linux 数据库恢复
 │   ├── smoke-api.py        # API Smoke Test
+│   ├── audit_question_integrity.py # 只读题目答案/选项完整性审计
+│   ├── audit_time_contract.py      # 只读数据库时间列/运行时区审计
 │   └── export-images.ps1           # 生成内网迁移包（build + save images + archive）
 │
 ├── migration_package/      # 迁移包输出目录（gitignored）
@@ -158,6 +169,24 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 ---
 
+## Upload safety contract (OPT-13, 2026-09-14)
+
+Administrator CSV/XLSX/TXT/DOCX imports use the following shared defaults:
+
+- `UPLOAD_MAX_BYTES=10485760` (10 MiB compressed/request file limit)
+- `UPLOAD_MAX_UNCOMPRESSED_BYTES=52428800` (50 MiB XLSX/DOCX archive limit)
+- `UPLOAD_MAX_ARCHIVE_MEMBERS=20000` (ZIP member/workbook guard)
+- `UPLOAD_MAX_ROWS=100000` (CSV/XLSX/TXT question row limit)
+
+`backend/app/services/upload_limits.py` reads multipart files in bounded
+chunks, rewinds the spooled file, validates ZIP metadata before parser
+expansion, and maps violations to `{detail:{code,message,context}}` with HTTP
+413 (`UPLOAD_TOO_LARGE`) or 422 (`INVALID_UPLOAD`). The same 10 MiB boundary
+is enforced by `frontend/nginx.conf`; the backend middleware rejects known
+oversized `Content-Length` requests before multipart parsing, while the Vue
+upload picker rejects an oversized file before issuing a request. Change the environment values in
+`.env`/Compose together with the proxy limit; do not raise only one side.
+
 ## 3. 数据库设计
 
 ### 3.1 users
@@ -168,6 +197,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | password_hash | varchar | bcrypt 密码哈希 |
 | role | varchar(20) | `admin` / `user` |
 | must_change_password | boolean | 是否必须先修改管理员初始密码或管理员重置的密码 |
+| token_version | integer | 服务端 JWT 撤销版本；密码修改或重置后递增，旧 access/refresh token 立即失效 |
 | create_time | timestamp | 注册时间 |
 
 ### 3.2 questions
@@ -208,6 +238,12 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | started_at | timestamp | 服务端开始时间 |
 | expires_at | timestamp | 服务端截止时间 |
 | submitted_at | timestamp nullable | 提交时间；未提交时为空 |
+| status | varchar(20) | `active`/`submitted`/`expired`；安全结算后统一为 `submitted` |
+| draft_answers | jsonb | 服务端最后成功接收的答案草稿 |
+| marked_question_ids | jsonb | 会话内标记题目 ID |
+| draft_updated_at | timestamptz nullable | 最近草稿保存时间 |
+| submission_reason | varchar(20) nullable | `manual`/`timeout`；无法安全结算的历史会话为空 |
+| revision | int | 草稿乐观锁版本，从 0 开始；每次完整草稿写入成功后递增 |
 
 考试开始时生成会话并冻结题目集合；提交时必须使用该会话，服务端按快照和 `expires_at` 校验，避免考试期间题库修改或客户端篡改影响成绩。
 
@@ -231,12 +267,14 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | user_id_snapshot | int nullable | 提交时用户ID |
 | username_snapshot | varchar(50) nullable | 提交时用户名 |
 | exam_name_snapshot | varchar(100) nullable | 提交时试卷名称 |
+| bank_id_snapshot | int nullable | 提交时不可变题库ID；题库范围考试统计优先使用 |
+| bank_name_snapshot | varchar(100) nullable | 提交时题库名称；仅用于历史展示回退 |
 | answers | json | `{question_id: user_answer}` |
 | score | int | 得分 |
 | total_score | int | 本次试卷总分快照 |
 | question_ids | json | 本次答题题目ID数组 |
 | question_snapshot | json | 本次提交时的题目、题库名称、用户答案、正确答案、判定、解析和分值快照 |
-| session_id | int FK→exam_sessions nullable | 关联考试会话 |
+| session_id | int FK→exam_sessions nullable | 关联考试会话；迁移 024 对非空值建立唯一索引，保证每个 session 只有一条 Attempt |
 | timestamp | timestamp | 提交时间 |
 
 ### 3.7 knowledge_supplements（知识补充）
@@ -330,8 +368,11 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ### 4.1 用户管理
 - **POST /api/v1/users/register** – 注册新用户（201）
 - **POST /api/v1/users/login** – 登录，返回 JWT token 和 `must_change_password` 标记
-- **POST /api/v1/users/refresh** – 使用 refresh token 换取新的 access/refresh token
+- **POST /api/v1/users/refresh** – 使用 refresh token 换取新的 access/refresh token；refresh token 必须包含正确的 `type/ver/iat` 且版本仍与用户一致，否则 401
 - **GET /api/v1/users/me** – 获取当前用户信息
+- **PUT /api/v1/users/me/password** – 修改密码；成功返回新的 access/refresh token 对并立即撤销旧 token
+- JWT access/refresh token 均包含 `sub`、`type`、`exp`、`iat`、`ver`；所有受保护请求都会加载用户并校验 `ver == users.token_version`，失败统一返回 401。
+- `must_change_password=true` 的用户仅允许登录、刷新、查看 `/users/me` 和修改密码；考试、练习、统计、题库、错题、通知、反馈等业务接口返回 403 `PASSWORD_CHANGE_REQUIRED`。
 - **GET /api/v1/users/{id}/dashboard** – 个人看板数据（按题库划分的统计数据：考试次数/正确率/错题数/平均分/最高分/题型正确率/得分历史；全局练习题数；仅本人或管理员）
 
 ### 4.2 题库管理（管理员）
@@ -349,19 +390,28 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **POST /api/v1/questions/import/preview** – 预览文件内容，返回 headers + 前 5 条样本 + 总条数
 - **POST /api/v1/questions/convert-word** – 解析 .docx 文件，返回结构化题目行 + 未解析文本（管理员）
 
+选择题写入（手动创建/编辑、导入预览和最终导入）统一校验：单选正确答案必须恰好匹配一个 `options` 选项；多选答案必须为非空、无重复且全部属于 `options`。创建/编辑接口失败时返回结构化 `400`（`detail.code/message/context`）；导入接口在结果中逐行返回校验错误。`backend/app/services/question_integrity.py` 提供只读审计函数，`scripts/audit_question_integrity.py` 仅负责数据库遍历和 JSON 输出；阻断问题与旧客户端逗号选项 warning 分开输出，不会自动改写存量题目。
+
 ### 4.3 组卷与练习
 - **GET /api/v1/exams** – 获取所有组卷列表（含 sections 配置；用户可见 official + shared + 本人创建）
-- **POST /api/v1/exams** – 创建组卷（手动模式的 sections 定义题型/题数/每题分值，总分必须=100；自动模式传 `auto_compose=true`，sections 只需定义题型/每题分值，后端按题库库存自动计算题数并确保总分=100；`question_type` 不允许重复，重复返回 400；支持 `visibility` 字段）；支持 `shuffle_options` 字段（打乱选项顺序）
+- **POST /api/v1/exams/compose-preview** – 预览自动组卷分布（返回每类题数/小计、库存、候选数量、是否随机及十分钟用户绑定 `composition_token`）；配置变化或库存变化后需重新预览
+- **POST /api/v1/exams** – 创建组卷（手动模式的 sections 定义题型/题数/每题分值，总分必须=100；自动模式传 `auto_compose=true`，sections 只定义题型/每题分值并提交预览返回的 `composition_token`，后端复核用户、有效期、配置和库存后持久化题数；`question_type` 不允许重复，重复返回 400；支持 `visibility` 字段）；支持 `shuffle_options` 字段（打乱选项顺序）
 - **GET /api/v1/exams/{id}** – 获取组卷信息（含 sections）
-- **PUT /api/v1/exams/{id}** – 更新试卷名称、时长、打乱选项或完整组卷配置；管理员可更新任意试卷，创建者可更新自己的试卷；sections 更新会重新校验题型唯一、题库库存、自动组卷和总分=100，固定题目导入卷不支持改组卷配置
+- **PUT /api/v1/exams/{id}** – 更新试卷名称、时长、打乱选项或完整组卷配置；管理员可更新任意试卷，创建者可更新自己的试卷；sections 更新会重新校验题型唯一、题库库存、自动组卷和总分=100，自动模式同样必须提交有效 `composition_token`，固定题目导入卷不支持改组卷配置
 - **GET /api/v1/exams/{id}/questions** – 兼容旧客户端：根据 sections 从题库随机抽取题目并返回题目/选项/分值，但不返回答案和解析；当试卷 `shuffle_options=true` 时，单选题/多选题选项顺序随机打乱。正式考试应使用 `/start`，因为该接口每次请求可能重新抽题
-- **POST /api/v1/exams/{id}/start** – 创建考试会话（201），返回固定题目快照、`session_id`、`started_at` 和 `expires_at`；开始考试的题目响应会隐藏答案和解析，提交后由服务端结果返回
+- **POST /api/v1/exams/{id}/start** – 创建考试会话（201），返回固定题目快照、`session_id`、`started_at`、`expires_at` 和当前草稿 `revision`；开始考试的题目响应会隐藏答案和解析，提交后由服务端结果返回
+- **PUT /api/v1/exams/{id}/sessions/{session_id}/draft** – 保存完整答案/标记草稿，必须携带上次读取的 `expected_revision`；成功返回递增后的 `revision`。版本过期返回 `409`、`code=DRAFT_CONFLICT`，`context` 包含 `server_revision`、`server_answers` 和 `server_marked_question_ids`，服务端不会覆盖较新草稿。
 - **PATCH /api/v1/exams/{id}/visibility** – 更新试卷可见性（创建者可切换 private↔shared，管理员可设 official）
-- **POST /api/v1/exams/{id}/submit** – 提交答案，必须携带对应 `session_id` 和完整且顺序一致的 `question_ids`；服务端按会话快照重判并拒绝越权、重复提交和超时请求，返回 `AttemptResult`
+- **POST /api/v1/exams/{id}/submit** – 提交答案，必须携带对应 `session_id` 和完整且顺序一致的 `question_ids`；新客户端同时携带 `expected_revision`，服务端按会话快照重判并拒绝越权、重复提交、版本冲突和超时请求，返回 `AttemptResult`
 - **GET /api/v1/exams/{id}/results** – 获取组卷所有提交记录
 - **GET /api/v1/exams/{id}/rankings** – 指定组卷排行榜（得分降序）
 - **GET /api/v1/exams/{id}/export** – 导出组卷所有提交记录为 CSV（管理员，返回文件下载）
-- **GET /api/v1/questions/practice**：自由练习抽题（types/order/limit/bank_id 过滤；order=random 打乱题目顺序；shuffle_options=true 打乱单选/多选选项顺序）
+- **GET /api/v1/questions/practice**：兼容旧客户端的整批自由练习抽题（types/order/limit/bank_id 过滤；order=random 打乱题目顺序；shuffle_options=true 打乱单选/多选选项顺序）；新客户端使用会话化接口
+- **POST /api/v1/practice-sessions**：创建自由练习/背题会话。服务端固定并持久化题目 ID 顺序，响应仅返回总数、分页元数据、题目 ID/题型和过期时间，不返回题目正文
+- **GET /api/v1/practice-sessions/{session_id}**：读取当前用户的会话元数据（含已答/答对题 ID 以恢复导航状态）；过期会话返回 410
+- **GET /api/v1/practice-sessions/{session_id}/items?offset=0&limit=50**：按索引分页返回题目；练习模式未作答题目隐藏 answer/explanation，背题模式直接返回
+- **POST /api/v1/practice-sessions/{session_id}/answers**：练习模式单题即时判分，锁定会话行并以 `session_id + question_id` 生成服务端幂等键；PracticeAttempt、Wrong 与 session.answers 在同一事务提交，正确答案仅在提交后返回
+- **DELETE /api/v1/practice-sessions/{session_id}**：删除当前用户的活动会话，释放活动会话配额
 
 答题判分统一走后端答案判定逻辑：单选/判断去除空白并忽略大小写；多选题按选项集合比较，用户提交顺序不影响正确性；填空/简答去除首尾空白后比较。考试提交和练习记录均由服务端重新判分，不信任客户端传入的 `correct` 字段。
 
@@ -405,13 +455,13 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 ### 4.8.1 首页系统信息与统计接口性能
 
 - **GET /api/v1/about** – 首页系统信息、资源使用率和全局统计；接口结果在后端进程内缓存 5 秒，CPU 采样使用非阻塞方式，避免首页请求被系统资源采样阻塞。
-- **GET /api/v1/about/health** – 管理员健康探测：数据库连接、后端运行信息和系统资源。
+- **GET /api/v1/about/health** – 管理员健康探测：数据库连接、后端运行信息、系统资源及时间契约诊断。`database.timezone` 返回当前 PostgreSQL 会话时区；`clock` 返回应用规范时区（`Asia/Shanghai`）、带 `+08:00` 的当前时间和仅用于对照的 UTC 同一时刻。
 - **GET /api/v1/about/health/logs** – 管理员读取后端进程最近日志，`limit` 范围为 1–5000，默认 200；日志仅保留内存环形缓冲中的最近 5000 条。
 - **GET /api/v1/about/health/logs/export** – 管理员下载限定条数的纯文本日志，`limit` 范围为 1–5000，默认 1000。
 - `/analysis/dashboard`、`/analysis/questions`、`/analysis/admin-dashboard`、`/users/{id}/dashboard` 和 `/pk/rankings/summary` 均应优先复用一次解析后的历史快照，避免按题库或用户重复扫描历史记录。
 - 首页每 5 秒刷新一次 `/about` 以更新资源指标；短缓存只影响资源/数量展示的实时性，不影响考试、提交和历史统计数据。
 
-后端日志输出到 stdout，并由 Docker `json-file` 驱动按 10 MB × 3 个文件轮转；应用、Uvicorn 和 PostgreSQL 日志使用 `Asia/Shanghai`。题库导入日志只记录数量和题库 ID，不记录答案、选项、解析或 SQL 参数。健康页日志来自当前后端进程，不读取宿主机日志文件，多 worker 部署时各 worker 的内存日志相互独立。
+后端日志输出到 stdout，并由 Docker `json-file` 驱动按 10 MB × 3 个文件轮转；应用、Uvicorn 和 PostgreSQL 日志使用 `Asia/Shanghai`。题库导入日志只记录数量和题库 ID，不记录答案、选项、解析或 SQL 参数。健康页日志来自当前后端进程，不读取宿主机日志文件，多 worker 部署时各 worker 的内存日志相互独立。健康页中的 `clock.now` 与 `clock.utc_now` 描述同一瞬时点，不能相加；服务器操作系统即使已经是北京时间，`now_beijing()` 也只进行带时区表示，不会再次增加 8 小时。
 
 ### 4.9 知识补充
 - **POST /api/v1/questions/{question_id}/supplements** – 用户提交知识补充（201；练习/考试/背题模式均可）
@@ -419,7 +469,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **GET /api/v1/admin/supplements/pending-count** – 管理员获取待处理知识补充数量，用于后台导航提示
 - **PATCH /api/v1/supplements/{supplement_id}** – 管理员审批（`status: approved|rejected`，可选 `content` 编辑补充内容）；批准后自动更新对应题目的 `explanation` 字段
 
-提交接口对登录用户开放（无需门控），审批和列表仅管理员可用。审批时 `content` 为空则使用原补充内容写回解析；审批必须针对 `pending` 记录，`review_comment` 用于反馈审批意见。
+提交接口要求通过 `require_password_ready`，审批和列表仅管理员可用。强制改密用户应先完成密码修改；审批时 `content` 为空则使用原补充内容写回解析；审批必须针对 `pending` 记录，`review_comment` 用于反馈审批意见。
 
 ### 4.10 通知与公告
 - **GET /api/v1/notifications/feed** – 获取当前用户的个人通知和有效全局公告，返回未读总数
@@ -454,7 +504,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 | `/exams/:id` | 考试答题 | 登录用户 | 答题 + 交卷后结果回顾，导航网格按题型分组 |
 | `/exams/:id/rankings` | 组卷排行榜 | 登录用户 |
 | `/practice` | 练习模式配置 | 登录用户 | 选择题库/题型/顺序/题数 |
-| `/practice/session` | 练习模式答题 | 登录用户 | 逐题作答即时反馈 |
+| `/practice/session` | 练习模式答题 | 登录用户 | 会话化分页取题、相邻页预取、逐题作答即时反馈 |
 | `/browse` | 背题模式配置 | 登录用户 | 选择题库/题型/题数 |
 | `/browse/session` | 背题模式浏览 | 登录用户 | 直接看题+答案+解析，可提交知识补充 |
 | `/dashboard` | 个人看板 | 登录用户 |
@@ -474,8 +524,13 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 
 ### 5.2 答题页面（ExamDetail.vue）
 - **顶部栏**：组卷名称、得分（交卷后）/ 倒计时（交卷前）、进度统计
-- **左侧面板**：按题型分组导航网格，每组标题显示题型名称及题号范围
-  - 交卷前：灰=未答、绿=已答、蓝=当前
+- **左侧面板**：由 `QuestionNavigator.vue` 提供按题型分组导航；超过 300 项将组标题和题目行统一纳入固定行高窗口化渲染，当前题滚动定位按同一行模型计算
+- **大题量练习/背题**：配置页先创建 `practice_sessions` 会话，答题页仅保留题目 ID/题型元数据并按 50 题分页加载；页请求去重、相邻页预取和导航序号保护避免旧响应覆盖当前题。会话默认 120 分钟过期、单用户最多 3 个活动会话，可用 `PRACTICE_SESSION_*` 环境变量调整。
+  - **2026-09-14 验收结果**：会话创建仅查询候选题 `id/type`，同题幂等键由服务端派生，PracticeAttempt/Wrong/session.answers 在单事务提交；10000 题库 50 题会话与 20 路同题并发已通过 AC-FIX-15～19。
+   - 支持题号跳转、全部/未答/已标记筛选，导航项可使用键盘 Enter/Space 激活并自动滚入当前题
+   - 四位及以上题号隐藏题型短徽标，标记使用独立角标/描边，避免题号和徽标重叠
+   - **2026-09-14 验收结果**：虚拟模式已将题型组标题纳入统一固定行高模型；1000/5000/10000 题保留四类分组，题号跳转、键盘导航和 375px 移动端无横向溢出。
+   - 交卷前：灰=未答、绿=已答、蓝=当前
   - 交卷后：绿=正确、红=错误
 - **右侧面板**：单题展示，A-F 选项
   - 交卷后选项禁用，绿色高亮正确答案，红色高亮错误选择
@@ -483,6 +538,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 - **底部栏**：提交按钮（交卷前）/ 返回按钮（交卷后）
 - 倒计时归零自动交卷
 - 进入考试先调用 `POST /exams/{id}/start` 获取 `session_id`、服务端截止时间和题目快照；提交时发送该会话的完整 `question_ids`，后端按快照评分
+- **发布状态（2026-09-14 第二轮复验）**：统一结算、唯一 Attempt、双标签页草稿冲突等原 AC-FIX 场景仍有效，但主交卷接口允许省略 revision，且到期 worker 的“批量加锁、逐条提交”不能保证剩余对象持续持锁。考试链路重新进入待修复状态，按 `OptimizationConstructionPlan.md` 第 28 节 G1/G2 与 AC-REV2-1～8 验收后方可发布。
 - **底部栏**：提交按钮（交卷前）/ 返回按钮（交卷后）
 - 倒计时归零自动交卷
 
@@ -510,7 +566,9 @@ docker compose logs -f
 docker compose down
 ```
 
-**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。迁移 014 会回填旧考试记录的题目快照、增加练习事件幂等约束、保护题库引用和标记初始管理员必须改密；迁移 015 增加通知、公告、公告已读状态和知识补充审批意见；迁移 016 增加题库自定义顺序、默认题库及唯一默认约束；迁移 017 增加考试/练习/知识补充的历史身份与题目快照，并将历史关联 FK 改为 `SET NULL`；迁移 018 移除题目固有分值并转移旧试卷配置；迁移 019 增加自动组卷标记；迁移 020 增加反馈和公开留言表。
+**数据库迁移**：Docker 启动时后端 lifespan 自动执行 `alembic upgrade head`，无需手动操作。迁移 014 会回填旧考试记录的题目快照、增加练习事件幂等约束、保护题库引用和标记初始管理员必须改密；迁移 015 增加通知、公告、公告已读状态和知识补充审批意见；迁移 016 增加题库自定义顺序、默认题库及唯一默认约束；迁移 017 增加考试/练习/知识补充的历史身份与题目快照，并将历史关联 FK 改为 `SET NULL`；迁移 018 移除题目固有分值并转移旧试卷配置；迁移 019 增加自动组卷标记；迁移 020 增加反馈和公开留言表；迁移 021 增加用户 token 版本；迁移 022 增加考试会话草稿与标记字段；迁移 023 增加会话化练习；迁移 024 保证每个考试会话至多一条 Attempt；迁移 025 增加考试草稿 revision 乐观锁版本；迁移 026 增加 `answer_facts` 统计事实表及索引；迁移 027 增加事实题干快照；迁移 028 为 Attempt 增加题库ID/名称快照；迁移 029/030从事实和现存题库补充历史题库快照。OPT-06 不新增表，预览凭证为签名 JWT，默认由 `AUTO_COMPOSE_PREVIEW_REQUIRED=true` 开启。
+
+迁移 027 在 `answer_facts` 中增加题干 `content_snapshot`，用于题目修改/删除后的历史分析展示；当前迁移 head 为 030。
 
 #### 手动执行迁移
 ```bash
@@ -660,6 +718,8 @@ Ubuntu/Docker 使用 bash scripts/backup.sh 和 bash scripts/restore.sh，Shell 
 
 ## 7. 质量门禁
 
+仓库提供 `.github/workflows/quality-gates.yml` 作为可复现基线：后端使用 PostgreSQL执行 compileall、unittest、pytest、Ruff、依赖审计、维护脚本编译和 Alembic upgrade/current；前端执行 type-check、Vitest、build、Playwright三浏览器和生产依赖审计，并检查Compose配置和提交范围内的diff空白。当前配置已接入上述工具，但facts lane仍缺少非空业务fixture和逐题库对账，PostgreSQL迁移专项也未持续覆盖023→024重复场景；“步骤存在”不得替代 `Review4ConstructionPlan.md` 的业务验收。
+
 | 等级 | 触发条件 | 检查命令 |
 |------|---------|---------|
 | L1 | 界面小改/纯展示 | `pnpm run type-check`（前端） |
@@ -719,8 +779,120 @@ python scripts/smoke-api.py
 python scripts/smoke-api.py --base-url http://127.0.0.1:8000/api/v1
 ```
 
-脚本覆盖登录、密码重置申请通知、管理员建题库、题库顺序/默认题库设置、建题、建卷、普通用户开始考试/提交、会话快照、服务端截止时间契约、重复提交、多选顺序无关判分、服务端练习重判与事件幂等、错题、排行榜、未登录 401、跨用户看板 403、重复题型拒绝、历史答题详情、CSV 正确率导出、易错题库复制及题库筛选下活跃用户口径。`scripts/test_historical_snapshots.py` 额外验证仅删除试卷时用户个人看板和学情分析仍保留考试次数/成绩，并继续验证删除用户、试卷、题目和题库后历史成绩、题目分析和排行榜仍可读取。管理员账号为 `admin`，密码通过 `ADMIN_PASSWORD` 环境变量传入；若管理员密码已轮换，可通过 `ADMIN_TOKEN` 传入现有 JWT 仅验证业务链路。脚本会创建带时间戳的测试数据。
+脚本覆盖登录、密码重置申请通知、管理员建题库、题库顺序/默认题库设置、建题、建卷、普通用户开始考试/提交、会话快照、服务端截止时间契约、健康接口北京时间/UTC 同一瞬时点校验、重复提交、多选顺序无关判分、服务端练习重判与事件幂等、错题、排行榜、未登录 401、跨用户看板 403、重复题型拒绝、历史答题详情、CSV 正确率导出、易错题库复制及题库筛选下活跃用户口径。`scripts/test_historical_snapshots.py` 额外验证仅删除试卷时用户个人看板和学情分析仍保留考试次数/成绩，并继续验证删除用户、试卷、题目和题库后历史成绩、题目分析和排行榜仍可读取。管理员账号为 `admin`，密码通过 `ADMIN_PASSWORD` 环境变量传入；若管理员密码已轮换，可通过 `ADMIN_TOKEN` 传入现有 JWT 仅验证业务链路。脚本会创建带时间戳的测试数据。
+
+### 8.6 题目完整性审计（只读）
+
+在后端环境变量可用且数据库连接正常时运行：
+
+```bash
+cd backend
+python ../scripts/audit_question_integrity.py
+```
+
+脚本以流式方式扫描题目，输出选择题答案/选项完整性阻断问题及含中英文逗号选项的旧客户端兼容 warning JSON 报告；不会写入或自动修复任何数据。异常题目的修复必须由管理员逐条确认。
 
 ---
 
-最后更新：2026-09-10
+Smoke additionally verifies access-token/refresh-token type separation (401), the `PASSWORD_CHANGE_REQUIRED` gate, and old-token revocation/new-token usability after a password change.
+
+### 8.6.1 依赖安全审计（OPT-04）
+
+前端构建阶段使用官方 npm 审计端点（镜像 registry 不提供 audit API）：
+
+```bash
+docker build --target builder -t exampracticesystem-frontend-audit frontend
+docker run --rm --entrypoint sh exampracticesystem-frontend-audit -lc \
+  "pnpm audit --registry=https://registry.npmjs.org --prod --json"
+```
+
+2026-09-13 结果：`high=0`、`critical=0`。生产镜像仅包含 Nginx 静态文件，不携带 `node_modules`。
+
+后端依赖由 `uv.lock` 固定；在可访问 PyPI/OSV 的审计节点运行：
+
+```bash
+uv export --directory backend --frozen --no-dev --format requirements-txt > /tmp/exam-practice-requirements.txt
+pip-audit -r /tmp/exam-practice-requirements.txt --format json
+```
+
+本机通过 OSV `querybatch` 对锁定版本复核无已知漏洞；本机 `pip-audit` 因 PyPI 请求超时未完成，CI 必须重试并归档 JSON 报告，不得使用忽略错误参数掩盖结果。
+
+### 8.7 统计接口缓存与并发验证
+
+统计看板、题目分析、题库摘要、个人看板和排行榜（含兼容接口 `GET /pk/rankings`）采用进程内短 TTL 缓存。排行榜单卡和 `/pk/rankings/summary` 按题库筛选共享同一快照；相同参数请求通过 single-flight 共享一次聚合。不同参数最多同时运行 2 个聚合任务，排队超过 200ms 返回 `429 STATISTICS_BUSY` 和 `Retry-After: 1`，跟随等待超过 5 秒返回 `504 STATISTICS_SINGLE_FLIGHT_TIMEOUT`。
+
+连接池和缓存参数可在 `.env` 中配置：`DB_POOL_PRE_PING`、`DB_POOL_SIZE`、`DB_MAX_OVERFLOW`、`DB_POOL_TIMEOUT`、`STATISTICS_CACHE_*`。执行只读并发检查：
+
+```bash
+python scripts/stress-statistics.py --base-url http://127.0.0.1:18000/api/v1 --username admin --password "$ADMIN_PASSWORD" --path "/analysis/dashboard?bank_id=1" --max-p95-seconds 0.5
+```
+
+### 8.7.1 OPT-10 时间列审计
+
+在 backend 环境执行只读审计，确认 PostgreSQL 会话时区、Python 应用时钟和数据库时间列类型：
+
+```bash
+cd backend
+python ../scripts/audit_time_contract.py
+```
+
+脚本不会输出历史行的时间值或修改数据（仅输出当前运行时的时钟对照）；若显式 `TZ` 偏离 `Asia/Shanghai`、PostgreSQL 会话时区不是 `Asia/Shanghai`，或发现有数据的 `timestamp without time zone` 列，退出码为 `2` 并要求人工核对。当前 Docker 数据库审计结果为 `status=ok`、`issues=[]`、全部时间列为 `timestamp with time zone`、`database_timezone=Asia/Shanghai`。服务器操作系统已设为北京时间时，不得再对 `now_beijing()` 或带 `+08:00` 的 API 值额外加 8 小时。
+
+### 8.8 OPT-11 Answer facts (staged rollout)
+
+Migration 026 creates the immutable `answer_facts` table and migration 027 adds
+the immutable question-text `content_snapshot`. Each submitted
+question with a non-empty answer is represented once and guarded by
+`(source_type, source_id, question_id_snapshot)`. Run the bounded, restartable
+backfill after upgrading the migration:
+
+```bash
+python scripts/backfill_answer_facts.py --batch-size 500 --kind all
+```
+
+Use the read-only parity check before switching reads. The current script accepts one scope per invocation, so release checks must explicitly cover the global scope and every bank until the Review 4 default-all-banks change is implemented:
+
+```bash
+python scripts/verify_answer_facts.py
+python scripts/verify_answer_facts.py --bank-id 1
+```
+
+Exit code `0` means that invocation matches the legacy JSON aggregation;
+exit code `2` reports differences. A successful global invocation does not imply
+that individual banks match: the 2026-09-15 review reproduced differences in
+`total_score`, `avg_score`, and `activity` for bank 553.
+
+`STATISTICS_FACT_WRITES=true` enables exam/practice dual writes in the caller's
+transaction. `STATISTICS_FACT_READS=true` may only be enabled after a non-empty
+isolated-database check and current-data global plus every-bank parity. The
+current runtime must remain writes=true/reads=false because bank-scoped parity
+has not passed. Both flags default to `false`; rollback by disabling reads
+first, then writes. The backfill uses an ID-keyset `ON CONFLICT DO UPDATE` of
+derived fact columns for safe, repairable retries; source attempts are never
+modified. Attempt bank-snapshot backfill is a separate bounded job and must be
+run with `--dry-run` before any write pass.
+
+脚本输出状态分布和 P95；不得出现 5xx。需要在统计压力下观察保存草稿或交卷时，可通过 `--business-path`、`--business-method`、`--business-body` 与 `--business-rounds` 并行探测业务接口；业务 P95 默认超过 500ms 即以非零退出码失败。PowerShell 等 shell 对 JSON 引号转义不一致时，改用 `--business-body-file <utf8-json-file>`（与 `--business-body` 互斥）。统计并发保护返回的 429/Retry-After 属于可预期结果，不计为 5xx。应用日志仅记录接口耗时、缓存命中/拒绝和聚合记录数，不记录答题内容。
+
+### 8.9 2026-09-15 质量工具链确定性与迁移演练记录
+
+- 后端 Ruff 配置位于 `backend/pyproject.toml` 的 `[tool.ruff.lint]`，当前门禁选择稳定 `F` 规则；CI 使用 `ruff check app tests`，并由 pytest 收集现有 unittest。
+- 前端 `package.json`、`frontend/Dockerfile` 与 `.github/workflows/quality-gates.yml` 固定 pnpm `10.15.1`；Playwright 配置通过 `webServer` 先执行 `pnpm run build`，再以 `pnpm exec vite preview --host 127.0.0.1 --port 4074` 提供静态 bundle，避免开发服务器首次依赖优化拖慢三浏览器回归；CI 仍负责安装三浏览器及系统依赖。
+- CI backend 使用 facts off/on 矩阵；facts-on lane 在 Alembic head 后运行 `backfill_answer_facts.py` 与 `verify_answer_facts.py`。当前 verifier 只检查全局且 CI 数据库缺少业务 fixture，仍需按 Review 4 增加非空白卷/改名/删除实体数据和逐题库循环。repository whitespace 检查比较 PR base/push before 到 HEAD，而不是只检查工作树。
+- 024 迁移要求：先执行只读重复预检；发现重复必须停止并输出最多 20 个 `session_id/count`，人工保留成绩后再重试。隔离演练库 `exam_system_r4_migration` 已证明失败前后成绩零损失，禁止在生产迁移脚本中自动删除 Attempt。
+
+### 2026-09-15 质量门禁补充
+
+- facts 排行榜考试卡使用 PostgreSQL 聚合 Attempt 标量列，避免在统计请求中装载历史 JSON；白卷仍计入考试次数、总分和平均分。
+- `backend/tests/conftest.py` 固定 pytest 的最小环境默认值，允许单文件测试独立运行；新增回归覆盖同用户多次考试聚合。
+- 隔离数据库 `exam_system_r4_ci` 上 facts off/on 基础并发测试通过；业务库仅全局 facts 对账通过，bank 553 定向对账失败。生产开关保持 writes=true、reads=false。
+
+### 8.10 2026-09-15 第四轮发布工程约束
+
+- 当前发布施工基线为 `docs/requirements/Review4ConstructionPlan.md`；第三轮文档仅保留历史追踪用途。
+- facts 读取开启的必要条件是：非空隔离 fixture、全局及全部题库逐字段对账、当前数据对账、回填 unresolved 处置和灰度回滚演练全部通过。
+- 统计查询不得把大表用户组合、Attempt ID或fact source ID全量物化到Python；应使用数据库聚合、窗口函数和有界返回。
+- PostgreSQL并发测试必须保持facts写入开启，并覆盖可重试故障、下一轮恢复、手动交卷竞争和练习同题幂等。
+- Playwright发布门禁必须操作真实业务页面；直接调用浏览器 `Intl` 或只列出浏览器project不等于题目标记、revision、大题量和北京时间验收。
+
+最后更新：2026-09-15

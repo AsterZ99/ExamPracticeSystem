@@ -1,11 +1,10 @@
 from pydantic import BaseModel, Field
-from typing import Any
 
 
 class QuestionCreate(BaseModel):
     type: str = Field(..., pattern="^(single|multiple|judge|fill|essay)$")
     content: str
-    options: list[Any] | None = None
+    options: list[str] | None = None
     answer: str
     explanation: str | None = None
     tags: list[str] = Field(default_factory=list)

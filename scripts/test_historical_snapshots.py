@@ -71,7 +71,7 @@ session = api("POST", f"/exams/{exam['id']}/start", token=user_token)
 attempt = api(
     "POST",
     f"/exams/{exam['id']}/submit",
-    {"answers": {str(question["id"]): "A"}, "question_ids": [question["id"]], "session_id": session["session_id"]},
+    {"answers": {str(question["id"]): "A"}, "question_ids": [question["id"]], "session_id": session["session_id"], "expected_revision": session.get("revision", 0)},
     user_token,
 )
 assert attempt["score"] == 100 and attempt["details"][0]["score"] == 100

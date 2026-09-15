@@ -5,11 +5,12 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import get_current_user, require_self_or_admin
+from app.core.security import require_password_ready, require_self_or_admin
 from app.models.user import User
 from app.models.wrong import Wrong
 from app.models.question import Question
 from app.services.answers import is_correct_answer, update_wrong_on_correct, update_wrong_on_incorrect
+from app.services.statistics_cache import invalidate_statistics_cache
 
 router = APIRouter(prefix="/users/{user_id}/wrongs", tags=["wrongs"])
 
@@ -32,7 +33,7 @@ def list_wrongs(
     tag: str | None = Query(None),
     bank_id: int | None = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_password_ready),
 ):
     require_self_or_admin(user_id, current_user)
     wrongs = db.query(Wrong).filter(Wrong.user_id == user_id).all()
@@ -70,7 +71,7 @@ def list_wrongs(
 
 
 @router.post("/retry")
-def retry_wrongs(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def retry_wrongs(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_password_ready)):
     require_self_or_admin(user_id, current_user)
     wrongs = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.mastered == False).all()
     qids = [w.question_id for w in wrongs]
@@ -83,7 +84,7 @@ def retry_submit_wrongs(
     user_id: int,
     body: list[WrongRetryItem],
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_password_ready),
 ):
     require_self_or_admin(user_id, current_user)
     qids = [item.question_id for item in body]
@@ -108,6 +109,7 @@ def retry_submit_wrongs(
         results.append({"question_id": qid, "correct": correct})
 
     db.commit()
+    invalidate_statistics_cache()
     return {"results": results}
 
 
@@ -115,11 +117,12 @@ def retry_submit_wrongs(
 def clear_wrongs(
     user_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_password_ready),
 ):
     require_self_or_admin(user_id, current_user)
     db.query(Wrong).filter(Wrong.user_id == user_id).delete()
     db.commit()
+    invalidate_statistics_cache()
 
 
 @router.delete("/{question_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -127,7 +130,7 @@ def delete_wrong(
     user_id: int,
     question_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_password_ready),
 ):
     require_self_or_admin(user_id, current_user)
     w = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.question_id == question_id).first()
@@ -135,3 +138,4 @@ def delete_wrong(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wrong record not found")
     db.delete(w)
     db.commit()
+    invalidate_statistics_cache()

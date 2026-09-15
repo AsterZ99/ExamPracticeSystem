@@ -31,6 +31,12 @@ export const useUserStore = defineStore('user', () => {
     user.value = res.data
   }
 
+  function setTokens(accessToken: string, refreshToken?: string) {
+    token.value = accessToken
+    localStorage.setItem('token', accessToken)
+    if (refreshToken) localStorage.setItem('refresh_token', refreshToken)
+  }
+
   function logout() {
     token.value = ''
     user.value = null
@@ -38,5 +44,5 @@ export const useUserStore = defineStore('user', () => {
     localStorage.removeItem('refresh_token')
   }
 
-  return { user, token, login, register, fetchMe, logout }
+  return { user, token, login, register, fetchMe, setTokens, logout }
 })

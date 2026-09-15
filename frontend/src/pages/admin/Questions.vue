@@ -320,7 +320,6 @@ import { useRoute } from 'vue-router'
 import http from '../../services/http'
 import type { Question } from '../../types'
 import { ElMessage } from 'element-plus'
-import * as XLSX from 'xlsx'
 import { MdEditor } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
 import { formatAnswerLines } from '../../utils/answers'
@@ -395,6 +394,13 @@ const reloading = ref(false)
 const skipRows = ref(0)
 const currentFile = ref<File | null>(null)
 const previewInfo = ref<{ headers: string[]; sample: Record<string, string>[]; total: number } | null>(null)
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+function rejectOversizedUpload(file: File): boolean {
+  if (file.size <= MAX_UPLOAD_BYTES) return false
+  ElMessage.error(`文件超过 10MB 限制（当前 ${(file.size / 1024 / 1024).toFixed(1)}MB）`)
+  return true
+}
 const mappingRows = ref<{ source: string; target: string }[]>([])
 const validationResult = ref<{ valid_count: number; error_count: number; errors: Record<string, string[]> } | null>(null)
 
@@ -496,6 +502,9 @@ function readCSVHeaders(file: File): Promise<string[]> {
   })
 }
 
+/* XLSX headers are returned by the server preview endpoint.  Keeping parsing
+ * server-side avoids shipping the unmaintained SheetJS runtime to browsers. */
+/*
 function readXLSXHeaders(file: File): Promise<string[]> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -514,6 +523,7 @@ function readXLSXHeaders(file: File): Promise<string[]> {
     reader.readAsArrayBuffer(file)
   })
 }
+*/
 
 function readTXTHeaders(file: File): Promise<string[]> {
   return new Promise((resolve) => {
@@ -537,6 +547,7 @@ function readTXTHeaders(file: File): Promise<string[]> {
 }
 
 async function beforePreview(file: File): Promise<boolean> {
+  if (rejectOversizedUpload(file)) return false
   const ext = file.name.split('.').pop()?.toLowerCase()
   currentFile.value = file
   skipRows.value = 0
@@ -545,8 +556,6 @@ async function beforePreview(file: File): Promise<boolean> {
   try {
     if (ext === 'csv') {
       headers = await readCSVHeaders(file)
-    } else if (ext === 'xlsx' || ext === 'xls') {
-      headers = await readXLSXHeaders(file)
     } else if (ext === 'txt') {
       headers = await readTXTHeaders(file)
     }
@@ -661,6 +670,7 @@ async function confirmImport() {
 }
 
 async function beforeWordConvert(file: File): Promise<boolean> {
+  if (rejectOversizedUpload(file)) return false
   wordLoading.value = true
   try {
     const fd = new FormData()

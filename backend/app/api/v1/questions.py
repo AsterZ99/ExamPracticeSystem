@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Response, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DataError
 import openpyxl
@@ -11,13 +10,27 @@ import random
 import re
 
 from app.core.database import get_db
-from app.core.security import get_current_user_id, require_admin
+from app.core.security import get_ready_user_id, require_admin
+from app.core.config import settings
 from app.models.question import Question
 from app.models.exam import Exam
 from app.models.question_bank import QuestionBank
 from app.schemas.question import QuestionCreate, QuestionOut
 
 from app.utils.word_parser import parse_word, reparse_single_question
+from app.services.answers import (
+    ChoiceAnswerValidationError,
+    validate_choice_answer,
+    validate_choice_options,
+)
+from app.services.statistics_cache import invalidate_statistics_cache
+from app.services.upload_limits import (
+    UploadValidationError,
+    read_limited,
+    upload_http_exception,
+    validate_row_count,
+    validate_zip_archive,
+)
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
@@ -30,6 +43,47 @@ TYPE_ALIASES = {
     "填空题": "fill", "填空": "fill",
     "简答题": "essay", "简答": "essay",
 }
+
+
+def _validate_option_values(question_type: str, options: list[str] | None) -> None:
+    """Reject ambiguous option sets before they can be used for answering.
+
+    Answers are matched against option text (rather than a generated DOM
+    index), so duplicate values make it impossible to represent a user's
+    selection reliably.  Case-insensitive comparison mirrors the answer
+    normalisation rules used by the grading service.
+    """
+    if question_type not in ("single", "multiple"):
+        return
+    try:
+        validate_choice_options(options)
+    except ChoiceAnswerValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": exc.code,
+                "message": str(exc),
+                "context": {"field": "options", "question_type": question_type},
+            },
+        )
+
+
+def _validate_and_normalize_answer(question_type: str, options: list[str] | None, answer):
+    """Validate choice answers and return the canonical database value."""
+
+    if question_type not in ("single", "multiple"):
+        return _cell_text(answer)
+    try:
+        return validate_choice_answer(question_type, options, answer)
+    except ChoiceAnswerValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": exc.code,
+                "message": str(exc),
+                "context": {"field": "answer", "question_type": question_type},
+            },
+        )
 
 
 def _cell_text(value) -> str:
@@ -47,25 +101,84 @@ def _decode_text(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _read_import_bytes(file: UploadFile, ext: str) -> bytes:
+    try:
+        allowed_types = {
+            "csv": {"text/csv", "text/plain", "application/csv", "application/octet-stream"},
+            "txt": {"text/plain", "application/octet-stream"},
+            "xlsx": {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.ms-excel",
+                "application/zip",
+                "application/octet-stream",
+            },
+            "docx": {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/zip",
+                "application/octet-stream",
+            },
+        }
+        content_type = (file.content_type or "").lower().split(";", 1)[0].strip()
+        if content_type and ext in allowed_types and content_type not in allowed_types[ext]:
+            invalid = UploadValidationError(
+                "INVALID_UPLOAD",
+                "上传文件 MIME 类型与扩展名不匹配",
+                context={"extension": ext, "content_type": content_type},
+            )
+            raise upload_http_exception(invalid)
+        raw = read_limited(file.file, settings.UPLOAD_MAX_BYTES)
+        if ext in {"xlsx", "docx"}:
+            validate_zip_archive(
+                raw,
+                max_uncompressed_bytes=settings.UPLOAD_MAX_UNCOMPRESSED_BYTES,
+                max_members=settings.UPLOAD_MAX_ARCHIVE_MEMBERS,
+                label=ext.upper(),
+            )
+        return raw
+    except UploadValidationError as exc:
+        raise upload_http_exception(exc) from exc
+
+
 def _parse_file(file: UploadFile, skip_rows: int = 0) -> tuple[list[dict], str]:
     ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
-    raw = file.file.read()
+    raw = _read_import_bytes(file, ext)
     rows: list[dict] = []
     if ext == "csv":
         lines = _decode_text(raw).splitlines()
         if skip_rows > 0:
             lines = lines[skip_rows:]
         reader = csv.DictReader(io.StringIO("\n".join(lines)))
-        rows = list(reader)
+        for row in reader:
+            rows.append(row)
+            try:
+                validate_row_count(len(rows), settings.UPLOAD_MAX_ROWS)
+            except UploadValidationError as exc:
+                raise upload_http_exception(exc) from exc
     elif ext == "xlsx":
-        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
-        ws = wb.active
-        header_row = skip_rows + 1
-        headers = [_cell_text(c.value) for c in next(ws.iter_rows(min_row=header_row, max_row=header_row))]
-        for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
-            parsed = {header: value for header, value in zip(headers, row) if header}
-            if any(value is not None and _cell_text(value) for value in parsed.values()):
-                rows.append(parsed)
+        wb = None
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
+            if len(wb.worksheets) > settings.UPLOAD_MAX_ARCHIVE_MEMBERS:
+                raise UploadValidationError(
+                    "UPLOAD_TOO_LARGE", "XLSX 文件包含过多工作表",
+                    context={"max_worksheets": settings.UPLOAD_MAX_ARCHIVE_MEMBERS},
+                )
+            ws = wb.active
+            header_row = skip_rows + 1
+            headers = [_cell_text(c.value) for c in next(ws.iter_rows(min_row=header_row, max_row=header_row))]
+            for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
+                parsed = {header: value for header, value in zip(headers, row) if header}
+                if any(value is not None and _cell_text(value) for value in parsed.values()):
+                    rows.append(parsed)
+                    validate_row_count(len(rows), settings.UPLOAD_MAX_ROWS)
+        except UploadValidationError as exc:
+            raise upload_http_exception(exc) from exc
+        except Exception as exc:
+            invalid = UploadValidationError("INVALID_UPLOAD", "XLSX 文件无法解析")
+            raise upload_http_exception(invalid) from exc
+        finally:
+            if wb is not None:
+                wb.close()
     elif ext == "txt":
         text = _decode_text(raw)
         for block in re.split(r"\n\s*\n", text.strip()):
@@ -86,6 +199,10 @@ def _parse_file(file: UploadFile, skip_rows: int = 0) -> tuple[list[dict], str]:
                 row[k.strip().lower()] = v.strip()
             if row.get("type") and row.get("content"):
                 rows.append(row)
+                try:
+                    validate_row_count(len(rows), settings.UPLOAD_MAX_ROWS)
+                except UploadValidationError as exc:
+                    raise upload_http_exception(exc) from exc
     elif ext == "xls":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -148,16 +265,47 @@ def _normalize_answer(r: dict) -> None:
                 if 0 <= idx < len(opts):
                     r["answer"] = opts[idx]
         else:
-            cleaned = re.sub(r"[\s,，、]+", "", answer)
-            letters = re.findall(r"[A-Z]", answer.upper())
-            if letters and re.fullmatch(r"[A-Z]+", cleaned):
-                converted = []
-                for letter in letters:
-                    idx = ord(letter) - ord("A")
-                    if 0 <= idx < len(opts):
-                        converted.append(opts[idx])
-                if converted:
-                    r["answer"] = json.dumps(converted, ensure_ascii=False)
+            # Parse structured arrays before looking for legacy letter codes.
+            # Otherwise option text such as ``A,B`` would be mistaken for the
+            # two option letters A and B and silently change the answer.
+            parsed = None
+            try:
+                parsed = json.loads(answer)
+            except json.JSONDecodeError:
+                pass
+            values = parsed if isinstance(parsed, list) else None
+            if values is not None:
+                letter_values = [
+                    _cell_text(value).upper()
+                    for value in values
+                ]
+                if letter_values and all(re.fullmatch(r"[A-Z]", value) for value in letter_values):
+                    converted = []
+                    for letter in letter_values:
+                        idx = ord(letter) - ord("A")
+                        if 0 <= idx < len(opts):
+                            converted.append(opts[idx])
+                    if len(converted) == len(letter_values):
+                        r["answer"] = json.dumps(converted, ensure_ascii=False)
+                else:
+                    r["answer"] = json.dumps(values, ensure_ascii=False)
+            else:
+                # Legacy ``AC``/``A,C`` forms are converted only when every
+                # token is a single letter.  Actual option text remains intact
+                # for the shared validator to match exactly.
+                tokens = [part.strip() for part in re.split(r"[,，、]", answer) if part.strip()]
+                letters = [token.upper() for token in tokens]
+                compact = len(tokens) == 1 and re.fullmatch(r"[A-Za-z]+", tokens[0] or "")
+                if compact:
+                    letters = list(tokens[0].upper())
+                if letters and all(re.fullmatch(r"[A-Z]", letter) for letter in letters):
+                    converted = []
+                    for letter in letters:
+                        idx = ord(letter) - ord("A")
+                        if 0 <= idx < len(opts):
+                            converted.append(opts[idx])
+                    if len(converted) == len(letters):
+                        r["answer"] = json.dumps(converted, ensure_ascii=False)
 
 
 def _validate_row(r: dict, index: int) -> list[str]:
@@ -170,15 +318,36 @@ def _validate_row(r: dict, index: int) -> list[str]:
         errors.append(f"缺少必填字段: {', '.join(missing)}")
     if r.get("type") and r["type"] not in VALID_TYPES:
         errors.append(f"非法题型: '{r['type']}'")
+    parsed_options: list[str] | None = None
     if r.get("options"):
         if isinstance(r["options"], list):
-            return errors
-        try:
-            parsed = json.loads(_cell_text(r["options"]))
-            if not isinstance(parsed, list):
+            parsed_options = [_cell_text(item) for item in r["options"] if _cell_text(item)]
+        else:
+            try:
+                parsed = json.loads(_cell_text(r["options"]))
+                if isinstance(parsed, list):
+                    parsed_options = [_cell_text(item) for item in parsed if _cell_text(item)]
+                else:
+                    errors.append("非法 options JSON")
+            except json.JSONDecodeError:
                 errors.append("非法 options JSON")
-        except json.JSONDecodeError:
-            errors.append("非法 options JSON")
+    elif r.get("option_a"):
+        # Import files may provide option_a/option_b/... columns instead of a
+        # JSON ``options`` column.  Reuse the same extraction path so the
+        # duplicate-option guard cannot be bypassed by that format.
+        parsed_options = _get_options(r)
+    if parsed_options is not None and r.get("type") in ("single", "multiple"):
+        try:
+            # Validate the answer against the exact option set as part of the
+            # same import-row contract used by manual CRUD.
+            r["answer"] = validate_choice_answer(r["type"], parsed_options, r.get("answer"))
+        except ChoiceAnswerValidationError as exc:
+            errors.append(str(exc))
+    elif r.get("type") in ("single", "multiple"):
+        try:
+            validate_choice_answer(r["type"], parsed_options, r.get("answer"))
+        except ChoiceAnswerValidationError as exc:
+            errors.append(str(exc))
     # A question has no intrinsic score.  Keep accepting legacy import files
     # with a score column, but ignore that column; scores belong to exams.
     return errors
@@ -259,7 +428,7 @@ def list_questions(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
-    _user_id: int = Depends(get_current_user_id),
+    _user_id: int = Depends(get_ready_user_id),
 ):
     q = db.query(Question)
     if types:
@@ -307,7 +476,7 @@ def practice_questions(
     judge_answer: str | None = Query(None, description="Filter judge by answer (正确/错误)"),
     shuffle_options: bool = Query(False, description="Shuffle the order of options for single/multiple questions"),
     db: Session = Depends(get_db),
-    _user_id: int = Depends(get_current_user_id),
+    _user_id: int = Depends(get_ready_user_id),
 ):
     q = db.query(Question)
     if types:
@@ -329,7 +498,7 @@ def practice_questions(
 
 
 @router.get("/{question_id}", response_model=QuestionOut)
-def get_question(question_id: int, db: Session = Depends(get_db), _user_id: int = Depends(get_current_user_id)):
+def get_question(question_id: int, db: Session = Depends(get_db), _user_id: int = Depends(get_ready_user_id)):
     q = db.query(Question).filter(Question.id == question_id).first()
     if not q:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
@@ -339,27 +508,33 @@ def get_question(question_id: int, db: Session = Depends(get_db), _user_id: int 
 @router.post("", response_model=QuestionOut, status_code=status.HTTP_201_CREATED)
 def create_question(body: QuestionCreate, db: Session = Depends(get_db), _=Depends(require_admin)):
     _ensure_bank_exists(db, body.bank_id)
+    _validate_option_values(body.type, body.options)
     qdict = body.model_dump()
     _normalize_answer(qdict)
+    qdict["answer"] = _validate_and_normalize_answer(qdict["type"], qdict.get("options"), qdict.get("answer"))
     q = Question(**qdict)
     db.add(q)
     db.commit()
     db.refresh(q)
+    invalidate_statistics_cache()
     return q
 
 
 @router.put("/{question_id}", response_model=QuestionOut)
 def update_question(question_id: int, body: QuestionCreate, db: Session = Depends(get_db), _=Depends(require_admin)):
     _ensure_bank_exists(db, body.bank_id)
+    _validate_option_values(body.type, body.options)
     q = db.query(Question).filter(Question.id == question_id).first()
     if not q:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
     qdict = body.model_dump()
     _normalize_answer(qdict)
+    qdict["answer"] = _validate_and_normalize_answer(qdict["type"], qdict.get("options"), qdict.get("answer"))
     for k, v in qdict.items():
         setattr(q, k, v)
     db.commit()
     db.refresh(q)
+    invalidate_statistics_cache()
     return q
 
 
@@ -376,7 +551,7 @@ def convert_word(
     """
     if not file.filename or not file.filename.lower().endswith(".docx"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only .docx files are supported")
-    raw = file.file.read()
+    raw = _read_import_bytes(file, "docx")
     try:
         result = parse_word(raw, default_type=default_type)
     except Exception as e:
@@ -419,7 +594,7 @@ def import_preview(
     _=Depends(require_admin),
 ):
     ext = file.filename.rsplit(".", 1)[-1].lower() if file.filename else ""
-    raw = file.file.read()
+    raw = _read_import_bytes(file, ext)
     sk = max(0, skip_rows)
 
     if ext == "csv":
@@ -428,22 +603,16 @@ def import_preview(
             lines = lines[sk:]
         reader = csv.DictReader(io.StringIO("\n".join(lines)))
         headers = reader.fieldnames or []
-        rows = list(reader)
+        rows = []
+        for row in reader:
+            rows.append(row)
+            try:
+                validate_row_count(len(rows), settings.UPLOAD_MAX_ROWS)
+            except UploadValidationError as exc:
+                raise upload_http_exception(exc) from exc
         result = {"headers": headers, "sample": rows[:5], "total": len(rows)}
     elif ext == "xlsx":
-        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
-        ws = wb.active
-        header_row = sk + 1
-        headers = [_cell_text(c.value) for c in next(ws.iter_rows(min_row=header_row, max_row=header_row))]
-        sample = []
-        total = 0
-        for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
-            if all(v is None for v in row):
-                break
-            total += 1
-            if len(sample) < 5:
-                sample.append({header: value for header, value in zip(headers, row) if header})
-        result = {"headers": [header for header in headers if header], "sample": sample, "total": total}
+        result = _preview_xlsx(raw, sk)
     elif ext == "xls":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -471,6 +640,10 @@ def import_preview(
                 row[k.strip().lower()] = v.strip()
             if row.get("type") and row.get("content"):
                 rows.append(row)
+                try:
+                    validate_row_count(len(rows), settings.UPLOAD_MAX_ROWS)
+                except UploadValidationError as exc:
+                    raise upload_http_exception(exc) from exc
         headers = list(set(k for r in rows for k in r))
         result = {"headers": headers, "sample": rows[:5], "total": len(rows)}
     else:
@@ -532,6 +705,7 @@ def deduplicate_questions(
             db.query(Question).filter(Question.id == dup["id"]).delete()
             deleted.append(dup["id"])
     db.commit()
+    invalidate_statistics_cache()
     return {"deleted_count": len(deleted), "deleted_ids": deleted}
 
 
@@ -542,6 +716,7 @@ def delete_question(question_id: int, db: Session = Depends(get_db), _=Depends(r
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
     db.delete(q)
     db.commit()
+    invalidate_statistics_cache()
 
 
 def _apply_mapping(rows: list[dict], mapping: dict[str, str]) -> list[dict]:
@@ -556,6 +731,36 @@ def _apply_mapping(rows: list[dict], mapping: dict[str, str]) -> list[dict]:
                 mapped[target] = v
         result.append(mapped)
     return result
+
+
+def _preview_xlsx(raw: bytes, skip_rows: int) -> dict[str, object]:
+    """Build a bounded XLSX preview and always close the read-only workbook."""
+    wb = None
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True)
+        ws = wb.active
+        header_row = skip_rows + 1
+        headers = [_cell_text(c.value) for c in next(ws.iter_rows(min_row=header_row, max_row=header_row))]
+        sample: list[dict[str, object]] = []
+        total = 0
+        for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
+            if all(v is None for v in row):
+                break
+            total += 1
+            validate_row_count(total, settings.UPLOAD_MAX_ROWS)
+            if len(sample) < 5:
+                sample.append({header: value for header, value in zip(headers, row) if header})
+        return {"headers": [header for header in headers if header], "sample": sample, "total": total}
+    except UploadValidationError as exc:
+        raise upload_http_exception(exc) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        invalid = UploadValidationError("INVALID_UPLOAD", "XLSX 文件无法解析")
+        raise upload_http_exception(invalid) from exc
+    finally:
+        if wb is not None:
+            wb.close()
 
 
 @router.post("/import", status_code=status.HTTP_201_CREATED)
@@ -638,6 +843,7 @@ def import_questions(
             )
             db.add(exam)
         db.commit()  # 题目和组卷在同一个事务中提交
+        invalidate_statistics_cache()
     except DataError as e:
         db.rollback()
         diag = getattr(e.orig, 'diag', None)

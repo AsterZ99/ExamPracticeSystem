@@ -40,8 +40,19 @@ http.interceptors.request.use((config) => {
 http.interceptors.response.use(
   (res) => res,
   async (error) => {
+    // AbortController cancellations are intentional when a filter changes or
+    // a statistics component unmounts; do not surface them as network errors.
+    if (axios.isCancel(error) || error?.code === 'ERR_CANCELED') {
+      return Promise.reject(error)
+    }
     const status = error.response?.status
-    const detail = error.response?.data?.detail
+    const rawDetail: unknown = error.response?.data?.detail
+    const detail = typeof rawDetail === 'object' && rawDetail !== null && 'message' in rawDetail
+      ? String((rawDetail as { message?: unknown }).message || '')
+      : rawDetail
+    const errorCode = typeof rawDetail === 'object' && rawDetail !== null && 'code' in rawDetail
+      ? String((rawDetail as { code?: unknown }).code || '')
+      : ''
     const url = error.config?.url
     const method = error.config?.method?.toUpperCase()
     const requestConfig = error.config as AuthRequestConfig | undefined
@@ -83,6 +94,8 @@ http.interceptors.response.use(
       ElMessage.error(msgs.length > 0 ? msgs.join('；') : '请求参数错误，请检查输入')
     } else if (status === 500) {
       ElMessage.error(detail || '服务器内部错误')
+    } else if (errorCode === 'PASSWORD_CHANGE_REQUIRED') {
+      ElMessage.error('请先修改初始密码')
     } else if (detail) {
       ElMessage.error(String(detail))
     } else {

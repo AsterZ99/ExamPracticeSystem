@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import require_password_ready
 from app.models.attempt import Attempt
 from app.models.exam import Exam
 from app.models.user import User
@@ -12,7 +12,7 @@ router = APIRouter(prefix="/attempts", tags=["attempts"])
 
 
 @router.get("/{attempt_id}", response_model=AttemptDetailOut)
-def get_attempt_detail(attempt_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def get_attempt_detail(attempt_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_password_ready)):
     attempt = db.query(Attempt).filter(Attempt.id == attempt_id).first()
     if not attempt:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attempt not found")

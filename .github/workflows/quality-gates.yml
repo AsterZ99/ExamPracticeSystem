@@ -1,0 +1,167 @@
+name: quality-gates
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        facts:
+          - writes: "false"
+            reads: "false"
+          - writes: "true"
+            reads: "true"
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: exam_system
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-password-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d exam_system"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:ci-password-only@127.0.0.1:5432/exam_system
+      SECRET_KEY: ci-secret-key-with-at-least-32-characters
+      ADMIN_PASSWORD: ci-admin-password
+      STATISTICS_FACT_WRITES: ${{ matrix.facts.writes }}
+      STATISTICS_FACT_READS: ${{ matrix.facts.reads }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: latest
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install backend dependencies
+        run: uv sync --directory backend --frozen
+      - name: Compile backend
+        run: uv run --directory backend python -m compileall app
+      - name: Backend unit tests
+        run: uv run --directory backend python -m unittest discover -s tests -q
+      - name: Pytest collection and tests
+        run: uv run --directory backend pytest -q
+      - name: Ruff lint
+        run: uv run --directory backend ruff check app tests
+      - name: Dependency audit
+        run: uv run --directory backend pip-audit --strict
+      - name: Compile maintenance scripts
+        run: uv run --directory backend python -m py_compile ../scripts/backfill_answer_facts.py ../scripts/backfill_attempt_bank_snapshots.py ../scripts/verify_answer_facts.py ../scripts/audit_question_integrity.py ../scripts/audit_time_contract.py
+      - name: Upgrade database migrations
+        run: uv run --directory backend alembic upgrade head
+      - name: Verify migration head
+        run: uv run --directory backend alembic current
+      - name: Backfill facts in read-enabled lane
+        if: matrix.facts.reads == 'true'
+        run: uv run --directory backend python ../scripts/backfill_answer_facts.py --batch-size 500 --kind all
+      - name: Facts on/off parity gate
+        run: uv run --directory backend python ../scripts/verify_answer_facts.py --max-diffs 20
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Type check
+        working-directory: frontend
+        run: pnpm run type-check
+      - name: Production build
+        working-directory: frontend
+        run: pnpm run build
+      - name: Unit tests
+        working-directory: frontend
+        run: pnpm run test
+      - name: Install Playwright browsers
+        working-directory: frontend
+        run: pnpm exec playwright install --with-deps chromium firefox webkit
+      - name: Browser regression tests
+        working-directory: frontend
+        run: pnpm run test:e2e
+      - name: Dependency audit
+        working-directory: frontend
+        run: pnpm audit --prod --audit-level high
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: exam_system_r4
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-password-only
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d exam_system_r4"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:ci-password-only@127.0.0.1:5433/exam_system_r4
+      INTEGRATION_DATABASE_URL: postgresql://postgres:ci-password-only@127.0.0.1:5433/exam_system_r4
+      SECRET_KEY: ci-secret-key-with-at-least-32-characters
+      ADMIN_PASSWORD: ci-admin-password
+      STATISTICS_FACT_WRITES: "false"
+      STATISTICS_FACT_READS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: latest
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install backend dependencies
+        run: uv sync --directory backend --frozen
+      - name: Upgrade isolated database
+        run: uv run --directory backend alembic upgrade head
+      - name: PostgreSQL concurrency and migration contracts
+        run: uv run --directory backend python -m unittest discover -s tests -p 'test_postgres_concurrency.py' -v
+
+  repository:
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_DB: exam_system
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ci-password-only
+      DATABASE_URL: postgresql://postgres:ci-password-only@db:5432/exam_system
+      SECRET_KEY: ci-secret-key-with-at-least-32-characters
+      ADMIN_PASSWORD: ci-admin-password
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose syntax
+        run: docker compose config --quiet
+      - name: Check whitespace
+        env:
+          DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          DIFF_HEAD: ${{ github.sha }}
+        run: |
+          if [ -n "$DIFF_BASE" ] && [ "$DIFF_BASE" != "0000000000000000000000000000000000000000" ]; then
+            git diff --check "$DIFF_BASE...$DIFF_HEAD"
+          else
+            git diff --check
+          fi

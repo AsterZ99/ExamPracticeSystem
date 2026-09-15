@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
+.pytest_cache/
 .venv/
 venv/
 env/
@@ -31,11 +32,21 @@ migration_package/
 # Local pnpm store
 .pnpm-store/
 
+# Playwright runtime reports and traces
+frontend/test-results/
+
 # Database backups (runtime artifacts with sensitive data)
 backup_*.sql
+backend/*.db
 
 # OpenCode agent workspace
 .omo/
+
+# Local agent workspace (session memory, scratch files)
+.workbuddy/
+
+# Playwright HTML report
+frontend/playwright-report/
 
 # OS
 .DS_Store

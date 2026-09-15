@@ -5,7 +5,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import get_current_user, require_admin
+from app.core.security import require_password_ready, require_admin
 from app.core.time import now_beijing
 from app.models.feedback import Feedback
 from app.models.feedback_comment import FeedbackComment
@@ -56,7 +56,7 @@ def _comment_to_out(comment: FeedbackComment) -> FeedbackCommentOut:
 @router.post("", response_model=FeedbackOut, status_code=status.HTTP_201_CREATED)
 def create_feedback(
     body: FeedbackCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_password_ready),
     db: Session = Depends(get_db),
 ):
     item = Feedback(
@@ -93,7 +93,7 @@ def create_feedback(
 def list_feedback(
     status_filter: str | None = Query(None, alias="status", pattern=r"^(pending|in_progress|resolved|rejected)$"),
     feedback_type: str | None = Query(None, alias="type", pattern=r"^(bug|feature)$"),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_password_ready),
     db: Session = Depends(get_db),
 ):
     query = db.query(Feedback)
@@ -117,7 +117,7 @@ def pending_feedback_count(admin: User = Depends(require_admin), db: Session = D
 
 
 @router.get("/{feedback_id}", response_model=FeedbackDetailOut)
-def get_feedback(feedback_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_feedback(feedback_id: int, user: User = Depends(require_password_ready), db: Session = Depends(get_db)):
     item = db.query(Feedback).filter(Feedback.id == feedback_id).first()
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="反馈不存在")
@@ -132,7 +132,7 @@ def get_feedback(feedback_id: int, user: User = Depends(get_current_user), db: S
 def add_feedback_comment(
     feedback_id: int,
     body: FeedbackCommentCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_password_ready),
     db: Session = Depends(get_db),
 ):
     item = db.query(Feedback).filter(Feedback.id == feedback_id).first()

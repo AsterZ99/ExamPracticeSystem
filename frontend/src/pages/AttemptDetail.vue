@@ -24,25 +24,14 @@
     <div class="exam-body">
       <el-card class="nav-panel" shadow="never">
         <template #header>题目导航</template>
-        <div v-for="grp in questionGroups" :key="grp.label" class="nav-section">
-          <div class="nav-section-title">{{ grp.label }}</div>
-          <div class="question-grid">
-            <div
-              v-for="item in grp.details"
-              :key="item.detail.question_id"
-              class="q-cell"
-              :class="{ current: currentIndex === item.index, 'correct-cell': item.detail.correct, 'wrong-cell': !item.detail.correct }"
-              @click="goTo(item.index)"
-            >
-              <span class="q-num">{{ item.index + 1 }}</span>
-            </div>
-          </div>
-        </div>
-        <el-divider />
-        <div class="legend">
-          <span><span class="dot correct-dot" /> 正确</span>
-          <span><span class="dot wrong-dot" /> 错误</span>
-        </div>
+        <QuestionNavigator
+          :items="navigatorItems"
+          :current-index="currentIndex"
+          :group-by-type="true"
+          :show-type-badge="false"
+          @select="goTo"
+        />
+
       </el-card>
 
       <el-card class="question-panel" shadow="never">
@@ -108,6 +97,7 @@ import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { AttemptDetail, QuestionDetail } from '../types'
 import { MdPreview } from 'md-editor-v3'
+import QuestionNavigator, { type NavigatorItem } from '../components/QuestionNavigator.vue'
 import { formatBeijingDateTime } from '../utils/time'
 import 'md-editor-v3/lib/style.css'
 
@@ -123,23 +113,13 @@ const typeLabels: Record<string, string> = { single: '单选题', multiple: '多
 
 const currentQuestion = computed(() => detail.value.details[currentIndex.value] || null)
 
-interface DetailGroup {
-  label: string
-  details: { detail: QuestionDetail; index: number }[]
-}
-
-const questionGroups = computed(() => {
-  const groups: DetailGroup[] = []
-  for (const type of ['single', 'multiple', 'judge', 'fill', 'essay']) {
-    const ds = detail.value.details
-      .map((detail, index) => ({ detail, index }))
-      .filter((item) => item.detail.type === type)
-    if (ds.length > 0) {
-      groups.push({ label: typeLabels[type] || type, details: ds })
-    }
-  }
-  return groups
-})
+const navigatorItems = computed<NavigatorItem[]>(() => detail.value.details.map((item, index) => ({
+  id: item.question_id,
+  index,
+  type: item.type,
+  state: item.correct ? 'correct' : 'wrong',
+  marked: false,
+})))
 
 function getArrAnswer(q: QuestionDetail): string[] {
   const ua = q.user_answer
@@ -216,19 +196,6 @@ onMounted(async () => {
 .loading-wrap { padding: 40px 0; }
 .exam-body { display: flex; gap: 16px; align-items: flex-start; }
 .nav-panel { width: clamp(220px, 28vw, 420px); flex-shrink: 0; }
-.nav-section { margin-bottom: 12px; }
-.nav-section-title { font-size: 12px; font-weight: 600; color: var(--el-text-color-secondary); margin-bottom: 4px; padding-left: 2px; }
-.question-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 4px; }
-.q-cell { display: flex; align-items: center; justify-content: center; padding: 6px 4px; border-radius: 6px; cursor: pointer; font-size: 12px; transition: all 0.15s; border: 2px solid transparent; }
-.q-cell:hover { opacity: 0.8; }
-.q-cell.current { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-.q-cell.correct-cell { background: var(--el-color-success-light-9); color: var(--el-color-success); border-color: var(--el-color-success); }
-.q-cell.wrong-cell { background: var(--el-color-danger-light-9); color: var(--el-color-danger); border-color: var(--el-color-danger); }
-.q-num { font-weight: 700; font-size: 14px; }
-.legend { display: flex; gap: 12px; font-size: 12px; color: var(--el-text-color-secondary); }
-.dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
-.correct-dot { background: var(--el-color-success); }
-.wrong-dot { background: var(--el-color-danger); }
 .question-panel { flex: 1; }
 .q-header { display: flex; align-items: center; gap: 10px; }
 .q-content { font-size: 15px; line-height: 1.7; margin-bottom: 20px; white-space: pre-wrap; }
@@ -241,4 +208,9 @@ onMounted(async () => {
 .explanation-box { margin-top: 16px; padding: 12px 16px; background: var(--el-color-warning-light-9); border-left: 4px solid var(--el-color-warning); border-radius: 4px; }
 .explanation-title { font-weight: 600; font-size: 14px; color: var(--el-color-warning); margin-bottom: 6px; }
 .explanation-content { margin-top: 6px; }
+@media (max-width: 767px) {
+  .exam-body { flex-direction: column; }
+  .nav-panel { width: 100%; }
+  .question-panel { width: 100%; box-sizing: border-box; }
+}
 </style>

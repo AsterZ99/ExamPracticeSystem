@@ -109,8 +109,9 @@ const pendingFeedbackCount = ref(0)
 let pendingSupplementTimer: number | undefined
 
 async function refreshPendingSupplementCount() {
-  if (store.user?.role !== 'admin') {
+  if (store.user?.role !== 'admin' || store.user?.must_change_password) {
     pendingSupplementCount.value = 0
+    pendingFeedbackCount.value = 0
     return
   }
   try {
@@ -125,12 +126,12 @@ async function refreshPendingSupplementCount() {
   }
 }
 
-watch(() => store.user?.role, (role) => {
+watch(() => [store.user?.role, store.user?.must_change_password] as const, ([role, mustChange]) => {
   if (pendingSupplementTimer !== undefined) {
     window.clearInterval(pendingSupplementTimer)
     pendingSupplementTimer = undefined
   }
-  if (role === 'admin') {
+  if (role === 'admin' && !mustChange) {
     void refreshPendingSupplementCount()
     pendingSupplementTimer = window.setInterval(() => {
       void refreshPendingSupplementCount()
@@ -148,10 +149,11 @@ watch(mustChangePassword, (required) => {
 async function changePassword() {
   pwLoading.value = true
   try {
-    await http.put('/users/me/password', {
+    const res = await http.put<{ access_token: string; refresh_token: string }>('/users/me/password', {
       old_password: pwForm.oldPassword,
       new_password: pwForm.newPassword,
     })
+    store.setTokens(res.data.access_token, res.data.refresh_token)
     ElMessage.success('密码已修改')
     if (store.user) store.user.must_change_password = false
     showPassword.value = false
