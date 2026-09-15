@@ -33,6 +33,7 @@ from app.services.history import (
 )
 from app.services.statistics_cache import invalidate_statistics_cache, statistics_cache
 from app.services.answer_facts import add_answer_facts, build_answer_facts
+from app.services.display_names import BankNames, UserNames
 from app.services.statistics_facts import collect_statistics_from_facts
 from app.services.attempt_scope import scoped_attempt_count
 
@@ -321,13 +322,47 @@ def _compute_admin_dashboard(
         sum(len(items) for _, _, items in history),
     )
 
+    # Observe every historical name before resolving any of them, so the
+    # displayed snapshot cannot depend on the order the query returned rows in
+    # (AC-REV4-13).
+    names = UserNames()
+    bank_names = BankNames()
+    observed_user_ids: set[int] = set()
+    for record, _is_exam, items in history:
+        names.observe_row(
+            user_id_snapshot=getattr(record, "user_id_snapshot", None),
+            user_id=getattr(record, "user_id", None),
+            username_snapshot=getattr(record, "username_snapshot", None),
+            event_at=getattr(record, "timestamp", None),
+            row_id=getattr(record, "id", None),
+        )
+        observed_id = record_user_id(record)
+        if observed_id is not None:
+            observed_user_ids.add(int(observed_id))
+        for _, item, _, _ in items:
+            bank_names.observe_row(
+                bank_id_snapshot=record_bank_id(record, item),
+                bank_name_snapshot=record_bank_name(record, item),
+                event_at=getattr(record, "timestamp", None),
+                row_id=getattr(record, "id", None),
+            )
+    if observed_user_ids:
+        names.add_live_rows(
+            db.query(User.id, User.username).filter(User.id.in_(observed_user_ids)).all()
+        )
+    bank_names.add_live_rows(db.query(QuestionBank.id, QuestionBank.name).all())
+
     # 1. User activity ranking (top 20), counted from immutable events.
     activity_map: dict[object, dict[str, Any]] = {}
     for record, _is_exam, items in history:
-        key = record_user_id(record) or record_username(record)
+        key = names.key(
+            getattr(record, "user_id_snapshot", None),
+            getattr(record, "user_id", None),
+            getattr(record, "username_snapshot", None),
+        )
         item = activity_map.setdefault(key, {
             "user_id": record_user_id(record),
-            "username": record_username(record),
+            "username": names.name(key),
             "attempt_count": 0,
             "total_score": 0,
         })
@@ -346,51 +381,26 @@ def _compute_admin_dashboard(
     )[:20]
 
     # 2. Bank usage.  Historical bank names are retained even when the bank
-    # row no longer exists.
-    bank_usage_map: dict[int | None, dict[str, Any]] = {
-        bank.id: {"bank_id": bank.id, "bank_name": bank.name, "attempt_count": 0}
-        for bank in db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
-    }
+    # row no longer exists, while a live bank always shows its current name.
+    bank_usage_counts: dict[int | None, int] = {}
     for record, _is_exam, items in history:
         for _, item, _, _ in items:
             historical_bank_id = record_bank_id(record, item)
-            if historical_bank_id not in bank_usage_map:
-                bank_usage_map[historical_bank_id] = {
-                    "bank_id": historical_bank_id,
-                    "bank_name": record_bank_name(record, item) or "已删除题库",
-                    "attempt_count": 0,
-                }
-            historical_bank_name = record_bank_name(record, item)
-            if historical_bank_name:
-                # Prefer any immutable historical name over a deleted-bank
-                # placeholder encountered from another source row.
-                existing_name = bank_usage_map[historical_bank_id].get("bank_name")
-                if not existing_name or existing_name == "已删除题库":
-                    bank_usage_map[historical_bank_id]["bank_name"] = historical_bank_name
-            bank_usage_map[historical_bank_id]["attempt_count"] += 1
-    # Collapse historical bank-name snapshots by immutable bank ID.  A rename
-    # must not produce duplicate cards in the admin dashboard.
-    normalized_bank_usage: dict[int | None, dict[str, Any]] = {}
-    live_bank_names = {
-        int(bank_id): name
-        for bank_id, name in db.query(QuestionBank.id, QuestionBank.name).all()
+            bank_usage_counts[historical_bank_id] = bank_usage_counts.get(historical_bank_id, 0) + 1
+    bank_usage_map: dict[int | None, dict[str, Any]] = {
+        bank.id: {"bank_id": bank.id, "attempt_count": bank_usage_counts.pop(bank.id, 0)}
+        for bank in db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
     }
-    for row in bank_usage_map.values():
-        key = int(row["bank_id"]) if row["bank_id"] is not None else None
-        merged = normalized_bank_usage.setdefault(key, {**row, "bank_id": key, "attempt_count": 0})
-        merged["attempt_count"] += int(row.get("attempt_count") or 0)
-        if row.get("bank_name"):
-            merged["bank_name"] = row["bank_name"]
-        if key in live_bank_names:
-            merged["bank_name"] = live_bank_names[key]
+    for historical_bank_id, count in bank_usage_counts.items():
+        bank_usage_map.setdefault(
+            historical_bank_id, {"bank_id": historical_bank_id, "attempt_count": 0}
+        )["attempt_count"] += count
     # Preserve an explicit unknown/deleted-bank bucket when legacy history
     # contains events without a recoverable bank ID.
-    normalized_bank_usage.setdefault(None, {
-        "bank_id": None,
-        "bank_name": "已删除题库",
-        "attempt_count": 0,
-    })
-    bank_usage = list(normalized_bank_usage.values())
+    bank_usage_map.setdefault(None, {"bank_id": None, "attempt_count": 0})
+    for key, row in bank_usage_map.items():
+        row["bank_name"] = bank_names.name(key)
+    bank_usage = list(bank_usage_map.values())
 
     # 3. Recent submissions (latest 20)
     recent_attempts = db.query(Attempt).order_by(Attempt.timestamp.desc()).limit(20).all()
@@ -575,20 +585,9 @@ def _compute_bank_summary(
 
 def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
     """Compact SQL-only admin dashboard used by the facts read path."""
-    # Activity is rebuilt from source-level groups below.  Do not run an
-    # unused per-user aggregate first; that duplicate query was a measurable
-    # cost on large fact tables.
-    activity_rows = []
-    user_activity = [
-        {
-            "user_id": uid,
-            "username": username or f"用户#{uid or '已删除'}",
-            "attempt_count": int(count or 0),
-            "total_score": int(score or 0),
-        }
-        for uid, username, count, score in activity_rows
-    ]
-    # Rebuild activity from source-level groups.  Activity counts are
+    names = UserNames()
+    bank_names = BankNames()
+    # Activity is rebuilt from source-level groups.  Activity counts are
     # answered-item counts (the legacy contract), while exam total_score is
     # an Attempt-level value and must not be repeated for every fact row.
     activity_rows = db.query(
@@ -597,15 +596,55 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
         AnswerFact.source_type,
         AnswerFact.source_id,
         func.count(AnswerFact.id).label("item_count"),
+        func.max(AnswerFact.answered_at).label("last_at"),
+        func.max(AnswerFact.id).label("last_row_id"),
     ).group_by(
         AnswerFact.user_id_snapshot,
         AnswerFact.username_snapshot,
         AnswerFact.source_type,
         AnswerFact.source_id,
     ).all()
+    bank_rows = db.query(
+        AnswerFact.bank_id_snapshot,
+        AnswerFact.bank_name_snapshot,
+        func.count(AnswerFact.id).label("attempt_count"),
+        func.max(AnswerFact.answered_at).label("last_at"),
+        func.max(AnswerFact.id).label("last_row_id"),
+    ).group_by(
+        AnswerFact.bank_id_snapshot,
+        AnswerFact.bank_name_snapshot,
+    ).all()
+
+    # Observe every historical name before resolving any of them, so the
+    # displayed snapshot can never depend on the order PostgreSQL returned the
+    # rows in (AC-REV4-13).  Only ids the aggregates actually produced are
+    # looked up, which keeps the live-name map bounded by the result size.
+    observed_user_ids: set[int] = set()
+    for uid, username, _source_type, _source_id, _count, last_at, last_row_id in activity_rows:
+        names.observe_row(
+            user_id_snapshot=uid,
+            username_snapshot=username,
+            event_at=last_at,
+            row_id=last_row_id,
+        )
+        if uid is not None:
+            observed_user_ids.add(int(uid))
+    for bank_id, bank_name, _count, last_at, last_row_id in bank_rows:
+        bank_names.observe_row(
+            bank_id_snapshot=bank_id,
+            bank_name_snapshot=bank_name,
+            event_at=last_at,
+            row_id=last_row_id,
+        )
+    if observed_user_ids:
+        names.add_live_rows(
+            db.query(User.id, User.username).filter(User.id.in_(observed_user_ids)).all()
+        )
+    bank_names.add_live_rows(db.query(QuestionBank.id, QuestionBank.name).all())
+
     exam_source_ids = {
         int(source_id)
-        for _uid, _username, source_type, source_id, _count in activity_rows
+        for _uid, _username, source_type, source_id, _count, _last_at, _last_row_id in activity_rows
         if source_type == "exam" and source_id is not None
     }
     exam_scores = {
@@ -614,62 +653,37 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
         .filter(Attempt.id.in_(exam_source_ids)).all()
     } if exam_source_ids else {}
     user_activity_map: dict[object, dict[str, Any]] = {}
-    for uid, username, source_type, source_id, item_count in activity_rows:
-        key = uid if uid is not None else username
+    for uid, username, source_type, source_id, item_count, _last_at, _last_row_id in activity_rows:
+        key = names.key(uid, None, username)
         row = user_activity_map.setdefault(key, {
             "user_id": uid,
-            "username": username or (f"用户#{uid}" if uid is not None else "已删除"),
+            "username": names.name(key),
             "attempt_count": 0,
             "total_score": 0,
         })
         row["attempt_count"] += int(item_count or 0)
         if source_type == "exam":
             row["total_score"] += exam_scores.get(int(source_id), 0)
-        if username:
-            row["username"] = username
     user_activity = list(user_activity_map.values())
-
-    # Collapse historical username snapshots by immutable user ID.  A rename
-    # must not create two ranking rows.
-    merged_activity: dict[object, dict[str, Any]] = {}
-    for item in user_activity:
-        key = item["user_id"] if item["user_id"] is not None else item["username"]
-        row = merged_activity.setdefault(key, {**item, "attempt_count": 0, "total_score": 0})
-        row["attempt_count"] += int(item["attempt_count"] or 0)
-        row["total_score"] += int(item["total_score"] or 0)
-        if item.get("username"):
-            row["username"] = item["username"]
-    user_activity = list(merged_activity.values())
     user_activity.sort(key=lambda item: (-item["attempt_count"], item["user_id"] is None,
                                          item["user_id"] or 0, item["username"]))
     user_activity = user_activity[:20]
 
-    bank_rows = db.query(
-        AnswerFact.bank_id_snapshot,
-        AnswerFact.bank_name_snapshot,
-        func.count(AnswerFact.id).label("attempt_count"),
-    ).group_by(AnswerFact.bank_id_snapshot, AnswerFact.bank_name_snapshot).all()
     bank_usage_map: dict[tuple[int | None, str | None], dict[str, Any]] = {
         (bank.id, bank.name): {"bank_id": bank.id, "bank_name": bank.name, "attempt_count": 0}
         for bank in db.query(QuestionBank.id, QuestionBank.name).order_by(QuestionBank.sort_order, QuestionBank.id).all()
     }
-    for bid, name, count in bank_rows:
+    for bid, name, count, _last_at, _last_row_id in bank_rows:
         key = (bid, name)
-        row = bank_usage_map.setdefault(key, {"bank_id": bid, "bank_name": name or "已删除题库", "attempt_count": 0})
+        row = bank_usage_map.setdefault(key, {"bank_id": bid, "bank_name": name or "", "attempt_count": 0})
         row["attempt_count"] += int(count or 0)
     normalized_bank_usage: dict[int | None, dict[str, Any]] = {}
-    live_bank_names = {
-        int(bank_id): name
-        for bank_id, name in db.query(QuestionBank.id, QuestionBank.name).all()
-    }
     for row in bank_usage_map.values():
         key = int(row["bank_id"]) if row["bank_id"] is not None else None
-        merged = normalized_bank_usage.setdefault(key, {**row, "bank_id": key, "attempt_count": 0})
+        merged = normalized_bank_usage.setdefault(key, {"bank_id": key, "bank_name": "", "attempt_count": 0})
         merged["attempt_count"] += int(row.get("attempt_count") or 0)
-        if row.get("bank_name") and row["bank_name"] != "已删除题库" and key not in live_bank_names:
-            merged["bank_name"] = row["bank_name"]
-        if key in live_bank_names:
-            merged["bank_name"] = live_bank_names[key]
+    for key, row in normalized_bank_usage.items():
+        row["bank_name"] = bank_names.name(key)
     # Legacy practice rows created before bank snapshots may still carry
     # answered items that cannot be attributed to a bank.  Compute the
     # residual per source event.  A legacy event may already have
@@ -696,7 +710,7 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
     )
     normalized_bank_usage.setdefault(None, {
         "bank_id": None,
-        "bank_name": "已删除题库",
+        "bank_name": bank_names.name(None),
         "attempt_count": 0,
     })
     normalized_bank_usage[None]["attempt_count"] += unknown_delta

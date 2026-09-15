@@ -144,6 +144,22 @@ import QuestionNavigator from '../components/QuestionNavigator.vue'
 import type { NavigatorFilter, NavigatorItem } from '../utils/questionNavigator'
 import { MdPreview } from 'md-editor-v3'
 import { formatAnswerLines } from '../utils/answers'
+import {
+  acceptServerDraftState,
+  cloneAnswers,
+  conflictFromContext,
+  draftStatusLabel as formatDraftStatusLabel,
+  draftStatusTagType as formatDraftStatusTagType,
+  draftSubmitGate,
+  isAnswered as isAnswerValue,
+  isMarked as isQuestionMarked,
+  keepLocalDraftState,
+  nextMarkedIndex,
+  resolveDraftRestore,
+  resolveSyncAccepted,
+  toggleMarked as toggleMarkedIds,
+} from '../utils/examDraft'
+import type { DraftConflict, DraftSyncStatus } from '../utils/examDraft'
 import 'md-editor-v3/lib/style.css'
 
 interface Detail {
@@ -188,8 +204,8 @@ const expiresAt = ref('')
 const markedQuestionIds = ref<number[]>([])
 const draftRevision = ref(0)
 const draftDirty = ref(false)
-const draftSyncStatus = ref<'synced' | 'pending' | 'syncing' | 'conflict' | 'error'>('synced')
-const draftConflict = ref<{ revision: number; answers: Record<string, string | string[]>; markedQuestionIds: number[] } | null>(null)
+const draftSyncStatus = ref<DraftSyncStatus>('synced')
+const draftConflict = ref<DraftConflict | null>(null)
 const navFilter = ref<NavigatorFilter>('all')
 let timer: ReturnType<typeof setInterval> | null = null
 let draftSyncTimer: ReturnType<typeof setTimeout> | null = null
@@ -206,17 +222,8 @@ const detail = computed(() => result.value?.details.find((d) => d.question_id ==
 const answeredCount = computed(() => questions.value.filter((q) => isAnswered(q.id)).length)
 const markedCount = computed(() => markedQuestionIds.value.length)
 const unansweredCount = computed(() => questions.value.length - answeredCount.value)
-const draftStatusLabel = computed(() => ({
-  synced: '草稿已同步',
-  pending: '草稿待同步',
-  syncing: '草稿同步中',
-  conflict: '草稿有冲突',
-  error: '草稿同步失败',
-}[draftSyncStatus.value]))
-const draftStatusTagTypes: Record<typeof draftSyncStatus.value, 'success' | 'warning' | 'danger' | 'info'> = {
-  synced: 'success', pending: 'warning', syncing: 'info', conflict: 'danger', error: 'danger',
-}
-const draftStatusTagType = computed(() => draftStatusTagTypes[draftSyncStatus.value])
+const draftStatusLabel = computed(() => formatDraftStatusLabel(draftSyncStatus.value))
+const draftStatusTagType = computed(() => formatDraftStatusTagType(draftSyncStatus.value))
 
 const allQuestionIds = computed(() => questions.value.map((q) => q.id))
 const resultDetailMap = computed(() => new Map((result.value?.details || []).map((entry) => [entry.question_id, entry])))
@@ -249,10 +256,7 @@ function refreshNavigatorItem(qid: number) {
 }
 
 function isAnswered(qid: number): boolean {
-  const a = answers.value[String(qid)]
-  if (a === undefined || a === null) return false
-  if (Array.isArray(a)) return a.length > 0
-  return String(a).trim() !== ''
+  return isAnswerValue(answers.value[String(qid)])
 }
 
 function getAnswer(qid: number): string {
@@ -292,14 +296,12 @@ function clearMultiple(q: Question) {
 }
 
 function isMarked(qid: number): boolean {
-  return markedQuestionIds.value.includes(qid)
+  return isQuestionMarked(markedQuestionIds.value, qid)
 }
 
 function toggleMarked(qid: number) {
   if (submitted.value) return
-  markedQuestionIds.value = isMarked(qid)
-    ? markedQuestionIds.value.filter((id) => id !== qid)
-    : [...markedQuestionIds.value, qid]
+  markedQuestionIds.value = toggleMarkedIds(markedQuestionIds.value, qid)
   refreshNavigatorItem(qid)
   markDraftDirty()
 }
@@ -325,10 +327,6 @@ interface DraftResponse {
 type DraftErrorResponse = {
   status?: number
   data?: { detail?: unknown }
-}
-
-function cloneAnswers(value: Record<string, string | string[]>): Record<string, string | string[]> {
-  return Object.fromEntries(Object.entries(value).map(([key, answer]) => [key, Array.isArray(answer) ? [...answer] : answer]))
 }
 
 function persistLocalDraft() {
@@ -360,16 +358,6 @@ function scheduleServerDraftSync(delay = 500) {
   draftSyncTimer = setTimeout(() => { void syncServerDraft() }, delay)
 }
 
-function isSameDraft(
-  leftAnswers: Record<string, string | string[]>,
-  leftMarked: number[],
-  rightAnswers: Record<string, string | string[]>,
-  rightMarked: number[],
-): boolean {
-  return JSON.stringify(leftAnswers) === JSON.stringify(rightAnswers)
-    && JSON.stringify(leftMarked) === JSON.stringify(rightMarked)
-}
-
 function parseDraftConflict(error: unknown): DraftErrorResponse | null {
   const response = (error as { response?: DraftErrorResponse })?.response
   if (response?.status !== 409) return null
@@ -399,36 +387,27 @@ function syncServerDraft(): Promise<boolean> {
       })
       draftRevision.value = Number(response.data.revision)
       accepted = true
-      if (isSameDraft(answers.value, markedQuestionIds.value, payloadAnswers, payloadMarked)) {
-        draftDirty.value = false
-        draftSyncStatus.value = 'synced'
-      } else {
-        draftDirty.value = true
-        draftSyncStatus.value = 'pending'
-        draftSyncQueued = true
-      }
+      // Edits made while the PUT was in flight leave the server payload stale,
+      // so the draft stays dirty and a follow-up sync is queued.
+      const outcome = resolveSyncAccepted(
+        { answers: answers.value, markedQuestionIds: markedQuestionIds.value },
+        { answers: payloadAnswers, markedQuestionIds: payloadMarked },
+      )
+      draftDirty.value = outcome.dirty
+      draftSyncStatus.value = outcome.status
+      if (outcome.dirty) draftSyncQueued = true
       persistLocalDraft()
     } catch (error: unknown) {
       const response = parseDraftConflict(error)
       const detail = response?.data?.detail
       if (detail && typeof detail === 'object' && 'code' in detail && (detail as { code?: unknown }).code === 'DRAFT_CONFLICT') {
-        const context = (detail as { context?: unknown }).context
-        if (context && typeof context === 'object') {
-          const value = context as { server_revision?: unknown; server_answers?: unknown; server_marked_question_ids?: unknown }
-          const revision = Number(value.server_revision)
-          const serverAnswers = value.server_answers
-          const serverMarked = value.server_marked_question_ids
-          if (Number.isInteger(revision) && revision >= 0 && serverAnswers && typeof serverAnswers === 'object' && Array.isArray(serverMarked)) {
-            draftConflict.value = {
-              revision,
-              answers: cloneAnswers(serverAnswers as Record<string, string | string[]>),
-              markedQuestionIds: serverMarked.map((id) => Number(id)).filter(Number.isInteger),
-            }
-            draftSyncStatus.value = 'conflict'
-            draftDirty.value = true
-            persistLocalDraft()
-            return false
-          }
+        const conflict = conflictFromContext((detail as { context?: unknown }).context)
+        if (conflict) {
+          draftConflict.value = conflict
+          draftSyncStatus.value = 'conflict'
+          draftDirty.value = true
+          persistLocalDraft()
+          return false
         }
       }
       draftSyncStatus.value = 'error'
@@ -452,9 +431,10 @@ function syncServerDraft(): Promise<boolean> {
 function acceptServerDraft() {
   const conflict = draftConflict.value
   if (!conflict) return
-  answers.value = cloneAnswers(conflict.answers)
-  markedQuestionIds.value = [...conflict.markedQuestionIds]
-  draftRevision.value = conflict.revision
+  const serverState = acceptServerDraftState(conflict)
+  answers.value = serverState.answers
+  markedQuestionIds.value = serverState.markedQuestionIds
+  draftRevision.value = serverState.revision
   draftConflict.value = null
   draftDirty.value = false
   draftSyncStatus.value = 'synced'
@@ -465,10 +445,13 @@ function acceptServerDraft() {
 function keepLocalDraft() {
   const conflict = draftConflict.value
   if (!conflict) return
-  draftRevision.value = conflict.revision
+  // Adopt the server revision so the next PUT is accepted instead of
+  // conflicting again, while the local edits stay in place.
+  const kept = keepLocalDraftState(conflict)
+  draftRevision.value = kept.revision
   draftConflict.value = null
-  draftDirty.value = true
-  draftSyncStatus.value = 'pending'
+  draftDirty.value = kept.dirty
+  draftSyncStatus.value = kept.status
   persistLocalDraft()
   scheduleServerDraftSync(0)
 }
@@ -482,14 +465,15 @@ async function flushDraftSync(): Promise<boolean> {
   return !draftDirty.value && draftSyncStatus.value !== 'conflict'
 }
 
-function restoreDraft(serverRevision: number, serverAnswers: Record<string, string | string[]>, serverMarked: number[]): boolean {
+/**
+ * Envelope validation stays in the page because it is storage-specific: a
+ * draft belonging to another exam, user or session - or one that has expired -
+ * must never be applied.  The revision decision itself lives in
+ * ``utils/examDraft.ts`` so it is unit testable.
+ */
+function readLocalDraft(): ExamDraft | null {
   const raw = sessionStorage.getItem(draftStorageKey())
-  draftRevision.value = serverRevision
-  answers.value = cloneAnswers(serverAnswers)
-  markedQuestionIds.value = [...serverMarked]
-  draftDirty.value = false
-  draftSyncStatus.value = 'synced'
-  if (!raw) return false
+  if (!raw) return null
   try {
     const draft = JSON.parse(raw) as ExamDraft
     const expiry = Date.parse(draft.expiresAt)
@@ -502,44 +486,27 @@ function restoreDraft(serverRevision: number, serverAnswers: Record<string, stri
       || expiry <= Date.now()
     ) {
       clearDraft()
-      return false
+      return null
     }
-    const localRevision = Number.isInteger(draft.revision) ? draft.revision : 0
-    // A newer server revision wins over stale storage, including marked
-    // questions.  Equal revisions may restore a locally dirty offline edit.
-    if (localRevision < serverRevision) {
-      if (draft.dirty === true) {
-        // An unsynchronised local edit must never disappear silently when
-        // another tab has already advanced the server revision.  Keep it
-        // visible and offer the same explicit server/local choice as a live
-        // 409 response.
-        questions.value = draft.questions
-        answers.value = cloneAnswers(draft.answers || {})
-        markedQuestionIds.value = Array.isArray(draft.markedQuestionIds) ? [...draft.markedQuestionIds] : []
-        draftConflict.value = {
-          revision: serverRevision,
-          answers: cloneAnswers(serverAnswers),
-          markedQuestionIds: [...serverMarked],
-        }
-        draftDirty.value = true
-        draftSyncStatus.value = 'conflict'
-        persistLocalDraft()
-        return true
-      }
-      clearDraft()
-      return false
-    }
-    questions.value = draft.questions
-    answers.value = cloneAnswers(draft.answers || serverAnswers)
-    markedQuestionIds.value = Array.isArray(draft.markedQuestionIds) ? [...draft.markedQuestionIds] : [...serverMarked]
-    draftDirty.value = localRevision > serverRevision || draft.dirty === true
-    draftSyncStatus.value = draftDirty.value ? 'pending' : 'synced'
-    persistLocalDraft()
-    return true
+    return draft
   } catch {
     clearDraft()
-    return false
+    return null
   }
+}
+
+function restoreDraft(serverRevision: number, serverAnswers: Record<string, string | string[]>, serverMarked: number[]): boolean {
+  const local = readLocalDraft()
+  const decision = resolveDraftRestore({ serverRevision, serverAnswers, serverMarked, local })
+  answers.value = decision.answers
+  markedQuestionIds.value = decision.markedQuestionIds
+  draftRevision.value = decision.revision
+  draftDirty.value = decision.dirty
+  draftSyncStatus.value = decision.status
+  draftConflict.value = decision.conflict
+  if (decision.clearLocal) clearDraft()
+  if (decision.useLocal && local) questions.value = local.questions
+  return decision.useLocal
 }
 
 function normalizeMultipleAnswer(answer: string): string[] {
@@ -594,15 +561,8 @@ function prev() { goTo(currentIndex.value - 1) }
 function next() { goTo(currentIndex.value + 1) }
 
 function nextMarked() {
-  if (markedCount.value === 0 || questions.value.length === 0) return
-  const marked = new Set(markedQuestionIds.value)
-  for (let offset = 1; offset <= questions.value.length; offset += 1) {
-    const index = (currentIndex.value + offset) % questions.value.length
-    if (marked.has(questions.value[index].id)) {
-      goTo(index)
-      return
-    }
-  }
+  const index = nextMarkedIndex(markedQuestionIds.value, allQuestionIds.value, currentIndex.value)
+  if (index !== null) goTo(index)
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -715,11 +675,12 @@ async function doSubmit() {
     // surfaced to the user and block submission until explicitly resolved;
     // transient network failures remain recoverable through the submit body.
     const synced = await flushDraftSync()
-    if (draftSyncStatus.value === 'conflict') {
+    const gate = draftSubmitGate({ status: draftSyncStatus.value, dirty: draftDirty.value, flushed: synced })
+    if (gate === 'conflict') {
       ElMessage.warning('草稿版本冲突，请先选择保留服务器或本地答案')
       return
     }
-    if (!synced && draftDirty.value) {
+    if (gate === 'unsynced') {
       ElMessage.warning('草稿暂未同步，将继续尝试提交当前答案')
     }
     persistLocalDraft()
@@ -754,20 +715,12 @@ async function doSubmit() {
       clearDraft()
       ElMessage.error('考试已超时，无法继续交卷')
     } else if (response?.status === 409 && response.data?.detail && typeof response.data.detail === 'object' && (response.data.detail as { code?: unknown }).code === 'DRAFT_CONFLICT') {
-      const context = (response.data.detail as { context?: unknown }).context
-      if (context && typeof context === 'object') {
-        const value = context as { server_revision?: unknown; server_answers?: unknown; server_marked_question_ids?: unknown }
-        const serverRevision = Number(value.server_revision)
-        if (Number.isInteger(serverRevision) && value.server_answers && typeof value.server_answers === 'object' && Array.isArray(value.server_marked_question_ids)) {
-          draftConflict.value = {
-            revision: serverRevision,
-            answers: cloneAnswers(value.server_answers as Record<string, string | string[]>),
-            markedQuestionIds: value.server_marked_question_ids.map((id) => Number(id)).filter(Number.isInteger),
-          }
-          draftSyncStatus.value = 'conflict'
-          draftDirty.value = true
-          persistLocalDraft()
-        }
+      const conflict = conflictFromContext((response.data.detail as { context?: unknown }).context)
+      if (conflict) {
+        draftConflict.value = conflict
+        draftSyncStatus.value = 'conflict'
+        draftDirty.value = true
+        persistLocalDraft()
       }
       ElMessage.warning('草稿版本冲突，请先选择保留服务器或本地答案')
     } else {

@@ -150,8 +150,12 @@ jobs:
         run: uv sync --directory backend --frozen
       - name: Upgrade isolated database
         run: uv run --directory backend alembic upgrade head
+      # ``test_postgres_concurrency`` covers AC-REV4-17..20 against this
+      # database; ``test_postgres_migration_lanes`` creates and drops its own
+      # throwaway databases to cover the 023 -> head normal/duplicate lanes
+      # (AC-REV4-21).
       - name: PostgreSQL concurrency and migration contracts
-        run: uv run --directory backend python -m unittest discover -s tests -p 'test_postgres_concurrency.py' -v
+        run: uv run --directory backend python -m unittest discover -s tests -p 'test_postgres_*.py' -v
 
   repository:
     runs-on: ubuntu-latest

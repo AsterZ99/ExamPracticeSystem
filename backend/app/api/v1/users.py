@@ -30,6 +30,7 @@ from app.models.password_reset_request import PasswordResetRequest
 from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, RefreshTokenRequest, UserOut, ChangePassword, ForgotPassword, ResetPassword
 from app.services.notifications import create_notification
 from app.services.history import historical_answered_items, item_correct, record_bank_id, record_bank_name
+from app.services.display_names import BankNames
 from app.services.statistical_identity import HistoricalName, resolve_display_name
 from app.services.statistics_cache import statistics_cache
 from app.services.statistics_cache import invalidate_statistics_cache
@@ -342,15 +343,24 @@ def _compute_user_dashboard(user_id: int, db: Session):
     global_wrong_count = len(set().union(*wrong_by_bank.values())) if wrong_by_bank else 0
 
     bank_map: dict[int | None, dict] = {
-        bank.id: {"bank_id": bank.id, "bank_name": bank.name, "sort_order": bank.sort_order}
+        bank.id: {"bank_id": bank.id, "bank_name": "", "sort_order": bank.sort_order}
         for bank in db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
     }
+    # Names come from the shared resolver (AC-REV4-13): a live bank shows its
+    # current name, a deleted bank the snapshot from its latest event.
+    bank_names = BankNames.from_live_rows(db.query(QuestionBank.id, QuestionBank.name).all())
     bank_record_items: dict[int | None, dict[int, list]] = {}
     for record, items in record_items:
         for qid, item, user_answer, fallback_correct in items:
             bid = record_bank_id(record, item)
+            bank_names.observe_row(
+                bank_id_snapshot=bid,
+                bank_name_snapshot=record_bank_name(record, item),
+                event_at=getattr(record, "timestamp", None),
+                row_id=getattr(record, "id", None),
+            )
             if bid not in bank_map:
-                bank_map[bid] = {"bank_id": bid, "bank_name": record_bank_name(record, item) or "已删除题库", "sort_order": 10**9}
+                bank_map[bid] = {"bank_id": bid, "bank_name": "", "sort_order": 10**9}
             record_map = bank_record_items.setdefault(bid, {})
             grouped = record_map.setdefault(id(record), [record, []])
             grouped[1].append((qid, item, user_answer, fallback_correct))
@@ -371,9 +381,15 @@ def _compute_user_dashboard(user_id: int, db: Session):
         if bid is None:
             continue
         bid = int(bid)
+        bank_names.observe_row(
+            bank_id_snapshot=bid,
+            bank_name_snapshot=record.bank_name_snapshot,
+            event_at=getattr(record, "timestamp", None),
+            row_id=getattr(record, "id", None),
+        )
         bank_map.setdefault(bid, {
             "bank_id": bid,
-            "bank_name": record.bank_name_snapshot or "已删除题库",
+            "bank_name": "",
             "sort_order": 10**9,
         })
         bank_record_items.setdefault(bid, {}).setdefault(id(record), [record, []])
@@ -405,7 +421,7 @@ def _compute_user_dashboard(user_id: int, db: Session):
         total_questions = sum(value["total"] for value in type_stats.values())
         bank_stats.append({
             "bank_id": bank_id,
-            "bank_name": bank["bank_name"],
+            "bank_name": bank_names.name(bank_id),
             "practice_questions": sum(len(items) for record, items in bank_records if isinstance(record, PracticeAttempt)),
             "total_attempts": len(exam_records),
             "wrong_count": len(wrong_questions),

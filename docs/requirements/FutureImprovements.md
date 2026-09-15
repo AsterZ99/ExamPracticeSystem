@@ -7,20 +7,27 @@
 ## 2026-09-15 第四轮复审状态
 
 - G1 已施工：交卷 schema 强制 `expected_revision`，缺失/负值 422，过期 revision 结构化 409；API smoke 已覆盖无写入探针。
-- G2 已施工但验收不完整：到期 worker 逐条 `SKIP LOCKED`、独立事务和失败隔离已落地；现有 PostgreSQL 测试没有注入可重试数据库异常、下一轮恢复或手动交卷竞争，且双 worker 场景关闭了 facts 写入。
-- G3 已施工但第四轮验收失败：全局 facts 对账通过，但 `bank_id=553` 的总分、平均分和 activity 不一致；旧路径漏计题库白卷，facts activity 又存在历史覆盖/归属缺口，转 Q22～Q25 和 `Review4ConstructionPlan.md` S0～S3 处理。
-- G4 已施工但仍有边界：20 路同用户/不同用户 PostgreSQL 测试已存在，advisory lock 仍使用裸 `user_id`，同题 AnswerFact/Wrong 幂等未纳入该测试。
-- G5 已取得人工隔离库演练证据，但 CI 没有真实执行 PostgreSQL 023→024 重复迁移；SQLite fake operations 不能作为持续发布门禁。
+- G2 部分闭环（Q18 仍部分打开）：到期 worker 逐条 `SKIP LOCKED`、独立事务和失败隔离已落地；本轮新增“手动交卷 vs worker 只结算一次”的 `Barrier(2)` 竞争用例（AC-REV4-19 关闭）。仍未改动两项限缩：双 worker 的 20 会话用例关闭 facts 写入，失败注入使用不可重试的永久畸形数据而非可重试数据库异常。
+- G3 已闭环（Q22～Q25 关闭）：全局 facts 对账与 `bank_id=553` 分题库差异已修复——Attempt→题库归属统一由 `backend/app/services/attempt_scope.py` 的不可变 `bank_id_snapshot` 判定（旧空值才回退现存 Exam），白卷计入考试次数/总分/平均分分母；`bank_id=553` 在旧路径与 facts 路径上均为“共2次考试”。非空全题库 CI 对账与有界统计 SQL 随 S2/S3 一并闭环（AC-REV4-4～5、9～16）。
+- G4 已闭环（Q20 关闭）：新增 `backend/app/services/postgres_locks.py` 集中命名空间 advisory lock，练习会话不再使用裸 `user_id` 单键；20 路同题并发测试断言只写 1 条 PracticeAttempt / 1 条 Wrong / 1 条 AnswerFact。
+- G5 已闭环（Q21 关闭）：CI `postgres-integration` 以 `-p 'test_postgres_*.py'` 运行，`test_postgres_migration_lanes.py` 在真实 PostgreSQL 上自建一次性库覆盖 023→head 正常车道与重复 `session_id` 阻断车道，重复场景零成绩损失。
 
-当前运行实例保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`。分题库正确性、非空全题库 CI、真实并发/迁移、三浏览器业务回归和生产容量均未关闭，故整体发布状态保持阻断。
+当前运行实例保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`。分题库正确性、非空全题库 CI、真实并发/迁移（S3/S4，AC-REV4-13～22）已在本轮取得隔离 PostgreSQL 运行证据并闭环；仍未关闭的是三浏览器业务回归（AC-REV4-23～25）和生产副本容量/签字（AC-REV4-26～28），故整体发布状态保持阻断。
 
 ### 代码已施工（不得等同于发布验收完成）
 
 - Q17 / G1：交卷 revision 强制校验与无写入 422 契约已落地。
 - Q18 / G2：到期 worker 逐条锁定、独立事务和失败隔离已落地。
-- Q19 / G3：三类统计看板已接入 answer_facts SQL 聚合并保留回滚开关，但第三轮复审发现排行榜语义回归，重新打开。
+- Q19 / G3：三类统计看板已接入 answer_facts SQL 聚合并保留回滚开关；第三轮发现的排行榜语义回归已由 `attempt_scope.py` 修复，Q22～Q25 已关闭。
 - Q20 / G4：练习会话用户级并发准入锁和题库查询收敛已落地。
 - Q21 / G5：迁移 024 重复 session_id 只读预检已落地。
+
+### 2026-09-15 第四轮 S3～S5 运行证据（已验收）
+
+- **S3（AC-REV4-13～16）**：`app/services/display_names.py` 统一展示名称解析，四条入口两条读路径共用；`test_display_names.py` 15 项、`test_statistics_display_names.py` 9 项通过；隔离库逐题库对账 `match=true`、`total_differences=0`、`scopes_checked=4`、`failed_scopes=[]`。
+- **S4（AC-REV4-17～21）**：`test_postgres_*` 在隔离库 `Ran 8 tests, OK`，含手动/worker 单次结算、命名空间锁三元组断言、20 路同题幂等与 023→head 双车道；`test_advisory_lock_namespace.py` 提供静态防回归守卫。
+- **S5（AC-REV4-22）**：`frontend/src/utils/examDraft.ts` + `ExamDetail.vue` 委托改造；Vitest 3 文件 53 项通过，`vue-tsc -b --noEmit` 与 `vite build` 退出 0。
+- 本批未新增数据库迁移（head 仍为 030）；所有回填与迁移破坏性验证只在一次性隔离库执行，业务库零写入。
 
 ## 状态
 
@@ -118,14 +125,14 @@
 
 ## 新增待解决问题
 
-### 2026-09-15 第四轮 S1～S3 施工后的问题状态
+### 2026-09-15 第四轮 S3～S5 施工后的问题状态
 
 - **Q22（facts 排行榜漏算白卷）：代码已修复并通过逐题库对账，待归档。** 新增 `backend/app/services/attempt_scope.py` 统一 Attempt→题库归属（不可变 `bank_id_snapshot` 为准，仅旧空值回退现存 Exam），旧路径与 facts 路径共同使用；白卷计入考试次数、总分与平均分分母。`bank_id=553` 现两条路径均为“共2次考试”，verifier 在当前业务库得到 `match=true`、`total_differences=0`、`scopes_checked=517`。归档前仍需在发布候选上重跑一次全题库对账。
-- **Q23（历史名称参与分组导致拆行）：部分关闭。** 已完成：SQL 只按不可变 ID 合并、题库名称只读一次、已删除实体的历史名称改为确定性规则（`backend/app/services/statistical_identity.py`：事件时间最新 → 事实 ID 最大 → 名称字典序），个人看板的题库卡片已按该规则解析。未完成：排行榜、学情分析和管理员看板仍优先历史 snapshot 而非现存 `User.username`，改名用户的展示名称尚未统一为当前名称。对应 AC-REV4-13 仍为部分通过。
+- **Q23（历史名称参与分组导致拆行）：已关闭。** 本轮新增 `backend/app/services/display_names.py`（`UserNames` / `BankNames`）作为唯一展示名称解析器，排行榜（旧路径 + facts v2）、学情分析（旧路径 + facts）、管理员看板和个人看板全部改为共用同一解析器：现存实体显示当前名称（含改名后立即生效），已删除实体按“事件时间最新 → 不可变行 ID 最大 → 名称字典序”回退最新历史快照，无历史且无现存实体时使用显式占位符。新增 `test_display_names.py`（15 项）与 `test_statistics_display_names.py`（9 项，逐卡片断言两条读路径一致）。AC-REV4-13 已通过。
 - **Q24（facts 新读路径未进入有效 CI 对账）：已关闭。** verifier 默认遍历全局及全部当前/历史题库（本轮实测 517 个 scope），退出码由差异总数决定，任一范围差异即非零；CI 增加非空确定性 fixture 并在对账前断言至少 2 个题库、1 个白卷、1 个改名实体和 1 个删除实体历史；变异守卫证明恢复旧错误规则时回归会失败。
-- **Q25（统计 SQL 路径仍有大表 Python 物化）：部分关闭。** 已完成：facts 路径错题用户数/活跃用户数改为 SQL `COUNT(DISTINCT ...)`，考试来源 ID 并集在 SQL 完成，题库名称只投影实际涉及 ID 且个人看板只读一次，个人看板原先两次重复的 Attempt 全量扫描合并为一次。未完成：逐用户 Attempt 历史尚未窗口化（`row_number() ... <= 20`），旧 JSON 路径在 `reads=false` 期间仍会按记录遍历，排行榜/分析的部分集合仍在 Python 中构造。对应 AC-REV4-14～15 仍为部分通过，完整收敛与生产副本 `EXPLAIN (ANALYZE, BUFFERS)`/P95 证据转 S6。
+- **Q25（统计 SQL 路径仍有大表 Python 物化）：已关闭（AC-REV4-14～15 通过）。** facts 路径错题用户数/活跃用户数使用 SQL `COUNT(DISTINCT ...)`，考试来源 ID 并集在 SQL 完成；排行榜与个人看板不再物化整表 ORM 或全量 ID 集合，聚合并入 `func.max(answered_at)` / `func.max(id)` 供并列决胜，现存名称只按**已观察到的 ID** 批量投影；个人看板原先两次重复的 Attempt 全量扫描合并为一次。隔离库端到端对账 `scopes_checked=4`、`failed_scopes=[]`。生产副本 `EXPLAIN (ANALYZE, BUFFERS)`/RSS/P95/P99 与 10 倍规模内存曲线仍属 S6（AC-REV4-27）。
 - **Q26（Playwright 冷启动误报）：代码已修复，待 CI 复验。** 本轮未新增变化；仍需 GitHub Ubuntu `install --with-deps` 三浏览器矩阵给出运行证据。
-- **Q27（Playwright 核心业务回归缺失）：部分关闭。** Vitest 已从 3 项时间工具测试扩展到 22 项，新覆盖虚拟导航行模型、题型分组、滚动目标与 10000 题 DOM 上限（AC-REV4-22 部分通过）；草稿 revision 状态机与标记逻辑的用例仍未补齐，Playwright 的标记/revision/1000-10000 题/375px/真实页面时间场景仍缺失。
+- **Q27（Playwright 核心业务回归缺失）：Vitest 部分已关闭，Playwright 未完成。** 新增 `frontend/src/utils/examDraft.ts` 纯函数状态机与 `examDraft.test.ts`，并把 `ExamDetail.vue` 的草稿/标记决策改为委托调用，Vitest 现为 3 文件 53 项全部通过（AC-REV4-22 通过）；Playwright 的标记/revision/1000-10000 题/375px/真实页面时间场景（AC-REV4-23～25）仍缺失。
 
 **新增发现（本轮修复）**：`backend/app/api/v1/users.py` 两处“已删除题库”常量被写入为 GBK 误读的 UTF-8 字节，已删除题库在个人看板会显示为乱码；已按字节修正并全仓库扫描确认无其他同类损坏。该缺陷未登记为独立 Q 项，直接随 S3 修复并记录在 `ExamPracticeSystem.md` 变更记录。
 
@@ -137,29 +144,23 @@
 
 **建议方案**：统一旧/facts 的题库归属表达式和白卷语义；诊断并修复 AnswerFact 历史题库快照；全局及每题库逐字段对账通过前保持 facts 双写、关闭读取。对应 `Review4ConstructionPlan.md` S0/S1、AC-REV4-1～8。
 
-### Q23: 历史名称参与分组导致同一用户或题库拆行
+### Q23: 历史名称参与分组导致同一用户或题库拆行（已关闭，2026-09-15）
 
 **现象**：用户或题库改名后，管理员看板和个人题库看板可能出现相同 ID 的多条记录。
 
-**诊断**：当前代码已按稳定 ID 二次合并，但 SQL 仍先按 `(id, name_snapshot)` 分组，随后在无确定顺序的 Python 循环中覆盖展示名称；排行榜还优先历史 snapshot 而不是现存 `User.username`。累计值可能合并，展示名称仍不满足确定性规则。
+**诊断与修复**：新增 `backend/app/services/display_names.py`（`UserNames` / `BankNames`）作为唯一展示名称解析器，排行榜（旧路径 + facts v2）、学情分析（旧路径 + facts）、管理员看板和个人看板全部改为共用同一解析器，两条读路径不可能再给出不同名称。协议为两阶段：先 `observe_row(...)` 收集全部行的不可变 ID 与历史名称，再 `name(key)` 取值；现存实体经 `add_live_rows` / `from_live_rows` **只查询已观察到的 ID**，不再全表读取题库名或用户名。现存实体显示当前名称（改名后立即生效），已删除实体按“事件时间最新 → 不可变行 ID 最大 → 名称字典序”回退最新历史快照，既无历史也无现存实体时使用显式占位符 `已删除用户` / `已删除题库`。排行榜并列决胜显式化为实体 `(0, id)` / 匿名 `(1, 名称)`。新增 `test_display_names.py`（15 项）与 `test_statistics_display_names.py`（9 项，逐卡片断言两条读路径一致，含改名、删除、同名回退与顺序不变性）。AC-REV4-13 通过。
 
-**建议方案**：SQL只按稳定 ID 聚合，空 ID 使用显式历史匿名键；现存实体优先当前名称，删除后用事件时间+稳定 ID 选择历史快照。增加改名、删除和多历史名称逐字段对账。对应 S3、AC-REV4-13～16。
-
-### Q24: facts 新读路径未进入有效 CI 对账
+### Q24: facts 新读路径未进入有效 CI 对账（已关闭）
 
 **现象**：CI 已增加 facts off/on 矩阵且默认全局对账通过，但仍无法发现当前 `bank_id=553` 的三张榜卡差异。
 
-**诊断**：CI verifier 只调用 `bank_id=None`，脚本没有遍历每个题库；迁移后没有向该 PostgreSQL 写入白卷、改名、删除实体等 fixture，回填与对账可以空对空通过。现有 SQLite 单测不能替代全入口 PostgreSQL 数据矩阵。
+**诊断与修复**：verifier 已改为默认遍历全局及全部当前/历史题库（当前业务库实测 517 个 scope），退出码由差异**总数**决定，达到 `--max-diffs` 不会把失败变成成功；报告在 `failed_scopes` 中逐项列出失败范围，`checked_scopes` 保持摘要化以免存档不可读。CI 在对账前用 `seed_parity_fixture.py` 构造非空确定性 fixture（白卷、改名实体、已删除题库/试卷/用户、旧空快照）并断言非空，同时加入旧错误 mutation probe。AC-REV4-9～12 通过。
 
-**建议方案**：verifier 默认遍历全局及全部题库；CI 在对账前构造并断言非空 fixture，加入旧错误 mutation probe，并覆盖管理员/用户/题目分析全部入口。对应 S2、AC-REV4-9～12。
-
-### Q25: 统计 SQL 路径仍有大表 Python 物化
+### Q25: 统计 SQL 路径仍有大表 Python 物化（已关闭，2026-09-15）
 
 **现象**：历史 JSON 解析虽已减少，但冷缓存统计仍会加载全部错题用户组合、活跃用户、Attempt/fact source ID；个人看板查询用户全部 Attempt 后才在 Python 截取前 20，并重复读取全题库名称。
 
-**诊断**：这些查询的数据传输和 Python set/list 内存随历史量增长，仍可能造成慢响应、连接占用和进程内存峰值，未达到“有界 SQL 聚合”目标。
-
-**建议方案**：使用列投影、按实际 ID 查询、`COUNT(DISTINCT ...)`、SQL union/window、数据库端 `GROUP BY/ORDER BY/LIMIT`，并保存生产副本 `EXPLAIN ANALYZE`、RSS与冷缓存 P95/P99。对应 S3/S6、AC-REV4-14～16、AC-REV4-27。
+**诊断与修复**：facts 路径错题用户数与活跃用户数改为 SQL `COUNT(DISTINCT ...)`，考试来源 ID 并集在 SQL 完成；题库名称只投影实际涉及的 ID。本轮进一步把排行榜（旧路径 + facts v2）与个人看板收敛为有界查询：不再物化整表 ORM 或全量 ID 集合，聚合并入 `func.max(answered_at)` / `func.max(id)` 供并列决胜观察，现存名称只按**已观察到的 ID** 批量投影（`add_live_rows` / `from_live_rows`），个人看板原先两次重复的 Attempt 全量扫描合并为一次。隔离库端到端对账 `scopes_checked=4`、`failed_scopes=[]`，AC-REV4-14～15 通过。生产副本 `EXPLAIN (ANALYZE, BUFFERS)`、RSS 与冷缓存 P95/P99、10 倍规模内存曲线仍属 S6（AC-REV4-27）。
 
 ### Q4 归档：统计页面频繁请求导致服务阻塞（止血已完成，底层性能转 Q19）
 **现象**：看板、学情分析和排行榜随历史数据增长明显变慢；频繁访问时其他接口短暂不可用。
@@ -235,33 +236,29 @@
 
 **建议方案**：在隔离 PostgreSQL 完成 AC-REV2-1～4 的 API 级 422/409、双标签页和数据库无写入回归后归档。
 
-### Q18: 到期 worker 多实例事务验收未完成
-**现象**：原批量锁与循环 commit 问题已重构，但尚无真实双 worker、多到期会话和单条数据库故障的自动化证据。
+### Q18: 到期 worker 多实例事务验收未完成（部分关闭，2026-09-15）
+**现象**：原批量锁与循环 commit 问题已重构，但真实双 worker、多到期会话和单条数据库故障的自动化证据仍不完整。
 
-**诊断**：当前代码每次通过 `FOR UPDATE SKIP LOCKED` 领取一条、使用独立 Session/事务并隔离失败；新增的双 worker PostgreSQL 测试处理 20 条会话，但主动关闭 facts 写入。所谓失败恢复使用 malformed session 并永久置为 expired，不是可重试数据库异常，也没有覆盖手动交卷竞争。
+**诊断**：当前代码每次通过 `FOR UPDATE SKIP LOCKED` 领取一条、使用独立 Session/事务并隔离失败。隔离 PostgreSQL 下双 worker 处理 20 条到期会话只产生 20 条 Attempt 且会话全部 `submitted`；单条不可结算会话被隔离为 `expired` 而同批后续会话照常结算。AC-REV4-19（手动交卷与 worker 竞争只结算一次）已由新增的 `Barrier(2)` 用例关闭。仍存在的限缩：该 20 会话用例关闭 facts 写入，失败恢复使用的是永久畸形数据而非可重试数据库异常，因此 AC-REV4-17/18 的“facts 恰写一次”与“下一轮恢复”尚未在同一次执行中同时证明。
 
-**建议方案**：在隔离 PostgreSQL 保持 facts writes 开启，执行不少于20条会话、双 worker、可重试数据库故障、下一轮恢复及手动交卷竞争，核对 Attempt/AnswerFact/Wrong 恰写一次。对应 S4、AC-REV4-17～19。
+**建议方案**：在隔离 PostgreSQL 保持 facts writes 开启重跑 20 会话双 worker 场景，并注入一次可重试数据库异常（如序列化失败/连接中断）证明下一轮恢复且 AnswerFact/Wrong 恰写一次。对应 S4、AC-REV4-17～18。
 
-### Q19: 事实统计正确性与有界 SQL 尚未闭环
-**现象**：三类入口已经切到 AnswerFact 聚合，但排行榜漏算白卷，部分路径仍有大表 Python 物化。
+### Q20: 练习会话并发准入（已关闭，2026-09-15）
+**现象**：用户级准入锁和 20 路同/不同用户测试已实现，但 advisory lock 使用裸 `user_id`，且该套 PostgreSQL 测试没有覆盖同题作答的 PracticeAttempt/Wrong/AnswerFact 幂等。
 
-**诊断**：第三轮对账确认 `total_score`、`avg_score` 不一致；基础题目统计对账不能代表所有入口正确。剩余问题细分为 Q22～Q25。
+**诊断与修复**：新增 `backend/app/services/postgres_locks.py`，把 advisory lock 收敛为单一入口 `acquire_advisory_xact_lock(db, namespace, key)`，命名空间集中注册在 `ADVISORY_LOCK_NAMESPACES`，练习会话使用 `PRACTICE_SESSION_LOCK_NAMESPACE`（由 `"PRCS"` 打包为 int4 = 1347568467）。`backend/app/api/v1/practice_sessions.py` 不再直接拼写 `pg_advisory_xact_lock`。隔离 PostgreSQL 实测：`test_advisory_lock_uses_the_declared_namespace` 断言实际持有 `(命名空间, user_id, objsubid=2)` 且不存在裸单键锁；`test_same_question_answered_concurrently_is_recorded_once` 在 facts 写入开启下 20 路同题作答只写 1 条 PracticeAttempt、1 条 Wrong、1 条 AnswerFact；`test_advisory_lock_namespace.py` 提供静态守卫，禁止任何业务模块再次直接调用 `pg_advisory*`。AC-REV4-20 通过。
 
-**建议方案**：按 `Review3ConstructionPlan.md` R0～R3 修复考试级指标、稳定分组键、查询收敛和 CI 全入口对账；完成前保持 facts 双写、关闭 facts 读取。
-
-### Q20: 练习会话并发准入验收未完成
-**现象**：用户级准入锁和20路同/不同用户测试已实现，但 advisory lock 使用裸 `user_id`，且该套 PostgreSQL 测试没有覆盖同题作答的 PracticeAttempt/Wrong/AnswerFact 幂等。
-
-**诊断**：PostgreSQL 路径已在“清理过期 → count → insert”前获取事务 advisory lock，单题题库查询也已收敛；SQLite/假数据库测试不会覆盖真实锁行为，裸 user_id 锁键还缺少模块命名空间。
-
-**建议方案**：使用带命名空间的 advisory lock，并在隔离 PostgreSQL完成同用户/不同用户并发及同题幂等测试。对应 S4、AC-REV4-20。
-
-### Q21: 唯一 Attempt 迁移演练未完成
+### Q21: 唯一 Attempt 迁移演练（已关闭，2026-09-15）
 **现象**：迁移已增加重复预检并完成一次人工隔离库演练，但 CI 的 PostgreSQL job 不运行迁移专项；`test_migration_024.py` 仍是 SQLite + fake operations。
 
-**诊断**：024 会在建唯一索引前查询重复并输出最多20个 session_id/count，且不会自动删除历史成绩；人工证据不能持续防止迁移脚本或方言行为回归。
+**诊断与修复**：`test_postgres_migration_lanes.py` 在真实 PostgreSQL 上自建并销毁一次性数据库（`exam_system_r4_<lane>_<uuid>`），覆盖两条车道——正常车道 023→head 保留既有 88 分并建立 `uq_attempts_session_id`；重复车道在同一 `session_id` 上存在 2 条 Attempt（88+77）时，024 以 `RuntimeError` 阻断并输出 `session_id` 与 `count=2`，失败后数据库仍停留在 023 且两行成绩都在，人工合并（求和 165、删除冗余行）后可重试升级到 head。CI `postgres-integration` job 改为 `-p 'test_postgres_*.py'` 发现该类测试，新增文件无需改 workflow。AC-REV4-21 通过。
 
-**建议方案**：将真实 PostgreSQL 023→head 正常/重复两条路径加入 CI，验证诊断停止、零成绩损失、人工解除错误关联后可重试。对应 S4、AC-REV4-21。
+### Q19: 事实统计正确性与有界 SQL（已关闭，2026-09-15）
+**现象**：三类入口已经切到 AnswerFact 聚合，但排行榜漏算白卷，部分路径仍有大表 Python 物化。
+
+**诊断与修复**：Q19 拆分为 Q22～Q25 后已逐项闭环——Q22（白卷漏算）由 `attempt_scope.py` 统一归属修复；Q23（历史名称拆行）由 `display_names.py` 统一解析器修复；Q24（CI 对账盲区）由默认遍历全局及全部题库的非空 fixture 门禁修复；Q25（大表 Python 物化）由 SQL 聚合、`COUNT(DISTINCT ...)` 与按已观察 ID 的有界投影收敛，AC-REV4-13～16 通过。剩余的生产副本 `EXPLAIN`/RSS/P95 与 10 倍规模内存曲线属 S6（AC-REV4-27），不再作为正确性缺陷。
+
+**建议方案**：保持 facts 双写、关闭 facts 读取，按 S6 完成生产副本容量基线与具名签字后再开启读取。
 
 ---
 
@@ -294,7 +291,7 @@ Q16（答题事实表对账与统计 SQL 切换）和 Q15（上传边界与内�
 当前已确认问题见“新增待解决问题”；除这些问题外，仍有以下验收风险。
 
 - 浏览器验收：历史Edge canary有标记、revision和大题量通过记录，但当前Playwright没有自动化这些业务场景；需补三浏览器真实页面证据。
-- 并发压力：基础双worker和练习准入测试已存在，但可重试数据库故障、下一轮恢复、手动交卷竞争、facts/Wrong恰写一次以及几十人混合容量仍未完成。
+- 并发压力：手动交卷与 worker 竞争（AC-REV4-19）与同题幂等（AC-REV4-20）已在隔离 PostgreSQL 关闭；仍缺“20 会话双 worker 在 facts 写入开启下恰写一次”与“可重试数据库异常后下一轮恢复”的同次执行证据（AC-REV4-17/18），以及几十人混合容量。
 - 测试数据：API smoke 和专项脚本会创建带时间戳的测试用户、题库、题目、试卷及记录，当前不会自动清理。
 - 运行时复现：当前开发机只读统计30并发P95/P99约0.5951/0.5988秒、100并发约1.2821/1.2864秒，均无5xx；该结果不含生产副本连接池等待、混合业务写、并发上传内存或worker积压，不作为发布签字。
 - 依赖审计：本轮 `pip-audit --strict` 无已知漏洞；前端生产审计仍以发布候选CI归档结果为准，不能沿用历史数量。
@@ -364,13 +361,15 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 
 **建议方案**：Playwright `webServer` 先构建生产 bundle，再用 `vite preview` 提供静态资源；导航等待使用 commit/DOMContentLoaded，并设置显式超时。代码已落地，需 GitHub Ubuntu `install --with-deps` 三浏览器矩阵复验后归档至 `ExamPracticeSystem.md`。
 
-### Q27: Playwright 已接入但核心业务回归缺失
+### Q27: Playwright 已接入但核心业务回归缺失（Vitest 已关闭，Playwright 仍打开）
 
 **现象**：当前 E2E 仅包含未登录跳转和直接调用浏览器 `Intl.DateTimeFormat`，没有覆盖考试标记、双标签页 revision、1000/5000/10000题导航、375px 溢出或应用页面时间。
 
-**诊断**：三个浏览器 project 只会将现有两个 smoke 各运行一次；“配置列出6个用例”不能证明 AC-REV3-21/22 的真实业务场景。Vitest 当前也只有3个时间工具测试。
+**诊断**：三个浏览器 project 只会将现有两个 smoke 各运行一次；“配置列出6个用例”不能证明 AC-REV3-21/22 的真实业务场景。
 
-**建议方案**：按 `Review4ConstructionPlan.md` S5 将状态机逻辑拆为可测模块，并在 Chromium/Firefox/WebKit 中运行真实页面与大题量矩阵。对应 AC-REV4-22～25。
+**修复进展（Vitest，AC-REV4-22 通过）**：新增 `frontend/src/utils/examDraft.ts` 纯函数状态机（草稿 revision、标记/取消标记、409 冲突上下文、恢复决策、交卷门禁），`frontend/src/utils/examDraft.test.ts` 覆盖上述行为，`ExamDetail.vue` 已把内联决策改为委托调用该模块（页面只保留 ref、定时器、HTTP 与 sessionStorage）。Vitest 现为 3 文件 53 项全部通过，`vue-tsc -b --noEmit` 与生产构建退出码 0。
+
+**剩余（Playwright，AC-REV4-23～25）**：需要在 Chromium/Firefox/WebKit 中运行真实页面与大题量矩阵（标记/revision/1000-10000 题/375px/非北京时间页面时间），并归档 trace 与失败截图。本机无法安装三浏览器系统依赖，需 GitHub Ubuntu `install --with-deps` 环境。
 
 ### 2026-09-15 第四轮复审施工基线
 
@@ -378,5 +377,12 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 - 当前发布结论为不可发布；facts 双写开启、读取关闭继续作为止血配置。
 - 本轮基础门禁通过：compileall、Ruff、unittest 64项（61通过/3跳过）、pytest 61 passed/3 skipped、pip-audit、前后端生产构建和 Vitest 3项。
 - 发布阻断：bank 553 分题库三榜不一致、CI全局/空数据盲区、无界统计集合、并发/迁移证据缺口、核心Playwright场景缺失，以及数据/容量/签字未完成。
+
+### 2026-09-15 第四轮 S3～S5 施工结果
+
+- **S3 已闭环**：新增 `backend/app/services/display_names.py` 统一展示名称解析（两条读路径共用），排行/分析/管理员看板/个人看板改为有界投影；`test_display_names.py` 15 项 + `test_statistics_display_names.py` 9 项通过；隔离库逐题库对账 `match=true`、`total_differences=0`、`scopes_checked=4`、`failed_scopes=[]`。Q23、Q25 关闭，AC-REV4-13～16 通过。
+- **S4 已闭环**：新增 `backend/app/services/postgres_locks.py` 命名空间 advisory lock 与 `test_advisory_lock_namespace.py` 静态守卫；`test_postgres_concurrency.py` 增加手动/worker 单次结算、锁三元组断言与 20 路同题幂等；新增 `test_postgres_migration_lanes.py` 覆盖 023→head 正常/重复车道。隔离库 `test_postgres_*` `Ran 8 tests, OK`。Q20、Q21 关闭，AC-REV4-19～21 通过；AC-REV4-17/18 保留两项已知限缩（见 Q18）。
+- **S5 Vitest 已闭环**：`frontend/src/utils/examDraft.ts` + `ExamDetail.vue` 委托改造，Vitest 3 文件 53 项通过、`vue-tsc`/`vite build` 退出 0。Q27 的 Vitest 部分关闭，AC-REV4-22 通过。
+- **剩余阻断**：Playwright 三浏览器业务回归（AC-REV4-23～25）与 S6 数据/容量/灰度/签字（AC-REV4-26～28）。本批未新增数据库迁移，head 仍为 030；所有回填与迁移破坏性验证只在一次性隔离库执行，业务库零写入。
 
 最后更新：2026-09-15

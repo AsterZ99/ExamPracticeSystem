@@ -3,6 +3,27 @@
 
 ---
 
+## 2026-09-15 第四轮 S3～S5 工程约束更新
+
+**并发与迁移（S4）**
+- PostgreSQL advisory lock 只能通过 `backend/app/services/postgres_locks.py#acquire_advisory_xact_lock` 获取，命名空间集中注册在 `ADVISORY_LOCK_NAMESPACES`。禁止业务模块直接拼写 `pg_advisory*` 或使用裸 `user_id` 单键锁；`backend/tests/test_advisory_lock_namespace.py` 会静态拒绝这类回归。练习会话命名空间为 `PRACTICE_SESSION_LOCK_NAMESPACE`（`"PRCS"` 打包为 int4 = 1347568467）。
+- 事务级 advisory lock 在 PostgreSQL 中呈现为 `(classid=命名空间, objid=键, objsubid=2)`；断言“锁已持有”必须使用三元组，`objsubid=1` 表示 int8 单键形式，两者不是同一把锁。
+- `backend/tests/test_postgres_migration_lanes.py` 自行创建并销毁一次性数据库（`exam_system_r4_<lane>_<uuid>`），覆盖 023→head 正常车道与含重复 `session_id` 的阻断车道。任何 PostgreSQL 测试都不得连接业务库。
+- CI `postgres-integration` job 以 `-p 'test_postgres_*.py'` 发现全部 PostgreSQL 契约测试，新增该类文件无需修改 workflow。
+
+**展示名称解析（S3）**
+- 排行榜、学情分析、管理员看板和个人看板的用户/题库展示名称只能通过 `backend/app/services/display_names.py` 的 `UserNames` / `BankNames` 解析；旧 JSON 路径与 facts 路径**必须共用同一解析器**，否则改名/删除实体会在两条路径上给出不同名称。
+- 两阶段协议：先 `observe_row(...)` 收集全部行的不可变 ID 与历史名称，再 `name(key)` 取值；现存实体一次性批量投影（`add_live_rows` / `from_live_rows` 只查询已观察到的 ID），禁止全表读取题库名或用户名。
+- 既无历史也无现存实体时使用显式占位符 `已删除用户` / `已删除题库`，不得返回空字符串。
+- 并列决胜必须显式给出：实体行用 `(0, id)`，匿名行用 `(1, 名称)`；不得依赖数据库无 `ORDER BY` 时的返回顺序。
+
+**前端答题页状态机（S5）**
+- 考试页草稿 revision 状态机与标记逻辑位于 `frontend/src/utils/examDraft.ts`，是不引用 Vue/DOM/storage/网络的纯函数模块；`ExamDetail.vue` 只保留响应式与副作用（ref、定时器、HTTP、sessionStorage）。
+- 新增或修改草稿/标记行为必须先改该模块并补 `frontend/src/utils/examDraft.test.ts`，不得把决策重新写回页面内联函数。
+- 存储信封校验（exam/user/session 匹配、未过期、题目非空）属于页面职责，保留在 `readLocalDraft()`；revision 决策属于 `resolveDraftRestore()`。`nextMarkedIndex` 按**题目 ID** 匹配并返回**下标**，调用方必须传入当前题目顺序。
+
+---
+
 ## 2026-09-15 第四轮 S1～S3 统计契约更新
 
 **统一归属表达式（必须复用）**
@@ -108,12 +129,13 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   │   ├── core/           # 配置、数据库引擎、JWT 安全
 │   │   ├── models/         # SQLAlchemy ORM 模型（含考试、错题、知识补充、通知、公告和反馈）
 │   │   ├── schemas/        # Pydantic 请求/响应（含考试结果、知识补充、通知、反馈和导入预览）
-│   │   ├── services/       # 核心业务逻辑（含答案判分、统计缓存、题目完整性审计）
+│   │   ├── services/       # 核心业务逻辑（含答案判分、统计缓存、题目完整性审计；attempt_scope 题库归属、statistical_identity 实体身份、display_names 展示名称、postgres_locks 命名空间锁）
 │   │   └── utils/          # 工具类
 │   ├── alembic/            # Alembic 数据库迁移
 │   │   ├── env.py          # 迁移环境配置（复用项目 engine 和 Base.metadata）
 │   │   ├── script.py.mako  # 迁移模板
 │   │   └── versions/       # 版本化迁移脚本
+│   ├── tests/              # unittest/pytest 契约测试（test_postgres_* 为需真实 PostgreSQL 的门禁，自建隔离库）
 │   ├── alembic.ini         # Alembic 配置
 │   ├── Dockerfile          # 后端容器镜像（基于 python:3.13-slim + uv）
 │   ├── .dockerignore
@@ -154,6 +176,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   │   ├── router/         # Vue Router 配置（含 auth/admin 路由守卫）
 │   │   ├── store/          # Pinia 用户状态管理
 │   │   ├── services/       # HTTP 请求封装（http.ts）
+│   │   ├── utils/          # 纯函数模块（examDraft 草稿 revision/标记状态机、questionNavigator 虚拟导航、answers、time，均配 *.test.ts）
 │   │   └── types/          # TypeScript 接口定义
 │   ├── Dockerfile          # 前端多阶段构建镜像（node:22-alpine → nginx:alpine）
 │   ├── public/architecture-diagram.html # 首页弹框使用的自包含架构图
@@ -739,7 +762,7 @@ Ubuntu/Docker 使用 bash scripts/backup.sh 和 bash scripts/restore.sh，Shell 
 
 ## 7. 质量门禁
 
-仓库提供 `.github/workflows/quality-gates.yml` 作为可复现基线：后端使用 PostgreSQL执行 compileall、unittest、pytest、Ruff、依赖审计、维护脚本编译和 Alembic upgrade/current；前端执行 type-check、Vitest、build、Playwright三浏览器和生产依赖审计，并检查Compose配置和提交范围内的diff空白。当前配置已接入上述工具，但facts lane仍缺少非空业务fixture和逐题库对账，PostgreSQL迁移专项也未持续覆盖023→024重复场景；“步骤存在”不得替代 `Review4ConstructionPlan.md` 的业务验收。
+仓库提供 `.github/workflows/quality-gates.yml` 作为可复现基线：后端使用 PostgreSQL执行 compileall、unittest、pytest、Ruff、依赖审计、维护脚本编译和 Alembic upgrade/current；前端执行 type-check、Vitest、build、Playwright三浏览器和生产依赖审计，并检查Compose配置和提交范围内的diff空白。facts 双开关矩阵（off/off 与 on/on）均已接入非空确定性 fixture（白卷、改名实体、已删除题库/试卷/用户、旧空快照）和全局+逐题库对账；`postgres-integration` job 通过 `-p 'test_postgres_*.py'` 运行全部 PostgreSQL 并发与迁移契约测试（含 023→head 正常/重复两条车道）。仍未持续覆盖的是 Playwright 三浏览器真实业务场景与生产副本容量基线；“步骤存在”不得替代 `Review4ConstructionPlan.md` 的业务验收。
 
 | 等级 | 触发条件 | 检查命令 |
 |------|---------|---------|
@@ -871,23 +894,29 @@ backfill after upgrading the migration:
 python scripts/backfill_answer_facts.py --batch-size 500 --kind all
 ```
 
-Use the read-only parity check before switching reads. The current script accepts one scope per invocation, so release checks must explicitly cover the global scope and every bank until the Review 4 default-all-banks change is implemented:
+Use the read-only parity check before switching reads. The verifier walks the global scope **and every current or historical bank** by default, so a release check needs no extra arguments; `--bank-id` only narrows a run for targeted diagnosis:
 
 ```bash
-python scripts/verify_answer_facts.py
-python scripts/verify_answer_facts.py --bank-id 1
+python scripts/verify_answer_facts.py --max-diffs 20
+python scripts/verify_answer_facts.py --bank-id 553   # targeted diagnosis only
 ```
 
-Exit code `0` means that invocation matches the legacy JSON aggregation;
-exit code `2` reports differences. A successful global invocation does not imply
+Exit code `0` means every checked scope matches the legacy JSON aggregation; exit
+code `2` reports differences. A successful global invocation does **not** imply
 that individual banks match: the 2026-09-15 review reproduced differences in
-`total_score`, `avg_score`, and `activity` for bank 553.
+`total_score`, `avg_score`, and `activity` for bank 553 precisely because the old
+gate only ran the global scope. The report names failing scopes individually in
+`failed_scopes` while `checked_scopes` stays summarised, and reaching
+`--max-diffs` never turns a failure into a success.
 
 `STATISTICS_FACT_WRITES=true` enables exam/practice dual writes in the caller's
 transaction. `STATISTICS_FACT_READS=true` may only be enabled after a non-empty
-isolated-database check and current-data global plus every-bank parity. The
-current runtime must remain writes=true/reads=false because bank-scoped parity
-has not passed. Both flags default to `false`; rollback by disabling reads
+isolated-database check and current-data global plus every-bank parity. As of
+2026-09-15 the isolated-database parity run reports `match=true`,
+`total_differences=0`, `scopes_checked=4` (`analysis`, `rankings`,
+`admin-dashboard`, `user-dashboard`) and `failed_scopes=[]`, so the runtime still
+stays writes=true/reads=false only because the S6 data/capacity/sign-off gate
+(AC-REV4-26～28) is open — not because of a known parity defect. Both flags default to `false`; rollback by disabling reads
 first, then writes. The backfill uses an ID-keyset `ON CONFLICT DO UPDATE` of
 derived fact columns for safe, repairable retries; source attempts are never
 modified. Attempt bank-snapshot backfill is a separate bounded job and must be
@@ -915,5 +944,37 @@ run with `--dry-run` before any write pass.
 - 统计查询不得把大表用户组合、Attempt ID或fact source ID全量物化到Python；应使用数据库聚合、窗口函数和有界返回。
 - PostgreSQL并发测试必须保持facts写入开启，并覆盖可重试故障、下一轮恢复、手动交卷竞争和练习同题幂等。
 - Playwright发布门禁必须操作真实业务页面；直接调用浏览器 `Intl` 或只列出浏览器project不等于题目标记、revision、大题量和北京时间验收。
+
+### 8.11 2026-09-15 第四轮 S3～S5 验收命令
+
+以下为 S3（名称统一/有界 SQL）、S4（PostgreSQL 并发与迁移）、S5（Vitest）的实际验收命令与结果基线。
+
+```bash
+# 后端基础门禁（容器内，/app 为后端根目录）
+.venv/bin/python -m compileall -q app          # OK
+.venv/bin/python -m unittest discover -s tests -q   # 105 tests, OK (skipped=8)
+.venv/bin/ruff check app tests                 # All checks passed!
+
+# PostgreSQL 并发/迁移：先建隔离库，再升级到 head 后运行
+export R4="${DATABASE_URL%/*}/exam_system_pg"
+DATABASE_URL="$R4" INTEGRATION_DATABASE_URL="$R4" .venv/bin/alembic upgrade head
+DATABASE_URL="$R4" INTEGRATION_DATABASE_URL="$R4" \
+  .venv/bin/python -m unittest discover -s tests -p 'test_postgres_*.py' -v   # 8 tests, OK
+
+# 统计对账链（隔离库；seed → 快照回填 → 事实回填 → 逐题库对账）
+export PYTHONPATH=/app
+.venv/bin/python scripts/seed_parity_fixture.py
+.venv/bin/python scripts/backfill_attempt_bank_snapshots.py
+.venv/bin/python scripts/backfill_answer_facts.py --batch-size 500 --kind all
+.venv/bin/python scripts/verify_answer_facts.py --max-diffs 20
+# => match=true, total_differences=0, scopes_checked=4, failed_scopes=[], 退出码 0
+
+# 前端（必须在 Linux node 环境运行；Windows 工作区的 node_modules 是 Linux pnpm store）
+node_modules/.bin/vue-tsc -b --noEmit   # 退出码 0
+node_modules/.bin/vitest run            # 3 files, 53 tests passed
+node_modules/.bin/vue-tsc -b && node_modules/.bin/vite build   # built, 退出码 0
+```
+
+注意两点：把 `scripts/*.py` 复制到容器 `/app/scripts` 后运行维护脚本时必须显式 `PYTHONPATH=/app`，因为这些脚本用 `parents[1]/"backend"` 推断后端根目录，在 `/app/scripts` 布局下不成立；`test_postgres_migration_lanes.py` 会自建 `exam_system_r4_<lane>_<uuid>` 一次性数据库，因此不需要也不得复用它所在 harness 之外的业务库。
 
 最后更新：2026-09-15

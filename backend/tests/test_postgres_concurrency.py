@@ -15,20 +15,33 @@ import unittest
 import uuid
 
 from fastapi import HTTPException
+from sqlalchemy import text
 
-from app.api.v1.practice_sessions import create_practice_session
+from app.api.v1.exams import submit_exam
+from app.api.v1.practice_sessions import (
+    answer_practice_session_question,
+    create_practice_session,
+)
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.time import now_beijing
+from app.models.answer_fact import AnswerFact
 from app.models.attempt import Attempt
 from app.models.exam import Exam
 from app.models.exam_session import ExamSession
+from app.models.practice_attempt import PracticeAttempt
 from app.models.practice_session import PracticeSession
 from app.models.question import Question
 from app.models.question_bank import QuestionBank
 from app.models.user import User
-from app.schemas.practice_session import PracticeSessionCreate
+from app.models.wrong import Wrong
+from app.schemas.attempt import AttemptSubmit
+from app.schemas.practice_session import PracticeAnswerCreate, PracticeSessionCreate
 from app.services.exam_sessions import expire_active_sessions_once
+from app.services.postgres_locks import (
+    PRACTICE_SESSION_LOCK_NAMESPACE,
+    acquire_advisory_xact_lock,
+)
 
 
 @unittest.skipUnless(
@@ -56,8 +69,21 @@ class PostgresConcurrencyTests(unittest.TestCase):
             )
             for index in range(20)
         ]
+        # Two dedicated users keep the 20-session worker test exact: the
+        # finalize/answer races below must not leave an extra active session
+        # that the concurrent sweep would also claim.
+        cls.race_user = User(
+            username=f"{cls.prefix}_race",
+            password_hash="integration-test-only",
+            must_change_password=False,
+        )
+        cls.answer_user = User(
+            username=f"{cls.prefix}_answer",
+            password_hash="integration-test-only",
+            must_change_password=False,
+        )
         cls.bank = QuestionBank(name=f"{cls.prefix}_bank", description="R4 isolated")
-        cls.db.add_all([cls.user, *cls.other_users, cls.bank])
+        cls.db.add_all([cls.user, *cls.other_users, cls.race_user, cls.answer_user, cls.bank])
         cls.db.flush()
         cls.question = Question(
             type="single",
@@ -77,12 +103,26 @@ class PostgresConcurrencyTests(unittest.TestCase):
             visibility="private",
         )
         cls.db.add(cls.exam)
+        # ``submit_exam`` enforces exam visibility, and the manual-submit race
+        # runs as another user, so the race exam is shared.
+        cls.race_exam = Exam(
+            name=f"{cls.prefix}_race_exam",
+            question_ids=[cls.question.id],
+            question_score_map={str(cls.question.id): 100},
+            bank_id=cls.bank.id,
+            creator_id=cls.user.id,
+            visibility="shared",
+        )
+        cls.db.add(cls.race_exam)
         cls.db.commit()
         cls.user_id = int(cls.user.id)
         cls.other_user_ids = [int(user.id) for user in cls.other_users]
+        cls.race_user_id = int(cls.race_user.id)
+        cls.answer_user_id = int(cls.answer_user.id)
         cls.bank_id = int(cls.bank.id)
         cls.question_id = int(cls.question.id)
         cls.exam_id = int(cls.exam.id)
+        cls.race_exam_id = int(cls.race_exam.id)
         cls.db.close()
 
     @classmethod
@@ -166,6 +206,197 @@ class PostgresConcurrencyTests(unittest.TestCase):
         self.assertEqual(db.query(ExamSession.status).filter(ExamSession.id == valid_id).scalar(), "submitted")
         self.assertIsNotNone(db.query(Attempt).filter(Attempt.session_id == valid_id).first())
         db.close()
+
+    def test_advisory_lock_uses_the_declared_namespace(self):
+        """AC-REV4-20: the lock must be taken in an explicit namespace.
+
+        PostgreSQL reports the two-integer form in ``pg_locks`` as
+        ``classid`` = namespace, ``objid`` = key and ``objsubid`` = 2, while the
+        bare ``pg_advisory_xact_lock(bigint)`` form appears as
+        ``objsubid`` = 1 with the key split across ``classid``/``objid``.  So a
+        regression back to the bare user-id lock is detectable here, instead of
+        silently sharing one key space with every other module.
+        """
+        db = self._new_db()
+        try:
+            self.assertTrue(
+                acquire_advisory_xact_lock(db, PRACTICE_SESSION_LOCK_NAMESPACE, self.user_id),
+                "the integration database must be PostgreSQL",
+            )
+            rows = db.execute(
+                text(
+                    "SELECT classid, objid, objsubid FROM pg_locks "
+                    "WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+                )
+            ).all()
+        finally:
+            db.rollback()
+            db.close()
+        held = {(int(classid), int(objid), int(objsubid)) for classid, objid, objsubid in rows}
+        self.assertIn(
+            (PRACTICE_SESSION_LOCK_NAMESPACE, self.user_id, 2),
+            held,
+            "the lock must be held as (namespace, key), not as a bare key",
+        )
+        bare = {(classid, objid) for classid, objid, objsubid in held if objsubid == 1}
+        self.assertNotIn(
+            (0, self.user_id),
+            bare,
+            "no bare single-key advisory lock may be taken for the same user id",
+        )
+
+    def test_manual_submit_and_expiry_worker_settle_once(self):
+        """AC-REV4-19: manual submit vs worker race yields one settlement."""
+        db = self._new_db()
+        session = ExamSession(
+            user_id=self.race_user_id,
+            exam_id=self.race_exam_id,
+            question_ids=[self.question_id],
+            question_snapshot=[{
+                "id": self.question_id,
+                "type": "single",
+                "content": "R4 integration question",
+                "options": ["A", "B"],
+                "answer": "A",
+                "score": 100,
+            }],
+            status="active",
+            draft_answers={str(self.question_id): "A"},
+            expires_at=now_beijing() - timedelta(minutes=1),
+        )
+        db.add(session)
+        db.commit()
+        session_id = int(session.id)
+        db.close()
+
+        barrier = threading.Barrier(2)
+
+        def manual_submit():
+            own = self._new_db()
+            try:
+                barrier.wait(timeout=20)
+                result = submit_exam(
+                    self.race_exam_id,
+                    AttemptSubmit(
+                        answers={str(self.question_id): "B"},
+                        question_ids=[self.question_id],
+                        session_id=session_id,
+                        expected_revision=0,
+                    ),
+                    user_id=self.race_user_id,
+                    db=own,
+                )
+                return ("ok", result.score)
+            except HTTPException as exc:
+                own.rollback()
+                return (exc.status_code, None)
+            except Exception as exc:  # pragma: no cover - surfaced via assertion
+                own.rollback()
+                return (type(exc).__name__, str(exc))
+            finally:
+                own.close()
+
+        def worker():
+            barrier.wait(timeout=20)
+            return ("ok", expire_active_sessions_once(now=now_beijing()))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = (pool.submit(manual_submit), pool.submit(worker))
+            outcomes = [future.result(timeout=60) for future in futures]
+
+        # The worker may legitimately lose the race or find nothing to do, and
+        # the manual submit may legitimately observe the already-finalized
+        # session; what may never happen is an unexpected error.
+        for status, detail in outcomes:
+            self.assertIn(status, ("ok", 409), f"unexpected outcome: {status} {detail!r}")
+
+        db = self._new_db()
+        try:
+            attempts = db.query(Attempt).filter(Attempt.session_id == session_id).all()
+            status, reason = db.query(
+                ExamSession.status, ExamSession.submission_reason
+            ).filter(ExamSession.id == session_id).one()
+        finally:
+            db.close()
+        self.assertEqual(len(attempts), 1, "a manual/worker race must settle exactly once")
+        self.assertEqual(status, "submitted")
+        self.assertEqual(int(attempts[0].score or 0), 100)
+        self.assertEqual(int(attempts[0].total_score or 0), 100)
+        self.assertIn(reason, ("manual", "timeout"))
+
+    def test_same_question_answered_concurrently_is_recorded_once(self):
+        """AC-REV4-20: concurrent answers to one question stay idempotent."""
+        db = self._new_db()
+        original_writes = settings.STATISTICS_FACT_WRITES
+        settings.STATISTICS_FACT_WRITES = True
+        try:
+            created = create_practice_session(
+                PracticeSessionCreate(mode="practice", bank_id=self.bank_id, limit=1),
+                user_id=self.answer_user_id,
+                db=db,
+            )
+            session_id = created.practice_session_id
+        finally:
+            settings.STATISTICS_FACT_WRITES = original_writes
+            db.close()
+
+        barrier = threading.Barrier(20)
+        original_writes = settings.STATISTICS_FACT_WRITES
+        settings.STATISTICS_FACT_WRITES = True
+
+        def answer(_index: int):
+            own = self._new_db()
+            try:
+                barrier.wait(timeout=30)
+                return answer_practice_session_question(
+                    session_id,
+                    PracticeAnswerCreate(question_id=self.question_id, user_answer="B"),
+                    user_id=self.answer_user_id,
+                    db=own,
+                )
+            except Exception as exc:  # pragma: no cover - surfaced via assertion
+                own.rollback()
+                return exc
+            finally:
+                own.close()
+
+        try:
+            with ThreadPoolExecutor(max_workers=20) as pool:
+                results = list(pool.map(answer, range(20)))
+        finally:
+            settings.STATISTICS_FACT_WRITES = original_writes
+
+        errors = [item for item in results if isinstance(item, Exception)]
+        self.assertEqual(
+            [f"{type(item).__name__}: {item}" for item in errors],
+            [],
+            "no concurrent answer may fail",
+        )
+        self.assertTrue(all(item.correct is False for item in results))
+
+        event_id = f"practice-session-{session_id}-{self.question_id}"
+        db = self._new_db()
+        try:
+            attempts = db.query(PracticeAttempt).filter(PracticeAttempt.event_id == event_id).all()
+            wrongs = db.query(Wrong).filter(
+                Wrong.user_id == self.answer_user_id,
+                Wrong.question_id == self.question_id,
+            ).all()
+            facts = (
+                db.query(AnswerFact)
+                .filter(
+                    AnswerFact.source_type == "practice",
+                    AnswerFact.source_id == int(attempts[0].id),
+                )
+                .all()
+                if attempts else []
+            )
+        finally:
+            db.close()
+        self.assertEqual(len(attempts), 1, "one session/question pair must produce one PracticeAttempt")
+        self.assertEqual(len(wrongs), 1, "one session/question pair must produce one Wrong row")
+        self.assertEqual(len(facts), 1, "one session/question pair must produce one AnswerFact")
+        self.assertFalse(bool(facts[0].is_correct))
 
     def test_practice_session_limit_is_serialized_per_user(self):
         def create_for(user_id: int):

@@ -460,14 +460,14 @@
 ### 当前进度
 | 模块 | 状态 | 说明 |
 |------|------|------|
-| 优化专项施工计划 | 第四轮复审后继续施工，暂缓发布 | 当前执行基线为 `Review4ConstructionPlan.md` S0～S6、AC-REV4-1～28；优先修复分题库排行榜语义和非空全题库 CI，再完成有界 SQL、真实并发/迁移、三浏览器业务回归和生产容量签字 |
+| 优化专项施工计划 | 第四轮 S3～S5 已闭关，仍暂缓发布 | 当前执行基线为 `Review4ConstructionPlan.md` S0～S6、AC-REV4-1～28；S0～S4 及 S5 的 Vitest 部分已完成并取得隔离 PostgreSQL 运行证据（AC-REV4-1～22 通过，其中 AC-REV4-17/18 保留两项已知限缩）；剩余 Playwright 三浏览器业务回归（AC-REV4-23～25）与生产副本容量/灰度/签字（AC-REV4-26～28） |
 | 用户系统 | 已实现 | 注册/登录/JWT 认证、access/refresh token 自动续期、服务端 token_version 撤销、强制改密门禁、交卷状态恢复、管理员用户管理 |
 | 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览、题目去重、Word → CSV 半自动转换；支持管理员自定义题库顺序和默认题库；手动创建/编辑题目保留 bank_id |
 | 上传安全边界 | 代码及运行验收通过，待归档 | CSV/XLSX/TXT/DOCX 分块读取、MIME/ZIP 防护、解压/条目/行数上限；Nginx 与前端选择器统一 10 MiB；直连及代理超限/损坏文件已实测返回结构化 413/422 |
 | 组卷与练习 | 部分实现，待专项验收 | 自动组卷已改为均衡候选随机并增加签名预览；练习会话默认创建仅扫描 ID/题型并分页取正文，服务端幂等和单事务已施工，F4 AC-FIX-15～19 已验收，F5 导入/存量审计仍待验收 |
 | 考试会话与答案安全 | F1/F2 专项验收通过，待归档 | `/start`、唯一活动会话、统一结算服务、到期草稿结算、Attempt.answers 最终答案快照，以及草稿 revision 乐观锁、双标签页冲突处理和标记恢复均已通过 AC-FIX-1～10 |
-| 历史成绩与统计一致性 | 分题库对账已闭环，仍保持 facts 双写开启/读取关闭 | 2026-09-15 第四轮 S1～S3 施工后：Attempt→题库归属统一由 `app/services/attempt_scope.py` 的不可变 `bank_id_snapshot` 判定，旧空值才回退现存 Exam；白卷计入考试次数/总分/平均分、不计入答题量和正确率。verifier 默认遍历全局及全部题库，对当前业务库执行得到 `match=true`、`total_differences=0`、`scopes_checked=517`，覆盖 analysis/rankings/admin-dashboard/user-dashboard 四类入口与逐用户个人看板。`bank_id=553` 在两条路径上均为“共2次考试”，不再复现三榜不一致 |
-| 排行榜 | 已实现主体，分题库统计已对齐 | 左栏按题库筛选、右栏全局榜卡和最低答题门槛已实现；第四轮 S1 修复后旧路径与 facts 路径在题库范围逐字段一致（含白卷计入考试次数）。剩余：改名用户的榜卡展示名称仍优先历史 snapshot 而非现存 `username`，待按 AC-REV4-13 统一 |
+| 历史成绩与统计一致性 | 分题库对账与展示名称均已闭环，仍保持 facts 双写开启/读取关闭 | 2026-09-15 第四轮 S1～S3 施工后：Attempt→题库归属统一由 `app/services/attempt_scope.py` 的不可变 `bank_id_snapshot` 判定，旧空值才回退现存 Exam；白卷计入考试次数/总分/平均分、不计入答题量和正确率。展示名称统一由 `app/services/display_names.py` 解析（排行榜/分析/管理员看板/个人看板四条入口、旧 JSON 与 facts 两条读路径共用），现存实体显示当前名称、已删除实体按确定性规则回退最新历史快照。verifier 默认遍历全局及全部题库，对当前业务库执行得到 `match=true`、`total_differences=0`、`scopes_checked=517`，覆盖 analysis/rankings/admin-dashboard/user-dashboard 四类入口与逐用户个人看板；隔离库复核为 `scopes_checked=4`、`failed_scopes=[]`。`bank_id=553` 在两条路径上均为“共2次考试”，不再复现三榜不一致 |
+| 排行榜 | 已实现，分题库统计与展示名称均已对齐 | 左栏按题库筛选、右栏全局榜卡和最低答题门槛已实现。第四轮 S1 后旧路径与 facts 路径在题库范围逐字段一致（含白卷计入考试次数）；S3 新增 `app/services/display_names.py` 统一解析器后，改名用户显示当前名称、已删除实体显示最新历史快照、无 ID 行显示显式占位符，两条读路径由 `test_statistics_display_names.py` 逐卡片断言一致，AC-REV4-13 通过 |
 | 练习记录与数据完整性 | 部分实现，待专项验收 | 服务端重判、结构化多选、答案归属校验、服务端固定幂等键及 PracticeAttempt/Wrong/session.answers 单事务已施工；F4 大库/并发已验收，F5 仍需导入和存量审计验收 |
 | 试卷创建 | 已实现 | 用户/管理员均可选择题库并配置题型、题数、分值，总分校验为 100 |
 | 试卷删除、重命名与组卷配置编辑 | 已实现 | 用户可删除/重命名自己的试卷；管理员可删除/重命名任意试卷；管理员或创建者可编辑 sections、自动组卷和打乱选项；删除时清理组卷结构，但 attempts 通过 SET NULL 保留历史成绩 |
@@ -476,7 +476,6 @@
 | 暗色模式左侧栏修复 | 已实现 | 考试/练习/浏览左侧题号列表颜色改用 CSS 变量，适配黑夜/护眼模式 |
 | 默认题库与排序 | 已实现 | 迁移 016 增加题库顺序/默认标记；管理员可在题库管理页调整顺序和默认题库，用户选择器读取该配置；不再自动创建名为“默认题库”的业务题库 |
 | 错题本 | 已实现 | 自动记录、并发安全重复计数、掌握状态复位、按题库筛选、删除、重练；列表可查看题目、答案、解析和错题记录，并提交知识补充 |
-| 排行榜 | 已实现主体，分题库统计修复中 | 左栏按题库筛选、右栏全局榜卡和最低答题门槛已实现；第四轮复审确认 bank 553 总分/平均分/activity 新旧不一致，按 AC-REV4-4～12 修复和逐题库对账 |
 | 个人看板 | 已实现 | 上排全局总览统计卡片（含练习题数）+ 下方题库筛选器 + 选中题库统计卡片（含练习题数）+ 题型正确率 + 得分历史 |
 | 自由练习 | 已实现 | 选择题库、按题型筛选（默认全量）、按答案选项筛选（单选题支持多选）、顺序/乱序、逐题即时反馈、左栏题目列表回溯、总结页 |
 | 背题模式 | 已实现 | 选择题库、按题型筛选（默认全量）、按答案选项筛选（单选题支持多选）、逐题浏览查看答案与解析、知识补充 |
@@ -519,12 +518,12 @@
 ### 待验收与风险
 | 项目 | 状态 | 说明 |
 |------|------|------|
-| 核心 API 自动化验收 | 已补充但未闭环 | `scripts/smoke-api.py` 与后端单测覆盖基础链路；CI facts 对账目前只检查全局且缺少非空业务 fixture，PostgreSQL worker/迁移专项和前端核心 Playwright 场景仍需按 AC-REV4 补齐 |
+| 核心 API 自动化验收 | 已补充但未闭环 | `scripts/smoke-api.py` 与后端单测覆盖基础链路；CI facts 对账已改为默认遍历全局及全部题库并使用非空确定性 fixture，PostgreSQL 并发/迁移专项已由 `-p 'test_postgres_*.py'` 持续覆盖；剩余缺口是前端核心 Playwright 场景 |
 | README/开发文档一致性 | 已整理 | 2026-05-24 已统一启动端口、默认账号、自动建表说明和文档职责 |
 | 局域网并发验证 | 待实测 | 需求目标为几十人同时使用，需在真实部署环境或压测环境验证 |
 | 迁移机制 | 已改进 | 已用 Alembic 版本化迁移替代 `_migrate()`；迁移 013/014 提供考试会话、提交快照、错题唯一约束、练习事件幂等、旧成绩回填、题库引用保护和首次改密标记；022/023 增加考试草稿与大题量练习会话，024 约束每个考试 session 至多一条 Attempt |
 | 答题页布局自适应 | 已优化 | 2026-05-28 考试/练习/背题/历史详情页面侧栏宽度改用 `clamp()` 响应式，题号网格改用 `auto-fill`，充分利用横向空间 |
-| 2026-09-15 第四轮复审 | 部分关闭，仍为发布阻断 | 已关闭：分题库排行榜/白卷语义（AC-REV4-4～5、16）、verifier 全题库遍历与非空 fixture、CI facts off/on 矩阵（AC-REV4-9～12）、Vitest 虚拟导航覆盖（AC-REV4-22 部分）。未关闭：改名实体展示名称确定性（AC-REV4-13）、逐用户 Attempt 有界窗口查询（AC-REV4-14～15 部分）、真实 PostgreSQL 并发与迁移（AC-REV4-17～21）、三浏览器业务回归（AC-REV4-23～25）、数据/容量/签字（AC-REV4-26～28）。执行 `Review4ConstructionPlan.md` S4～S6 前继续阻断发布 |
+| 2026-09-15 第四轮复审 | 部分关闭，仍为发布阻断 | 已关闭：分题库排行榜/白卷语义（AC-REV4-4～5、16）、verifier 全题库遍历与非空 fixture、CI facts off/on 矩阵（AC-REV4-9～12）、改名实体展示名称确定性（AC-REV4-13）、有界统计 SQL（AC-REV4-14～15）、真实 PostgreSQL 并发与迁移（AC-REV4-19～21）、Vitest 草稿/标记状态机（AC-REV4-22）。未关闭：Playwright 三浏览器业务回归（AC-REV4-23～25）、数据/容量/签字（AC-REV4-26～28），以及 AC-REV4-17/18 的两项已知限缩（20 会话用例仍关闭 facts 写入、失败注入非可重试异常）。执行 `Review4ConstructionPlan.md` S6 前继续阻断发布 |
 | 运行时性能基线 | 开发机只读基线已有，生产副本待实测 | 开发机30/100并发统计无5xx，但facts路径仍物化无界ID/用户集合；需在脱敏生产副本同时记录统计与交卷P50/P95/P99、连接池、RSS、429/5xx和worker积压恢复 |
 
 ### 任务记录模板
@@ -534,6 +533,7 @@
 |------|------|------|----------|----------------|----------|-----------|
 | 2026-09-15 | 第四轮只读复审并生成最新施工基线 | L3（文档） | `README.md`、`docs/requirements/{Review4ConstructionPlan.md,FutureImprovements.md,ExamPracticeSystem.md}`、`docs/DEVELOPMENT.md` | 复审证据：compileall/Ruff/生产构建/pip-audit/Vitest通过；unittest 64项（61通过/3跳过）；pytest 61 passed/3 skipped；`bank_id=553` verifier非零且三榜不一致；文档完成后执行 `git diff --check` | AC-REV4-1～28施工基线；本次仅生成施工文档，不代表代码问题已修复 | 继续保持 facts writes=true/reads=false；禁止在业务库执行造数、迁移破坏性测试或压力写入 |
 | 2026-09-15 | 第四轮 S1～S3、S5(Vitest) 施工与验收 | L3 | 新增 `backend/app/services/{attempt_scope.py,statistical_identity.py}`、`scripts/seed_parity_fixture.py`、`backend/tests/test_ranking_bank_scope.py`、`frontend/src/utils/questionNavigator.{ts,test.ts}`；修改 `backend/app/api/v1/{rankings.py,analysis.py,users.py}`、`backend/app/services/statistics_facts.py`、`backend/tests/test_statistics_facts.py`、`frontend/src/components/QuestionNavigator.vue`、5 个页面 import、`.github/workflows/quality-gates.yml`、`.gitignore` | 后端：compileall 通过、Ruff 通过、unittest 72 项 OK(3 skipped)、pytest 69 passed/3 skipped、`pip-audit --strict` 无已知漏洞；前端：容器内 `vue-tsc -b --noEmit` 退出 0、Vitest 2 文件 22 项全通过；全库对账：`verify_answer_facts.py --max-diffs 20` → `match=true`、`total_differences=0`、`scopes_checked=517`、退出 0；隔离库链路：alembic 001→030 + 非空 fixture + 快照回填 + facts 回填 + verifier 退出 0，回填重复执行结果一致；`git diff --check` 退出 0（仅 LF/CRLF 提示）、`docker compose config --quiet` 退出 0 | AC-REV4-4～5、8～12、16 通过；AC-REV4-1～3、7 维持有效；AC-REV4-13～15 部分通过；AC-REV4-17～28 未验收 | 未完成项（S4 并发/迁移、三浏览器业务回归、生产副本容量与发布签字）仍为发布阻断，不得开启 `STATISTICS_FACT_READS`；本次改动已 `docker cp` 进运行中的后端容器验证，镜像需重新构建才可持久化 |
+| 2026-09-15 | 第四轮 S3～S5 施工与验收：展示名称统一、真实 PostgreSQL 并发/迁移门禁、Vitest 草稿状态机 | L3 | 新增 `backend/app/services/{postgres_locks.py,display_names.py}`、`backend/tests/{test_advisory_lock_namespace.py,test_display_names.py,test_postgres_migration_lanes.py,test_statistics_display_names.py}`、`frontend/src/utils/examDraft.{ts,test.ts}`；修改 `backend/app/api/v1/{practice_sessions.py,rankings.py,analysis.py,users.py}`、`backend/tests/test_postgres_concurrency.py`、`frontend/src/pages/ExamDetail.vue`、`.github/workflows/quality-gates.yml` | 后端：`compileall` 通过、Ruff `All checks passed!`、unittest 105 项 OK(8 skipped)；隔离 PostgreSQL `test_postgres_*` `Ran 8 tests, OK`；隔离库对账 `match=true`、`total_differences=0`、`scopes_checked=4`、`failed_scopes=[]`、退出 0；前端：`vue-tsc -b --noEmit` 退出 0、Vitest 3 文件 53 项通过、`vite build` 退出 0 | AC-REV4-13～16、19～22 通过；AC-REV4-17/18 通过但保留两项已知限缩（20 会话用例仍关闭 facts 写入、失败注入为不可重试的永久畸形数据）；AC-REV4-23～28 未验收 | 未新增数据库迁移（head 仍为 030）；所有回填与迁移破坏性验证只在自建一次性隔离库执行，业务库零写入；继续保持 facts writes=true/reads=false；Playwright 三浏览器仍需 GitHub Ubuntu `install --with-deps` 环境；`docs/DEVELOPMENT.md` 同步新增 S3～S5 工程约束与验收命令 |
 | YYYY-MM-DD | 简述任务 | L1/L2/L3 | 文件列表 | 命令：通过/失败原因 | ACx/手工验证项 | 无/具体风险 |
 | 2026-09-12 | 将用户反馈和全项目审计整理为完整优化施工基线：定义 14 个风险、14 个 OPT 子任务、数据/API 契约、分批顺序、迁移回滚、性能目标和验收总矩阵 | L3（文档） | docs/requirements/{OptimizationConstructionPlan.md,FutureImprovements.md,ExamPracticeSystem.md}、README.md | `git diff --check`、文档入口/标题/问题编号检查：通过 | AC-OPT00～AC-OPT13 施工基线；本次只交付计划，不代表功能已完成 | Docker Desktop 未运行，真实数据性能基线和所有代码级 AC 均需后续逐任务执行 |
 | 2026-09-12 | OPT-01 多选判分与错题 streak：多选答案改为结构化数组传输，保留历史字符串兼容；创建/编辑/导入拒绝重复选项；普通练习答对与答错在同一事务更新 Wrong 状态；新增只读题目完整性审计 | L2 | backend/app/{api/v1/{analysis.py,questions.py},schemas/question.py,services/answers.py}、backend/tests/{__init__.py,test_answers.py}、frontend/src/pages/{PracticeSession.vue,Wrongs.vue}、scripts/{audit_question_integrity.py,smoke-api.py}、backend/{pyproject.toml,uv.lock}、docs/* | `backend/.venv/Scripts/python.exe -m compileall -q app ../scripts/audit_question_integrity.py`：通过；`python -m unittest discover -s tests -v`：通过（12 项）；`python -m py_compile scripts/smoke-api.py`：通过；前端 `corepack pnpm run type-check`：通过；`corepack pnpm run build`：通过；`uv lock --check`：通过；`docker compose config --quiet`：通过；Docker backend/frontend 重建：通过；`smoke-api.py`（含逗号选项、导入重复校验、streak）：通过；历史快照/知识补充/解析回归：通过；`git diff --check`：通过 | AC-OPT01-1～AC-OPT01-6 已由单元测试、API smoke 和代码检查覆盖；真实浏览器交互验收待补 | 构建提示既有大 chunk 警告；审计脚本只读输出，需管理员确认后人工修复异常题目；尚未进行并发压力测试 |

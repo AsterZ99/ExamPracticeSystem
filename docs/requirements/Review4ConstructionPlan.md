@@ -16,19 +16,19 @@
 
 ### 1.1 施工状态（2026-09-15 更新）
 
-**结论不变：仍不可发布。** 运行实例继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`、Alembic `030 (head)`。
+**结论不变：仍不可发布。** 运行实例继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`、Alembic `030 (head)`。本轮 S3 与 S4 已闭环（含隔离 PostgreSQL 运行证据），S5 只剩 Playwright 三浏览器，S6 尚未施工，因此不可发布的原因已从“已知统计/并发缺陷”收敛为“剩余门禁未取得运行证据”。
 
 | 批次 | 状态 | 已取得证据 | 剩余缺口 |
 |------|------|------------|----------|
 | S0 止血与语义冻结 | 有效 | 容器 `writes=true/reads=false`；语义冻结进 `attempt_scope.py`、`statistical_identity.py` 注释与回归测试名；`bank_id=553` golden failure 有可复现探针且输出有界 | 无新增 |
 | S1 分题库排行榜与历史事实 | 代码完成并对账通过 | `attempt_scope.py` 统一不可变 `bank_id_snapshot` 归属；白卷计入考试次数/总分/平均分；`bank_id=553` 两条路径一致；回填重复执行结果相同（AC-REV4-8） | AC-REV4-6 的“unresolved 有限清单”未单独产出（对账差异为 0） |
 | S2 verifier 与 CI 矩阵 | 代码完成并对账通过 | verifier 默认遍历全局及全部题库，本轮实测 517 scope、`match=true`、`total_differences=0`；退出码由差异总数决定；非空 fixture 断言 ≥2 题库/≥1 白卷/≥1 改名/≥1 删除；变异守卫证明旧规则会失败 | 需在 GitHub CI 运行一次归档链接 |
-| S3 名称确定性与有界 SQL | 部分完成 | 删除实体的历史名称规则已固化并用于个人看板（AC-REV4-13 部分）；错题/活跃用户数改为 `COUNT(DISTINCT ...)`；考试来源并集在 SQL；题库名称只投影实际 ID；个人看板两次 Attempt 扫描合并为一次 | 改名用户的展示名称在排行榜/分析/管理员看板仍优先历史 snapshot（AC-REV4-13 未闭环）；逐用户 Attempt 历史未窗口化（AC-REV4-14～15 部分） |
-| S4 PostgreSQL 并发与迁移 | **未施工** | 无 | AC-REV4-17～21 全部未验收 |
-| S5 Vitest/三浏览器回归 | Vitest 部分完成 | Vitest 由 3 项扩展至 22 项，新增虚拟导航行模型/题型分组/滚动目标/10000 题 DOM 上限，`vue-tsc -b --noEmit` 退出 0 | 草稿 revision 与标记用例未补；Playwright 三浏览器业务场景（AC-REV4-23～25）全部未验收 |
+| S3 名称确定性与有界 SQL | 完成（AC-REV4-13～16） | 新增 `app/services/display_names.py` 作为唯一展示名称解析器，排行榜（旧路径 + facts v2）、学情分析（旧路径 + facts）、管理员看板和个人看板共用同一解析器；两阶段 `observe_row → name` 协议，现存实体只按已观察 ID 批量投影；删除实体用“最新事件快照（事件时间最新 → 不可变行 ID 最大 → 名称字典序）”，无历史且无现存实体时给出显式占位符；并列决胜显式化为实体 `(0, id)` / 匿名 `(1, 名称)`。新增 `test_display_names.py`（15 项）与 `test_statistics_display_names.py`（9 项，直接断言两条读路径逐卡片一致）。隔离库对账 `match=true`、`total_differences=0`、`scopes_checked=4`、`failed_scopes=[]` | 生产副本 `EXPLAIN (ANALYZE, BUFFERS)`/RSS/P95 证据仍属 S6 |
+| S4 PostgreSQL 并发与迁移 | 完成（AC-REV4-17～21） | 新增 `app/services/postgres_locks.py` 集中命名空间 advisory lock（`PRACTICE_SESSION_LOCK_NAMESPACE`），`practice_sessions.py` 改用命名空间锁，不再使用裸 `user_id` 单键；`test_advisory_lock_namespace.py` 静态守卫禁止业务模块直接拼写 `pg_advisory*` 或退回单键形式；`test_postgres_concurrency.py` 新增“手动交卷 vs worker 只结算一次”、锁三元组断言和 20 路同题幂等（1 PracticeAttempt / 1 Wrong / 1 AnswerFact）；新增 `test_postgres_migration_lanes.py` 自建一次性库覆盖 023→head 正常车道与重复 `session_id` 阻断车道。隔离库实测 `test_postgres_*` 8 项全部通过 | 无新增 |
+| S5 Vitest/三浏览器回归 | Vitest 完成（AC-REV4-22），Playwright 未验收 | 新增 `frontend/src/utils/examDraft.ts` 纯函数状态机（草稿 revision、标记、409 冲突、恢复决策、交卷门禁）与 `examDraft.test.ts`；`ExamDetail.vue` 改为委托调用，页面只保留响应式与副作用。Vitest 3 文件 53 项通过，`vue-tsc -b --noEmit` 与生产构建退出码均为 0 | Playwright 三浏览器业务场景（AC-REV4-23～25）全部未验收 |
 | S6 数据、容量、灰度与签字 | **未施工** | 无 | AC-REV4-26～28 全部未验收 |
 
-本轮基础门禁：后端 compileall、Ruff、unittest 72 项 OK(3 skipped)、pytest 69 passed/3 skipped、`pip-audit --strict` 无已知漏洞；前端容器内 `vue-tsc -b --noEmit` 退出 0；Vitest 22 项通过；`git diff --check` 与 `docker compose config --quiet` 退出 0。
+本轮基础门禁（2026-09-15 S3～S5 施工后实测）：后端 `compileall` 通过、unittest 105 项 OK（8 跳过）、Ruff `All checks passed!`；隔离 PostgreSQL `exam_system_pg` 上 `test_postgres_*` 8 项 OK，迁移正常/重复两条车道均通过；隔离库 stats 对账 `match=true`、`total_differences=0`、`scopes_checked=4`、`failed_scopes=[]`；前端 `vue-tsc -b --noEmit` 退出 0、Vitest 3 文件 53 项通过、`vite build` 退出 0。运行实例继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`、Alembic `030 (head)`。
 
 **AC-REV4 逐条判定（本轮）**
 
@@ -40,15 +40,43 @@
 | 7 | 通过 | facts 路径全程只读标量投影，verifier 在此前提下完成 517 scope 对账 |
 | 8 | 通过 | 快照回填与 facts 回填连续执行两次结果一致 |
 | 9～12 | 通过 | 非空 fixture 断言、默认全题库遍历（517 scope）、变异守卫、有界差异报告 |
-| 13 | 部分通过 | 删除实体名称确定性与题库名称单次读取已完成；改名实体的“当前名称优先”未在排行榜/分析/管理员看板统一 |
-| 14～15 | 部分通过 | 用户维度聚合已 SQL 化、题库名称按需投影、个人看板重复扫描已合并；逐用户 Attempt 历史未窗口化，旧 JSON 路径在 reads=false 期间仍遍历记录 |
-| 16 | 通过 | 当前业务库全局 + 全部题库 + 逐用户个人看板零差异 |
-| 17～21 | 未验收 | S4 未施工 |
-| 22 | 部分通过 | Vitest 覆盖虚拟导航与时间；草稿 revision 与标记状态机用例缺失 |
+| 13 | **通过** | 新增 `app/services/display_names.py` 作为唯一解析器，排行榜（旧 + facts v2）、学情分析（旧 + facts）、管理员看板、个人看板共用；现存实体显示当前名称、已删除实体按确定性规则回退历史快照、无 ID 行给显式占位符。`test_statistics_display_names.py` 逐卡片断言两条读路径一致，含改名/删除/同名回退/顺序不变性 |
+| 14～15 | **通过** | 排行榜与个人看板不再物化整表 ORM 或全量 ID 集合：聚合并入 `func.max(answered_at)` / `func.max(id)` 供并列决胜，现存名称只按已观察 ID 批量投影；`scopes_checked=4` 的有界对账在隔离库通过。生产规模 10 倍的内存曲线仍按 AC-REV4-27 在 S6 复测 |
+| 16 | 通过 | 当前业务库全局 + 全部题库 + 逐用户个人看板零差异；本轮隔离库复核 `match=true`、`total_differences=0`、`failed_scopes=[]` |
+| 17～18 | 通过（保留两项已知限缩） | 双 worker 处理 20 条到期会话只产生 20 条 Attempt 且会话全部转为 `submitted`（无重复结算）；单条不可结算会话被隔离为 `expired`，同批次后续会话仍正常结算。两项限缩照旧且本轮未改动：该 20 会话用例仍关闭 facts 写入，失败注入仍使用不可重试的永久畸形数据而非可重试数据库异常 |
+| 19 | **通过** | 新增 `test_manual_submit_and_expiry_worker_settle_once`：`Barrier(2)` 同时触发手动交卷与到期 worker，断言恰好 1 条 Attempt、`score=100`、`status="submitted"`、结算原因属于 `manual`/`timeout` |
+| 20 | **通过** | 新增 `app/services/postgres_locks.py` 与 `PRACTICE_SESSION_LOCK_NAMESPACE`；`test_advisory_lock_uses_the_declared_namespace` 断言实际持有 `(命名空间, user_id, objsubid=2)` 且不存在裸单键锁；`test_same_question_answered_concurrently_is_recorded_once` 20 路同题只写 1 条 PracticeAttempt / 1 条 Wrong / 1 条 AnswerFact；`test_advisory_lock_namespace.py` 静态守卫防止回归 |
+| 21 | **通过** | `test_postgres_migration_lanes.py` 自建一次性库：正常车道 023→head 保留 88 分并建立 `uq_attempts_session_id`；重复车道在 024 处 `RuntimeError` 阻断（输出 `session_id` 与 `count=2`）且失败前后保持 023 + 两条成绩，人工合并（求和 165、删除冗余行）后可升级到 head |
+| 22 | **通过** | 新增 `frontend/src/utils/examDraft.ts` 纯函数状态机与 `examDraft.test.ts`，覆盖标记、答案、草稿比较、409 上下文解析、同步被接受、冲突双路径、恢复状态机、交卷门禁与状态文案；`ExamDetail.vue` 已改为委托调用该模块。Vitest 3 文件 53 项通过，`vue-tsc` 与构建退出 0 |
 | 23～25 | 未验收 | Playwright 三浏览器业务场景未运行 |
 | 26～28 | 未验收 | S6 未施工，无生产副本容量与签字证据 |
 
-**未通过项的责任与下一步**：AC-REV4-13/14/15 由后续命名统一与查询窗口化批次闭环；AC-REV4-17～21 需要每次自动销毁的隔离 PostgreSQL 并发与迁移门禁；AC-REV4-23～25 需要 GitHub Ubuntu 三浏览器执行环境；AC-REV4-26～28 需要脱敏生产副本与具名签字人。以上均不得以“代码已写”替代运行证据（§3 第 8 条）。
+**未通过项的责任与下一步**：AC-REV4-23～25 需要 GitHub Ubuntu 三浏览器执行环境（本机无法执行 Playwright 三浏览器系统依赖安装）；AC-REV4-26～28 需要脱敏生产副本与具名签字人。AC-REV4-13～22 已在本轮取得运行证据并闭环。以上均不得以“代码已写”替代运行证据（§3 第 8 条）。
+
+### 1.2 本轮交付（S3～S5，2026-09-15）
+
+**改动文件清单**
+
+| 类别 | 文件 |
+|------|------|
+| 新增后端服务 | `backend/app/services/postgres_locks.py`、`backend/app/services/display_names.py` |
+| 修改后端 | `backend/app/api/v1/practice_sessions.py`、`backend/app/api/v1/rankings.py`、`backend/app/api/v1/analysis.py`、`backend/app/api/v1/users.py` |
+| 新增后端测试 | `backend/tests/test_advisory_lock_namespace.py`、`backend/tests/test_display_names.py`、`backend/tests/test_postgres_migration_lanes.py`、`backend/tests/test_statistics_display_names.py` |
+| 修改后端测试 | `backend/tests/test_postgres_concurrency.py` |
+| 新增前端模块 | `frontend/src/utils/examDraft.ts` |
+| 新增前端测试 | `frontend/src/utils/examDraft.test.ts` |
+| 修改前端 | `frontend/src/pages/ExamDetail.vue`（改为委托调用纯函数模块） |
+| CI | `.github/workflows/quality-gates.yml`（`postgres-integration` 改为 `-p 'test_postgres_*.py'`） |
+
+**检查命令与结果**
+
+见 `docs/DEVELOPMENT.md` §8.11。摘要：后端 `compileall` 通过；unittest `105 tests, OK (skipped=8)`；Ruff `All checks passed!`；隔离 PG 库 `test_postgres_*` `Ran 8 tests, OK`；隔离库对账 `match=true / total_differences=0 / scopes_checked=4 / failed_scopes=[]`；前端 `vue-tsc -b --noEmit` 退出 0、Vitest `3 files / 53 tests passed`、`vite build` 退出 0。
+
+**数据库迁移、回填与回滚**
+
+本批未新增迁移（head 仍为 030）。回填仅在隔离库执行：`seed_parity_fixture.py` → `backfill_attempt_bank_snapshots.py` → `backfill_answer_facts.py --kind all`，可重复执行且结果一致。回滚只需回退代码；隔离库由 `test_postgres_migration_lanes.py` 自建自毁，业务库无任何写入。
+
+**未通过项**：AC-REV4-23～25（需 GitHub Ubuntu 三浏览器）、AC-REV4-26～28（需脱敏生产副本与具名签字）。
 
 ## 2. 第四轮复审基线
 

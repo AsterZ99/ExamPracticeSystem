@@ -3,7 +3,7 @@ import random
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import false, or_, text
+from sqlalchemy import false, or_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -20,6 +20,10 @@ from app.schemas.practice_session import (
     PracticeSessionItem,
     PracticeSessionItems,
     PracticeSessionSummary,
+)
+from app.services.postgres_locks import (
+    PRACTICE_SESSION_LOCK_NAMESPACE,
+    acquire_advisory_xact_lock,
 )
 from app.api.v1.questions import VALID_TYPES, _matches_answer_filters
 
@@ -121,10 +125,11 @@ def create_practice_session(
     now = now_beijing()
     # Serialize the expiry/count/create sequence per user.  PostgreSQL's
     # transaction-scoped advisory lock closes the race where two requests both
-    # observe a slot and create sessions beyond the configured limit.
-    bind = getattr(db, "bind", None)
-    if getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
-        db.execute(text("SELECT pg_advisory_xact_lock(:user_id)"), {"user_id": int(user_id)})
+    # observe a slot and create sessions beyond the configured limit.  The lock
+    # key is namespaced (AC-REV4-20): a bare user id shares one key space with
+    # every other module that locks a raw integer, so an unrelated feature
+    # could block this admission path without either side noticing.
+    acquire_advisory_xact_lock(db, PRACTICE_SESSION_LOCK_NAMESPACE, int(user_id))
     # Expire stale rows before enforcing the per-user active-session limit.
     db.query(PracticeSession).filter(
         PracticeSession.user_id == user_id,
