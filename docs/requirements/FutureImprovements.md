@@ -2,7 +2,17 @@
 
 本文档记录局域网考试练习系统的后续优化方向，供后续 AI 或人工开发按单任务拆分实现。
 
+> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`Review8AuditReport.md`](./Review8AuditReport.md) 为准——系统仍**不可发布**，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`。第七轮 R7-S0～S2 的"代码侧关闭"结论已被第八轮 AUD8-01～03 撤回，由第八轮 R8-S0/S1/S2 重新施工；R8-S3（Chromium E2E、生产备份副本、签字）仍未完成。下文按时间追加的历史段落与该状态冲突时，一律以本块和 Review8 报告为准。
+
 ---
+
+## 2026-09-16 第八轮审查纠偏
+
+- 最新审查基线见 [`Review8AuditReport.md`](./Review8AuditReport.md)。当前仍不可发布，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`。
+- **Q33/AUD7-01～02 重新打开**：release-check 没有进入标准 backend 镜像，README 又在加载新镜像/更新源码之前用系统 `python` 调用；Linux 路径遗漏该步骤，随后 backend lifespan 会直接 Alembic 升级。
+- **Q31/AUD7-03 重新打开**：管理员 Top 20 仍全量加载所有身份组后 Python 排序截断；个人看板仍加载全部历史 distinct 错题明细。AC-REV4-14 未通过，AC-REV4-15 部分通过。
+- **Q32 保留代码侧成果但未整体关闭**：状态归一化与组件测试有效，最终仍需 Chromium 真实交卷判分链路。
+- 新增 Q34～Q36；当前最短路径为 R8-S0 镜像/runbook → R8-S1 release-check 严格门禁与 R8-S2 统计有界化 → R8-S3 Chromium/生产副本/灰度签字。
 
 ## 2026-09-16 第七轮审计与 014 迁移纠偏
 
@@ -526,6 +536,32 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 **建议方案**：新增 014 正常/重复 PostgreSQL 自动化车道与单一发布编排入口，先纳入本地/容器 `release-check`，默认失败即停并输出有界 JSON 报告；完整 CI 恢复后再接入。统一所有脚本的容器导入路径；从线上 014 备份恢复隔离副本，验证迁移前后表行数、成绩和、快照、FK/索引、unresolved、全局/逐题库 parity、耗时/RSS/锁等待及备份恢复。017/018 不支持安全 downgrade，生产回滚必须依赖已演练的数据库备份。
 
 **2026-09-16 第七轮施工结果（代码侧关闭）**：`backend/tests/test_postgres_migration_lanes.py` 新增 014 双车道自动化——正常车道在 **013 播种**（还原 013/014 时代 schema）使真实 `014._backfill_attempt_snapshots` 在升级途中执行，重复车道验证 024 拒绝回滚整条升级事务后无损解除、两条 Attempt/165 分保持到 030；隔离库容器实测 `Ran 4 tests, OK`。新增单一编排入口 `scripts/release_check.py`：prechecks（版本/重复 session 有界采样/磁盘余量）→ Alembic → 快照 dry-run+回填 → facts 回填 → 进程内 parity verifier → final_revision，固定顺序失败即停，PostgreSQL-only + `--expect-database` 精确匹配 + `--confirm-backup-taken` 守卫，退出码契约 0/1/3，有界 JSON 报告；端到端实测一次性 014 库升级到 030 六步骤全 `ok`（退出码 0）、守卫拒绝路径实测退出码 3。五个维护脚本统一 `Path("/app")` 容器 fallback 并由 `test_release_check_gates.py` 静态钉住（AUD7-02 的 `ModuleNotFoundError` 复现路径关闭）。剩余开放部分：生产备份副本的恢复/升级/回滚演练与耗时/RSS/锁等待归档，归入 R7-S3。详见 `Review7AcceptanceReport.md` §10.1。
+
+**第八轮纠偏**：上述代码和隔离容器证据保留为历史施工记录，但标准 backend 镜像未打包根目录 scripts，README 命令的时序与解释器也不可用；Q33 重新打开，当前状态见 Q34/Q35 和 `Review8AuditReport.md`。
+
+### Q34: release-check 未进入正式镜像且升级手册会绕过门禁（新增，2026-09-16）
+
+**现象**：Compose backend 以 `./backend` 为构建上下文，根目录 `scripts/release_check.py` 不在镜像中；开发容器的 `/app/scripts` 经 `docker diff` 证实为容器新增层。README 又在加载新镜像/源码之前执行脚本，使用的系统 `python` 无项目依赖；Linux 路径未执行 release-check，后续直接启动 backend 自动迁移。
+
+**诊断**：第七轮端到端验证依赖人工复制脚本/代码后的开发容器，测试只扫描宿主源码字符串，没有验证全新镜像交付物。手册也没有先停止写流量，备份后新增业务数据可能在回滚时丢失。
+
+**建议方案**：把发布脚本固定打进镜像并新增镜像级 `--help` 测试；Windows/Linux 都改为停流量→备份→加载产物→只启动 DB→一次性容器 `uv run python` 执行并归档 release-check→成功后启动服务→health/smoke。禁止依赖 `docker cp`。
+
+### Q35: release-check 可假绿且失败报告不可处置（新增，2026-09-16）
+
+**现象**：当前版本只报告、不强制起点 014；`max_unresolved=-1` 默认放行任意 unresolved，且阈值在正式回填后才检查；重复组先全量 `.all()`，发生失败时 sample/report 又被异常丢弃。verifier/unresolved 失败也只留下概括 reason。
+
+**诊断**：退出码 0 不能证明从 014 出发或全部快照已裁决；退出码 1 的 JSON 又缺少 duplicate IDs、unresolved IDs 和 diff 样本。数值参数可传负数关闭部分门禁，README 未持久化报告，脚本也未包含 health/smoke/E2E。
+
+**建议方案**：强制 `--expect-revision 014` 与连接后 `current_database()`；默认 unresolved=0 且 dry-run 先阻断；SQL count+LIMIT 采样；异常携带 bounded report；校验参数；报告落盘失败即失败；明确数据库 phase 与应用 health/smoke/E2E phase 的 fail-stop 组合。
+
+### Q36: 统计 Top N 与错题计数仍无界，10× 基准不能证明关闭（新增，2026-09-16）
+
+**现象**：管理员 facts 看板把全部身份组 `.all()` 后在 Python 排序取 20；个人 facts 看板把全部 distinct `(bank, name, question_id)` 错题行拉回再用 set 计数。每题库历史窗口也可能返回 `20 × 题库数`。
+
+**诊断**：现有 benchmark 只观察最终 API list 长度，天然看不到内部全量行；`ru_maxrss` 混入建表/清库/seed 峰值，没有 SQL 实际行数和 `EXPLAIN (ANALYZE, BUFFERS)`。Q31 与 AC-REV4-14～15 的关闭证据不足。
+
+**建议方案**：Top 20 完全下推 SQL；错题按 bank ID `COUNT(DISTINCT question_id)`；历史分页或设题库上限；分别放大历史和用户，外部预置数据后用新进程测请求 RSS、SQL 实际行、P95/P99、连接池与 EXPLAIN。
 
 
 

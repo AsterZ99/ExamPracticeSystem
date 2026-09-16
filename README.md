@@ -80,7 +80,16 @@ docker volume ls | Select-String "pgdata"
 
 确认 docker compose ps 显示的是原来的项目，且能看到原来的 pgdata 卷。不要在开发机目录执行下面的升级命令，也不要为了迁移修改 Compose 项目名。
 
-#### 2. 先备份原数据库
+#### 2. 停止业务写入
+
+升级期间绝不允许应用容器带着旧库或半迁移的库继续服务。只保留数据库容器运行（备份和 release-check 都需要它）：
+
+~~~powershell
+docker compose stop backend frontend
+docker compose ps
+~~~
+
+#### 3. 先备份原数据库
 
 ~~~powershell
 New-Item -ItemType Directory -Force $BackupDir | Out-Null
@@ -93,11 +102,7 @@ $BackupFile | Select-Object FullName, Length
 
 必须确认最后一条命令能看到备份文件且文件大小不是 0。备份文件应放在项目目录之外，避免更新源码时误操作。
 
-> **发布编排入口（第七轮起）**：备份确认后，数据库侧的迁移、回填与对账必须通过失败即停的编排脚本执行，而不是手动逐条运行：
-> `docker compose exec -T backend bash -lc "python scripts/release_check.py --expect-database <库名> --confirm-backup-taken"`
-> 任一步骤失败（退出码非 0）即停止升级并保持原版本运行；退出码 3 表示目标数据库未通过守卫校验。完整约束见 `docs/requirements/Review7AcceptanceReport.md` §10 与 `docs/DEVELOPMENT.md`。
-
-#### 3. 保留或创建目标机 .env
+#### 4. 保留或创建目标机 .env
 
 如果原系统已有 .env，不要修改它，更不要用开发机的 .env 覆盖它：
 
@@ -120,7 +125,7 @@ docker compose config --quiet
 
 该命令没有输出并返回成功，才继续下一步。
 
-#### 4. 加载迁移包镜像
+#### 5. 加载迁移包镜像
 
 ~~~powershell
 docker load -i (Join-Path $PackageDir "postgres-16-alpine.tar")
@@ -130,7 +135,7 @@ docker load -i (Join-Path $PackageDir "exam-frontend.tar")
 
 docker load 只导入镜像，不会删除或初始化 pgdata 数据卷。
 
-#### 5. 在原项目目录更新源码
+#### 6. 在原项目目录更新源码
 
 源码归档不包含真实 .env，直接解压到原项目目录不会覆盖 .env：
 
@@ -142,7 +147,36 @@ docker compose config --quiet
 
 源码解压后必须再次执行最终配置检查；旧版本的 Compose 文件可能不会读取新配置中的环境变量。
 
-#### 6. 启动升级后的服务
+#### 7. 只启动数据库，运行 release-check 数据库阶段
+
+**严禁在此步骤执行 `docker compose up -d`（一次性启动全部服务）**：新 backend 一启动就会在自己的 lifespan 里抢先迁移，发布检查就失去了“先验证再变更”的意义。必须只启动数据库：
+
+~~~powershell
+docker compose up -d db
+docker compose ps
+~~~
+
+数据库侧的迁移（起点 014）、快照回填、facts 回填与新旧对账，必须通过失败即停的一次性 release-check 容器执行，而不是手动逐条命令、也不是进入 backend 容器补丁。先从数据库容器读取库名，再运行检查：
+
+~~~powershell
+$DbName = (docker compose exec -T db printenv POSTGRES_DB)
+$DbName = $DbName.Trim()
+$Report = "/reports/release_database_{0}.json" -f (Get-Date -Format "yyyyMMdd_HHmmss")
+
+docker compose run --rm release-check uv run python scripts/release_check.py `
+  --phase database `
+  --expect-database $DbName `
+  --confirm-backup-taken `
+  --report-file $Report
+~~~
+
+回显 `$DbName` 确认它就是原业务库名；如果不是，先修正 .env 的 `POSTGRES_DB` / `DATABASE_URL` 再继续，绝不带糊弄的库名跑检查。
+
+退出码只有三个：`0` 通过；`1` 某一步检查失败（迁移、回填、对账或报告写入失败），必须停止升级；`3` 目标数据库未通过守卫校验（库名与 `--expect-database` 不一致、缺少隔离标识或迁移起点不是 014 等）。`--report-file` 的报告落在宿主机的 `./release-reports/` 目录。任一失败都不要“再跑一次碰运气”：先读报告中的失败步骤与有界诊断（重复会话 ID、未解析行 ID、对账差异），处置后从备份副本重新演练。
+
+#### 8. 启动应用并完成服务阶段检查
+
+数据库阶段通过后才启动应用容器：
 
 ~~~powershell
 docker compose up -d --no-build
@@ -150,9 +184,22 @@ docker compose ps
 docker compose logs --tail=100 backend
 ~~~
 
-后端启动时会自动执行增量 Alembic 迁移。该命令可能重新创建 backend/frontend 容器，但会复用原数据库容器和 pgdata 卷。升级已有实例不需要执行 SQL 恢复。
+此时迁移已经完成，backend 启动时 lifespan 中的迁移只会幂等重放（已在目标版本则跳过）。服务就绪后运行服务阶段检查（API 可达性探针 + 登录 smoke），报告同样落盘：
 
-#### 7. 升级失败时
+~~~powershell
+$DbName = (docker compose exec -T db printenv POSTGRES_DB).Trim()
+$Report = "/reports/release_service_{0}.json" -f (Get-Date -Format "yyyyMMdd_HHmmss")
+
+docker compose run --rm release-check uv run python scripts/release_check.py `
+  --phase service `
+  --expect-database $DbName `
+  --base-url http://backend:8000/api/v1 `
+  --report-file $Report
+~~~
+
+退出码语义与数据库阶段相同。通过后用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用。之后才把系统交回业务使用。
+
+#### 9. 升级失败时
 
 先查看 docker compose logs backend 和 docker compose ps，保留备份文件，不要删除数据库卷。只有在确认需要回滚数据且已停止业务后，才由管理员单独执行 restore.ps1；恢复操作会覆盖数据库。
 
@@ -171,6 +218,11 @@ cd "$PROJECT_DIR"
 docker compose ps
 docker volume ls --filter name=pgdata
 
+# 停止业务写入，只保留数据库
+docker compose stop backend frontend
+docker compose ps
+
+# 备份并校验非空
 mkdir -p "$BACKUP_DIR"
 BACKUP_PATH="$BACKUP_DIR/before-upgrade_$(date +%Y%m%d_%H%M%S).sql"
 bash "$PROJECT_DIR/scripts/backup.sh" --output "$BACKUP_PATH"
@@ -189,10 +241,38 @@ docker load -i "$PACKAGE_DIR/exam-frontend.tar"
 tar -xf "$PACKAGE_DIR/exam-system-source.tar" -C "$PROJECT_DIR"
 cd "$PROJECT_DIR"
 docker compose config --quiet
+
+# 只启动数据库，绝不在检查前启动 backend/frontend
+docker compose up -d db
+
+# release-check 数据库阶段（一次性容器，报告落宿主 ./release-reports/）
+DB_NAME="$(docker compose exec -T db printenv POSTGRES_DB | tr -d '\r')"
+REPORT="/reports/release_database_$(date +%Y%m%d_%H%M%S).json"
+docker compose run --rm release-check uv run python scripts/release_check.py \
+  --phase database \
+  --expect-database "$DB_NAME" \
+  --confirm-backup-taken \
+  --report-file "$REPORT"
+echo "release-check database phase exit code: $?"
+~~~
+
+数据库阶段退出码为 0 才能继续。启动应用并完成服务阶段检查：
+
+~~~bash
 docker compose up -d --no-build
 docker compose ps
 docker compose logs --tail=100 backend
+
+REPORT="/reports/release_service_$(date +%Y%m%d_%H%M%S).json"
+docker compose run --rm release-check uv run python scripts/release_check.py \
+  --phase service \
+  --expect-database "$DB_NAME" \
+  --base-url http://backend:8000/api/v1 \
+  --report-file "$REPORT"
+echo "release-check service phase exit code: $?"
 ~~~
+
+服务阶段也通过后，用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用。
 
 如果当前用户不在 docker 用户组，备份命令也要使用 sudo bash ...，并给每条 docker compose/docker load 命令加 sudo；不要只给最后的 up 命令加 sudo。
 
@@ -222,6 +302,8 @@ docker compose up -d --no-build
 # 5. 仅在明确要恢复一份备份时执行（会覆盖目标数据库）
 bash ./scripts/restore.sh --input backup_20260528_120000.sql
 ```
+
+> 全新部署的空库由 backend 首次启动从零完成全部迁移，不适用 `--phase database`（该阶段要求迁移起点 014，是给已有内网实例升级用的）。全新部署只需在启动后按需自行业务验证。
 
 访问 `http://<服务器IP>:4074`，管理员账号为 `admin`，初始密码取自 `.env` 的 `ADMIN_PASSWORD`，首次登录后必须修改。
 
@@ -305,7 +387,8 @@ sed -i 's/\r$//' scripts/backup.sh scripts/restore.sh
 - `docs/DEVELOPMENT.md` — 工程规范、部署、调试指南
 - `docs/requirements/ExamPracticeSystem.md` — 业务需求、验收标准、进度和变更记录
 - `docs/requirements/Review6AcceptanceReport.md` — 2026-09-16 第六轮验收及 AUD6 施工历史记录
-- `docs/requirements/Review7AcceptanceReport.md` — 2026-09-16 第七轮代码审计、线上 014→030 迁移验证与最短上线门禁
+- `docs/requirements/Review7AcceptanceReport.md` — 2026-09-16 第七轮审计与 R7-S0～S2 施工历史记录
+- `docs/requirements/Review8AuditReport.md` — 2026-09-16 第八轮审查、发布车道交付缺口与最新上线判定
 - `docs/requirements/Review4ConstructionPlan.md` — AC-REV4-1～28 定义、施工顺序和历史验收约束
 - `docs/requirements/OptimizationConstructionPlan.md` — 2026-09-12 稳定性、性能、安全、考试与大题量专项施工计划
 - `docs/requirements/FutureImprovements.md` — 待开发需求、已知问题和验收风险池

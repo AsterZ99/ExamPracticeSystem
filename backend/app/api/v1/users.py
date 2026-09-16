@@ -452,6 +452,13 @@ def _compute_user_dashboard(user_id: int, db: Session):
     }
 
 
+#: How many bank identities the per-bank score history covers.  Together
+#: with the existing "newest 20 attempts per bank" window this bounds the
+#: ranked read at 20 x 20 rows (AUD8-03) instead of one window per bank in
+#: the user's whole history.
+USER_DASHBOARD_MAX_HISTORY_BANKS = 20
+
+
 def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
     """Aggregate a user's dashboard from scalar answer-fact rows only."""
     scoped = db.query(AnswerFact).filter(AnswerFact.user_id_snapshot == user_id)
@@ -598,7 +605,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
             "bank_id": bid, "bank_name": bname or "已删除题库", "practice_questions": 0,
             "total_attempts": 0, "wrong_count": 0, "accuracy": 0.0,
             "avg_score": 0.0, "highest_score": 0, "total_score": 0,
-            "type_stats": {}, "score_history": [], "_wrong_questions": set(),
+            "type_stats": {}, "score_history": [],
             "_correct": 0, "_total": 0, "_raw_bank_name": bname,
         })
         bank["bank_id"] = key
@@ -624,7 +631,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
             "bank_id": bid, "bank_name": bname, "practice_questions": 0,
             "total_attempts": 0, "wrong_count": 0, "accuracy": 0.0,
             "avg_score": 0.0, "highest_score": 0, "total_score": 0,
-            "type_stats": {}, "score_history": [], "_wrong_questions": set(),
+            "type_stats": {}, "score_history": [],
             "_correct": 0, "_total": 0, "_raw_bank_name": bname,
         })
 
@@ -641,7 +648,6 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
             "total_score": 0,
             "type_stats": {},
             "score_history": [],
-            "_wrong_questions": set(),
             "_correct": 0,
             "_total": 0,
         })
@@ -721,10 +727,36 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
             "bank_id": bid, "bank_name": bname or "已删除题库", "practice_questions": 0,
             "total_attempts": 0, "wrong_count": 0, "accuracy": 0.0,
             "avg_score": 0.0, "highest_score": 0, "total_score": 0,
-            "type_stats": {}, "score_history": [], "_wrong_questions": set(),
+            "type_stats": {}, "score_history": [],
             "_correct": 0, "_total": 0, "_raw_bank_name": bname,
         })
 
+    # The per-bank history covers the newest 20 bank identities (AUD8-03):
+    # the recency aggregate picks which banks still get a history, so the
+    # ranked read below can no longer return one window per bank across the
+    # user's whole history.  The recency order mirrors the window order -
+    # NULL timestamps last, then the newest attempt, then the largest id.
+    recent_bank_rows = (
+        db.query(resolved_bank.label("bid"))
+        .select_from(Attempt)
+        .outerjoin(Exam, Attempt.exam_id == Exam.id)
+        .outerjoin(fact_exam_banks, fact_exam_banks.c.source_id == Attempt.id)
+        .filter(or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id))
+        .group_by(resolved_bank)
+        .order_by(
+            func.max(Attempt.timestamp).is_(None).asc(),
+            func.max(Attempt.timestamp).desc(),
+            func.max(Attempt.id).desc(),
+        )
+        .limit(USER_DASHBOARD_MAX_HISTORY_BANKS)
+        .all()
+    )
+    recent_bank_ids = [row[0] for row in recent_bank_rows]
+    history_bank_filter = resolved_bank.in_(recent_bank_ids)
+    # ``IN`` never matches a NULL group, so the unattributed legacy bucket
+    # must be re-added explicitly when the recency read selected it.
+    if any(bid is None for bid in recent_bank_ids):
+        history_bank_filter = or_(history_bank_filter, resolved_bank.is_(None))
     history_ranked = (
         db.query(
             Attempt.id.label("attempt_id"),
@@ -741,6 +773,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         .outerjoin(Exam, Attempt.exam_id == Exam.id)
         .outerjoin(fact_exam_banks, fact_exam_banks.c.source_id == Attempt.id)
         .filter(or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id))
+        .filter(history_bank_filter)
         .subquery()
     )
     score_history_by_bank: dict = {}
@@ -776,18 +809,25 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         }
         for attempt_id, exam_id, score, answered_at in global_history_rows
     ]
-    wrong_rows = scoped.filter(AnswerFact.is_correct.is_(False)).with_entities(
-        AnswerFact.bank_id_snapshot, AnswerFact.bank_name_snapshot, AnswerFact.question_id_snapshot
-    ).distinct().all()
-    for bid, bname, qid in wrong_rows:
-        bank = banks.get(int(bid) if bid is not None else None)
-        if bank is not None:
-            bank["_wrong_questions"].add(int(qid))
+    # One SQL aggregate per bank identity replaces the old per-question
+    # ``DISTINCT`` dump into Python (AUD8-03): the wrong count is exactly the
+    # number of distinct wrongly-answered questions per bank, so counting
+    # them in SQL keeps the returned rows at one per bank regardless of how
+    # many questions the user got wrong.
+    wrong_count_by_bank = dict(
+        scoped.filter(AnswerFact.is_correct.is_(False))
+        .with_entities(
+            AnswerFact.bank_id_snapshot,
+            func.count(func.distinct(AnswerFact.question_id_snapshot)),
+        )
+        .group_by(AnswerFact.bank_id_snapshot)
+        .all()
+    )
 
     for bank in banks.values():
         metrics = bank_metrics.get(bank["bank_id"], {"count": 0, "sum": 0, "max": 0})
         bank["total_attempts"] = metrics["count"]
-        bank["wrong_count"] = len(bank["_wrong_questions"])
+        bank["wrong_count"] = int(wrong_count_by_bank.get(bank["bank_id"], 0))
         bank["accuracy"] = round(bank["_correct"] / bank["_total"] * 100, 1) if bank["_total"] else 0.0
         # Per-bank score metrics use the same Attempt scalar as global exam
         # metrics, once per submission (including exams that emitted facts).
@@ -803,7 +843,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
             "已删除题库",
         )
         bank["score_history"] = score_history_by_bank.get(bank["bank_id"], [])[:20]
-        for key in ("_wrong_questions", "_correct", "_total", "_raw_bank_name"):
+        for key in ("_correct", "_total", "_raw_bank_name"):
             bank.pop(key, None)
 
     return {

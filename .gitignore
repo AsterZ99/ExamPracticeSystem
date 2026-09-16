@@ -29,6 +29,9 @@ scripts/*.xlsx
 # Migration package output
 migration_package/
 
+# release_check reports (docker compose run release-check writes here)
+release-reports/
+
 # Local pnpm store
 .pnpm-store/
 

@@ -1,0 +1,33 @@
+# 构建上下文是仓库根目录（backend/Dockerfile 由根上下文构建，AUD8-01）。
+# 镜像只需要 backend 运行时/测试与 scripts 发布工具，其余一律排除以控制上下文体积。
+
+# VCS 与本地工作区
+.git
+.workbuddy
+.omo
+.vscode
+.idea
+
+# 前端由独立 Dockerfile 构建
+frontend
+
+# 文档与本地产物
+docs
+migration_package
+release-reports
+*.md
+*.tar
+backup_*.sql
+
+# Python 产物
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+backend/.venv
+backend/test.db
+backend/*.db
+
+# 环境与机密
+.env
+.env.*
+!.env.example

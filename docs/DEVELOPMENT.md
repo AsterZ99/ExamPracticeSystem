@@ -1,7 +1,17 @@
 # DEVELOPMENT.md  
 开发文档 – 局域网考试练习系统
 
+> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`requirements/Review8AuditReport.md`](./requirements/Review8AuditReport.md) 为准——系统仍**不可发布**。下文出现的"R7-S0～S2 施工关闭"等历史结论已被第八轮 AUD8-01～03 撤回（发布脚本不在镜像内、release-check 假绿风险、统计无界读未关闭），由第八轮 R8-S0/S1/S2 重新施工；历史段落仅作过程记录，冲突时以本块为准。
+
 ---
+
+## 2026-09-16 第八轮审查纠偏
+
+- 当前发布判定以 `docs/requirements/Review8AuditReport.md` 为准；第七轮报告保留审计与施工历史。
+- 标准 backend 镜像当前不包含仓库根目录 `scripts`；开发容器中的 `/app/scripts` 来自施工期间的容器可写层，不是可发布产物。不得用 `docker cp` 后的容器结果替代全新镜像验收。
+- README 当前的 `docker compose exec ... python scripts/release_check.py` 在正式升级顺序和解释器上均不可用；修复前不得用于线上 014 升级，也不得直接启动新 backend 让 lifespan 抢先迁移。
+- Q31 重新打开：管理员 Top 20 仍全量加载身份组后 Python 排序截断，个人看板仍全量加载历史 distinct 错题明细。AC-REV4-14 未通过、AC-REV4-15 部分通过。
+- 下一轮顺序固定为 R8-S0（镜像+runbook）→ R8-S1（release-check 严格门禁）与 R8-S2（统计真正有界化）→ R8-S3（Chromium、生产副本、smoke/灰度/签字）。
 
 ## 2026-09-16 第七轮上线与 014 迁移约束
 
@@ -14,7 +24,7 @@
 - 浏览器正式支持范围为 Microsoft Edge 与 Google Chrome（Chromium）。Firefox、Safari/WebKit 暂不承诺兼容，三浏览器矩阵后移，不作为当前上线阻断。
 - 完整 GitHub CI 暂缓，不作为当前上线阻断。当前不得取消质量检查：下一轮须提供本地/容器一键 `release-check`，串联后端/前端门禁、014 迁移与回填对账、smoke 和 Chromium 真实业务 E2E；任一步骤非零即停止并归档结果。
 - Chromium E2E 必须连接真实隔离 PostgreSQL、FastAPI 与确定性 fixture，覆盖登录、考试恢复、多选交卷判分、标记/revision、1000+ 题、375px 和北京时间；Edge/Chrome 安装版各保留一次 smoke。
-- 当前发布判定见 `docs/requirements/Review7AcceptanceReport.md`。
+- 第七轮发布判定与施工记录见 `docs/requirements/Review7AcceptanceReport.md`；当前结论已由第八轮审查更新。
 - **2026-09-16 施工关闭（R7-S0～S2 代码侧）**：上述约束中的待施工项已完成——五个维护脚本统一 `Path("/app")` 容器 fallback 并由 `test_release_check_gates.py` 静态钉住（`PYTHONPATH=/app` 临时手段不再需要）；新增 `scripts/release_check.py` 作为失败即停发布编排入口（prechecks → Alembic → 快照回填 → facts 回填 → parity verifier → final_revision，PostgreSQL-only + `--expect-database` + `--confirm-backup-taken`，退出码 0/1/3，有界 JSON 报告）；014 正常/重复 PostgreSQL 车道已自动化。统计有界化与多选状态闭环见 `Review7AcceptanceReport.md` §10。
 
 ## 2026-09-15 第四轮 S3～S5 工程约束更新

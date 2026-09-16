@@ -25,7 +25,11 @@ services:
     restart: unless-stopped
 
   backend:
-    build: ./backend
+    build:
+      # 仓库根上下文：backend/Dockerfile 负责精确复制运行时与 scripts/ 发布工具
+      # （AUD8-01：release_check/backfill/verifier 必须随镜像交付，禁止 docker cp）。
+      context: .
+      dockerfile: backend/Dockerfile
     logging: *default-logging
     environment:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env}
@@ -63,6 +67,30 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+
+  # 一次性发布编排容器（AUD8-01/R8-S0）：不随 `up -d` 启动，仅通过
+  # `docker compose run --rm release-check <命令>` 运行 release_check 的
+  # database / service 阶段；报告写到宿主机 ./release-reports/ 目录。
+  release-check:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    profiles:
+      - release-tools
+    logging: *default-logging
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env}
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set in .env}
+      RELEASE_BUILD_COMMIT: ${RELEASE_BUILD_COMMIT:-}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./release-reports:/reports
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    command: ["uv", "run", "python", "scripts/release_check.py", "--help"]
 
 volumes:
   pgdata:

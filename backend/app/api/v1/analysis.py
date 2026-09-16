@@ -33,7 +33,7 @@ from app.services.history import (
 )
 from app.services.statistics_cache import invalidate_statistics_cache, statistics_cache
 from app.services.answer_facts import add_answer_facts, build_answer_facts
-from app.services.display_names import BankNames, UserNames
+from app.services.display_names import USER_FALLBACK, BankNames, UserNames
 from app.services.statistics_facts import collect_statistics_from_facts
 from app.services.attempt_scope import scoped_attempt_count
 
@@ -627,22 +627,33 @@ def _compute_bank_summary(
     }
 
 
-def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
-    """Compact SQL-only admin dashboard used by the facts read path.
+#: How many activity rows the admin dashboard shows.  The identity collapse,
+#: the ranking order and this LIMIT all happen inside SQL (AUD8-03 / Q31):
+#: Python never receives more rows than the dashboard can render, so neither
+#: the result size nor the memory grows with the number of distinct
+#: historical identities.
+ADMIN_ACTIVITY_TOP = 20
 
-    Activity is rebuilt by a two-level SQL aggregate: the inner level groups
-    per ``(user, source)`` so an Attempt's scalar score is counted exactly
-    once, the outer level collapses to one row per user identity.  Only the
-    identity-level rows reach Python, so neither the returned row count nor
-    the memory grows with the number of historical events (AUD7-03: the
-    previous implementation pulled one row per source event *and* a full
-    ``exam_scores`` dict of every attempt that had facts).
+
+def _admin_activity_top_query(db: Session, limit: int = ADMIN_ACTIVITY_TOP):
+    """Top-N activity ranking with identity collapse and LIMIT done in SQL.
+
+    The collapse mirrors ``stable_user_key``: an immutable
+    ``user_id_snapshot`` identifies the row and only id-less facts fall back
+    to the username (``NULL`` and ``""`` share one anonymous bucket, exactly
+    like ``uname or ""``).  Every selected non-grouped column is wrapped in an
+    aggregate so the query stays valid on PostgreSQL and SQLite alike, and
+    the ordering keys reproduce the frozen Python ranking:
+
+    1. answered-item count, descending;
+    2. users with an immutable id before anonymous rows;
+    3. ascending user id (already unique among identified rows);
+    4. display-name order for anonymous rows - a collapsed anonymous group
+       carries a single username, and the id-less bucket renders
+       ``USER_FALLBACK``, matching what the resolved display name would be;
+    5. the largest fact row id as a final defensive tie-break.
     """
-    names = UserNames()
-    bank_names = BankNames()
-    # Activity is rebuilt from source-level groups.  Activity counts are
-    # answered-item counts (the legacy contract), while exam total_score is
-    # an Attempt-level value and must not be repeated for every fact row.
+
     per_source = (
         db.query(
             AnswerFact.user_id_snapshot.label("uid"),
@@ -667,17 +678,97 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
         )
         .subquery()
     )
-    identity_rows = db.query(
-        per_source.c.uid,
-        per_source.c.uname,
-        func.sum(per_source.c.item_count).label("attempt_count"),
-        func.coalesce(func.sum(per_source.c.exam_score), 0).label("total_score"),
-        func.max(per_source.c.last_at).label("last_at"),
-        func.max(per_source.c.last_row_id).label("last_row_id"),
-    ).group_by(
-        per_source.c.uid,
-        per_source.c.uname,
-    ).all()
+    return (
+        db.query(
+            func.min(per_source.c.uid).label("uid"),
+            func.min(per_source.c.uname).label("uname"),
+            func.sum(per_source.c.item_count).label("attempt_count"),
+            func.coalesce(func.sum(per_source.c.exam_score), 0).label("total_score"),
+            func.max(per_source.c.last_at).label("last_at"),
+            func.max(per_source.c.last_row_id).label("last_row_id"),
+        )
+        .group_by(
+            # One branch is NULL per row, and GROUP BY treats NULLs as equal,
+            # so identified rows collapse on the id and anonymous rows on the
+            # username - one SQL group per ``stable_user_key``.
+            case((per_source.c.uid.isnot(None), per_source.c.uid)),
+            case((per_source.c.uid.is_(None), func.coalesce(per_source.c.uname, ""))),
+        )
+        .order_by(
+            func.sum(per_source.c.item_count).desc(),
+            case((func.min(per_source.c.uid).is_(None), 1), else_=0).asc(),
+            func.min(per_source.c.uid).asc(),
+            func.coalesce(func.min(per_source.c.uname), USER_FALLBACK).asc(),
+            func.max(per_source.c.last_row_id).desc(),
+        )
+        .limit(limit)
+    )
+
+
+def _observe_top_activity_names(db: Session, top_rows: list[Any], names: UserNames) -> None:
+    """Observe the historical snapshot names of the identified top rows.
+
+    A deleted user renders the snapshot of its latest event; the collapse in
+    :func:`_admin_activity_top_query` merged that user's rename history into
+    one row, so the per-name aggregates are fetched again for exactly the
+    top usernames - bounded by the rename count of at most ``limit`` users,
+    never by the number of historical events.  Anonymous rows already carry
+    their single username on the collapsed row itself.
+    """
+
+    top_uids = [int(row.uid) for row in top_rows if row.uid is not None]
+    if not top_uids:
+        return
+    name_history = (
+        db.query(
+            AnswerFact.user_id_snapshot.label("uid"),
+            AnswerFact.username_snapshot.label("uname"),
+            func.max(AnswerFact.answered_at).label("last_at"),
+            func.max(AnswerFact.id).label("last_row_id"),
+        )
+        .filter(AnswerFact.user_id_snapshot.in_(top_uids))
+        .group_by(
+            AnswerFact.user_id_snapshot,
+            AnswerFact.username_snapshot,
+        )
+        .all()
+    )
+    for uid, uname, last_at, last_row_id in name_history:
+        names.observe_row(
+            user_id_snapshot=uid,
+            username_snapshot=uname,
+            event_at=last_at,
+            row_id=last_row_id,
+        )
+
+
+def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
+    """Compact SQL-only admin dashboard used by the facts read path.
+
+    Activity is rebuilt by a two-level SQL aggregate: the inner level groups
+    per ``(user, source)`` so an Attempt's scalar score is counted exactly
+    once, the outer level collapses to one row per user identity, orders the
+    rows by the frozen ranking keys and stops at :data:`ADMIN_ACTIVITY_TOP`.
+    At most that many identity rows reach Python, so neither the returned row
+    count nor the memory grows with the number of historical events or
+    distinct identities (AUD7-03, AUD8-03: the previous implementation pulled
+    every identity row into Python to merge, sort and truncate there).
+    """
+    names = UserNames()
+    bank_names = BankNames()
+    top_rows = _admin_activity_top_query(db).all()
+    # Activity counts are answered-item counts (the legacy contract), while
+    # exam total_score is an Attempt-level value and must not be repeated for
+    # every fact row; both live on the collapsed rows now.
+    _observe_top_activity_names(db, top_rows, names)
+    # Anonymous top rows observe their own (single) username snapshot.
+    for row in top_rows:
+        if row.uid is None:
+            names.observe_row(
+                username_snapshot=row.uname,
+                event_at=row.last_at,
+                row_id=row.last_row_id,
+            )
     bank_rows = db.query(
         AnswerFact.bank_id_snapshot,
         AnswerFact.bank_name_snapshot,
@@ -691,18 +782,9 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
 
     # Observe every historical name before resolving any of them, so the
     # displayed snapshot can never depend on the order PostgreSQL returned the
-    # rows in (AC-REV4-13).  Only ids the aggregates actually produced are
+    # rows in (AC-REV4-13).  Only identities that reach a rendered card are
     # looked up, which keeps the live-name map bounded by the result size.
-    observed_user_ids: set[int] = set()
-    for uid, username, _count, _score, last_at, last_row_id in identity_rows:
-        names.observe_row(
-            user_id_snapshot=uid,
-            username_snapshot=username,
-            event_at=last_at,
-            row_id=last_row_id,
-        )
-        if uid is not None:
-            observed_user_ids.add(int(uid))
+    observed_user_ids: set[int] = {int(row.uid) for row in top_rows if row.uid is not None}
     for bank_id, bank_name, _count, last_at, last_row_id in bank_rows:
         bank_names.observe_row(
             bank_id_snapshot=bank_id,
@@ -749,21 +831,18 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
         )
     bank_names.add_live_rows(db.query(QuestionBank.id, QuestionBank.name).all())
 
-    user_activity_map: dict[object, dict[str, Any]] = {}
-    for uid, username, attempt_count, total_score, _last_at, _last_row_id in identity_rows:
-        key = names.key(uid, None, username)
-        row = user_activity_map.setdefault(key, {
-            "user_id": uid,
-            "username": names.name(key),
-            "attempt_count": 0,
-            "total_score": 0,
-        })
-        row["attempt_count"] += int(attempt_count or 0)
-        row["total_score"] += int(total_score or 0)
-    user_activity = list(user_activity_map.values())
-    user_activity.sort(key=lambda item: (-item["attempt_count"], item["user_id"] is None,
-                                         item["user_id"] or 0, item["username"]))
-    user_activity = user_activity[:20]
+    # The rows already arrive collapsed, ranked and limited from SQL, so
+    # building the payload is a straight projection - no merging, sorting or
+    # truncating in Python (AUD8-03 / Q31).
+    user_activity = [
+        {
+            "user_id": row.uid,
+            "username": names.name(names.key(row.uid, None, row.uname)),
+            "attempt_count": int(row.attempt_count or 0),
+            "total_score": int(row.total_score or 0),
+        }
+        for row in top_rows
+    ]
 
     bank_usage_map: dict[tuple[int | None, str | None], dict[str, Any]] = {
         (bank.id, bank.name): {"bank_id": bank.id, "bank_name": bank.name, "attempt_count": 0}

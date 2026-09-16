@@ -1,42 +1,69 @@
-"""Fail-stop release orchestration for the 014 -> head upgrade (AUD7-02).
+"""Fail-stop release orchestration for the 014 -> head upgrade (AUD7-02, AUD8-02).
 
-One entry point runs, in order, with a stop on the first failure:
+The tool is split into two explicit, fail-stop phases so the database-side
+orchestration is never presented as a complete release check:
 
-1. prechecks - target database guard, free disk space, current vs head
-   Alembic revision, duplicate ``attempts.session_id`` precheck (the same
-   condition migration 024 refuses, checked *before* the upgrade so the
-   problem can no longer surface as a backend that never boots);
-2. ``alembic upgrade head``;
-3. Attempt bank-snapshot backfill, dry-run first, then a real pass;
-4. ``answer_facts`` backfill (exam + practice);
-5. the read-only legacy/facts parity verifier;
-6. final revision check (``current == head``).
+* ``--phase database`` (default) - the pre-start phase, run against a stopped
+  application from a one-off container (``docker compose run --rm
+  release-check ...``), in order, stopping at the first failure:
 
-Every step contributes a bounded JSON report; the whole run prints one JSON
-document and returns
+  1. prechecks - connected-database verification (``current_database()``
+     against ``--expect-database``), exact start revision (``014`` unless
+     ``--expect-revision`` says otherwise), free disk space, the duplicate
+     ``attempts.session_id`` precheck migration 024 refuses (counted in SQL,
+     bounded sample only), all *before* anything is written;
+  2. ``alembic upgrade head``;
+  3. Attempt bank-snapshot backfill, dry-run first - a dry-run that would
+     breach ``--max-unresolved`` stops the run **before** the real pass
+     writes anything (AUD8-02);
+  4. ``answer_facts`` backfill (exam + practice);
+  5. the read-only legacy/facts parity verifier;
+  6. final revision check (``current == head``).
 
-* ``0`` - every step passed,
-* ``1`` - a step failed (the report names the failing step and reason),
+* ``--phase service`` - the post-start phase, run after the application
+  containers are up: an unauthenticated API reachability probe (must be
+  answered with 401) followed by the full ``smoke-api.py`` business chain.
+  Chromium E2E is the documented remaining part of the service phase and
+  stays deferred to R8-S3; the report says so explicitly.
+
+Every step contributes a bounded JSON report; failing steps carry their
+partial report (duplicate samples, unresolved ids, verifier diffs) so the
+operator can act on them (AUD8-02).  The whole run prints one JSON document
+and returns
+
+* ``0`` - every step of the phase passed,
+* ``1`` - a step failed (the report names the failing step, reason and any
+  bounded diagnostic payload),
 * ``3`` - a guard refused to run (wrong/missing ``--expect-database``,
   non-PostgreSQL target, missing ``--confirm-backup-taken``).
+
+Argument validation failures exit ``2`` via argparse; negative thresholds
+are refused instead of silently disabling a gate (AUD8-02).
 
 The tool never deletes, merges or rewrites business rows: backfills are
 additive and idempotent, and a refused precheck leaves the database exactly
 as it was.  Any non-zero exit means the application must NOT be started on
 this database until the report's failing step is resolved.
 
-Usage (inside the backend container/venv, ``DATABASE_URL`` pointing at the
-upgrade target)::
+Usage (one-off container from the project directory, reports persist on the
+host under ``./release-reports/``)::
 
-    python scripts/release_check.py \
+    docker compose run --rm release-check uv run python scripts/release_check.py \
+        --phase database \
         --expect-database <exact database name> \
         --confirm-backup-taken \
-        [--report-file /path/release_report.json] \
-        [--max-unresolved -1] [--min-free-bytes 1073741824]
+        --report-file /reports/release-database.json
 
-``--expect-database`` must match the database name of ``DATABASE_URL``
-exactly (the same protection ``seed_parity_fixture.py`` uses); the match is
-case-sensitive and compared against the URL-parsed name, never the schema.
+    # after `docker compose up -d backend frontend`:
+    docker compose run --rm release-check uv run python scripts/release_check.py \
+        --phase service \
+        --expect-database <exact database name> \
+        --base-url http://backend:8000/api/v1 \
+        --report-file /reports/release-service.json
+
+``--expect-database`` must match the connected database exactly; the match
+is case-sensitive and verified twice - against the URL-parsed name in the
+guard and against ``current_database()`` after connecting (AUD8-02).
 """
 
 from __future__ import annotations
@@ -45,9 +72,13 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import shutil
+import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -72,21 +103,53 @@ from app.core.config import settings  # noqa: E402
 # must not enumerate unbounded identity data (AUD5-05 conventions).
 DUPLICATE_SAMPLE_LIMIT = 10
 DIFF_SAMPLE_LIMIT = 100
+SMOKE_TIMEOUT_SECONDS = 600
+SMOKE_STDOUT_TAIL_LINES = 20
+SMOKE_STDOUT_TAIL_CHARS = 4000
+
+#: The documented upgrade lane starts at the production revision 014.
+DEFAULT_EXPECTED_START_REVISION = "014"
 
 EXIT_OK = 0
 EXIT_STEP_FAILED = 1
 EXIT_GUARD_REFUSED = 3
 
+PHASE_DATABASE = "database"
+PHASE_SERVICE = "service"
+
+#: AUD8-02: a database-only run must not be presented as a complete release
+#: check.  The service phase adds health + API smoke; Chromium E2E is the
+#: documented remaining gap and is tracked by R8-S3.
+PHASE_NOTE = (
+    "phase 'database' covers migrations/backfills/parity only; run "
+    "--phase service after starting the application (health + API smoke); "
+    "Chromium E2E remains a documented release gate tracked by R8-S3"
+)
+SERVICE_PHASE_NOTE = (
+    "phase 'service' covers the API reachability probe and the smoke-api.py "
+    "business chain; Chromium E2E remains a documented release gate tracked "
+    "by R8-S3"
+)
+
 
 class _StepFailure(Exception):
-    """Raised to stop the run at the first failing step."""
+    """Raised to stop the run at the first failing step.
+
+    ``report`` carries the bounded diagnostic payload computed before the
+    failure (duplicate samples, unresolved ids, verifier diffs) so the final
+    JSON report is actionable instead of a prose-only reason (AUD8-02).
+    """
+
+    def __init__(self, reason: str, report: dict[str, Any] | None = None) -> None:
+        super().__init__(reason)
+        self.report: dict[str, Any] = report or {}
 
 
-def _bounded(rows: list[Any], limit: int = DUPLICATE_SAMPLE_LIMIT) -> dict[str, Any]:
+def _bounded_sample(sample: list[Any], total: int, limit: int = DUPLICATE_SAMPLE_LIMIT) -> dict[str, Any]:
     return {
-        "sample": rows[:limit],
-        "total": len(rows),
-        "truncated": len(rows) > limit,
+        "sample": sample[:limit],
+        "total": int(total),
+        "truncated": int(total) > limit,
     }
 
 
@@ -105,7 +168,13 @@ def _head_revision() -> str:
 
 
 def _guard(args: argparse.Namespace) -> str | None:
-    """Return a refusal reason, or ``None`` when the run may proceed."""
+    """Return a refusal reason, or ``None`` when the run may proceed.
+
+    The guard only gates the database phase: the service phase never opens a
+    database connection, so refusing it on database-identity grounds would be
+    meaningless.  ``--expect-database`` stays a required argument in both
+    phases so every report names its target.
+    """
 
     url = make_url(settings.DATABASE_URL)
     if not url.drivername.startswith("postgresql"):
@@ -129,17 +198,37 @@ def _guard(args: argparse.Namespace) -> str | None:
     return None
 
 
-def _step_prechecks(engine: Any, min_free_bytes: int) -> dict[str, Any]:
+def _step_prechecks(
+    engine: Any,
+    min_free_bytes: int,
+    expect_revision: str,
+    expect_database: str,
+) -> dict[str, Any]:
     with engine.connect() as connection:
+        connected_database = connection.execute(text("SELECT current_database()")).scalar()
         current = _current_revision(connection)
-        head = _head_revision()
-        duplicates = [
+        # Count duplicate groups in SQL and fetch only a bounded sample: the
+        # old query pulled every duplicate group into Python before the
+        # report was truncated (AUD8-02).
+        duplicate_total = int(
+            connection.execute(
+                text(
+                    "SELECT COUNT(*) FROM ("
+                    "SELECT 1 FROM attempts WHERE session_id IS NOT NULL "
+                    "GROUP BY session_id HAVING COUNT(*) > 1"
+                    ") AS groups"
+                )
+            ).scalar()
+            or 0
+        )
+        duplicate_sample = [
             {"session_id": int(session_id), "attempt_count": int(count)}
             for session_id, count in connection.execute(
                 text(
                     "SELECT session_id, COUNT(*) FROM attempts "
                     "WHERE session_id IS NOT NULL "
-                    "GROUP BY session_id HAVING COUNT(*) > 1 ORDER BY session_id"
+                    "GROUP BY session_id HAVING COUNT(*) > 1 ORDER BY session_id "
+                    f"LIMIT {DUPLICATE_SAMPLE_LIMIT}"
                 )
             ).all()
         ]
@@ -148,22 +237,41 @@ def _step_prechecks(engine: Any, min_free_bytes: int) -> dict[str, Any]:
     # backup/maintenance procedure; release_check can only attest its own side.
     free_bytes = shutil.disk_usage("/").free
     report: dict[str, Any] = {
+        "current_database": connected_database,
+        "expect_database": expect_database,
         "current_revision": current,
-        "head_revision": head,
-        "duplicate_session_ids": _bounded(duplicates),
+        "expected_start_revision": expect_revision,
+        "head_revision": _head_revision(),
+        "duplicate_session_ids": _bounded_sample(duplicate_sample, duplicate_total),
         "free_bytes": int(free_bytes),
         "min_free_bytes": int(min_free_bytes),
     }
-    if duplicates:
+    if connected_database != expect_database:
+        raise _StepFailure(
+            f"connected to database {connected_database!r} but --expect-database named "
+            f"{expect_database!r}; the URL check passed, the server-side name did not "
+            "(AUD8-02)",
+            report,
+        )
+    if current != expect_revision:
+        raise _StepFailure(
+            f"the documented upgrade lane starts at revision {expect_revision!r} but the "
+            f"database is at {current!r}; point --expect-revision at the actual start "
+            "revision only after an explicit operator decision (AUD8-02)",
+            report,
+        )
+    if duplicate_total:
         raise _StepFailure(
             "duplicate attempts.session_id precheck failed; run the documented "
             "reconciliation (set the redundant attempt's session_id to NULL, never "
-            "merge scores) before upgrading"
+            "merge scores) before upgrading",
+            report,
         )
     if free_bytes < min_free_bytes:
         raise _StepFailure(
             f"only {free_bytes} bytes free on the application filesystem "
-            f"(minimum {min_free_bytes}); free space before upgrading"
+            f"(minimum {min_free_bytes}); free space before upgrading",
+            report,
         )
     return report
 
@@ -176,17 +284,28 @@ def _step_alembic_upgrade() -> dict[str, Any]:
 def _step_backfill_bank_snapshots(batch_size: int, max_unresolved: int) -> dict[str, Any]:
     import backfill_attempt_bank_snapshots as snapshot_backfill
 
+    # Dry-run first: a dry-run that would breach the threshold must stop the
+    # run *before* the real pass writes anything (AUD8-02).  ``max_unresolved``
+    # is always >= 0, so the gate can no longer be silently disabled.
     dry_run_report = snapshot_backfill.run(batch_size, 0, True)
+    if int(dry_run_report.get("unresolved", 0)) > max_unresolved:
+        raise _StepFailure(
+            f"dry-run bank-snapshot backfill would leave {dry_run_report['unresolved']} "
+            f"unresolved attempts (threshold {max_unresolved}); nothing was written - "
+            "resolve the attempts listed in dry_run.unresolved_ids first (AUD8-02)",
+            {"max_unresolved": max_unresolved, "stage": "dry_run", "dry_run": dry_run_report},
+        )
     real_report = snapshot_backfill.run(batch_size, 0, False)
-    report = {
+    report: dict[str, Any] = {
         "dry_run": dry_run_report,
         "run": real_report,
         "max_unresolved": max_unresolved,
     }
-    if max_unresolved >= 0 and real_report["unresolved"] > max_unresolved:
+    if int(real_report.get("unresolved", 0)) > max_unresolved:
         raise _StepFailure(
             f"bank-snapshot backfill left {real_report['unresolved']} unresolved attempts "
-            f"(threshold {max_unresolved}); review unresolved_ids in the report"
+            f"(threshold {max_unresolved}); review unresolved_ids in the report",
+            report,
         )
     return report
 
@@ -225,7 +344,9 @@ def _step_verify() -> dict[str, Any]:
     except json.JSONDecodeError:
         parsed = {"raw_output_bytes": len(captured.getvalue().encode())}
     if exit_code != 0:
-        raise _StepFailure("parity verifier reported differences; see the verifier report")
+        # The verifier report is already bounded (AUD5-05); keeping it in the
+        # failure payload makes the differences actionable (AUD8-02).
+        raise _StepFailure("parity verifier reported differences; see the verifier report", {"verifier": parsed})
     return {"verifier": parsed}
 
 
@@ -234,35 +355,127 @@ def _step_final_revision(engine: Any) -> dict[str, Any]:
         current = _current_revision(connection)
         head = _head_revision()
     if current != head:
-        raise _StepFailure(f"final revision check failed: current={current!r} head={head!r}")
+        raise _StepFailure(
+            f"final revision check failed: current={current!r} head={head!r}",
+            {"current_revision": current, "head_revision": head},
+        )
     return {"current_revision": current, "head_revision": head}
 
 
+def _step_api_reachable(base_url: str) -> dict[str, Any]:
+    """The unauthenticated API probe must be answered with 401 (AUD8-02)."""
+
+    url = base_url.rstrip("/") + "/questions"
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    started = time.perf_counter()
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - operator-provided URL
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    except OSError as exc:
+        raise _StepFailure(
+            f"backend API not reachable at {url}: {exc}; start the application containers first",
+            {"url": url},
+        ) from exc
+    report: dict[str, Any] = {
+        "url": url,
+        "status": int(status),
+        "expected_status": 401,
+        "seconds": round(time.perf_counter() - started, 3),
+    }
+    if int(status) != 401:
+        raise _StepFailure(
+            f"GET {url} returned {status}, expected 401: the unauthenticated probe "
+            "must be rejected by a healthy API",
+            report,
+        )
+    return report
+
+
+def _step_api_smoke(base_url: str) -> dict[str, Any]:
+    smoke_script = SCRIPT_DIR / "smoke-api.py"
+    if not smoke_script.exists():
+        raise _StepFailure(
+            "smoke-api.py is not installed next to release_check.py; the release image "
+            "must ship the full release toolset (AUD8-01)",
+            {"expected_path": str(smoke_script)},
+        )
+    if not os.environ.get("ADMIN_PASSWORD"):
+        raise _StepFailure(
+            "ADMIN_PASSWORD must be set for the API smoke step (the smoke creates its "
+            "own throwaway accounts and logs in as admin)",
+            {"base_url": base_url},
+        )
+    started = time.perf_counter()
+    try:
+        process = subprocess.run(
+            [sys.executable, str(smoke_script), "--base-url", base_url],
+            capture_output=True,
+            text=True,
+            timeout=SMOKE_TIMEOUT_SECONDS,
+            check=False,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise _StepFailure(
+            f"API smoke exceeded {SMOKE_TIMEOUT_SECONDS}s; treat the instance as unhealthy",
+            {"base_url": base_url, "timeout_seconds": SMOKE_TIMEOUT_SECONDS},
+        ) from exc
+    stdout_lines = (process.stdout or "").splitlines()
+    report: dict[str, Any] = {
+        "base_url": base_url,
+        "exit_code": int(process.returncode),
+        "seconds": round(time.perf_counter() - started, 3),
+        "stdout_tail": "\n".join(stdout_lines[-SMOKE_STDOUT_TAIL_LINES:])[-SMOKE_STDOUT_TAIL_CHARS:],
+    }
+    if process.returncode != 0:
+        stderr_lines = (process.stderr or "").splitlines()
+        raise _StepFailure(
+            f"API smoke failed with exit code {process.returncode}; see stdout_tail/stderr_tail",
+            {**report, "stderr_tail": "\n".join(stderr_lines[-SMOKE_STDOUT_TAIL_LINES:])[-SMOKE_STDOUT_TAIL_CHARS:]},
+        )
+    return report
+
+
 def run_release_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
-    refusal = _guard(args)
+    # The database guard only gates the database phase; the service phase
+    # never opens a database connection (see _guard).
+    refusal = _guard(args) if args.phase == PHASE_DATABASE else None
     if refusal is not None:
         return EXIT_GUARD_REFUSED, {
             "passed": False,
+            "phase": args.phase,
             "refusal": refusal,
             "expect_database": args.expect_database,
             "confirm_backup_taken": args.confirm_backup_taken,
         }
 
-    engine = create_engine(settings.DATABASE_URL)
+    engine: Any = None
     steps: list[dict[str, Any]] = []
     passed = True
     try:
-        plan = (
-            ("prechecks", lambda: _step_prechecks(engine, args.min_free_bytes)),
-            ("alembic_upgrade", _step_alembic_upgrade),
-            (
-                "backfill_attempt_bank_snapshots",
-                lambda: _step_backfill_bank_snapshots(args.batch_size, args.max_unresolved),
-            ),
-            ("backfill_answer_facts", lambda: _step_backfill_answer_facts(args.batch_size)),
-            ("verify_parity", _step_verify),
-            ("final_revision", lambda: _step_final_revision(engine)),
-        )
+        if args.phase == PHASE_DATABASE:
+            engine = create_engine(settings.DATABASE_URL)
+            plan = (
+                (
+                    "prechecks",
+                    lambda: _step_prechecks(engine, args.min_free_bytes, args.expect_revision, args.expect_database),
+                ),
+                ("alembic_upgrade", _step_alembic_upgrade),
+                (
+                    "backfill_attempt_bank_snapshots",
+                    lambda: _step_backfill_bank_snapshots(args.batch_size, args.max_unresolved),
+                ),
+                ("backfill_answer_facts", lambda: _step_backfill_answer_facts(args.batch_size)),
+                ("verify_parity", _step_verify),
+                ("final_revision", lambda: _step_final_revision(engine)),
+            )
+        else:
+            plan = (
+                ("api_reachable", lambda: _step_api_reachable(args.base_url)),
+                ("api_smoke", lambda: _step_api_smoke(args.base_url)),
+            )
         for name, function in plan:
             started = time.perf_counter()
             entry: dict[str, Any] = {"step": name}
@@ -272,6 +485,9 @@ def run_release_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             except _StepFailure as exc:
                 entry["status"] = "failed"
                 entry["reason"] = str(exc)
+                if exc.report:
+                    # Keep the pre-failure diagnostic payload actionable.
+                    entry["report"] = exc.report
                 passed = False
             except Exception as exc:  # the report must name any failure
                 entry["status"] = "failed"
@@ -282,19 +498,33 @@ def run_release_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             if not passed:
                 break  # fail-stop: no step runs after the first failure
     finally:
-        engine.dispose()
+        if engine is not None:
+            engine.dispose()
 
     report = {
         "passed": passed,
+        "phase": args.phase,
+        "phase_note": PHASE_NOTE if args.phase == PHASE_DATABASE else SERVICE_PHASE_NOTE,
         "steps": steps,
         "failed_step": next((entry["step"] for entry in steps if entry["status"] == "failed"), None),
         "expect_database": args.expect_database,
+        "expected_start_revision": args.expect_revision,
+        "build_commit": args.build_commit,
     }
     return (EXIT_OK if passed else EXIT_STEP_FAILED), report
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--phase",
+        choices=(PHASE_DATABASE, PHASE_SERVICE),
+        default=PHASE_DATABASE,
+        help=(
+            "database (default): migrations/backfills/parity against a stopped "
+            "application; service: health + API smoke against a started application"
+        ),
+    )
     parser.add_argument(
         "--expect-database",
         required=True,
@@ -303,7 +533,16 @@ def main() -> int:
     parser.add_argument(
         "--confirm-backup-taken",
         action="store_true",
-        help="attest a verified backup exists before migrating (required)",
+        help="attest a verified backup exists before migrating (required for --phase database)",
+    )
+    parser.add_argument(
+        "--expect-revision",
+        default=DEFAULT_EXPECTED_START_REVISION,
+        help=(
+            "exact Alembic revision the upgrade must start from (default "
+            f"{DEFAULT_EXPECTED_START_REVISION}); refusing other start points keeps "
+            "unverified upgrade paths out of the release lane (AUD8-02)"
+        ),
     )
     parser.add_argument("--batch-size", type=int, default=500)
     parser.add_argument(
@@ -315,27 +554,64 @@ def main() -> int:
     parser.add_argument(
         "--max-unresolved",
         type=int,
-        default=-1,
+        default=0,
         help=(
             "fail when the bank-snapshot backfill leaves more than this many "
-            "unresolved attempts; -1 (default) reports without failing"
+            "unresolved attempts; 0 (default) tolerates none - pass a positive "
+            "number only as an explicit, recorded risk acceptance (AUD8-02)"
         ),
+    )
+    parser.add_argument(
+        "--base-url",
+        type=str,
+        default=None,
+        help="API base URL for --phase service, e.g. http://backend:8000/api/v1",
+    )
+    parser.add_argument(
+        "--build-commit",
+        type=str,
+        default=os.environ.get("RELEASE_BUILD_COMMIT"),
+        help="build commit recorded in the report (defaults to RELEASE_BUILD_COMMIT)",
     )
     parser.add_argument(
         "--report-file",
         type=str,
         default=None,
-        help="also write the JSON report to this path",
+        help="also write the JSON report to this path; a failed write fails the run",
     )
     args = parser.parse_args()
     if not 1 <= args.batch_size <= 5000:
         parser.error("--batch-size must be between 1 and 5000")
+    if args.min_free_bytes < 0:
+        parser.error("--min-free-bytes must be non-negative")
+    if args.max_unresolved < 0:
+        parser.error(
+            "--max-unresolved must be >= 0: negative thresholds silently disable the "
+            "gate and are refused (AUD8-02)"
+        )
+    if not args.expect_revision.strip():
+        parser.error("--expect-revision must name the exact start revision")
+    if args.phase == PHASE_SERVICE and not args.base_url:
+        parser.error("--base-url is required for --phase service")
 
     exit_code, report = run_release_check(args)
-    rendered = json.dumps(report, ensure_ascii=False, indent=2, default=str)
-    print(rendered)
+
+    # A report that cannot be archived is a failed release step: the operator
+    # must never be left without the persisted evidence (AUD8-02).
+    report_file_error: str | None = None
     if args.report_file:
-        Path(args.report_file).write_text(rendered, encoding="utf-8")
+        try:
+            Path(args.report_file).write_text(
+                json.dumps(report, ensure_ascii=False, indent=2, default=str),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            report_file_error = f"{type(exc).__name__}: {exc}"
+    if report_file_error is not None:
+        report = {**report, "passed": False, "report_file_error": report_file_error}
+        exit_code = EXIT_STEP_FAILED
+
+    print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
     return exit_code
 
 
