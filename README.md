@@ -69,7 +69,9 @@ pnpm run dev
 
 ### 已有内网系统升级（保留原数据库）
 
-> **发布安全更新（Review9/Review10 施工成果，2026-09-16）**：`--phase service` 是**只读生产探针**（未认证 401 → 管理员纯读登录 → release-identity 实例身份绑定 → 语义断言的只读列表），完整 `smoke-api.py` 业务链只能在恢复出的隔离副本上运行。backend 与 release-check 复用同一镜像 tag；`release_check` 两个阶段都在**任何数据库访问之前**核验镜像内烧录的构建 commit（与 `--build-commit` 精确一致，`development`/`unknown`/非 40-hex 一律拒绝）；runner 强制消费迁移包 `manifest.json`（结构/worktree_dirty/全量 SHA-256/image ID/baked commit）；service 探针通过前 **frontend 不会启动**。一键入口 `scripts/release.ps1` / `scripts/release.sh` 保持失败即停。历史施工记录见 [`Review9AuditReport.md`](docs/requirements/Review9AuditReport.md)、[`Review10AuditReport.md`](docs/requirements/Review10AuditReport.md)。
+> **发布安全更新（Review9/Review10 施工成果，2026-09-16）**：`--phase service` 是**只读生产探针**（未认证 401 → 管理员纯读登录 → release-identity 实例身份绑定 → 语义断言的只读列表），完整 `smoke-api.py` 业务链只能在恢复出的隔离副本上运行。backend 与 release-check 复用同一镜像 tag；`release_check` 两个阶段都在**任何数据库访问之前**核验镜像内烧录的构建 commit（与 `--build-commit` 精确一致，`development`/`unknown`/非 40-hex 一律拒绝）。一键入口 `scripts/release.ps1` / `scripts/release.sh` 保持失败即停。历史施工记录见 [`Review9AuditReport.md`](docs/requirements/Review9AuditReport.md)、[`Review10AuditReport.md`](docs/requirements/Review10AuditReport.md)。
+
+> **发布安全更新（Review11 施工成果，2026-09-16）**：**生产 runner 永不构建镜像**——它只接受迁移包里 manifest 指定的、已 `docker load` 的不可变镜像，并同时核验 image ID（`docker image inspect {{.Id}}`）与镜像内 baked commit，之后全程 `--no-build` / `--pull never`；`-SkipBuild`/`--skip-build` 已移除（旧参数显式报错），开发构建不再属于发布入口。迁移包 `manifest.json` 升级为**版本化 Schema v1**（`schema_version=1`、固定四个 required artifacts、路径安全、`production_candidate=true`、backend 与 frontend 各自的 image 引用 + image ID + build commit、全量 SHA-256），由 Windows runner、Linux runner 与包级演练共用同一校验器；frontend 镜像也烧录 `/usr/share/nginx/html/release_build_commit.txt`。流量门禁升级为**先停 frontend，再以 `BACKEND_BIND_HOST=127.0.0.1` 启动 backend** 做只读探针（宿主/LAN 的 API 端口在验收前不可达），探针通过后才用默认绑定重建 backend 并开放 frontend。只读探针的**真实库零变化证据**由 `scripts/verify_probe_zero_change.sh` 在一次性隔离 PostgreSQL 上产出（自建 network/容器/数据库 → 真实执行 `release_check --phase service` → 前后 `pg_dump` 与全表行数逐字节比对 → 清理）。最新判定见 [`Review11AuditReport.md`](docs/requirements/Review11AuditReport.md)——**系统仍不可发布**，剩余阻断为 R11-S3 外部验收（线上 014 备份副本升级/恢复演练、Chromium/Edge/Chrome、混合容量、灰度/回滚与具名签字）。
 
 以下命令全部在“内网目标机器”的 PowerShell 中执行。示例假设原项目目录为 `C:/ExamPracticeSystem`、迁移包目录为 `C:/migration_package`；如果实际目录不同，只修改前两行路径。
 
@@ -190,10 +192,13 @@ docker compose run --rm --no-deps --pull never release-check uv run python scrip
 
 #### 8. 启动应用并完成服务阶段检查
 
-数据库阶段通过后**先只启动 backend**（探针走 Compose 内网；frontend 是局域网流量入口，验收通过前不启动）：
+数据库阶段通过后**先收回局域网入口**，再以只绑回环的方式启动探针用的 backend（frontend 是局域网流量入口，验收通过前不启动；backend 的宿主端口在验收前也不对 LAN 开放）：
 
 ~~~powershell
+docker compose stop frontend
+$env:BACKEND_BIND_HOST = "127.0.0.1"
 docker compose up -d --no-build backend
+Remove-Item Env:BACKEND_BIND_HOST
 docker compose ps
 docker compose logs --tail=100 backend
 ~~~
@@ -213,15 +218,16 @@ docker compose run --rm --no-deps --pull never release-check uv run python scrip
   --report-file $Report
 ~~~
 
-`--build-commit` 必填，取迁移包 manifest.json 的 `build_commit`，且与镜像内烧录值一致（缺失、非 40 位提交或不匹配退出 3）。`docker compose run` 没有 `--no-build` 标志，"禁止现场构建"由 `--pull never`（缺失镜像时直接失败，绝不拉取/构建）保证。退出码语义与数据库阶段相同。**探针通过后才启动前端**（局域网流量入口）：
+`--build-commit` 必填，取迁移包 manifest.json 的 `build_commit`，且与镜像内烧录值一致（缺失、非 40 位提交或不匹配退出 3）。`docker compose run` 没有 `--no-build` 标志，"禁止现场构建"由 `--pull never`（缺失镜像时直接失败，绝不拉取/构建）保证。退出码语义与数据库阶段相同。**探针通过后才切流**——backend 回到默认绑定，再开放前端（局域网流量入口）：
 
 ~~~powershell
+docker compose up -d --no-build backend
 docker compose up -d --no-build frontend
 ~~~
 
 之后用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用，再把系统交回业务使用。
 
-> **一键编排（推荐）**：以上 2～8 步可用 `.\scripts\release.ps1 -SkipBuild -PackageDir $PackageDir` 一键执行（manifest/镜像身份校验 → 自动备份 → database 阶段 → 只启动 backend → service 阶段 → 通过后启动 frontend），每一步都立即检查退出码，database 阶段失败绝不启动应用，service 阶段失败会把 backend 重新下线且 frontend 从未启动。
+> **一键编排（推荐）**：以上 2～8 步可用 `.\scripts\release.ps1 -PackageDir $PackageDir` 一键执行（manifest/双镜像身份校验 → 自动备份 → database 阶段 → 只绑回环启动 backend → service 阶段 → 通过后开放 backend/frontend），每一步都立即检查退出码，database 阶段失败绝不启动应用，service 阶段失败会把 backend 重新下线且 frontend 从未开放。生产 runner 不会构建镜像，只接受已 `docker load` 且与 manifest 记录的 image ID 一致的镜像。
 
 #### 9. 升级失败时
 
@@ -286,10 +292,14 @@ docker compose run --rm --no-deps --pull never release-check uv run python scrip
 # 退出码重置为 0，掩盖上游失败；`set -euo pipefail` 已保证任何一步失败立即中断。
 ~~~
 
-数据库阶段退出码为 0 才能继续。**先只启动 backend**，完成**严格只读**的服务阶段探针（与 Windows 版一致：身份绑定 + 零业务写入 + 响应语义断言；`--build-commit` 取迁移包 manifest.json 的 `build_commit`），通过后才启动 frontend：
+数据库阶段退出码为 0 才能继续。**先收回局域网入口**（frontend 无条件停止），再以**只绑回环**的方式启动探针用的 backend，完成**严格只读**的服务阶段探针（与 Windows 版一致：身份绑定 + 零业务写入 + 响应语义断言；`--build-commit` 取迁移包 manifest.json 的 `build_commit`），通过后才切流：
 
 ~~~bash
-docker compose up -d --no-build backend
+# 1) 探针前，局域网入口必须关闭（含"前端本来就在运行"的情况）
+docker compose stop frontend
+
+# 2) 探针 backend 只绑 127.0.0.1：宿主/LAN 的 8000 在验收前不可达
+BACKEND_BIND_HOST=127.0.0.1 docker compose up -d --no-build backend
 docker compose ps
 docker compose logs --tail=100 backend
 
@@ -302,11 +312,12 @@ docker compose run --rm --no-deps --pull never release-check uv run python scrip
   --base-url http://backend:8000/api/v1 \
   --report-file "$REPORT"
 
-# 探针通过后才开放局域网流量入口
+# 3) 探针通过后才切流：backend 回到默认绑定，frontend 开放
+docker compose up -d --no-build backend
 docker compose up -d --no-build frontend
 ~~~
 
-服务阶段也通过后，用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用。Linux 上推荐直接使用一键编排入口：`bash scripts/release.sh --skip-build --package-dir "$PACKAGE_DIR"`（`set -euo pipefail`，每步失败即停；manifest 校验通过前不停机也不备份，service 探针通过前不启动 frontend）。
+服务阶段也通过后，用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用。Linux 上推荐直接使用一键编排入口：`bash scripts/release.sh --package-dir "$PACKAGE_DIR"`（`set -euo pipefail`，每步失败即停；manifest 校验通过前不停机也不备份，service 探针通过前不开放任何局域网流量）。生产 runner 不会构建镜像，只接受已 `docker load` 且与 manifest 记录的 image ID 一致的镜像。
 
 如果当前用户不在 docker 用户组，备份命令也要使用 sudo bash ...，并给每条 docker compose/docker load 命令加 sudo；不要只给最后的 up 命令加 sudo。
 

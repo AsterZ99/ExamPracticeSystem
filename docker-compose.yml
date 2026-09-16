@@ -61,14 +61,21 @@ services:
       UPLOAD_MAX_ROWS: ${UPLOAD_MAX_ROWS:-100000}
       TZ: Asia/Shanghai
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      # AUD11-03：探针阶段 runner 用 BACKEND_BIND_HOST=127.0.0.1 启动，
+      # 使 API 在 service 验收通过前不对局域网开放；验收后才用默认 0.0.0.0 重建。
+      - "${BACKEND_BIND_HOST:-0.0.0.0}:${BACKEND_PORT:-8000}:8000"
     depends_on:
       db:
         condition: service_healthy
     restart: unless-stopped
 
   frontend:
-    build: ./frontend
+    image: exampracticesystem-frontend:${RELEASE_IMAGE_TAG:-latest}
+    build:
+      context: ./frontend
+      args:
+        # AUD11-02：与 backend 一样烧录构建身份，manifest 与 runner 都要核验。
+        RELEASE_BUILD_COMMIT: ${RELEASE_BUILD_COMMIT:-development}
     logging: *default-logging
     ports:
       - "4074:80"

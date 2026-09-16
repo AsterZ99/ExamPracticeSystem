@@ -2,7 +2,17 @@
 
 本文档记录局域网考试练习系统的后续优化方向，供后续 AI 或人工开发按单任务拆分实现。
 
-> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`Review10AuditReport.md`](./Review10AuditReport.md) 为准——系统仍**不可发布**，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`，AI 接入冻结。Q41～Q44 已代码侧关闭（R10-S0～S2：写前 baked commit guard、manifest 机器级强制、runner 路径/流量门禁、probe 语义断言）；剩余阻断收敛为 R10-S3 外部验收（真实迁移包在线上 014 备份副本演练、Chromium/Edge/Chrome、混合容量、灰度/回滚与具名签字）。下文历史段落冲突时，以本块和 Review10 为准。
+> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`Review11AuditReport.md`](./Review11AuditReport.md) 为准——系统仍**不可发布**，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`，AI 接入冻结。Q45～Q48 已代码侧关闭（R11-S0～S2：生产 runner 禁 build、版本化 manifest 与 backend+frontend 双身份、探针前全流量隔离、PowerShell 动态故障注入）；剩余阻断为 R11-S3 外部验收（最终不可变包在线上 014 备份副本演练、Chromium/Edge/Chrome、混合容量、灰度/回滚与具名签字）。下文历史段落冲突时，以本块和 Review11 为准。
+
+## 2026-09-16 第十一轮发布不可变性纠偏
+
+- 撤回“Q41～Q44 已代码侧关闭、只剩 R10-S3”的判断：runner 默认在校验旧镜像后重新 build，构建结果不再比对 manifest image ID，任意目标机源码可被重标正确 commit 后进入 database phase。
+- manifest 只校验已列出的文件，不强制四个 required artifacts、production candidate 或完整 image 字段；NoArchive 可生成生产候选，NoBuild 只绑定 backend，陈旧 frontend 无法被拒绝。
+- frontend 延迟启动成果保留，但 backend 8000 在探针前已发布；service-only 分支也不会先停止已有 frontend。
+- bash 动态失败注入成果保留；PowerShell 仍只有字符串静态断言且维护另一套宽松 manifest 逻辑。
+- 最短顺序：R11-S0 正式车道禁 build/只认已验 image ID → R11-S1 严格 manifest 与双应用镜像身份 → R11-S2 全流量隔离与 PowerShell 动态测试 → R11-S3 生产副本/浏览器/容量/恢复签字。
+
+---
 
 ## 2026-09-16 第十轮发布产物完整性纠偏
 
@@ -657,6 +667,46 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 **建议方案**：在真实隔离 PostgreSQL 上比较 probe 前后业务表、题库排序/默认值和用户安全字段快照；改用有界摘要或限制列表，并强制断言未截断、管理员身份和 `health.status=healthy`。
 
 **处置（R10-S2，2026-09-16，代码侧关闭；真实库快照归 R10-S3）**：`_probe_request` 对截断 body 打 `body_truncated` 标记；`_step_probe_read_only` 升级为语义断言——响应未截断、`/users/me` 必须管理员身份、`/about/health` 必须 `status=healthy`、`/banks` 必须为 JSON 列表且 ≤ `PROBE_MAX_BANKS`（100），任一不满足即 fail。新增 ProbeResponseSemanticsTests 5 项（happy path 语义记录 + degraded/non-admin/truncated/超界各反向分支）。真实隔离 PostgreSQL 前后快照比较需要完整应用栈，归入 R10-S3 外部验收执行。
+
+### Q45: runner 校验后重建使错误内容可冒充正确 commit（P0，新增，2026-09-16）
+
+**现象**：两个 runner 都先验证当前 backend 镜像，随后在默认非 SkipBuild 路径执行 `docker compose build` 覆盖同一 tag；image ID 只在 SkipBuild 路径比较，build 后直接进入 database phase。
+
+**诊断**：runner 把 manifest commit 烧进目标机当前源码。源码未正确解包、被修改或与 source archive 不同时，错误镜像仍携带正确 baked commit，release-check 写前 guard 无法分辨并会执行迁移。现有动态测试固定走 `--skip-build`，没有覆盖默认路径。
+
+**建议方案**：生产 runner 强制 SkipBuild/`--pull never`，只接受已 load 且 image ID 精确匹配的导出镜像；在线 build 移到非生产开发入口。补 build 后身份不同则 database 零调用的反向测试。
+
+**处置（R11-S0，2026-09-16，代码侧关闭）**：两个生产 runner 彻底删除构建能力——`release.ps1` 去掉 `-SkipBuild` 与 `$env:RELEASE_BUILD_COMMIT` 注入，`release.sh` 去掉 `SKIP_BUILD` 分支（旧 `--skip-build` 显式退出 2）。runner 从 manifest 的 `backend_image`/`frontend_image` 解析 tag 并导出 `RELEASE_IMAGE_TAG`，使 compose 实际运行的镜像就是被验证的镜像；`docker image inspect --format {{.Id}}` 与镜像内 baked commit 双重比对，`up --no-build` + `run --pull never` 贯穿全程，身份不符时在任何 `compose stop`/`compose run` 之前中止。开发构建仍由 `verify_release_image.py`（构建侧门禁，非生产入口）承担。反向测试：bash 与 PowerShell 各断言 backend/frontend image ID 错配、baked commit 陈旧时 `compose run` 零调用；静态钉「无 `compose build`」。
+
+### Q46: manifest 未强制完整发布 Schema 与 frontend 身份（P1，新增，2026-09-16）
+
+**现象**：校验器只哈希 `artifacts` 中已列出的文件，不要求 source/backend/frontend/postgres 四项，不拒绝空 image ID 或 `production_candidate=false`；NoArchive 仍可标为生产候选，NoBuild 只验证 backend commit。
+
+**诊断**：不完整包、缺源码包或当前 backend + 陈旧 frontend 的拼装包可以通过。PowerShell runner 又复制了一套更宽松的内联校验；包级 drill 只 load backend。
+
+**建议方案**：版本化 schema、固定 required artifacts、安全 basename、production candidate 和 backend/frontend image ID/commit 全部强制；NoArchive 禁止生产，NoBuild 验双镜像；三个入口共用校验器并实际消费两份应用 tar。
+
+**处置（R11-S1，2026-09-16，代码侧关闭）**：`verify_release_manifest.py` 重写为版本化 Schema v1，强制 `schema_version=1`、固定四个 required artifacts（多一个少一个都拒）、artifact 名路径安全、`worktree_dirty=false`、`production_candidate=true`、backend/frontend 非空引用与 `sha256:<64hex>` image ID、`frontend_build_commit==build_commit`、全量 SHA-256；单测 17 项覆盖全部分支。`export-images.ps1` 写 `schema_version`/`frontend_image`/`frontend_image_id`/`frontend_build_commit`，frontend tar 改用 manifest tag，构建后重新核验两个镜像，`-NoArchive` 记 `production_blockers=[no_source_archive]` 且 `production_candidate=false`，`-NoBuild` 校验两个应用镜像。两个 runner 与包级 drill 全部改用该单一校验器（不再有宽松内联实现）；drill 实际 `docker load` 并核验 backend+frontend 两份真实 tar。`verify_release_image.py` 增加 `--frontend-image`。
+
+### Q47: service 探针前仍有 backend 8000 与已有 frontend 流量（P1，新增，2026-09-16）
+
+**现象**：Compose backend 始终发布宿主机 8000；runner 启动 backend 后才做 probe。单独 service 分支不会先停止已有 frontend，故“frontend 从未启动”只对刚执行完 database 的初始状态成立。
+
+**诊断**：局域网可绕过 4074 直接访问 API；service-only 重跑期间已有前端也可继续请求。测试只断言命令文本顺序，没有模拟初始运行状态或端口可达性。
+
+**建议方案**：发布探针 backend 使用不发布宿主端口的 Compose override；service 分支先停止 frontend；补已有 frontend 与 8000 不可达的动态验收。
+
+**处置（R11-S2，2026-09-16，代码侧关闭）**：compose backend 端口改为 `${BACKEND_BIND_HOST:-0.0.0.0}:${BACKEND_PORT:-8000}:8000`；service 分支无条件先 `docker compose stop frontend`，探针 backend 以 `BACKEND_BIND_HOST=127.0.0.1` 启动（探针走 Compose 内网，宿主/LAN 的 8000 在验收前不可达），验收通过后才以默认绑定重建 backend 并启动 frontend，失败立即 `stop backend frontend`。静态钉四段顺序（stop frontend < 回环 up backend < `--base-url` 探针 < 默认 up backend < up frontend）；动态车道同时记录 `BACKEND_BIND_HOST` 的探针期 `127.0.0.1` 与切流后 `<unset>`，并新增「单独 service 阶段且前端已在运行」场景。另新增 `scripts/verify_probe_zero_change.sh`（AC-R11-08）：自建 network/容器/数据库 → lifespan 迁移到 030 并播种管理员 → 清除强制改密 → `pg_dump`+全表行数快照 → 真实执行只读探针 → 重新快照比对；本机实跑 `DRILL_RESULT=PASS`（探针退出 0、`passed=true`，数据库归一化后逐字节相同）。
+
+### Q48: PowerShell runner 缺少动态失败分支证据（P2，新增，2026-09-16）
+
+**现象**：动态 fake docker/python/backup 测试只执行 bash runner；PowerShell 只有字符串静态断言，而且没有复用 Python manifest 校验器。
+
+**诊断**：Windows 是当前主要施工环境，静态包含某个字符串不能证明实际参数解析、退出码传播、已有服务状态和 build 后替换路径正确。
+
+**建议方案**：收敛共享校验器，为 `release.ps1` 增加可注入命令 shim，动态覆盖 manifest/backup/database/service/build identity 失败及已有 frontend 场景。
+
+**处置（R11-S2，2026-09-16，代码侧关闭）**：manifest 判定已收敛为 `verify_release_manifest.py` 单点（Windows/Linux/drill 共用）。新增 `PowerShellRunnerDynamicTests`：临时项目携带真实 `release.ps1`，PATH 前置假 `docker.cmd`（转发到 `docker_shim.py`）、假 `python.cmd`、假 `backup.ps1`，真实执行脚本并记录每次 docker 调用，覆盖 happy、service-only（前端已运行）、manifest 失效、backup 失败、database 失败、service 失败、backend/frontend image ID 错配、baked commit 陈旧；`Get-PythonInterpreter` 的 Store 空壳探测也在该路径上被真实走到（只提供 `python.cmd`，`py`/`python` 缺失时逐级回退）。
 
 
 

@@ -1,7 +1,30 @@
 # DEVELOPMENT.md  
 开发文档 – 局域网考试练习系统
 
-> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`requirements/Review10AuditReport.md`](./requirements/Review10AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R9 的生产只读 service probe、单镜像设计和 Q31 SQL 下推成果保留；但 database phase 在写入前不核验镜像 baked commit，manifest/package 未被 runner 强制验证，外置路径与 frontend 流量门禁也未闭环。下文历史结论冲突时以本块为准。
+> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 升级为版本化 Schema v1 并强制 backend+frontend 双身份、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
+
+---
+
+## 2026-09-16 第十一轮发布不可变性约束（R11-S0～S2 已施工）
+
+- 生产 runner（`scripts/release.ps1` / `scripts/release.sh`）**没有任何构建路径**：`-SkipBuild` / `SKIP_BUILD` 已删除，旧 `--skip-build` 显式退出 2。runner 从 manifest 的 `backend_image`/`frontend_image` 解析 tag 并导出 `RELEASE_IMAGE_TAG`，使 compose 实际运行的镜像就是被验证的镜像；每次启动前做 `docker image inspect --format {{.Id}}` + 镜像内 baked commit 双重比对，不符即在任何 `compose stop`/`compose run` 之前中止。
+- `scripts/verify_release_manifest.py` 是 manifest 的**唯一**判定（版本化 Schema v1）：固定四个 required artifacts（多一个少一个都拒）、路径安全 basename、`worktree_dirty=false`、`production_candidate=true`、backend/frontend 非空引用 + `sha256:<64hex>` image ID、`frontend_build_commit==build_commit`、全量 SHA-256。Windows runner、Linux runner 与包级 drill 共用它，不得再写内联副本。
+- `export-images.ps1` 写 `schema_version`/`frontend_image`/`frontend_image_id`/`frontend_build_commit`；frontend tar 使用 manifest 记录的 tag（不再硬编码 `:latest`）；构建后重新核验两个镜像；`-NoArchive` 记 `production_blockers` 且 `production_candidate=false`；`-NoBuild` 校验两个应用镜像。包级演练必须实际 `docker load` 并核验 backend+frontend 两份真实 tar。
+- 流量门禁：service 分支无条件先 `docker compose stop frontend`；探针 backend 以 `BACKEND_BIND_HOST=127.0.0.1` 启动（compose ports 为 `${BACKEND_BIND_HOST:-0.0.0.0}:${BACKEND_PORT:-8000}:8000`），宿主/LAN 的 API 端口在验收前不可达；验收通过后才回到默认绑定并启动 frontend，失败立即 `stop backend frontend`。
+- 测试要求：bash 与 PowerShell 两条动态车道都必须**真实执行** runner 并记录 docker 调用序列；PowerShell 车道以假 `docker.cmd`→`docker_shim.py`、假 `backup.ps1`、假 `python.cmd` 覆盖 happy、service-only（前端本来就在运行）、manifest 失效、backup 失败、database 失败、service 失败、image ID 错配与 baked commit 陈旧。
+- 只读探针的**真实库证据**由 `scripts/verify_probe_zero_change.sh` 产生：它自建 network/容器/数据库（库名必须含隔离标识，否则 exit 3），`pg_dump`（归一化 PostgreSQL 16.10+ 的随机 `\restrict` 会话令牌）+ 全表行数前后比对，结束即清理。该脚本只允许指向一次性隔离库，禁止改指向业务库。
+- 剩余阻断为 R11-S3：最终不可变包在线上 014 备份副本的升级/恢复演练、Chromium 核心链与 Edge/Chrome 安装版 smoke、混合容量、灰度/回滚与具名签字。
+
+---
+
+## 2026-09-16 第十一轮发布不可变性约束
+
+- 生产 runner 禁止在目标机 build。正式车道只能使用 export/package drill 已验证的镜像：load 后 image ID 与 baked commit 必须同时匹配 manifest，后续全程 `--no-build`/`--pull never`。
+- baked commit 只能作为身份的一部分，不能给任意工作树重标后当作内容证明。任何开发 build 模式必须与生产入口分离，并在 build 后重新验证；不得直接进入 database phase。
+- manifest 必须有版本化 schema，并强制 `production_candidate=true`、固定 required artifacts、安全 basename、backend/frontend 非空 image 引用、image ID 与 build commit。`-NoArchive` 不得生成生产候选，`-NoBuild` 必须验证两个应用镜像。
+- Windows/Linux runner 与 package drill 必须复用同一 manifest 判定，不得分别维护宽松内联实现；PowerShell 需具备与 bash 等价的动态失败注入证据。
+- service 验收前不只要停止 frontend，还要阻断 backend 宿主机/LAN 端口；单独 service 分支也必须先收回已有 frontend 流量，再启动仅 Compose 内网可达的 backend 探针。
+- 完成 R11-S0～S2 后，仍须使用最终不可变包完成线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复、灰度与具名签字；稳定发布后再开始 AI 接入。
 
 ---
 

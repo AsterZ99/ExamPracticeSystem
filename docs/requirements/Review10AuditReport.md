@@ -2,6 +2,8 @@
 
 最后更新：2026-09-16
 
+> **后续审查更新**：本报告 §9 的施工成果已由 [`Review11AuditReport.md`](./Review11AuditReport.md) 复核。release-check 写前 baked commit guard、当前真实包和 probe 语义成果保留，但“R10-S0～S2 已关闭、只剩外部验收”的结论撤回：默认 runner 在校验后重新 build 并替换镜像，manifest 完整 schema/frontend 身份和全部流量门禁仍需 R11-S0～S2 修复。当前发布判定以 Review11 为准。
+
 ## 1. 审查目标与结论
 
 本轮以提交 `4f51f40 fix(review9): read-only service probe, single-image offline package, fail-stop runner`（基线 `cf67f7a`）为对象，复核 Review9 的 R9-S0～S2 施工关闭结论，重点检查“错误产物能否在写生产数据库之前被拒绝”。

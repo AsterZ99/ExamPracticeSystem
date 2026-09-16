@@ -1,32 +1,39 @@
 ﻿<#
 .SYNOPSIS
-    内网目标机一键发布编排（AUD9-02/03 + AUD10-01/02/03）：包校验 → 备份 → database phase
-    → 启动 backend → service phase → 开放 frontend。任一步非零退出立即停止。
+    内网目标机一键发布编排（AUD9-02/03、AUD10-01/02/03、AUD11-01/02/03）：
+    manifest 校验 → 镜像身份核验 → 备份 → database phase → 启动只绑回环的
+    backend → service phase → 打开 backend/frontend。任一步非零退出立即停止。
 .DESCRIPTION
     机器级失败即停：每个 docker/脚本步骤后立即检查退出码，非零 throw，
     不依赖 $ErrorActionPreference 对原生命令的默认行为（它不会把非零退出码变成异常）。
 
-    AUD10-01：构建前显式设置 $env:RELEASE_BUILD_COMMIT（compose 的 build arg 读的是
-    环境变量），并在 finally 恢复原值——否则联机构建烧录的恒为 development。
-    AUD10-02：manifest 成为可执行门禁——发布前校验结构、worktree_dirty 拒绝、
-    全部 artifact 的 SHA-256；-SkipBuild（离线目标机）还必须比对镜像 ID；
-    load/build 完成后读取镜像内 baked commit 必须等于 manifest 的 build_commit。
-    AUD10-03：manifest 路径显式可得（-ManifestPath / -PackageDir），不再回退
-    本机 git 提交查询；-ReportDir 通过 RELEASE_REPORTS_DIR 传给 compose，
-    报告目录与 Compose volume 严格一致；流量门禁——service 探针通过前只启动
-    backend（探针走 Compose 内网），frontend 在验收通过后才启动/对局域网开放。
+    AUD11-01（P0）：**生产车道永不 build**。本入口只接受 manifest 指定的、已经
+    docker load 的不可变镜像：image ID 与镜像内 baked commit 必须同时等于
+    manifest 记录，之后全程 --no-build / --pull never。旧版本会先验证旧镜像、
+    再用目标机当前源码调用 compose 的构建子命令覆盖同一 tag——那等于把 manifest
+    commit 主动烧进任意工作树，release_check 的写前身份 guard 因此形同虚设。
+    开发构建不属于本入口；构建侧门禁见 scripts/verify_release_image.py。
 
-    用法（在原 Compose 项目目录、迁移包已解包后）:
-        .\scripts\release.ps1                                          # 全流程（含 build；联机机）
-        .\scripts\release.ps1 -SkipBuild                               # 离线目标机：镜像已 docker load
-        .\scripts\release.ps1 -Phase service                           # 只重跑 service 阶段
-        .\scripts\release.ps1 -PackageDir D:\pkg\migration_package     # 外置迁移包目录
+    AUD11-02（P1）：包身份判定收敛到 scripts/verify_release_manifest.py 这一个
+    版本化校验器（schema_version=1、固定 required artifacts、production
+    candidate、路径安全、backend+frontend 双镜像 ID/commit）。Windows 与 Linux
+    runner 不再各自维护一份宽松的内联实现。manifest 里的镜像引用还会被解析成
+    RELEASE_IMAGE_TAG 交给 compose，保证"被验证的镜像"就是"实际运行的镜像"。
+
+    AUD11-03（P1）：流量门禁。service 分支无条件先停 frontend；探针用的 backend
+    以 BACKEND_BIND_HOST=127.0.0.1 启动，宿主/LAN 的 API 端口在验收通过前不可达；
+    验收通过后才用默认绑定重建 backend 并启动 frontend。
+
+    用法（在原 Compose 项目目录、迁移包已解包且镜像已 load 后）:
+        .\scripts\release.ps1                               # 全流程（只 load，不 build）
+        .\scripts\release.ps1 -Phase service                # 只重跑 service 阶段
+        .\scripts\release.ps1 -PackageDir D:\pkg\migration_package
+        .\scripts\release.ps1 -ReportDir D:\reports
 #>
 
 param(
     [ValidateSet("all", "database", "service")]
     [string]$Phase = "all",
-    [switch]$SkipBuild,
     [string]$PackageDir = "",
     [string]$ManifestPath = "",
     [string]$BuildCommit = "",
@@ -38,15 +45,83 @@ $Start = Get-Date
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $ProjectRoot
 
+# 镜像内烧录的构建身份文件（AUD11-02：两个应用镜像都要能被独立核验）。
+$BackendCommitFile = "/app/release_build_commit.txt"
+$FrontendCommitFile = "/usr/share/nginx/html/release_build_commit.txt"
+$BackendRepoPrefix = "exampracticesystem-backend:"
+$FrontendRepoPrefix = "exampracticesystem-frontend:"
+
 function Assert-LastExit([string]$Step) {
     if ($LASTEXITCODE -ne 0) { throw "FAIL-STOP at step '$Step' (exit code $LASTEXITCODE)" }
 }
 
-# 读取镜像内烧录的构建 commit（AUD10-01/02）。
-function Get-BakedCommit([string]$Image) {
-    $value = docker run --rm --entrypoint /bin/sh $Image -c "cat /app/release_build_commit.txt"
+# AUD11-04：Windows 上 PATH 里的 `python` 常常是 Microsoft Store 空壳（静默
+# exit 1、没有任何输出），直接调用只会得到一个无法诊断的失败。逐个候选真实
+# 执行一次探针，只有打印出令牌的才算可用；都不行就明确拒绝并指向 Linux runner。
+# 返回 @{ Exe = <路径或命令名>; Prefix = @(<前置参数>) }。
+function Get-PythonInterpreter {
+    $candidates = New-Object System.Collections.ArrayList
+    $venvPython = Join-Path $ProjectRoot "backend\.venv\Scripts\python.exe"
+    if (Test-Path $venvPython) { [void]$candidates.Add(@{ Exe = $venvPython; Prefix = @() }) }
+    [void]$candidates.Add(@{ Exe = "py"; Prefix = @("-3") })
+    [void]$candidates.Add(@{ Exe = "python"; Prefix = @() })
+    foreach ($candidate in $candidates) {
+        $exe = $candidate.Exe
+        if (-not (Test-Path $exe) -and -not (Get-Command $exe -ErrorAction SilentlyContinue)) {
+            continue
+        }
+        $previousEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $probe = & $exe @($candidate.Prefix + @("-c", "print('RELEASE_PY_OK')")) 2>$null
+        } catch {
+            $probe = $null
+        } finally {
+            $ErrorActionPreference = $previousEap
+        }
+        if ($LASTEXITCODE -eq 0 -and ("$probe").Trim() -eq "RELEASE_PY_OK") { return $candidate }
+    }
+    throw "FAIL-STOP: no working Python 3 interpreter found (tried backend\.venv\Scripts\python.exe, py -3, python); run scripts/release.sh on a Linux host instead (AUD11-04)"
+}
+
+# 读取镜像内烧录的构建 commit（AUD10-01/02；AUD11-02 扩展到 frontend）。
+function Get-BakedCommit([string]$Image, [string]$CommitFile) {
+    $value = docker run --rm --entrypoint /bin/sh $Image -c "cat $CommitFile"
     if ($LASTEXITCODE -ne 0) { return "" }
     return ("$value").Trim()
+}
+
+# AUD11-01：镜像必须已 load，且 image ID 与 baked commit 都对上 manifest。
+# image ID 比对是这里的核心——仅有 baked commit 无法证明镜像内容来自这个 commit。
+function Assert-ImageIdentity([string]$Role, [string]$Image, [string]$ExpectedId, [string]$CommitFile) {
+    $null = docker image inspect $Image
+    if ($LASTEXITCODE -ne 0) {
+        throw "FAIL-STOP: $Role image $Image is not loaded; the production lane never builds - docker load the package tar first (AUD11-01)"
+    }
+    $actualId = (docker image inspect --format "{{.Id}}" $Image)
+    Assert-LastExit "docker image inspect --format {{.Id}} $Image"
+    if ($actualId.Trim() -ne $ExpectedId) {
+        throw "FAIL-STOP: $Role image $Image has id $($actualId.Trim()) but the manifest names $ExpectedId; refusing to release different content under a verified identity (AUD11-01)"
+    }
+    $baked = Get-BakedCommit $Image $CommitFile
+    if ($baked -ne $BuildCommit) {
+        throw "FAIL-STOP: $Role image $Image was baked for commit '$baked' but the manifest names '$BuildCommit'; refusing to release a stale/wrong image (AUD11-01)"
+    }
+    Write-Host "[release] image identity verified: $Role $Image @ $baked"
+}
+
+# 从 manifest 的镜像引用解析 tag（AUD11-01/02）：compose 用 RELEASE_IMAGE_TAG
+# 选择实际运行的镜像，因此被验证的引用必须就是即将运行的那个引用。
+function Get-ImageTag([string]$ImageRef, [string]$RepoPrefix) {
+    if (-not $ImageRef) { throw "FAIL-STOP: manifest has no image reference for '$RepoPrefix' (AUD11-02)" }
+    if (-not $ImageRef.StartsWith($RepoPrefix)) {
+        throw "FAIL-STOP: manifest image '$ImageRef' is not a $RepoPrefix image (AUD11-02)"
+    }
+    $tag = $ImageRef.Substring($RepoPrefix.Length)
+    if (-not $tag -or $tag.Contains("/")) {
+        throw "FAIL-STOP: manifest image '$ImageRef' carries an unusable tag (AUD11-02)"
+    }
+    return $tag
 }
 
 if (-not $PackageDir) { $PackageDir = Join-Path $ProjectRoot "migration_package" }
@@ -57,30 +132,23 @@ New-Item -ItemType Directory -Force -Path $ReportDir | Out-Null
 $env:RELEASE_REPORTS_DIR = ($ReportDir -replace '\\', '/')
 $Stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 
-# --- 0. 包身份门禁（AUD10-02）：manifest 强制、SHA-256 全量校验，先于任何停机/写库 ---
+# --- 0. 包身份门禁（AUD11-02）：单一校验器强制 schema/required artifacts/
+#        production candidate/路径安全/SHA-256/backend+frontend 双身份；
+#        先于任何停机、备份或写库。 ---
 if (-not (Test-Path $ManifestPath)) {
-    throw "FAIL-STOP: manifest not found: $ManifestPath - the release lane refuses to guess the build identity (AUD10-02)"
+    throw "FAIL-STOP: manifest not found: $ManifestPath - the release lane refuses to guess the build identity (AUD11-02)"
 }
-$manifest = Get-Content $ManifestPath -Raw | ConvertFrom-Json
-if (-not $manifest.build_commit) { throw "FAIL-STOP: manifest has no build_commit (AUD10-02)" }
-if ($manifest.worktree_dirty) {
-    throw "FAIL-STOP: the package manifest says worktree_dirty=true; a dirty-worktree export is never a production candidate (AUD10-02)"
-}
+$python = Get-PythonInterpreter
+$validator = Join-Path $ProjectRoot "scripts\verify_release_manifest.py"
+$manifestJson = & $python.Exe @($python.Prefix + @($validator, $ManifestPath))
+Assert-LastExit "verify_release_manifest.py (schema/required artifacts/SHA-256/image identity)"
+$manifest = ("$manifestJson" | ConvertFrom-Json)
+if (-not $manifest.build_commit) { throw "FAIL-STOP: manifest validation returned no build_commit (AUD11-02)" }
 if ($BuildCommit -and $BuildCommit -ne $manifest.build_commit) {
-    throw "FAIL-STOP: -BuildCommit $BuildCommit does not match manifest build_commit $($manifest.build_commit) (AUD10-02)"
+    throw "FAIL-STOP: -BuildCommit $BuildCommit does not match manifest build_commit $($manifest.build_commit) (AUD11-02)"
 }
 $BuildCommit = $manifest.build_commit
-foreach ($prop in $manifest.artifacts.PSObject.Properties) {
-    $artifactPath = Join-Path (Split-Path -Parent $ManifestPath) $prop.Name
-    if (-not (Test-Path $artifactPath)) {
-        throw "FAIL-STOP: manifest artifact missing: $($prop.Name) (AUD10-02)"
-    }
-    $actual = (Get-FileHash $artifactPath -Algorithm SHA256).Hash.ToLower()
-    if ($actual -ne ($prop.Value).ToLower()) {
-        throw "FAIL-STOP: SHA-256 mismatch for $($prop.Name); the package is corrupted or was tampered with (AUD10-02)"
-    }
-}
-Write-Host "[release] 0/5 package verified against manifest ($($manifest.artifacts.PSObject.Properties.Name.Count) artifacts)"
+Write-Host "[release] 0/5 package verified: schema v$($manifest.schema_version), $($manifest.artifacts_verified) artifacts, backend+frontend identity"
 Write-Host "[release] build commit: $BuildCommit"
 
 # --- 目标实例：从本机 .env 读（不用开发机 .env） ---
@@ -94,24 +162,18 @@ $DbName = $envMap["POSTGRES_DB"]
 if (-not $DbName) { throw "POSTGRES_DB missing in .env; refusing to guess the target database" }
 Write-Host "[release] target database: $DbName"
 
-# --- 镜像身份（AUD10-01/02）：镜像存在、镜像内 baked commit == manifest commit；
-#     离线目标机（-SkipBuild，镜像来自 load）还必须比对镜像 ID ---
-$ImageTag = if ($env:RELEASE_IMAGE_TAG) { $env:RELEASE_IMAGE_TAG } else { "latest" }
-$BackendImage = "exampracticesystem-backend:$ImageTag"
-$null = docker image inspect $BackendImage
-if ($LASTEXITCODE -ne 0) { throw "FAIL-STOP: image $BackendImage not present; build or docker load it first" }
-if ($SkipBuild -and $manifest.backend_image_id) {
-    $imageId = docker image inspect --format "{{.Id}}" $BackendImage
-    Assert-LastExit "docker image inspect $BackendImage"
-    if ($imageId.Trim() -ne $manifest.backend_image_id) {
-        throw "FAIL-STOP: loaded image id $imageId does not match manifest backend_image_id $($manifest.backend_image_id) (AUD10-02)"
-    }
+# --- 镜像身份（AUD11-01/02）：manifest 决定 compose 实际运行的 tag，
+#     两个应用镜像都必须已 load，且 image ID 与 baked commit 与 manifest 一致 ---
+$BackendTag = Get-ImageTag $manifest.backend_image $BackendRepoPrefix
+$FrontendTag = Get-ImageTag $manifest.frontend_image $FrontendRepoPrefix
+if ($BackendTag -ne $FrontendTag) {
+    throw "FAIL-STOP: manifest images use different tags ('$BackendTag' vs '$FrontendTag'); the compose project runs one tag for both (AUD11-02)"
 }
-$BakedCommit = Get-BakedCommit $BackendImage
-if ($BakedCommit -ne $BuildCommit) {
-    throw "FAIL-STOP: image $BackendImage was baked for commit '$BakedCommit' but the manifest names '$BuildCommit'; refusing to release a stale/wrong image (AUD10-01)"
-}
-Write-Host "[release] image identity verified: $BackendImage @ $BakedCommit"
+$env:RELEASE_IMAGE_TAG = $BackendTag
+$BackendImage = "exampracticesystem-backend:$BackendTag"
+$FrontendImage = "exampracticesystem-frontend:$FrontendTag"
+Assert-ImageIdentity "backend" $BackendImage $manifest.backend_image_id $BackendCommitFile
+Assert-ImageIdentity "frontend" $FrontendImage $manifest.frontend_image_id $FrontendCommitFile
 
 if ($Phase -in @("all", "database")) {
     # --- 1. 停业务写入 ---
@@ -128,30 +190,14 @@ if ($Phase -in @("all", "database")) {
         throw "FAIL-STOP at step 'backup verification': backup missing or suspiciously small"
     }
 
-    # --- 3. 构建（离线目标机 -SkipBuild：镜像已 load 并已校验） ---
-    if (-not $SkipBuild) {
-        Write-Host "[release] 3/5 building images (baking commit $BuildCommit)..."
-        # AUD10-01：compose 的 build arg 读环境变量；不设置就会烧录 development，
-        # database phase 的写前身份 guard 会拒绝它。
-        $previousCommit = $env:RELEASE_BUILD_COMMIT
-        try {
-            $env:RELEASE_BUILD_COMMIT = $BuildCommit
-            docker compose build
-            Assert-LastExit "docker compose build"
-        } finally {
-            if ($null -eq $previousCommit) {
-                Remove-Item Env:RELEASE_BUILD_COMMIT -ErrorAction SilentlyContinue
-            } else {
-                $env:RELEASE_BUILD_COMMIT = $previousCommit
-            }
-        }
-    } else {
-        Write-Host "[release] 3/5 skipped build (-SkipBuild; image identity already verified)"
-    }
+    # --- 3. 生产车道不构建（AUD11-01） ---
+    # 这里曾经调用 compose 的构建子命令：它把 manifest commit 烧进目标机当前源码，
+    # 让"镜像里的字符串 == 参数"这种自证式 guard 失去意义。镜像只能来自包。
+    Write-Host "[release] 3/5 no build in the production lane (images come from the verified package)"
 
     # --- 4. database phase（失败绝不启动应用） ---
     Write-Host "[release] 4/5 release-check --phase database..."
-    docker compose run --rm --no-deps --pull never release-check uv run python scripts/release_check.py `
+    docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run python scripts/release_check.py `
         --phase database --expect-database $DbName --confirm-backup-taken `
         --build-commit $BuildCommit `
         --report-file /reports/release-database-$Stamp.json
@@ -159,28 +205,40 @@ if ($Phase -in @("all", "database")) {
 }
 
 if ($Phase -in @("all", "service")) {
-    # --- 5a. 只启动 backend（AUD10-03 流量门禁：探针走 Compose 内网，
-    #         frontend 在 service 验收通过前不对局域网开放） ---
-    Write-Host "[release] 5/5 starting backend only (frontend stays offline until the service probe passes)..."
-    docker compose up -d --no-build backend
-    Assert-LastExit "docker compose up -d backend"
+    # --- 5a. 流量门禁第一步（AUD11-03）：无条件先收回 frontend。
+    #         单独重跑 -Phase service 时，前端可能本来就在对局域网服务。 ---
+    Write-Host "[release] 5/5 taking the LAN entry offline (frontend)..."
+    docker compose stop frontend
+    Assert-LastExit "docker compose stop frontend"
 
-    # --- 5b. service phase（只读探针；失败立即下线 backend，frontend 从未启动） ---
+    # --- 5b. 探针用的 backend 只绑回环：宿主/LAN 的 API 端口在验收前不可达 ---
+    Write-Host "[release] starting backend bound to 127.0.0.1 only (no LAN API during the probe)..."
+    $env:BACKEND_BIND_HOST = "127.0.0.1"
+    try {
+        docker compose up -d --no-build backend
+        Assert-LastExit "docker compose up -d backend (loopback-only)"
+    } finally {
+        Remove-Item Env:BACKEND_BIND_HOST -ErrorAction SilentlyContinue
+    }
+
+    # --- 5c. service phase（只读探针；失败立即下线 backend，LAN 入口从未打开） ---
     Write-Host "[release] release-check --phase service..."
-    docker compose run --rm --no-deps --pull never release-check uv run python scripts/release_check.py `
+    docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run python scripts/release_check.py `
         --phase service --expect-database $DbName --build-commit $BuildCommit `
         --base-url http://backend:8000/api/v1 `
         --report-file /reports/release-service-$Stamp.json
     if ($LASTEXITCODE -ne 0) {
         $serviceExit = $LASTEXITCODE
-        Write-Host "[release] service phase FAILED - taking backend back offline (frontend was never started)"
+        Write-Host "[release] service phase FAILED - taking the application offline (the LAN entry was never opened)"
         docker compose stop backend frontend
         Assert-LastExit "stop backend (after failed service phase)"
         throw "FAIL-STOP at step 'release-check --phase service' (exit code $serviceExit); application stopped"
     }
 
-    # --- 5c. 验收通过后才开放 frontend（局域网流量入口） ---
-    Write-Host "[release] service probe passed - starting frontend..."
+    # --- 5d. 验收通过才切流（AUD11-03）：backend 回到默认绑定，frontend 开放 ---
+    Write-Host "[release] service probe passed - opening the LAN entry..."
+    docker compose up -d --no-build backend
+    Assert-LastExit "docker compose up -d backend (default bind)"
     docker compose up -d --no-build frontend
     Assert-LastExit "docker compose up -d frontend"
 }

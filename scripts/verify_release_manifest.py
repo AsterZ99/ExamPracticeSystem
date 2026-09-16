@@ -1,21 +1,33 @@
-"""Manifest enforcement for the release runners (AUD10-02 / AC-R10-03).
+"""Versioned manifest enforcement for the release lane (AUD11-02 / AC-R11-03).
 
 ``export-images.ps1`` writes ``manifest.json`` next to the migration
-artifacts.  The runners must not just read ``build_commit`` out of it -
-that makes the manifest a label instead of a gate.  This validator turns
-the manifest into an executable check:
+artifacts.  A manifest that only lists *some* files with hashes is not a
+release contract: it accepts an incomplete package, an extra path, a
+missing frontend or an empty image identity.  This validator defines the
+versioned production schema and is the **single** judge used by both
+runners, the package drill and the tests (AUD11-04: no drifting copies).
 
-* the file must exist, parse and carry a full 40-hex ``build_commit``;
-* ``worktree_dirty: true`` refuses (a dirty-worktree export is never a
-  production candidate);
-* every listed artifact must exist next to the manifest and its SHA-256
-  must match exactly;
-* a listed source archive must exist (the runners rely on it for the
-  updated scripts this validator itself comes from).
+Schema version 1 requires, exactly:
 
-Exit codes: ``0`` valid (the compact identity JSON is printed on stdout,
-consumed by ``release.sh``), ``1`` any check failed.  Standard library
-only, so it runs on a bare target machine before any dependency exists.
+* ``schema_version`` == 1;
+* ``build_commit`` - full 40-hex, never ``development``/``unknown``;
+* ``worktree_dirty`` == false and ``production_candidate`` == true
+  (an export from a dirty worktree or without the source archive is
+  explicitly marked non-production and is refused here);
+* ``backend_image``/``backend_image_id`` and
+  ``frontend_image``/``frontend_image_id`` - non-empty names and
+  ``sha256:<64 hex>`` ids;
+* ``frontend_build_commit`` == ``build_commit`` (both application images
+  must come from the same build, AUD11-02);
+* ``artifacts`` - exactly the required artifact set
+  (``exam-backend.tar``, ``exam-frontend.tar``, ``postgres-16-alpine.tar``,
+  ``exam-system-source.tar``), each a plain basename (no separators, no
+  ``..``, no absolute path), present next to the manifest and matching its
+  recorded SHA-256.
+
+On success the compact identity JSON is printed on stdout (consumed by
+the runners); any violation exits ``1`` with a ``FAIL-STOP:`` reason.
+Standard library only, so it runs on a bare target machine.
 """
 
 from __future__ import annotations
@@ -26,7 +38,20 @@ import re
 import sys
 from pathlib import Path
 
+SCHEMA_VERSION = 1
+
+#: The complete production artifact set.  Missing entries and unknown
+#: entries are both refused: a release package is a fixed contract, not a
+#: bag of files (AUD11-02).
+REQUIRED_ARTIFACTS = (
+    "exam-backend.tar",
+    "exam-frontend.tar",
+    "postgres-16-alpine.tar",
+    "exam-system-source.tar",
+)
+
 _COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+_IMAGE_ID_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 _NON_RELEASE_IDENTITIES = {"", "development", "unknown"}
 
 
@@ -38,50 +63,99 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _fail(reason: str) -> None:
+    raise SystemExit(f"FAIL-STOP: {reason}")
+
+
+def _require_image_identity(manifest: dict, role: str) -> tuple[str, str]:
+    name = str(manifest.get(f"{role}_image") or "").strip()
+    image_id = str(manifest.get(f"{role}_image_id") or "").strip()
+    if not name:
+        _fail(f"manifest has no {role}_image reference (AUD11-02)")
+    if not _IMAGE_ID_PATTERN.match(image_id):
+        _fail(
+            f"manifest {role}_image_id {image_id!r} is not a sha256 image id; "
+            "an empty or malformed identity cannot bind the artifact (AUD11-02)"
+        )
+    return name, image_id
+
+
 def validate_manifest(manifest_path: Path) -> dict[str, object]:
     if not manifest_path.is_file():
-        raise SystemExit(f"FAIL-STOP: manifest not found: {manifest_path}")
+        _fail(f"manifest not found: {manifest_path}")
     try:
         # utf-8-sig: PowerShell 5.1 Out-File -Encoding utf8 emits a BOM, so
         # manifests written on Windows carry one (AUD10-02 field finding).
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise SystemExit(f"FAIL-STOP: manifest unreadable: {exc}") from exc
+        _fail(f"manifest unreadable: {exc}")
     if not isinstance(manifest, dict):
-        raise SystemExit("FAIL-STOP: manifest is not a JSON object")
+        _fail("manifest is not a JSON object")
+
+    version = manifest.get("schema_version")
+    if version != SCHEMA_VERSION:
+        _fail(
+            f"manifest schema_version is {version!r}, expected {SCHEMA_VERSION}; "
+            "regenerate the package with the matching export script (AUD11-02)"
+        )
 
     build_commit = str(manifest.get("build_commit") or "").strip()
     if build_commit.lower() in _NON_RELEASE_IDENTITIES or not _COMMIT_PATTERN.match(build_commit):
-        raise SystemExit(
-            f"FAIL-STOP: manifest build_commit {build_commit!r} is not a full 40-hex commit"
-        )
+        _fail(f"manifest build_commit {build_commit!r} is not a full 40-hex commit")
+
     if manifest.get("worktree_dirty"):
-        raise SystemExit(
-            "FAIL-STOP: manifest says worktree_dirty=true; a dirty-worktree export "
-            "is never a production candidate"
+        _fail("manifest says worktree_dirty=true; a dirty-worktree export is never a release")
+    if manifest.get("production_candidate") is not True:
+        _fail(
+            "manifest production_candidate is not true; non-production packages "
+            "(dirty worktree or missing source archive) must never enter the release lane"
+        )
+
+    backend_name, backend_id = _require_image_identity(manifest, "backend")
+    frontend_name, frontend_id = _require_image_identity(manifest, "frontend")
+    frontend_commit = str(manifest.get("frontend_build_commit") or "").strip()
+    if frontend_commit != build_commit:
+        _fail(
+            f"frontend_build_commit {frontend_commit!r} does not equal build_commit "
+            f"{build_commit!r}; a current backend with a stale frontend is not one build "
+            "(AUD11-02)"
         )
 
     package_dir = manifest_path.parent
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, dict) or not artifacts:
-        raise SystemExit("FAIL-STOP: manifest lists no artifacts to verify")
-    verified = 0
-    for name, expected in artifacts.items():
-        artifact = package_dir / str(name)
+        _fail("manifest lists no artifacts to verify")
+    # Path safety first: a release artifact is a plain file name in the package
+    # directory - never a traversal, a subdirectory or an absolute path.
+    for name in artifacts:
+        if name != Path(name).name or "/" in name or "\\" in name or ".." in name:
+            _fail(f"artifact name {name!r} is not a plain basename (AUD11-02)")
+    listed = set(artifacts)
+    missing = sorted(set(REQUIRED_ARTIFACTS) - listed)
+    if missing:
+        _fail(f"manifest is missing required artifacts: {', '.join(missing)} (AUD11-02)")
+    unknown = sorted(listed - set(REQUIRED_ARTIFACTS))
+    if unknown:
+        _fail(f"manifest lists unknown artifacts: {', '.join(unknown)} (AUD11-02)")
+
+    for name in REQUIRED_ARTIFACTS:
+        artifact = package_dir / name
         if not artifact.is_file():
-            raise SystemExit(f"FAIL-STOP: manifest artifact missing: {name}")
+            _fail(f"manifest artifact missing: {name}")
         actual = _sha256(artifact)
-        if actual != str(expected).lower():
-            raise SystemExit(
-                f"FAIL-STOP: SHA-256 mismatch for {name}: manifest={expected} actual={actual}"
-            )
-        verified += 1
+        expected = str(artifacts[name]).lower()
+        if actual != expected:
+            _fail(f"SHA-256 mismatch for {name}: manifest={expected} actual={actual}")
 
     return {
+        "schema_version": SCHEMA_VERSION,
         "build_commit": build_commit,
-        "backend_image_id": str(manifest.get("backend_image_id") or ""),
-        "backend_image": str(manifest.get("backend_image") or ""),
-        "artifacts_verified": verified,
+        "backend_image": backend_name,
+        "backend_image_id": backend_id,
+        "frontend_image": frontend_name,
+        "frontend_image_id": frontend_id,
+        "frontend_build_commit": frontend_commit,
+        "artifacts_verified": len(REQUIRED_ARTIFACTS),
     }
 
 
@@ -90,7 +164,7 @@ def main(argv: list[str]) -> int:
         print("usage: verify_release_manifest.py <path/to/manifest.json>", file=sys.stderr)
         return 1
     identity = validate_manifest(Path(argv[1]))
-    print(json.dumps(identity, ensure_ascii=False))
+    print(json.dumps(identity, ensure_ascii=False, sort_keys=True))
     return 0
 
 

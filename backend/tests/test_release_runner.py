@@ -1,24 +1,32 @@
 """Contract tests for the release runner and the offline package
-(AUD9-02/03 + AUD10-01/02/03, AC-R10-02..06).
+(AUD9-02/03 + AUD10-01/02/03 + AUD11-01/02/03, AC-R10-02..06, AC-R11-01..07).
 
-The runners are thin fail-stop orchestrators over docker compose.  Two
+The runners are thin fail-stop orchestrators over docker compose.  Three
 layers of evidence are pinned here:
 
 * **static source pins** - every docker compose step is followed by an
-  exit-code check, the traffic gate starts backend before the service
-  probe and frontend only after it, the build bakes the manifest commit
-  via ``RELEASE_BUILD_COMMIT``, and the manifest is mandatory (no
+  exit-code check; the production lane never builds an image; the traffic
+  gate stops the frontend unconditionally, starts the probe backend bound to
+  loopback only and opens the LAN entry only after the probe passes; the
+  manifest is mandatory and is judged by the shared validator (no
   ``git rev-parse`` fallback on the target machine);
-* **dynamic command-sequence tests** - a fake ``docker``/``python3`` shim
-  executes the real bash runner and records every call, proving that a
-  database failure never reaches ``up``, that a service failure never
-  starts the frontend, and that the happy path runs
-  stop -> backup -> database -> backend -> probe -> frontend in order.
+* **dynamic bash command-sequence tests** - a fake ``docker``/``python3``
+  shim executes the real bash runner and records every call, proving that a
+  database failure never reaches ``up``, that a service failure never starts
+  the frontend, that an image whose ID differs from the manifest never
+  reaches the database phase, and that the happy path runs
+  stop -> backup -> database -> loopback backend -> probe -> default
+  backend -> frontend in order (AUD11-01/03);
+* **dynamic PowerShell tests** - the Windows runner is executed for real
+  against fake ``docker``/``backup``/``python`` commands in a throwaway
+  project, covering the same failure branches plus the "a frontend was
+  already running" initial state (AUD11-04 / AC-R11-07).
 
 The package chain must also prove that the exported tar/manifest pair is
-consumed directly (the drill loads the real ``exam-backend.tar`` and
-matches image ID and baked commit), and ``verify_release_manifest.py``
-must refuse structurally broken or dirty packages.
+consumed directly (the drill loads the real ``exam-backend.tar`` *and*
+``exam-frontend.tar`` and matches image IDs and baked commits), and
+``verify_release_manifest.py`` must refuse structurally broken, incomplete,
+dirty or non-production packages.
 """
 
 from __future__ import annotations
@@ -27,6 +35,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -40,6 +49,20 @@ os.environ.setdefault("ADMIN_PASSWORD", "test-only-password")
 
 TEST_COMMIT = "4f51f400b2c65147b63a77221dd13631d23c9c18"
 
+#: The backend image ID recorded in the fixtures' manifest, and the value the
+#: fake docker reports for a *verified* image (AUD11-01).
+BACKEND_IMAGE_ID = "sha256:" + "a" * 64
+FRONTEND_IMAGE_ID = "sha256:" + "b" * 64
+BACKEND_IMAGE_REF = "exampracticesystem-backend:latest"
+FRONTEND_IMAGE_REF = "exampracticesystem-frontend:latest"
+
+REQUIRED_ARTIFACTS = (
+    "exam-backend.tar",
+    "exam-frontend.tar",
+    "postgres-16-alpine.tar",
+    "exam-system-source.tar",
+)
+
 
 def _repo_root() -> Path:
     candidates = (Path(__file__).parents[2], Path(__file__).parents[1])
@@ -51,6 +74,64 @@ def _repo_root() -> Path:
 
 def _script_source(name: str) -> str:
     return (_repo_root() / "scripts" / name).read_text(encoding="utf-8")
+
+
+def _executable_source(name: str) -> str:
+    """The script with comments stripped.
+
+    Positional assertions must talk about the code that runs, not about the
+    usage headers or the explanatory prose (both runners document the very
+    commands the assertions look for).
+    """
+
+    text = re.sub(r"<#.*?#>", "", _script_source(name), flags=re.DOTALL)
+    lines = [line for line in text.splitlines() if not line.strip().startswith("#")]
+    return "\n".join(lines)
+
+
+def _package_manifest(
+    *,
+    build_commit: str = TEST_COMMIT,
+    schema_version: int = 1,
+    worktree_dirty: bool = False,
+    production_candidate: bool | None = None,
+    backend_image: str = BACKEND_IMAGE_REF,
+    backend_image_id: str = BACKEND_IMAGE_ID,
+    frontend_image: str = FRONTEND_IMAGE_REF,
+    frontend_image_id: str = FRONTEND_IMAGE_ID,
+    frontend_build_commit: str | None = None,
+    artifacts: dict[str, str] | None = None,
+) -> dict[str, object]:
+    """A manifest that satisfies the versioned production schema (AUD11-02)."""
+
+    manifest: dict[str, object] = {
+        "schema_version": schema_version,
+        "build_commit": build_commit,
+        "worktree_dirty": worktree_dirty,
+        "production_candidate": (not worktree_dirty) if production_candidate is None else production_candidate,
+        "backend_image": backend_image,
+        "backend_image_id": backend_image_id,
+        "frontend_image": frontend_image,
+        "frontend_image_id": frontend_image_id,
+        "frontend_build_commit": build_commit if frontend_build_commit is None else frontend_build_commit,
+        "artifacts": {} if artifacts is None else artifacts,
+    }
+    return manifest
+
+
+def _write_package(package: Path, manifest: dict[str, object]) -> None:
+    """Materialise the four required artifacts and the manifest."""
+
+    package.mkdir(parents=True, exist_ok=True)
+    for name in REQUIRED_ARTIFACTS:
+        (package / name).write_bytes(("payload-" + name).encode())
+    artifacts = manifest.get("artifacts")
+    if isinstance(artifacts, dict) and not artifacts:
+        manifest["artifacts"] = {
+            name: hashlib.sha256(("payload-" + name).encode()).hexdigest()
+            for name in REQUIRED_ARTIFACTS
+        }
+    (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
 class ReleaseRunnerFailStopTests(unittest.TestCase):
@@ -74,25 +155,42 @@ class ReleaseRunnerFailStopTests(unittest.TestCase):
         self.assertIn("service phase FAILED", source)
 
     def test_powershell_runner_never_starts_after_a_database_failure(self) -> None:
-        source = _script_source("release.ps1")
-        first_up = source.index("docker compose up -d --no-build backend")
+        source = _executable_source("release.ps1")
+        first_up = source.index("up -d --no-build")
         database_phase = source.index("--phase database")
         self.assertLess(database_phase, first_up,
                         "the database phase must run before any `up -d`")
         between = source[database_phase:first_up]
         self.assertIn("Assert-LastExit", between)
 
+    def test_production_lanes_never_build_an_image(self) -> None:
+        # AUD11-01 / AC-R11-01: the runner used to verify the old image and
+        # then rebuild over the same tag, which baked the manifest commit into
+        # whatever the target worktree happened to contain.
+        for name in ("release.ps1", "release.sh"):
+            source = _executable_source(name)
+            with self.subTest(runner=name):
+                self.assertIn("--no-build", source)
+                self.assertNotIn("compose build", source,
+                                 "the production lane must not build images")
+        ps1 = _script_source("release.ps1")
+        self.assertNotIn("-SkipBuild", ps1, "the build switch was removed with the build path")
+        self.assertNotIn("$env:RELEASE_BUILD_COMMIT = $BuildCommit", ps1)
+        sh = _executable_source("release.sh")
+        self.assertNotIn("SKIP_BUILD", sh, "the skip-build branch was removed with the build path")
+        # Old flags must fail loudly instead of being silently ignored.
+        self.assertIn("--skip-build was removed", _script_source("release.sh"))
+
     def test_bash_runner_sets_pipefail_and_checks_the_service_phase(self) -> None:
         source = _script_source("release.sh")
         self.assertIn("set -euo pipefail", source)
-        self.assertIn("--no-build", source)
         self.assertIn("SERVICE_EXIT=$?", source)
         # The final exit code must not be masked by an echo.
         self.assertNotIn('echo "... exit code: $?"', source)
 
     def test_both_runners_bind_the_build_identity_from_the_manifest(self) -> None:
         for name in ("release.ps1", "release.sh"):
-            source = _script_source(name)
+            source = _executable_source(name)
             with self.subTest(runner=name):
                 self.assertIn("--build-commit", source)
                 self.assertIn("--expect-database", source)
@@ -106,46 +204,43 @@ class ReleaseRunnerFailStopTests(unittest.TestCase):
                 self.assertNotIn("git rev-parse", source)
                 self.assertIn("refuses to guess", source)
 
-    def test_both_runners_verify_the_package_and_image_identity(self) -> None:
-        # AUD10-02: manifest structure, artifact hashes and the image-side
-        # identity (image ID for --skip-build, baked commit always).
+    def test_both_runners_use_the_shared_manifest_validator(self) -> None:
+        # AUD11-02/04: one versioned judge for Windows, Linux and the drill.
         for name in ("release.ps1", "release.sh"):
-            source = _script_source(name)
+            source = _executable_source(name)
             with self.subTest(runner=name):
+                self.assertIn("verify_release_manifest.py", source)
                 self.assertIn("backend_image_id", source)
+                self.assertIn("frontend_image_id", source)
                 self.assertIn("release_build_commit.txt", source)
-                self.assertIn("worktree_dirty", source)
-        self.assertIn("Get-FileHash", _script_source("release.ps1"))
-        self.assertIn("verify_release_manifest.py", _script_source("release.sh"))
 
-    def test_traffic_gate_backend_before_probe_frontend_only_after(self) -> None:
-        # AUD10-03 / AC-R10-06: frontend is the LAN entry - it must not be
-        # started until the service probe has passed.  The probe runs
-        # against the backend over the compose-internal network.  rindex
-        # skips the usage headers and pins the executable section.
+    def test_runners_bind_both_application_images(self) -> None:
+        # AUD11-02 / AC-R11-04: a current backend must not be able to ride
+        # along with a stale frontend.
         for name in ("release.ps1", "release.sh"):
-            source = _script_source(name)
+            source = _executable_source(name)
             with self.subTest(runner=name):
-                backend_up = source.rindex("up -d --no-build backend")
-                service_phase = source.rindex("--phase service")
-                frontend_up = source.rindex("up -d --no-build frontend")
-                self.assertLess(backend_up, service_phase)
-                self.assertLess(service_phase, frontend_up)
+                self.assertIn("exampracticesystem-frontend", source)
+                self.assertIn("release_build_commit.txt", source)
+                self.assertIn("exampracticesystem-backend", source)
 
-    def test_powershell_runner_bakes_the_commit_into_the_build(self) -> None:
-        # AUD10-01 (AC-R10-02): compose reads the build arg from the
-        # environment; without setting it the image is always baked as
-        # "development" and the preflight refuses it.
-        source = _script_source("release.ps1")
-        self.assertIn("$env:RELEASE_BUILD_COMMIT = $BuildCommit", source)
-        self.assertIn("finally", source)
-        self.assertLess(
-            source.index("$env:RELEASE_BUILD_COMMIT = $BuildCommit"),
-            source.index("docker compose build"),
-        )
-        # The bash runner already passes it inline.
-        self.assertIn('RELEASE_BUILD_COMMIT="$BUILD_COMMIT" docker compose build',
-                      _script_source("release.sh"))
+    def test_traffic_gate_closes_the_lan_before_the_probe(self) -> None:
+        # AUD11-03 / AC-R11-06: stop the frontend unconditionally, run the
+        # probe with a loopback-only backend, then open the LAN entry.
+        for name in ("release.ps1", "release.sh"):
+            source = _executable_source(name)
+            with self.subTest(runner=name):
+                stop_frontend = source.index("stop frontend")
+                loopback_up = source.index("up -d --no-build backend")
+                service_probe = source.index("--base-url")
+                default_up = source.rindex("up -d --no-build backend")
+                frontend_up = source.rindex("up -d --no-build frontend")
+                self.assertLess(stop_frontend, loopback_up)
+                self.assertLess(loopback_up, service_probe)
+                self.assertLess(service_probe, default_up)
+                self.assertLess(default_up, frontend_up)
+                self.assertIn("BACKEND_BIND_HOST", source)
+                self.assertIn("127.0.0.1", source)
 
     def test_service_phase_never_runs_smoke_in_the_runners(self) -> None:
         for name in ("release.ps1", "release.sh"):
@@ -155,42 +250,56 @@ class ReleaseRunnerFailStopTests(unittest.TestCase):
 
 
 class OfflinePackageClosureTests(unittest.TestCase):
-    """AC-R10-03/04: one image, one tar, an enforced manifest, a real drill."""
+    """AC-R10-03/04, AC-R11-04/05: one image pair, an enforced versioned
+    manifest, and a drill that consumes both real tars."""
+
+    def _compose(self) -> str:
+        return (_repo_root() / "docker-compose.yml").read_text(encoding="utf-8")
 
     def test_compose_wires_backend_and_release_check_to_one_image(self) -> None:
-        compose = (_repo_root() / "docker-compose.yml").read_text(encoding="utf-8")
+        compose = self._compose()
         self.assertIn("exampracticesystem-backend:${RELEASE_IMAGE_TAG:-latest}", compose)
         release_block = compose[compose.index("release-check:"):]
         self.assertNotIn("dockerfile: backend/Dockerfile", release_block,
                          "release-check must reuse the backend image, not build its own")
         self.assertIn("exampracticesystem-backend:${RELEASE_IMAGE_TAG:-latest}", release_block)
 
-    def test_dockerfile_bakes_the_release_build_commit(self) -> None:
-        dockerfile = (_repo_root() / "backend" / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("ARG RELEASE_BUILD_COMMIT", dockerfile)
-        self.assertIn("/app/release_build_commit.txt", dockerfile)
-
-    def test_compose_passes_the_build_arg_to_the_image_build(self) -> None:
-        compose = (_repo_root() / "docker-compose.yml").read_text(encoding="utf-8")
+    def test_compose_gives_the_frontend_an_image_and_a_build_identity(self) -> None:
+        # AUD11-02: without a named image and a baked commit the frontend half
+        # of the package cannot be verified or pinned.
+        compose = self._compose()
+        self.assertIn("exampracticesystem-frontend:${RELEASE_IMAGE_TAG:-latest}", compose)
         self.assertIn("RELEASE_BUILD_COMMIT: ${RELEASE_BUILD_COMMIT:-development}", compose)
 
+    def test_compose_backend_bind_host_is_overridable(self) -> None:
+        # AUD11-03: the probe backend must be startable on loopback only.
+        compose = self._compose()
+        self.assertIn('"${BACKEND_BIND_HOST:-0.0.0.0}:${BACKEND_PORT:-8000}:8000"', compose)
+
+    def test_dockerfiles_bake_the_release_build_commit(self) -> None:
+        backend = (_repo_root() / "backend" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("ARG RELEASE_BUILD_COMMIT", backend)
+        self.assertIn("/app/release_build_commit.txt", backend)
+        frontend = (_repo_root() / "frontend" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("ARG RELEASE_BUILD_COMMIT", frontend)
+        self.assertIn("/usr/share/nginx/html/release_build_commit.txt", frontend)
+
     def test_package_drill_consumes_the_real_export(self) -> None:
-        # AC-R10-04: the drill must exercise the delivered package itself -
-        # manifest validation, the real exam-backend.tar, the loaded image's
-        # ID and baked commit - not a retagged local :latest.
+        # AC-R10-04 / AC-R11-04: the drill must exercise the delivered package
+        # itself - manifest validation, the real backend *and* frontend tars,
+        # the loaded images' IDs and baked commits - not a retagged :latest.
         source = _script_source("verify_release_package.ps1")
         self.assertIn("migration_package", source)
         self.assertIn("verify_release_manifest.py", source)
         self.assertIn("exam-backend.tar", source)
+        self.assertIn("exam-frontend.tar", source)
         self.assertIn("docker load -i", source)
         self.assertIn("backend_image_id", source)
+        self.assertIn("frontend_image_id", source)
         self.assertIn("release_build_commit.txt", source)
         self.assertNotIn("pkg-verify\" tag of the local latest", source)
 
     def test_export_refuses_a_dirty_worktree_by_default(self) -> None:
-        # AUD10-02: the build context carries uncommitted changes while
-        # git archive / build_commit only represent HEAD - the exported
-        # image and the source archive would be different builds.
         source = _script_source("export-images.ps1")
         self.assertIn("worktree is dirty", source)
         self.assertIn("AllowDirty", source)
@@ -198,16 +307,74 @@ class OfflinePackageClosureTests(unittest.TestCase):
         self.assertIn("worktree_dirty", source)
         self.assertIn("production_candidate", source)
 
-    def test_export_no_build_verifies_the_existing_image_identity(self) -> None:
-        # AUD10-02: -NoBuild must read the image's baked commit and refuse
-        # a stale image being labelled with the current HEAD.
+    def test_export_marks_an_archiveless_package_non_production(self) -> None:
+        # AUD11-02: `-NoArchive` used to still claim production_candidate=true.
         source = _script_source("export-images.ps1")
-        self.assertIn("Get-BakedCommit", source)
-        self.assertIn("refusing to export a stale image", source)
+        self.assertIn("no_source_archive", source)
+        self.assertIn("production_blockers", source)
+
+    def test_export_verifies_both_application_images(self) -> None:
+        # AUD10-02/AUD11-02: -NoBuild must read both baked commits and refuse
+        # a stale image being labelled with the current HEAD; a build must be
+        # re-verified afterwards rather than trusted.
+        source = _script_source("export-images.ps1")
+        self.assertIn("Assert-ImageMatchesHead", source)
+        self.assertIn('Assert-ImageMatchesHead "backend"', source)
+        self.assertIn('Assert-ImageMatchesHead "frontend"', source)
+        self.assertIn("frontend_build_commit", source)
+        self.assertIn("frontend_image_id", source)
+        self.assertIn("schema_version", source)
+
+    def test_image_gate_covers_the_frontend_half(self) -> None:
+        source = _script_source("verify_release_image.py")
+        self.assertIn("--frontend-image", source)
+        self.assertIn("frontend_baked_commit_matches_expectation", source)
+        self.assertIn("/usr/share/nginx/html/release_build_commit.txt", source)
+
+
+class ProbeZeroChangeDrillTests(unittest.TestCase):
+    """AC-R11-08: the read-only probe needs real-database evidence, and the
+    drill that produces it must be safe to run on a developer machine - its
+    own network/containers/database, an isolation-marked database name, and a
+    teardown that never reaches the project's compose project or pgdata."""
+
+    def test_drill_exists_and_is_a_bash_script(self) -> None:
+        path = _repo_root() / "scripts" / "verify_probe_zero_change.sh"
+        self.assertTrue(path.is_file())
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("#!/usr/bin/env bash"))
+
+    def test_drill_guards_its_target(self) -> None:
+        source = _executable_source("verify_probe_zero_change.sh")
+        self.assertIn("^[0-9a-f]{40}$", source)
+        self.assertIn("isolation marker", source)
+        self.assertIn("exit 3", source)
+
+    def test_drill_cannot_touch_the_project_compose_project(self) -> None:
+        # Only the executable body matters here: the header explains why the
+        # drill stays away from compose/pgdata, and that prose must not be
+        # mistaken for a call.
+        source = _executable_source("verify_probe_zero_change.sh")
+        self.assertNotIn("docker compose", source)
+        self.assertNotIn("pgdata", source)
+        self.assertIn("docker network create", source)
+        self.assertIn("cleanup", source)
+
+    def test_drill_runs_the_read_only_service_phase_and_compares_dumps(self) -> None:
+        source = _script_source("verify_probe_zero_change.sh")
+        self.assertIn("--phase service", source)
+        self.assertIn("--expect-database", source)
+        self.assertIn("--build-commit", source)
+        self.assertIn("pg_dump", source)
+        # The random \restrict session token PostgreSQL 16.10+ writes into
+        # plain dumps must be filtered, otherwise identical databases compare
+        # unequal and the drill cries wolf.
+        self.assertIn("restrict", source)
+        self.assertIn("DRILL_RESULT=PASS", source)
 
 
 class ManifestValidatorTests(unittest.TestCase):
-    """verify_release_manifest.py is the executable manifest gate (AUD10-02)."""
+    """verify_release_manifest.py is the executable manifest gate
+    (AUD11-02 / AC-R11-03: versioned schema, not a bag of hashes)."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -217,33 +384,25 @@ class ManifestValidatorTests(unittest.TestCase):
         cls.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.module)
 
-    def _manifest(self, tmp: Path, *, build_commit: str = TEST_COMMIT, dirty: bool = False,
-                  artifacts: dict[str, str] | None = None, files: dict[str, bytes] | None = None) -> Path:
-        files = files if files is not None else {"exam-backend.tar": b"fake-image", "exam-system-source.tar": b"fake-src"}
-        for name, payload in files.items():
-            (tmp / name).write_bytes(payload)
-        artifacts = artifacts if artifacts is not None else {
-            name: hashlib.sha256(payload).hexdigest() for name, payload in files.items()
-        }
-        manifest = {
-            "build_commit": build_commit,
-            "worktree_dirty": dirty,
-            "production_candidate": not dirty,
-            "backend_image_id": "sha256:deadbeef",
-            "artifacts": artifacts,
-        }
-        path = tmp / "manifest.json"
-        path.write_text(json.dumps(manifest), encoding="utf-8")
-        return path
+    def _manifest(self, tmp: Path, **overrides: object) -> Path:
+        manifest = _package_manifest(**overrides)  # type: ignore[arg-type]
+        _write_package(tmp, manifest)
+        return tmp / "manifest.json"
 
-    def test_valid_manifest_passes_and_returns_the_identity(self) -> None:
+    def _refuse(self, path: Path) -> str:
+        with self.assertRaises(SystemExit) as ctx:
+            self.module.validate_manifest(path)
+        return str(ctx.exception)
+
+    def test_valid_manifest_passes_and_returns_both_identities(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            tmp = Path(raw)
-            path = self._manifest(tmp)
+            path = self._manifest(Path(raw))
             identity = self.module.validate_manifest(path)
         self.assertEqual(identity["build_commit"], TEST_COMMIT)
-        self.assertEqual(identity["artifacts_verified"], 2)
-        self.assertEqual(identity["backend_image_id"], "sha256:deadbeef")
+        self.assertEqual(identity["artifacts_verified"], len(REQUIRED_ARTIFACTS))
+        self.assertEqual(identity["backend_image_id"], BACKEND_IMAGE_ID)
+        self.assertEqual(identity["frontend_image_id"], FRONTEND_IMAGE_ID)
+        self.assertEqual(identity["schema_version"], 1)
 
     def test_missing_manifest_file_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -252,36 +411,102 @@ class ManifestValidatorTests(unittest.TestCase):
 
     def test_dirty_worktree_manifest_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            path = self._manifest(Path(raw), dirty=True)
-            with self.assertRaises(SystemExit) as ctx:
-                self.module.validate_manifest(path)
-        self.assertIn("worktree_dirty", str(ctx.exception))
+            reason = self._refuse(self._manifest(Path(raw), worktree_dirty=True))
+        self.assertIn("worktree_dirty", reason)
+
+    def test_non_production_candidate_refuses(self) -> None:
+        # AUD11-02: a dirty-worktree or archiveless export is marked
+        # non-production and must never enter the release lane.
+        with tempfile.TemporaryDirectory() as raw:
+            reason = self._refuse(self._manifest(Path(raw), production_candidate=False))
+        self.assertIn("production_candidate", reason)
 
     def test_non_release_build_commit_refuses(self) -> None:
         for bad in ("development", "unknown", "", "4f51f40"):
             with self.subTest(bad=bad):
                 with tempfile.TemporaryDirectory() as raw:
-                    path = self._manifest(Path(raw), build_commit=bad)
-                    with self.assertRaises(SystemExit):
-                        self.module.validate_manifest(path)
+                    self._refuse(self._manifest(Path(raw), build_commit=bad))
+
+    def test_wrong_schema_version_refuses(self) -> None:
+        for bad in (0, 2, "1", None):
+            with self.subTest(schema_version=bad):
+                with tempfile.TemporaryDirectory() as raw:
+                    reason = self._refuse(self._manifest(Path(raw), schema_version=bad))
+                self.assertIn("schema_version", reason)
+
+    def test_empty_or_malformed_image_identity_refuses(self) -> None:
+        cases = (
+            {"backend_image_id": ""},
+            {"backend_image_id": "sha256:deadbeef"},
+            {"backend_image_id": "deadbeef"},
+            {"frontend_image_id": ""},
+            {"frontend_image_id": "sha256:short"},
+            {"backend_image": ""},
+            {"frontend_image": ""},
+        )
+        for override in cases:
+            with self.subTest(override=override):
+                with tempfile.TemporaryDirectory() as raw:
+                    self._refuse(self._manifest(Path(raw), **override))
+
+    def test_stale_frontend_commit_refuses(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            reason = self._refuse(
+                self._manifest(Path(raw), frontend_build_commit="0123456789abcdef0123456789abcdef01234567")
+            )
+        self.assertIn("frontend_build_commit", reason)
+
+    def test_missing_required_artifact_refuses(self) -> None:
+        # AUD11-02: a package without the frontend (or the source archive) is
+        # not a release; the old validator happily verified what was listed.
+        for missing in REQUIRED_ARTIFACTS:
+            with self.subTest(missing=missing):
+                with tempfile.TemporaryDirectory() as raw:
+                    artifacts = {
+                        name: hashlib.sha256(("payload-" + name).encode()).hexdigest()
+                        for name in REQUIRED_ARTIFACTS
+                        if name != missing
+                    }
+                    reason = self._refuse(self._manifest(Path(raw), artifacts=artifacts))
+                self.assertIn(missing, reason)
+
+    def test_unknown_artifact_refuses(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            artifacts = {
+                name: hashlib.sha256(("payload-" + name).encode()).hexdigest()
+                for name in REQUIRED_ARTIFACTS
+            }
+            artifacts["extra.tar"] = hashlib.sha256(b"extra").hexdigest()
+            reason = self._refuse(self._manifest(Path(raw), artifacts=artifacts))
+        self.assertIn("extra.tar", reason)
+
+    def test_path_traversal_artifact_name_refuses(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            artifacts = {
+                name: hashlib.sha256(("payload-" + name).encode()).hexdigest()
+                for name in REQUIRED_ARTIFACTS
+            }
+            artifacts["../escape.tar"] = hashlib.sha256(b"escape").hexdigest()
+            reason = self._refuse(self._manifest(Path(raw), artifacts=artifacts))
+        self.assertIn("basename", reason)
 
     def test_hash_mismatch_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            tmp = Path(raw)
-            path = self._manifest(tmp, artifacts={"exam-backend.tar": "0" * 64,
-                                                  "exam-system-source.tar": "1" * 64})
-            with self.assertRaises(SystemExit) as ctx:
-                self.module.validate_manifest(path)
-        self.assertIn("SHA-256 mismatch", str(ctx.exception))
+            artifacts = {name: "0" * 64 for name in REQUIRED_ARTIFACTS}
+            reason = self._refuse(self._manifest(Path(raw), artifacts=artifacts))
+        self.assertIn("SHA-256 mismatch", reason)
 
-    def test_missing_artifact_refuses(self) -> None:
+    def test_missing_artifact_file_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
-            digest = hashlib.sha256(b"whatever").hexdigest()
-            path = self._manifest(tmp, artifacts={"ghost.tar": digest})
-            with self.assertRaises(SystemExit) as ctx:
-                self.module.validate_manifest(path)
-        self.assertIn("missing", str(ctx.exception))
+            artifacts = {
+                name: hashlib.sha256(("payload-" + name).encode()).hexdigest()
+                for name in REQUIRED_ARTIFACTS
+            }
+            path = self._manifest(tmp, artifacts=artifacts)
+            (tmp / "exam-frontend.tar").unlink()
+            reason = self._refuse(path)
+        self.assertIn("missing", reason)
 
 
 def _to_bash_path(value: Path) -> str:
@@ -295,11 +520,34 @@ def _to_bash_path(value: Path) -> str:
     return text.replace("\\", "/")
 
 
+#: Fake docker for the bash lane: records every invocation, answers the image
+#: identity probes, and lets the tests inject database/service exit codes.
+FAKE_DOCKER_SH = """#!/bin/sh
+printf '%s\\n' "$*" >> "$DOCKER_CALL_LOG"
+case "$*" in
+  *"--phase database"*) exit "${FAKE_DATABASE_EXIT:-0}" ;;
+  *"--phase service"*) exit "${FAKE_SERVICE_EXIT:-0}" ;;
+  *"compose up"*)
+    printf 'ENV:BACKEND_BIND_HOST=%s\\n' "${BACKEND_BIND_HOST-<unset>}" >> "$DOCKER_CALL_LOG"
+    exit 0 ;;
+  *"image inspect --format"*)
+    case "$*" in
+      *exampracticesystem-backend*) printf 'sha256:%s\\n' "$FAKE_BACKEND_ID" ;;
+      *exampracticesystem-frontend*) printf 'sha256:%s\\n' "$FAKE_FRONTEND_ID" ;;
+      *) exit 1 ;;
+    esac
+    exit 0 ;;
+  *release_build_commit.txt*) printf '%s\\n' "$FAKE_BAKED_COMMIT"; exit 0 ;;
+  *) exit 0 ;;
+esac
+"""
+
+
 class BashRunnerDynamicTests(unittest.TestCase):
-    """AC-R10-05 (dynamic half): execute the real bash runner against a
+    """AC-R11-01/03/06 (dynamic half): execute the real bash runner against a
     fake docker/python3 shim and assert the exact command sequence under
     injected failures.  Skipped where no bash exists (pure-Windows hosts);
-    the static pins above carry the PowerShell side there."""
+    the PowerShell lane below carries the Windows side."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -332,41 +580,27 @@ class BashRunnerDynamicTests(unittest.TestCase):
         self._write_sh(root / "scripts" / "backup.sh",
                        '#!/bin/sh\nprintf "backup data" > "$2"\n')
         (root / ".env").write_text("POSTGRES_DB=exam_system_dyn\n", encoding="utf-8")
-        package = root / "migration_package"
-        package.mkdir()
-        artifacts = {}
-        for name, payload in (("exam-backend.tar", b"fake image bytes"),
-                              ("exam-system-source.tar", b"fake source bytes")):
-            (package / name).write_bytes(payload)
-            artifacts[name] = hashlib.sha256(payload).hexdigest()
-        (package / "manifest.json").write_text(json.dumps({
-            "build_commit": TEST_COMMIT,
-            "backend_image_id": "",
-            "artifacts": artifacts,
-        }), encoding="utf-8")
+        _write_package(root / "migration_package", _package_manifest())
 
     def _shims(self, root: Path) -> Path:
         shim = root / "shims"
         shim.mkdir()
         python_path = _to_bash_path(Path(sys.executable))
-        self._write_sh(shim / "docker", (
-            '#!/bin/sh\n'
-            'echo "$*" >> "$DOCKER_CALL_LOG"\n'
-            'case "$*" in\n'
-            '  *release_build_commit.txt*) echo "$FAKE_BAKED_COMMIT"; exit 0 ;;\n'
-            '  *"compose run"*)\n'
-            '    case "$*" in\n'
-            '      *"--phase database"*) exit "$FAKE_DATABASE_EXIT" ;;\n'
-            '      *"--phase service"*) exit "$FAKE_SERVICE_EXIT" ;;\n'
-            '      *) exit 0 ;;\n'
-            '    esac ;;\n'
-            '  *) exit 0 ;;\n'
-            'esac\n'
-        ))
+        self._write_sh(shim / "docker", FAKE_DOCKER_SH)
         self._write_sh(shim / "python3", f'#!/bin/sh\nexec "{python_path}" "$@"\n')
         return shim
 
-    def _run_runner(self, tmp: Path, *, fake_database_exit: str = "0", fake_service_exit: str = "0") -> tuple[int, list[str]]:
+    def _run_runner(
+        self,
+        tmp: Path,
+        *,
+        fake_database_exit: str = "0",
+        fake_service_exit: str = "0",
+        fake_backend_id: str = BACKEND_IMAGE_ID.split(":", 1)[1],
+        fake_frontend_id: str = FRONTEND_IMAGE_ID.split(":", 1)[1],
+        fake_baked_commit: str = TEST_COMMIT,
+        phase: str = "all",
+    ) -> tuple[int, list[str]]:
         self._project(tmp)
         shim = self._shims(tmp)
         log = tmp / "docker_calls.log"
@@ -377,37 +611,59 @@ class BashRunnerDynamicTests(unittest.TestCase):
         posix_entries = [_to_bash_path(Path(entry)) for entry in env.get("PATH", "").split(";") if entry]
         env["PATH"] = ":".join([_to_bash_path(shim)] + posix_entries)
         env["DOCKER_CALL_LOG"] = _to_bash_path(log)
-        env["FAKE_BAKED_COMMIT"] = TEST_COMMIT
+        env["FAKE_BAKED_COMMIT"] = fake_baked_commit
+        env["FAKE_BACKEND_ID"] = fake_backend_id
+        env["FAKE_FRONTEND_ID"] = fake_frontend_id
         env["FAKE_DATABASE_EXIT"] = fake_database_exit
         env["FAKE_SERVICE_EXIT"] = fake_service_exit
         bash = type(self).bash
         result = subprocess.run(
-            [bash, "scripts/release.sh", "--skip-build"],
-            cwd=str(tmp), env=env, capture_output=True, text=True, timeout=300,
+            [bash, "scripts/release.sh", "--phase", phase],
+            cwd=str(tmp), env=env, capture_output=True, text=True,
+            errors="replace", timeout=300,
         )
         calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
         return result.returncode, calls
 
-    def _assert_no_frontend_before_probe(self, calls: list[str]) -> None:
-        service_probe = next((index for index, call in enumerate(calls) if "--phase service" in call), None)
-        frontend_up = next((index for index, call in enumerate(calls) if "up -d --no-build frontend" in call), None)
-        self.assertIsNotNone(service_probe)
-        if frontend_up is not None:
-            self.assertGreater(frontend_up, service_probe,
-                               "the frontend (LAN entry) must never start before the service probe passes")
+    @staticmethod
+    def _index(calls: list[str], needle: str) -> int:
+        for index, call in enumerate(calls):
+            if needle in call:
+                return index
+        raise AssertionError(f"no call matching {needle!r} in {calls}")
+
+    def _assert_traffic_gate(self, calls: list[str]) -> None:
+        stop_frontend = self._index(calls, "stop frontend")
+        loopback = self._index(calls, "up -d --no-build backend")
+        probe = self._index(calls, "--phase service")
+        frontend_up = self._index(calls, "up -d --no-build frontend")
+        self.assertLess(stop_frontend, loopback,
+                        "the LAN entry must be closed before the probe backend starts")
+        self.assertLess(loopback, probe)
+        self.assertLess(probe, frontend_up)
+        # The probe backend binds loopback only; the LAN bind is restored after.
+        env_lines = [call for call in calls if call.startswith("ENV:BACKEND_BIND_HOST=")]
+        self.assertEqual(env_lines[0], "ENV:BACKEND_BIND_HOST=127.0.0.1",
+                         f"the probe backend must bind loopback only: {calls}")
+        self.assertEqual(env_lines[-1], "ENV:BACKEND_BIND_HOST=<unset>",
+                         "the default (LAN) bind must be restored after acceptance")
+
+    def _assert_no_build(self, calls: list[str]) -> None:
+        self.assertFalse([call for call in calls if "compose build" in call],
+                         f"the production lane must never build: {calls}")
 
     def test_happy_path_sequence(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            code, calls = self._run_runner(Path(raw), )
+            code, calls = self._run_runner(Path(raw))
         self.assertEqual(code, 0, calls)
         self.assertTrue(any("--phase database" in call for call in calls))
         self.assertTrue(any("--phase service" in call for call in calls))
-        backend_up = next(index for index, call in enumerate(calls) if "up -d --no-build backend" in call)
-        frontend_up = next(index for index, call in enumerate(calls) if "up -d --no-build frontend" in call)
-        self.assertLess(backend_up, frontend_up)
-        # A backup was taken before the database phase (fail-stop discipline).
+        database = self._index(calls, "--phase database")
+        backend_up = self._index(calls, "up -d --no-build backend")
+        self.assertLess(database, backend_up)
         self.assertTrue(any("compose stop" in call for call in calls))
-        self._assert_no_frontend_before_probe(calls)
+        self._assert_traffic_gate(calls)
+        self._assert_no_build(calls)
 
     def test_database_failure_never_starts_the_application(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -417,16 +673,289 @@ class BashRunnerDynamicTests(unittest.TestCase):
         self.assertFalse(any("up -d" in call for call in calls),
                          f"the application must never start after a database failure: {calls}")
 
-    def test_service_failure_never_starts_the_frontend(self) -> None:
+    def test_service_failure_never_opens_the_lan_entry(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             code, calls = self._run_runner(Path(raw), fake_service_exit="1")
         self.assertNotEqual(code, 0)
         self.assertTrue(any("--phase service" in call for call in calls))
         self.assertFalse(any("up -d --no-build frontend" in call for call in calls))
         # The backend must be taken back offline.
-        stops_after_service = [call for call in calls[calls.index(next(
-            c for c in calls if "--phase service" in c)) + 1:] if "compose stop" in call]
-        self.assertTrue(stops_after_service, "a service failure must stop the backend")
+        service_run = self._index(calls, "--phase service")
+        self.assertTrue([call for call in calls[service_run + 1:] if "compose stop" in call],
+                        "a service failure must stop the backend")
+
+    def test_wrong_backend_image_id_never_reaches_the_database(self) -> None:
+        # AC-R11-02: the pre-verification must be about the image *content*,
+        # so a different image ID stops the lane before any docker compose
+        # mutation or database call.
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(Path(raw), fake_backend_id="c" * 64)
+        self.assertNotEqual(code, 0)
+        self.assertFalse([call for call in calls if "compose run" in call],
+                         f"the database phase must not run under a mismatched identity: {calls}")
+        self.assertFalse([call for call in calls if "compose stop" in call])
+
+    def test_stale_frontend_image_id_never_reaches_the_database(self) -> None:
+        # AUD11-02: a current backend plus a stale frontend is not a release.
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(Path(raw), fake_frontend_id="d" * 64)
+        self.assertNotEqual(code, 0)
+        self.assertFalse([call for call in calls if "compose run" in call],
+                         f"the frontend identity must be checked before any write: {calls}")
+
+    def test_wrong_baked_commit_never_reaches_the_database(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(Path(raw), fake_baked_commit="deadbeef")
+        self.assertNotEqual(code, 0)
+        self.assertFalse([call for call in calls if "compose run" in call])
+
+    def test_invalid_manifest_makes_no_docker_call_at_all(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            self._project(tmp)
+            failed = tmp / "migration_package" / "manifest.json"
+            manifest = json.loads(failed.read_text(encoding="utf-8"))
+            manifest["artifacts"].pop("exam-frontend.tar")
+            failed.write_text(json.dumps(manifest), encoding="utf-8")
+            shim = self._shims(tmp)
+            log = tmp / "docker_calls.log"
+            log.touch()
+            env = os.environ.copy()
+            posix_entries = [_to_bash_path(Path(entry)) for entry in env.get("PATH", "").split(";") if entry]
+            env["PATH"] = ":".join([_to_bash_path(shim)] + posix_entries)
+            env["DOCKER_CALL_LOG"] = _to_bash_path(log)
+            result = subprocess.run(
+                [type(self).bash, "scripts/release.sh", "--phase", "all"],
+                cwd=str(tmp), env=env, capture_output=True, text=True,
+                errors="replace", timeout=300,
+            )
+            calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [], "an invalid package must not touch docker at all")
+
+    def test_service_only_phase_still_closes_the_lan_first(self) -> None:
+        # AUD11-03: the frontend may already be running when only the service
+        # phase is re-run; it must be stopped before the probe.
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(Path(raw), phase="service")
+        self.assertEqual(code, 0, calls)
+        self.assertFalse(any("--phase database" in call for call in calls))
+        self._assert_traffic_gate(calls)
+        self._assert_no_build(calls)
+
+
+#: Fake docker for the PowerShell lane: a batch file delegates to this script
+#: so the whole shim is plain Python (batch quoting is not worth the risk).
+FAKE_DOCKER_PY = '''\
+import os
+import sys
+
+args = sys.argv[1:]
+joined = " ".join(args)
+log_path = os.environ["DOCKER_CALL_LOG"]
+with open(log_path, "a", encoding="utf-8") as handle:
+    handle.write(joined + "\\n")
+
+if "--phase database" in joined:
+    sys.exit(int(os.environ.get("FAKE_DATABASE_EXIT", "0")))
+if "--phase service" in joined:
+    sys.exit(int(os.environ.get("FAKE_SERVICE_EXIT", "0")))
+if "compose up" in joined:
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write("ENV:BACKEND_BIND_HOST=%s\\n" % os.environ.get("BACKEND_BIND_HOST", "<unset>"))
+    sys.exit(0)
+if "image inspect --format" in joined:
+    if "exampracticesystem-backend" in joined:
+        print("sha256:" + os.environ["FAKE_BACKEND_ID"])
+    elif "exampracticesystem-frontend" in joined:
+        print("sha256:" + os.environ["FAKE_FRONTEND_ID"])
+    else:
+        sys.exit(1)
+    sys.exit(0)
+if "release_build_commit.txt" in joined:
+    print(os.environ["FAKE_BAKED_COMMIT"])
+    sys.exit(0)
+sys.exit(0)
+'''
+
+FAKE_BACKUP_PS1 = '''\
+param([string]$OutputPath)
+if ($env:FAKE_BACKUP_FAIL -eq "1") { exit 1 }
+[System.IO.File]::WriteAllText($OutputPath, ("backup payload " * 100))
+exit 0
+'''
+
+
+class PowerShellRunnerDynamicTests(unittest.TestCase):
+    """AC-R11-07: the Windows runner is *executed*, not string-matched.
+
+    A throwaway project carries the real ``release.ps1`` plus fake
+    ``docker``/``backup``/``python`` commands on PATH, so parameter parsing,
+    exit-code propagation, the identity gate and the "a frontend was already
+    running" initial state are all exercised for real.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.powershell = None
+        if os.name != "nt":
+            return
+        for candidate in ("powershell", "pwsh"):
+            found = shutil.which(candidate)
+            if found:
+                cls.powershell = found
+                break
+
+    def setUp(self) -> None:
+        if not type(self).powershell:
+            self.skipTest("PowerShell is not available on this host")
+
+    def _write(self, path: Path, content: str, *, crlf: bool = False) -> None:
+        text = content.replace("\r\n", "\n")
+        if crlf:
+            text = text.replace("\n", "\r\n")
+        path.write_bytes(text.encode("utf-8"))
+
+    def _project(self, root: Path, *, manifest: dict[str, object] | None = None) -> Path:
+        (root / "scripts").mkdir()
+        shim = root / "shims"
+        shim.mkdir()
+        for name in ("release.ps1", "verify_release_manifest.py"):
+            (root / "scripts" / name).write_bytes((_repo_root() / "scripts" / name).read_bytes())
+        self._write(root / "scripts" / "backup.ps1", FAKE_BACKUP_PS1)
+        (root / ".env").write_text("POSTGRES_DB=exam_system_dyn\n", encoding="utf-8")
+        _write_package(root / "migration_package", manifest or _package_manifest())
+
+        python = sys.executable
+        self._write(shim / "docker_shim.py", FAKE_DOCKER_PY)
+        self._write(shim / "docker.cmd",
+                    f'@echo off\n"{python}" "{shim / "docker_shim.py"}" %*\n', crlf=True)
+        # Only `python` is shimmed: Get-PythonInterpreter must skip the Windows
+        # Store alias (or the real `py`) and settle on the working candidate.
+        self._write(shim / "python.cmd", f'@echo off\n"{python}" %*\n', crlf=True)
+        return shim
+
+    def _run_runner(
+        self,
+        tmp: Path,
+        *,
+        manifest: dict[str, object] | None = None,
+        phase: str = "all",
+        fake_database_exit: str = "0",
+        fake_service_exit: str = "0",
+        fake_backup_fail: str = "0",
+        fake_backend_id: str | None = None,
+        fake_frontend_id: str | None = None,
+        fake_baked_commit: str = TEST_COMMIT,
+        log_name: str = "docker_calls.log",
+    ) -> tuple[int, list[str], str]:
+        shim = self._project(tmp, manifest=manifest)
+        log = tmp / log_name
+        log.touch()
+        env = os.environ.copy()
+        env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
+        env["DOCKER_CALL_LOG"] = str(log)
+        env["FAKE_BAKED_COMMIT"] = fake_baked_commit
+        env["FAKE_BACKEND_ID"] = fake_backend_id if fake_backend_id is not None else BACKEND_IMAGE_ID.split(":", 1)[1]
+        env["FAKE_FRONTEND_ID"] = fake_frontend_id if fake_frontend_id is not None else FRONTEND_IMAGE_ID.split(":", 1)[1]
+        env["FAKE_DATABASE_EXIT"] = fake_database_exit
+        env["FAKE_SERVICE_EXIT"] = fake_service_exit
+        env["FAKE_BACKUP_FAIL"] = fake_backup_fail
+        result = subprocess.run(
+            [
+                type(self).powershell, "-NoProfile", "-NonInteractive",
+                "-ExecutionPolicy", "Bypass",
+                "-File", str(tmp / "scripts" / "release.ps1"), "-Phase", phase,
+            ],
+            cwd=str(tmp), env=env, capture_output=True, text=True,
+            errors="replace", timeout=300,
+        )
+        calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        return result.returncode, calls, (result.stderr or "") + (result.stdout or "")
+
+    @staticmethod
+    def _index(calls: list[str], needle: str) -> int:
+        for index, call in enumerate(calls):
+            if needle in call:
+                return index
+        raise AssertionError(f"no call matching {needle!r} in {calls}")
+
+    def _assert_traffic_gate(self, calls: list[str]) -> None:
+        stop_frontend = self._index(calls, "stop frontend")
+        loopback = self._index(calls, "up -d --no-build backend")
+        probe = self._index(calls, "--phase service")
+        frontend_up = self._index(calls, "up -d --no-build frontend")
+        self.assertLess(stop_frontend, loopback)
+        self.assertLess(loopback, probe)
+        self.assertLess(probe, frontend_up)
+        env_lines = [call for call in calls if call.startswith("ENV:BACKEND_BIND_HOST=")]
+        self.assertEqual(env_lines[0], "ENV:BACKEND_BIND_HOST=127.0.0.1",
+                         f"the probe backend must bind loopback only: {calls}")
+        self.assertEqual(env_lines[-1], "ENV:BACKEND_BIND_HOST=<unset>")
+
+    def test_happy_path_sequence(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls, output = self._run_runner(Path(raw))
+        self.assertEqual(code, 0, output)
+        self.assertTrue(any("--phase database" in call for call in calls))
+        database = self._index(calls, "--phase database")
+        self.assertLess(database, self._index(calls, "up -d --no-build backend"))
+        self._assert_traffic_gate(calls)
+        self.assertFalse([call for call in calls if "compose build" in call])
+
+    def test_service_only_phase_closes_an_already_running_frontend(self) -> None:
+        # AUD11-03: the frontend may already be serving the LAN when only the
+        # service phase is re-run.
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls, output = self._run_runner(Path(raw), phase="service")
+        self.assertEqual(code, 0, output)
+        self.assertFalse(any("--phase database" in call for call in calls))
+        self._assert_traffic_gate(calls)
+
+    def test_manifest_failure_stops_before_any_docker_call(self) -> None:
+        broken = _package_manifest(schema_version=2)
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls, _output = self._run_runner(Path(raw), manifest=broken)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(calls, [], "an invalid package must not touch docker at all")
+
+    def test_backup_failure_stops_before_the_database_phase(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls, _output = self._run_runner(Path(raw), fake_backup_fail="1")
+        self.assertNotEqual(code, 0)
+        self.assertFalse(any("--phase database" in call for call in calls))
+        self.assertFalse(any("up -d" in call for call in calls))
+
+    def test_database_failure_never_starts_the_application(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls, _output = self._run_runner(Path(raw), fake_database_exit="1")
+        self.assertNotEqual(code, 0)
+        self.assertTrue(any("--phase database" in call for call in calls))
+        self.assertFalse(any("up -d" in call for call in calls))
+
+    def test_service_failure_never_opens_the_lan_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls, _output = self._run_runner(Path(raw), fake_service_exit="1")
+        self.assertNotEqual(code, 0)
+        self.assertTrue(any("--phase service" in call for call in calls))
+        self.assertFalse(any("up -d --no-build frontend" in call for call in calls))
+        service_run = self._index(calls, "--phase service")
+        self.assertTrue([call for call in calls[service_run + 1:] if "compose stop" in call])
+
+    def test_wrong_image_identity_never_reaches_the_database(self) -> None:
+        for overrides in ({"fake_backend_id": "c" * 64}, {"fake_frontend_id": "d" * 64}):
+            with self.subTest(overrides=overrides):
+                with tempfile.TemporaryDirectory() as raw:
+                    code, calls, _output = self._run_runner(Path(raw), **overrides)
+                self.assertNotEqual(code, 0)
+                self.assertFalse([call for call in calls if "compose run" in call],
+                                 f"a mismatched identity must not reach the database: {calls}")
+
+    def test_stale_baked_commit_never_reaches_the_database(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls, _output = self._run_runner(Path(raw), fake_baked_commit="deadbeef")
+        self.assertNotEqual(code, 0)
+        self.assertFalse([call for call in calls if "compose run" in call])
 
 
 if __name__ == "__main__":
