@@ -37,6 +37,12 @@ os.environ.setdefault("ADMIN_PASSWORD", "test-only-password")
 
 SCRIPT_NAME = "release_check.py"
 
+#: A full 40-hex commit the tests use as the release identity (AUD10-01:
+#: the preflight only accepts full 40-hex commits - "development" or short
+#: hashes are refused).
+TEST_COMMIT = "4f51f400b2c65147b63a77221dd13631d23c9c18"
+OTHER_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
 CONTAINER_FALLBACK_SCRIPTS = (
     "backfill_attempt_bank_snapshots.py",
     "backfill_answer_facts.py",
@@ -103,11 +109,28 @@ def _args(**overrides: object) -> argparse.Namespace:
         "expect_revision": "014",
         "phase": "database",
         "base_url": None,
-        "build_commit": "cf67f7a-test-build",
+        "build_commit": TEST_COMMIT,
         "report_file": None,
     }
     values.update(overrides)
     return argparse.Namespace(**values)
+
+
+class _BakedCommit:
+    """Context manager: pretend release_check runs inside an image baked
+    for ``commit`` (AUD10-01 preflight)."""
+
+    def __init__(self, commit: str | None) -> None:
+        self._commit = commit
+
+    def __enter__(self) -> "_BakedCommit":
+        self._patcher = mock.patch.object(RELEASE, "_read_baked_commit", return_value=self._commit)
+        self._patcher.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        self._patcher.stop()
+        return False
 
 
 class _FakeResult:
@@ -152,34 +175,38 @@ class ReleaseCheckGuardTests(unittest.TestCase):
     """The orchestration must refuse anything but its named target."""
 
     def test_refuses_when_expect_database_mismatches(self) -> None:
-        with mock.patch.object(RELEASE.settings, "DATABASE_URL",
-                               "postgresql://user:pass@db:5432/exam_system"):
-            exit_code, report = RELEASE.run_release_check(_args(expect_database="other_db"))
+        with _BakedCommit(TEST_COMMIT):
+            with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                                   "postgresql://user:pass@db:5432/exam_system"):
+                exit_code, report = RELEASE.run_release_check(_args(expect_database="other_db"))
         self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
         self.assertFalse(report["passed"])
         self.assertIn("does not match", report["refusal"])
         self.assertIn("exam_system", report["refusal"])
 
     def test_refuses_when_backup_not_confirmed(self) -> None:
-        with mock.patch.object(RELEASE.settings, "DATABASE_URL",
-                               "postgresql://user:pass@db:5432/exam_system_release"):
-            exit_code, report = RELEASE.run_release_check(
-                _args(confirm_backup_taken=False)
-            )
+        with _BakedCommit(TEST_COMMIT):
+            with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                                   "postgresql://user:pass@db:5432/exam_system_release"):
+                exit_code, report = RELEASE.run_release_check(
+                    _args(confirm_backup_taken=False)
+                )
         self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
         self.assertIn("--confirm-backup-taken", report["refusal"])
 
     def test_refuses_non_postgresql_target(self) -> None:
-        with mock.patch.object(RELEASE.settings, "DATABASE_URL",
-                               "sqlite:///./local.db"):
-            exit_code, report = RELEASE.run_release_check(_args())
+        with _BakedCommit(TEST_COMMIT):
+            with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                                   "sqlite:///./local.db"):
+                exit_code, report = RELEASE.run_release_check(_args())
         self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
         self.assertIn("PostgreSQL", report["refusal"])
 
     def test_refusal_report_names_the_expectation(self) -> None:
-        with mock.patch.object(RELEASE.settings, "DATABASE_URL",
-                               "postgresql://user:pass@db:5432/exam_system"):
-            _exit_code, report = RELEASE.run_release_check(_args())
+        with _BakedCommit(TEST_COMMIT):
+            with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                                   "postgresql://user:pass@db:5432/exam_system"):
+                _exit_code, report = RELEASE.run_release_check(_args())
         self.assertEqual(report["expect_database"], "exam_system_release")
         self.assertTrue(report["confirm_backup_taken"])
 
@@ -188,21 +215,23 @@ class ReleaseCheckGuardTests(unittest.TestCase):
         # database guards do not apply - but it must refuse to start
         # without a build identity to bind the probed instance to
         # (AUD9-03).
-        with mock.patch.object(RELEASE.settings, "DATABASE_URL",
-                               "postgresql://user:pass@db:5432/exam_system"):
-            exit_code, report = RELEASE.run_release_check(
-                _args(phase="service", base_url="http://backend:8000/api/v1", build_commit=None)
-            )
+        with _BakedCommit(TEST_COMMIT):
+            with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                                   "postgresql://user:pass@db:5432/exam_system"):
+                exit_code, report = RELEASE.run_release_check(
+                    _args(phase="service", base_url="http://backend:8000/api/v1", build_commit=None)
+                )
         self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
         self.assertFalse(report["passed"])
         self.assertIn("--build-commit", report["refusal"])
 
     def test_service_phase_fails_stoppable_against_no_server(self) -> None:
-        with mock.patch.object(RELEASE.settings, "DATABASE_URL",
-                               "postgresql://user:pass@db:5432/exam_system"):
-            exit_code, report = RELEASE.run_release_check(
-                _args(phase="service", base_url="http://backend:8000/api/v1")
-            )
+        with _BakedCommit(TEST_COMMIT):
+            with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                                   "postgresql://user:pass@db:5432/exam_system"):
+                exit_code, report = RELEASE.run_release_check(
+                    _args(phase="service", base_url="http://backend:8000/api/v1")
+                )
         self.assertEqual(exit_code, RELEASE.EXIT_STEP_FAILED)  # api_reachable fails against no server
         self.assertEqual(report["phase"], "service")
 
@@ -215,6 +244,78 @@ class ReleaseCheckGuardTests(unittest.TestCase):
             RELEASE.EXIT_STEP_FAILED,
             "a refusal and a failed step must not be distinguishable only by prose",
         )
+
+
+class BuildIdentityPreflightTests(unittest.TestCase):
+    """AUD10-01 / AC-R10-01: the image is verified before anything runs.
+
+    The database phase used to accept any (or no) ``--build-commit`` and
+    only discovered a wrong image after the migrations had already been
+    applied.  The preflight runs inside the release-check container - which
+    by the single-image compose is the very image being released - and must
+    refuse a mismatch, a missing baked file, or placeholder identities
+    before ``create_engine``/Alembic/backfill can execute at all.
+    """
+
+    def test_mismatched_baked_commit_refuses_before_any_database_call(self) -> None:
+        with _BakedCommit(OTHER_COMMIT):
+            with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                                   "postgresql://user:pass@db:5432/exam_system_release"):
+                with mock.patch.object(RELEASE, "create_engine") as fake_engine:
+                    with mock.patch.object(RELEASE.command, "upgrade") as fake_upgrade:
+                        exit_code, report = RELEASE.run_release_check(_args())
+        self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
+        self.assertFalse(report["passed"])
+        self.assertIn("before any database access", report["refusal"])
+        self.assertEqual(report["expected_build_commit"], TEST_COMMIT)
+        self.assertEqual(report["actual_baked_commit"], OTHER_COMMIT)
+        # The whole point of the preflight: nothing touched the database.
+        fake_engine.assert_not_called()
+        fake_upgrade.assert_not_called()
+
+    def test_missing_baked_commit_file_refuses(self) -> None:
+        with _BakedCommit(None):
+            with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                                   "postgresql://user:pass@db:5432/exam_system_release"):
+                exit_code, report = RELEASE.run_release_check(_args())
+        self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
+        self.assertIn("not running inside a release build", report["refusal"])
+        self.assertIsNone(report["actual_baked_commit"])
+
+    def test_development_and_unknown_baked_identities_refuse(self) -> None:
+        for baked in ("development", "unknown", ""):
+            with self.subTest(baked=baked):
+                with _BakedCommit(baked):
+                    with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                                           "postgresql://user:pass@db:5432/exam_system_release"):
+                        exit_code, report = RELEASE.run_release_check(_args())
+                self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
+                self.assertIn("non-release", report["refusal"])
+
+    def test_placeholder_expected_commit_refuses(self) -> None:
+        # The runner must hand over the same full commit the image carries;
+        # "development" or short hashes are not identities (AUD10-01).
+        for expected in ("development", "unknown", "", "4f51f40", "cf67f7a-test-build"):
+            with self.subTest(expected=expected):
+                with _BakedCommit(TEST_COMMIT):
+                    with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                                           "postgresql://user:pass@db:5432/exam_system_release"):
+                        exit_code, report = RELEASE.run_release_check(_args(build_commit=expected))
+                self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
+                self.assertIn("--build-commit", report["refusal"])
+
+    def test_matching_identity_reaches_the_plan_and_is_recorded(self) -> None:
+        # Database phase with matching identity: the preflight passes and the
+        # first plan step (prechecks) runs - here against no server, so it
+        # fails as a step (exit 1), NOT as a guard refusal (exit 3).
+        with _BakedCommit(TEST_COMMIT):
+            with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                                   "postgresql://user:pass@db:5432/exam_system_release"):
+                exit_code, report = RELEASE.run_release_check(_args())
+        self.assertEqual(exit_code, RELEASE.EXIT_STEP_FAILED)
+        self.assertNotIn("refusal", report)
+        self.assertEqual(report["expected_build_commit"], TEST_COMMIT)
+        self.assertEqual(report["actual_baked_commit"], TEST_COMMIT)
 
 
 class PrecheckGateTests(unittest.TestCase):
@@ -393,7 +494,7 @@ class ServicePhaseTests(unittest.TestCase):
             if (method, path) == ("GET", "/about/release-identity"):
                 return 200, {
                     "database": {"name": "exam_system_release", "revision": RELEASE._head_revision()},
-                    "backend": {"version": "1.0.0", "build_commit": "cf67f7a-test-build"},
+                    "backend": {"version": "1.0.0", "build_commit": TEST_COMMIT},
                 }
             if (method, path) == ("GET", "/users/me"):
                 return 200, {"role": "admin"}
@@ -403,15 +504,16 @@ class ServicePhaseTests(unittest.TestCase):
                 return 200, {"status": "healthy"}
             raise AssertionError(f"unexpected probe request {method} {path}")
 
-        with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "test-only-password"}):
-            with mock.patch.object(RELEASE, "_probe_request", side_effect=fake_request):
-                exit_code, report = RELEASE.run_release_check(
-                    _args(
-                        phase="service",
-                        base_url="http://backend:8000/api/v1",
-                        expect_revision="999",  # not used by the service phase
+        with _BakedCommit(TEST_COMMIT):
+            with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "test-only-password"}):
+                with mock.patch.object(RELEASE, "_probe_request", side_effect=fake_request):
+                    exit_code, report = RELEASE.run_release_check(
+                        _args(
+                            phase="service",
+                            base_url="http://backend:8000/api/v1",
+                            expect_revision="999",  # not used by the service phase
+                        )
                     )
-                )
         self.assertEqual(exit_code, RELEASE.EXIT_OK, report)
         self.assertTrue(report["passed"])
         self.assertEqual(
@@ -431,11 +533,12 @@ class ServicePhaseTests(unittest.TestCase):
                 return 200, identity
             raise AssertionError(f"unexpected probe request {method} {url}")
 
-        with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "test-only-password"}):
-            with mock.patch.object(RELEASE, "_probe_request", side_effect=fake_request):
-                return RELEASE.run_release_check(
-                    _args(phase="service", base_url="http://backend:8000/api/v1")
-                )
+        with _BakedCommit(TEST_COMMIT):
+            with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "test-only-password"}):
+                with mock.patch.object(RELEASE, "_probe_request", side_effect=fake_request):
+                    return RELEASE.run_release_check(
+                        _args(phase="service", base_url="http://backend:8000/api/v1")
+                    )
 
     def test_mismatched_database_refuses_with_exit_3(self) -> None:
         # The base URL points at another system (AC-R9-02): the probe stops
@@ -443,7 +546,7 @@ class ServicePhaseTests(unittest.TestCase):
         # further request - zero writes by construction.
         exit_code, report = self._identity_probe_run({
             "database": {"name": "exam_system_other", "revision": RELEASE._head_revision()},
-            "backend": {"version": "1.0.0", "build_commit": "cf67f7a-test-build"},
+            "backend": {"version": "1.0.0", "build_commit": TEST_COMMIT},
         })
         self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
         self.assertFalse(report["passed"])
@@ -455,7 +558,7 @@ class ServicePhaseTests(unittest.TestCase):
     def test_mismatched_revision_refuses_with_exit_3(self) -> None:
         exit_code, report = self._identity_probe_run({
             "database": {"name": "exam_system_release", "revision": "022"},
-            "backend": {"version": "1.0.0", "build_commit": "cf67f7a-test-build"},
+            "backend": {"version": "1.0.0", "build_commit": TEST_COMMIT},
         })
         self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
         identity_step = next(s for s in report["steps"] if s["step"] == "probe_identity")
@@ -464,11 +567,11 @@ class ServicePhaseTests(unittest.TestCase):
     def test_mismatched_build_commit_refuses_with_exit_3(self) -> None:
         exit_code, report = self._identity_probe_run({
             "database": {"name": "exam_system_release", "revision": RELEASE._head_revision()},
-            "backend": {"version": "1.0.0", "build_commit": "deadbeef-other-build"},
+            "backend": {"version": "1.0.0", "build_commit": OTHER_COMMIT},
         })
         self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
         identity_step = next(s for s in report["steps"] if s["step"] == "probe_identity")
-        self.assertEqual(identity_step["report"]["actual_build_commit"], "deadbeef-other-build")
+        self.assertEqual(identity_step["report"]["actual_build_commit"], OTHER_COMMIT)
 
     def test_probe_fails_instead_of_clearing_a_forced_password_change(self) -> None:
         # Unlike the full smoke, the probe must NEVER clear
@@ -480,15 +583,102 @@ class ServicePhaseTests(unittest.TestCase):
                 return 200, {"access_token": "token-1", "must_change_password": True}
             raise AssertionError(f"unexpected probe request {method} {url}")
 
-        with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "test-only-password"}):
-            with mock.patch.object(RELEASE, "_probe_request", side_effect=fake_request):
-                exit_code, report = RELEASE.run_release_check(
-                    _args(phase="service", base_url="http://backend:8000/api/v1")
-                )
+        with _BakedCommit(TEST_COMMIT):
+            with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "test-only-password"}):
+                with mock.patch.object(RELEASE, "_probe_request", side_effect=fake_request):
+                    exit_code, report = RELEASE.run_release_check(
+                        _args(phase="service", base_url="http://backend:8000/api/v1")
+                    )
         self.assertEqual(exit_code, RELEASE.EXIT_STEP_FAILED)
         self.assertEqual(report["failed_step"], "probe_login")
         login_step = next(s for s in report["steps"] if s["step"] == "probe_login")
         self.assertIn("never changes passwords", login_step["reason"])
+
+
+class ProbeResponseSemanticsTests(unittest.TestCase):
+    """AUD10-04 / AC-R10-07: HTTP 200 alone is not acceptance.
+
+    The read-only probe must check the *content* of what it gets back: a
+    complete (never truncated) JSON body, the health view reporting
+    ``healthy``, an administrator identity and a bounded bank list.
+    """
+
+    def _run(self, bodies: dict[str, object]) -> tuple[int, dict[str, object], list[dict[str, object]]]:
+        def fake_request(method: str, url: str, **_kwargs: object):
+            path = url[len("http://backend:8000/api/v1"):]
+            if (method, path) == ("GET", "/questions"):
+                return 401, None
+            if (method, path) == ("POST", "/users/login"):
+                return 200, {"access_token": "token-1", "must_change_password": False}
+            if (method, path) == ("GET", "/about/release-identity"):
+                return 200, {
+                    "database": {"name": "exam_system_release", "revision": RELEASE._head_revision()},
+                    "backend": {"version": "1.0.0", "build_commit": TEST_COMMIT},
+                }
+            if path in bodies:
+                return 200, bodies[path]
+            raise AssertionError(f"unexpected probe request {method} {path}")
+
+        with _BakedCommit(TEST_COMMIT):
+            with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "test-only-password"}):
+                with mock.patch.object(RELEASE, "_probe_request", side_effect=fake_request):
+                    exit_code, report = RELEASE.run_release_check(
+                        _args(phase="service", base_url="http://backend:8000/api/v1")
+                    )
+        read_only = next((s for s in report["steps"] if s["step"] == "probe_read_only"), None)
+        return exit_code, report, (read_only or {}).get("report", {}).get("checks", [])
+
+    def test_happy_path_records_semantics(self) -> None:
+        exit_code, _report, checks = self._run({
+            "/users/me": {"role": "admin"},
+            "/banks": [{"id": 1}, {"id": 2}],
+            "/about/health": {"status": "healthy"},
+        })
+        self.assertEqual(exit_code, RELEASE.EXIT_OK)
+        by_path = {check["path"]: check for check in checks}
+        self.assertTrue(by_path["/users/me"]["username_is_admin"])
+        self.assertEqual(by_path["/banks"]["bank_count"], 2)
+        self.assertEqual(by_path["/about/health"]["health_status"], "healthy")
+
+    def test_degraded_health_fails_the_probe(self) -> None:
+        exit_code, report, _checks = self._run({
+            "/users/me": {"role": "admin"},
+            "/banks": [{"id": 1}],
+            "/about/health": {"status": "degraded"},
+        })
+        self.assertEqual(exit_code, RELEASE.EXIT_STEP_FAILED)
+        self.assertEqual(report["failed_step"], "probe_read_only")
+
+    def test_non_admin_token_fails_the_probe(self) -> None:
+        exit_code, report, _checks = self._run({
+            "/users/me": {"role": "user"},
+            "/banks": [{"id": 1}],
+            "/about/health": {"status": "healthy"},
+        })
+        self.assertEqual(exit_code, RELEASE.EXIT_STEP_FAILED)
+        self.assertEqual(report["failed_step"], "probe_read_only")
+
+    def test_truncated_or_non_list_bank_body_fails_the_probe(self) -> None:
+        # A body cut off by the probe limit parses into the raw_bytes marker;
+        # it must never be accepted as a healthy read (AUD10-04).
+        for bad_body in ({"raw_bytes": 65536, "body_truncated": True}, {"oops": True}):
+            with self.subTest(bad_body=bad_body):
+                exit_code, report, _checks = self._run({
+                    "/users/me": {"role": "admin"},
+                    "/banks": bad_body,
+                    "/about/health": {"status": "healthy"},
+                })
+                self.assertEqual(exit_code, RELEASE.EXIT_STEP_FAILED)
+                self.assertEqual(report["failed_step"], "probe_read_only")
+
+    def test_oversized_bank_list_fails_the_probe(self) -> None:
+        exit_code, report, _checks = self._run({
+            "/users/me": {"role": "admin"},
+            "/banks": [{"id": index} for index in range(RELEASE.PROBE_MAX_BANKS + 1)],
+            "/about/health": {"status": "healthy"},
+        })
+        self.assertEqual(exit_code, RELEASE.EXIT_STEP_FAILED)
+        self.assertEqual(report["failed_step"], "probe_read_only")
 
 
 class MaintenanceScriptContainerFallbackTests(unittest.TestCase):
@@ -524,10 +714,16 @@ class MaintenanceScriptContainerFallbackTests(unittest.TestCase):
             "--expect-database",
             "--expect-revision",
             "current_database()",
+            # AUD10-01: the pre-write build identity preflight.
+            "guard_build_identity",
+            "release_build_commit.txt",
             "api_reachable",
             "probe_login",
             "probe_identity",
             "probe_read_only",
+            # AUD10-04: response semantics, not just status codes.
+            "body_truncated",
+            "health_status",
         ):
             self.assertIn(expected, source)
 
@@ -552,7 +748,9 @@ class ReleaseImagePackagingTests(unittest.TestCase):
         compose = (self._repo_root() / "docker-compose.yml").read_text(encoding="utf-8")
         self.assertIn("dockerfile: backend/Dockerfile", compose)
         self.assertIn("release-check", compose)
-        self.assertIn("./release-reports:/reports", compose)
+        # AUD10-03: the report volume is driven by RELEASE_REPORTS_DIR so the
+        # runners' --report-dir and the container's /reports stay identical.
+        self.assertIn("${RELEASE_REPORTS_DIR:-./release-reports}:/reports", compose)
 
     def test_dockerfile_copies_the_release_toolset(self) -> None:
         dockerfile = (self._repo_root() / "backend" / "Dockerfile").read_text(encoding="utf-8")

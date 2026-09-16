@@ -2,7 +2,17 @@
 
 本文档记录局域网考试练习系统的后续优化方向，供后续 AI 或人工开发按单任务拆分实现。
 
-> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`Review9AuditReport.md`](./Review9AuditReport.md) 为准——系统仍**不可发布**，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`，AI 接入冻结。R8 的 database phase、镜像工具集与 Q31 SQL 下推成果保留；新增 Q37～Q40，其中生产破坏性 smoke 和离线包缺镜像为 P0。下文历史段落冲突时，以本块和 Review9 为准。
+> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`Review10AuditReport.md`](./Review10AuditReport.md) 为准——系统仍**不可发布**，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`，AI 接入冻结。Q41～Q44 已代码侧关闭（R10-S0～S2：写前 baked commit guard、manifest 机器级强制、runner 路径/流量门禁、probe 语义断言）；剩余阻断收敛为 R10-S3 外部验收（真实迁移包在线上 014 备份副本演练、Chromium/Edge/Chrome、混合容量、灰度/回滚与具名签字）。下文历史段落冲突时，以本块和 Review10 为准。
+
+## 2026-09-16 第十轮发布产物完整性纠偏
+
+- 撤回“R9-S0～S2 全部关闭、只剩外部门禁”的判断：database phase 会在核验镜像真实 baked commit 前执行 Alembic 与回填；Windows runner 联机构建默认仍烧录 `development`。
+- manifest 当前只生成、不强制消费；包级演练没有直接验证待交付 `migration_package`，`-NoBuild` 与脏工作树均可能造成 commit、镜像和源码归档不一致。
+- Windows/Linux runner 的外置 manifest/report 路径不等价，service 探针前 frontend 已对局域网开放，静态字符串测试不能证明动态失败分支顺序。
+- R9 只读 probe 代码侧保留关闭，但需补隔离 PostgreSQL 零变化与响应语义证据；bench 工具成果保留，生产混合容量仍归最终签字。
+- 最短顺序：R10-S0 写前 baked commit guard → R10-S1 manifest/package 强制验证 → R10-S2 runner 路径、流量与 probe → R10-S3 生产 014 副本、Chromium、容量、灰度/回滚和签字。
+
+---
 
 ## 2026-09-16 第九轮发布安全纠偏
 
@@ -590,7 +600,7 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 
 **建议方案**：backend/release-check 共用同一固定 image tag/digest，或显式导出第四镜像；新增 build→export→load→`compose run --no-build` 包级演练和 SHA-256 manifest。
 
-**处置（R9-S1，2026-09-16，已关闭）**：compose 中 backend 与 release-check 复用同一 `exampracticesystem-backend:${RELEASE_IMAGE_TAG:-latest}`（release-check 无独立 build 段）；导出脚本生成 manifest.json（commit/镜像 ID/各产物 SHA-256）；新增 `scripts/verify_release_package.ps1` 包级演练（隔离 tag save→rmi→load→临时 Compose 项目 `run --pull never`），本机实跑 PASSED。注意 compose v2 `run` 无 `--no-build` 标志，"禁止构建"由 `--pull never` + 无构建上下文保证。
+**处置（R9-S1，2026-09-16，部分通过，转 Q42）**：compose 中 backend 与 release-check 已复用同一 `exampracticesystem-backend:${RELEASE_IMAGE_TAG:-latest}`，导出脚本也会生成 manifest；但 runner 尚未强制校验 artifact SHA/image ID/baked commit，包级演练验证的是本机 `latest` 的另存副本而非真实 `migration_package`。单镜像设计保留，完整性闭环由 Q42 接续。
 
 ### Q39: service 目标身份、runbook 失败传播和构建身份未闭环（P1，新增，2026-09-16）
 
@@ -600,7 +610,7 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 
 **建议方案**：增加管理员 release identity 并精确核验；提供 PowerShell/bash 一键 fail-stop runner；构建时写入非空 release ID/commit，manifest 与两阶段报告记录并比对 image digest。
 
-**处置（R9-S0/S2，2026-09-16，已关闭）**：新增 `GET /about/release-identity`（require_admin，纯读）返回 `current_database()`、alembic revision 与烧录 commit；service phase 精确比对库名/revision/`--build-commit`，不匹配退出 3 且零写入（契约测试覆盖错库/错 revision/错 commit 三场景）。新增 `scripts/release.ps1` / `release.sh` 一键 fail-stop runner（每步显式检查退出码；database 阶段失败绝不启动应用；service 阶段失败立即下线应用）；Linux runbook 加 `set -euo pipefail` 并移除会重置退出码的 `echo $?` 收尾；构建 commit 经 `ARG RELEASE_BUILD_COMMIT` 烧入镜像。image digest 级绑定列入 R9-S3 签字范围。
+**处置（R9-S0/S2，2026-09-16，部分通过，转 Q41/Q43）**：`GET /about/release-identity` 与 service phase 的库名/revision/commit 精确比对成立；两个 runner 也已显式检查主要外部命令退出码。但 database phase 写入前不核验 baked commit，Windows build 未传递 `RELEASE_BUILD_COMMIT`，外置路径与 frontend 流量窗口仍存在。service 身份检查保留关闭，其余由 Q41/Q43 接续。
 
 ### Q40: 两轴统计 bench 报告污染且不会按阈值失败（P2，新增，2026-09-16）
 
@@ -611,6 +621,42 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 **建议方案**：停止 recorder 后重放或使用独立 engine；分开 request/explain profiles；把缺失字段、计划错误、返回行超限、连接未归还与容量阈值转为失败退出码。
 
 **处置（R9-S2b，2026-09-16，已关闭）**：`run_measure` 先 `recorder.stop()` 再做 EXPLAIN 重放（request profiles 不再含 EXPLAIN 语句，explain 独立成段）；新增 `_self_judge` 自判定（EXPLAIN error/root null、`sql_returns_max_rows` 超 200 行契约、连接泄漏、报告字段缺失均转失败退出码 1）。首轮实跑即抓到 gauge 先于 session.close 定格的时序 bug，修正后两轴 10× 复跑全绿（history P50 48.29ms/max_rows 80、users P50 37.65ms/max_rows 22、`current_checked_out=0`）。混合容量阈值本身仍归 R9-S3 签字。
+
+### Q41: database phase 写入前未核验镜像真实构建身份（P0，新增，2026-09-16）
+
+**现象**：database phase 只校验 PostgreSQL、库名和备份确认，不读取镜像内 `/app/release_build_commit.txt`。Windows runner 取得 `$BuildCommit` 后直接执行 Compose build，没有设置 `RELEASE_BUILD_COMMIT`；本机现有 backend 镜像实测烧录值为 `development`。
+
+**诊断**：错误或陈旧镜像可以先对线上 014 执行 Alembic、回填和对账，直到 backend 启动后的 service phase 才因 commit 不匹配失败。这不是写前保护，备份可恢复也不能替代产物身份门禁。
+
+**建议方案**：两 phase 共用数据库访问前的 baked commit guard；生产拒绝空值、`development`、`unknown`；database 报告同时记录 expected/actual；修复 PowerShell 环境变量传递，并以错 commit 反向测试断言 engine/Alembic/backfill 零调用。
+
+### Q42: manifest 与真实离线包没有被发布入口强制消费（P1，新增，2026-09-16）
+
+**现象**：manifest 虽记录 commit、image ID 和 SHA-256，runner 却只读取 commit；`verify_release_package.ps1` 自行另存本机 `latest`，没有直接消费 export 生成的 tar/manifest。`-NoBuild` 不检查镜像 commit，export 也不拒绝脏工作树。
+
+**诊断**：源码归档、manifest 与镜像可来自不同内容，现有演练仍会通过；目标机 load 后也没有自动确认 artifact SHA、image ID 和 baked commit。
+
+**建议方案**：export 默认要求工作树干净，NoBuild 强制镜像 commit=HEAD；runner 停业务前验证 manifest 和全部 artifact SHA，load 后核对 image ID/baked commit；包级演练直接消费真实 `migration_package` 并消除原 tag/缓存造成的假阳性。
+
+**处置（R10-S1，2026-09-16，已关闭）**：`export-images.ps1` 默认拒绝脏工作树（`-AllowDirty` 例外且 manifest 记 `worktree_dirty=true`/`production_candidate=false`），`-NoBuild` 先读镜像内 baked commit 且必须等于 HEAD 否则拒绝导出陈旧镜像。新增 `scripts/verify_release_manifest.py`（纯标准库）：结构/`worktree_dirty`/全部 artifact SHA-256/40-hex commit 校验，被 bash runner 与包级演练消费；`release.ps1` 内联等价校验（`ConvertFrom-Json` + `Get-FileHash`）。两 runner 在停业务/备份**之前**完成包校验，`-SkipBuild` 路径强制比对 `backend_image_id`，构建/加载后读取镜像内 baked commit 必须等于 manifest commit。`verify_release_package.ps1` 重写为直接消费真实 `migration_package`（manifest 校验 → 移除本机目标 tag → load 真实 `exam-backend.tar` → 断言 image ID 与 baked commit → 临时 Compose `--pull never` 跑 `release_check --help`）。
+
+### Q43: runner 外置路径与 frontend 流量门禁未闭环（P1，新增，2026-09-16）
+
+**现象**：PowerShell 推荐命令没有传外置 manifest，Linux runner 固定读取仓库内路径；report 参数与 Compose `/reports` 挂载可能分离。service 探针前同时启动 backend/frontend，4074 会在探针失败前短暂开放。
+
+**诊断**：离线源码通常没有 `.git`，路径 fallback 不可靠；“失败即下线”并不等于“验收前不开放流量”。现有 runner 测试主要扫描字符串，没有动态执行失败分支。
+
+**建议方案**：两 runner 统一 package/manifest/report 参数与解析规则；先只启动 backend，在 Compose 内网完成 service probe 后再启动 frontend；使用 fake docker/backup shim 动态断言 database/service 失败时的命令序列。
+
+### Q44: 生产只读 probe 缺少真实零变化和响应语义证据（P2，新增，2026-09-16）
+
+**现象**：当前请求面代码确实无业务写入，但测试只 mock HTTP 方法/path；`/banks` 是全量列表，响应截断或 health 返回 `degraded` 时仍可能因 HTTP 200 被判成功，管理员身份不符也只记录。
+
+**诊断**：源代码“看起来只读”不能证明真实 PostgreSQL 与全局题库配置在登录和列表请求后完全不变，也不能证明探针读取到完整且语义健康的响应。
+
+**建议方案**：在真实隔离 PostgreSQL 上比较 probe 前后业务表、题库排序/默认值和用户安全字段快照；改用有界摘要或限制列表，并强制断言未截断、管理员身份和 `health.status=healthy`。
+
+**处置（R10-S2，2026-09-16，代码侧关闭；真实库快照归 R10-S3）**：`_probe_request` 对截断 body 打 `body_truncated` 标记；`_step_probe_read_only` 升级为语义断言——响应未截断、`/users/me` 必须管理员身份、`/about/health` 必须 `status=healthy`、`/banks` 必须为 JSON 列表且 ≤ `PROBE_MAX_BANKS`（100），任一不满足即 fail。新增 ProbeResponseSemanticsTests 5 项（happy path 语义记录 + degraded/non-admin/truncated/超界各反向分支）。真实隔离 PostgreSQL 前后快照比较需要完整应用栈，归入 R10-S3 外部验收执行。
 
 
 

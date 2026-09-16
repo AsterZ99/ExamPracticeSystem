@@ -7,6 +7,12 @@ orchestration is never presented as a complete release check:
   application from a one-off container (``docker compose run --rm
   release-check ...``), in order, stopping at the first failure:
 
+  0. build-identity preflight (AUD10-01) - reads the commit baked into the
+     running image (``/app/release_build_commit.txt``) and requires it to
+     equal ``--build-commit`` *before* ``create_engine``, Alembic or any
+     backfill can run; ``development``/``unknown``/empty values and
+     anything that is not a full 40-hex commit are refused (exit 3,
+     zero database access);
   1. prechecks - connected-database verification (``current_database()``
      against ``--expect-database``), exact start revision (``014`` unless
      ``--expect-revision`` says otherwise), free disk space, the duplicate
@@ -77,6 +83,11 @@ host under ``./release-reports/``)::
 ``--expect-database`` must match the connected database exactly; the match
 is case-sensitive and verified twice - against the URL-parsed name in the
 guard and against ``current_database()`` after connecting (AUD8-02).
+
+The build identity is verified against the *running image* in both phases
+(AUD10-01): the lane may only execute inside the very build it releases,
+so a wrong or stale image is refused before the database phase can touch
+the production database - not discovered afterwards by the service probe.
 """
 
 from __future__ import annotations
@@ -86,6 +97,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -125,6 +137,19 @@ DEFAULT_EXPECTED_START_REVISION = "014"
 PROBE_ADMIN_USERNAME = "admin"
 PROBE_TIMEOUT_SECONDS = 10
 PROBE_BODY_LIMIT_BYTES = 65536
+
+#: The read-only list surface must stay bounded: a bank list beyond this is
+#: either a seeding accident or a truncated body and fails the probe instead
+#: of being accepted on the strength of an HTTP 200 (AUD10-04).
+PROBE_MAX_BANKS = 100
+
+#: AUD10-01: the release lane is only allowed to run inside the image it
+#: verifies.  The Dockerfile bakes the build commit into this file; the
+#: preflight reads it before any database access and refuses anything that
+#: is not a full, non-development commit identity.
+RELEASE_COMMIT_PATH = Path("/app/release_build_commit.txt")
+_NON_RELEASE_IDENTITIES = frozenset({"", "development", "unknown"})
+_COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 
 #: The exact request surface of the production probe (AUD9-01 / AC-R9-01).
 #: Every entry is strictly read-only at the endpoint level; the login POST is
@@ -212,6 +237,74 @@ def _current_revision(connection: Any) -> str | None:
 
 def _head_revision() -> str:
     return ScriptDirectory.from_config(_alembic_config()).get_current_head()
+
+
+def _read_baked_commit(path: Path = RELEASE_COMMIT_PATH) -> str | None:
+    """Read the build commit baked into the running image (AUD10-01).
+
+    ``None`` means the file is missing - i.e. the tool is NOT running inside
+    a release build, which is itself a refusal for the release lane.
+    """
+
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def _is_release_commit(value: object) -> bool:
+    """A release identity is a full 40-hex commit - never a placeholder."""
+
+    return bool(
+        isinstance(value, str)
+        and value.lower() not in _NON_RELEASE_IDENTITIES
+        and _COMMIT_PATTERN.match(value)
+    )
+
+
+def _guard_build_identity(args: argparse.Namespace) -> tuple[str | None, dict[str, Any]]:
+    """AUD10-01 / AC-R10-01: verify the *running image* before any write.
+
+    Both phases run inside the release-check container, which by the
+    single-image compose (AUD9-02) is the very image the lane releases.
+    Reading the commit baked into ``/app/release_build_commit.txt`` and
+    comparing it to ``--build-commit`` proves - before ``create_engine``,
+    Alembic or any backfill executes, and before the probe sends its first
+    request - that the tool is running the build it was pointed at.  A
+    mismatch, a missing file, or a ``development``/``unknown``/short value
+    refuses with exit 3 and zero database access.
+    """
+
+    baked = _read_baked_commit()
+    expected = (args.build_commit or "").strip()
+    evidence: dict[str, Any] = {
+        "commit_file": str(RELEASE_COMMIT_PATH),
+        "expected_build_commit": expected or None,
+        "actual_baked_commit": baked,
+    }
+    if not _is_release_commit(baked):
+        return (
+            "release_check is not running inside a release build: "
+            f"{RELEASE_COMMIT_PATH} is missing or carries a non-release "
+            f"identity ({baked!r}); refusing before any database access "
+            "(AUD10-01)",
+            evidence,
+        )
+    if not _is_release_commit(expected):
+        return (
+            "--build-commit must be the full 40-hex commit of this release "
+            f"image; got {expected!r} (AUD10-01)",
+            evidence,
+        )
+    if baked != expected:
+        return (
+            f"the running image was baked for commit {baked!r} but the lane "
+            f"was started for {expected!r}; refusing before any database "
+            "access - the image must come from one build with the source and "
+            "the manifest (AUD10-01)",
+            evidence,
+        )
+    return None, evidence
 
 
 def _guard(args: argparse.Namespace) -> str | None:
@@ -483,7 +576,10 @@ def _probe_request(
         try:
             parsed = json.loads(body.decode("utf-8", "replace"))
         except json.JSONDecodeError:
-            parsed = {"raw_bytes": len(body)}
+            # A parse failure at this size means the body was cut off by the
+            # read limit (or is not JSON at all); mark it so callers can
+            # refuse a truncated view instead of trusting it (AUD10-04).
+            parsed = {"raw_bytes": len(body), "body_truncated": True}
     return int(status), parsed
 
 
@@ -595,7 +691,10 @@ def _step_probe_read_only(base_url: str, token: str) -> dict[str, Any]:
 
     Every endpoint here is a GET on an administrator-only read view; the
     probe never calls any write, import, settings or deletion endpoint
-    (AUD9-01).
+    (AUD9-01).  HTTP 200 alone is not acceptance (AUD10-04): the response
+    must be complete (never truncated by the body limit), the health view
+    must report ``healthy``, the token must authenticate the administrator
+    and the bank list must stay within ``PROBE_MAX_BANKS``.
     """
 
     checks: list[dict[str, Any]] = []
@@ -603,33 +702,69 @@ def _step_probe_read_only(base_url: str, token: str) -> dict[str, Any]:
         url = base_url.rstrip("/") + path
         status, body = _probe_request("GET", url, token=token)
         entry: dict[str, Any] = {"method": "GET", "path": path, "status": int(status)}
-        if path == "/users/me":
-            entry["username_is_admin"] = bool(isinstance(body, dict) and body.get("role") == "admin")
-        if path == "/banks" and isinstance(body, list):
-            # The bank list is naturally bounded (a handful of rows); record
-            # the count as evidence instead of echoing the payload.
-            entry["bank_count"] = len(body)
-            entry["items"] = None
         if status != 200:
             raise _StepFailure(
                 f"read-only probe GET {path} returned {status}; the application "
                 "must serve its admin read views after a release",
                 {"checks": checks, "failed": entry},
             )
+        if isinstance(body, dict) and body.get("body_truncated"):
+            raise _StepFailure(
+                f"read-only probe GET {path} returned a response larger than the "
+                f"{PROBE_BODY_LIMIT_BYTES}-byte probe limit; refusing to accept a "
+                "truncated view as evidence (AUD10-04)",
+                {"checks": checks, "failed": entry},
+            )
+        if path == "/users/me":
+            entry["username_is_admin"] = bool(isinstance(body, dict) and body.get("role") == "admin")
+            if not entry["username_is_admin"]:
+                raise _StepFailure(
+                    "the probe token does not authenticate the administrator; the "
+                    "service probe must run as the admin account it authenticated "
+                    "with (AUD10-04)",
+                    {"checks": checks, "failed": entry},
+                )
+        elif path == "/banks":
+            if not isinstance(body, list):
+                raise _StepFailure(
+                    "GET /banks did not return a JSON list; a truncated or "
+                    "unexpected payload cannot evidence a healthy read path "
+                    "(AUD10-04)",
+                    {"checks": checks, "failed": entry},
+                )
+            entry["bank_count"] = len(body)
+            entry["items"] = None
+            if len(body) > PROBE_MAX_BANKS:
+                raise _StepFailure(
+                    f"GET /banks returned {len(body)} banks (limit "
+                    f"{PROBE_MAX_BANKS}); the read surface must stay bounded "
+                    "(AUD10-04)",
+                    {"checks": checks, "failed": entry},
+                )
+        elif path == "/about/health":
+            entry["health_status"] = body.get("status") if isinstance(body, dict) else None
+            if entry["health_status"] != "healthy":
+                raise _StepFailure(
+                    f"/about/health reports status={entry['health_status']!r}; the "
+                    "application must be healthy after a release (AUD10-04)",
+                    {"checks": checks, "failed": entry},
+                )
         checks.append(entry)
     return {"checks": checks, "write_requests": 0}
 
 
 def run_release_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
-    # Both phases are guarded: the database phase refuses unverified write
-    # targets, the service phase refuses to start without a build identity
-    # and binds its target live via the identity endpoint (AUD9-03).
-    refusal = _guard(args)
+    # The most frontal guard (AUD10-01): the running image itself must be
+    # the build the lane names - checked before _guard, before create_engine
+    # and before any probe request leaves the process.
+    identity_refusal, identity_evidence = _guard_build_identity(args)
+    refusal = identity_refusal or _guard(args)
     if refusal is not None:
         return EXIT_GUARD_REFUSED, {
             "passed": False,
             "phase": args.phase,
             "refusal": refusal,
+            **identity_evidence,
             "expect_database": args.expect_database,
             "confirm_backup_taken": args.confirm_backup_taken,
             "build_commit": args.build_commit,
@@ -717,6 +852,10 @@ def run_release_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "expect_database": args.expect_database,
         "expected_start_revision": args.expect_revision,
         "build_commit": args.build_commit,
+        # AUD10-01: the report records the *verified* identity pair, not
+        # just the caller-provided string.
+        "expected_build_commit": identity_evidence["expected_build_commit"],
+        "actual_baked_commit": identity_evidence["actual_baked_commit"],
     }
     if refused:
         report["refusal"] = "the service-phase target does not match the release lane identity (AUD9-03)"
@@ -783,9 +922,9 @@ def main() -> int:
         type=str,
         default=os.environ.get("RELEASE_BUILD_COMMIT"),
         help=(
-            "immutable build identity of the release image; recorded in every "
-            "report and, for --phase service, verified against the "
-            "release-identity endpoint (required; AUD9-03)"
+            "immutable build identity (full 40-hex commit) of the release "
+            "image; verified against the commit baked into the running image "
+            "in BOTH phases before anything runs (required; AUD10-01)"
         ),
     )
     parser.add_argument(

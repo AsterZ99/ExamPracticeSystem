@@ -2,6 +2,8 @@
 
 最后更新：2026-09-16
 
+> **后续审查更新**：本报告 §9 的 R9-S0～S2 施工成果已由 [`Review10AuditReport.md`](./Review10AuditReport.md) 复核。只读 service probe 与单镜像设计保留，但“产物身份闭环”和“只剩 R9-S3”的结论已撤回：database phase 写入前不验 baked commit，manifest/package 与 runner 路径/流量门禁仍需 R10-S0～S2 修复。当前发布判定以 Review10 为准。
+
 ## 1. 审查目标与结论
 
 本轮以提交 `cf67f7a fix(review8): image release lane, exit codes, Q31 two-axis closure`（基线 `69cc50c`）为对象，复核 R8 的 014→030 发布车道、离线交付物、服务阶段检查、统计查询与两轴基准，目标是尽快收敛到可上线版本，再开始 AI 接入。

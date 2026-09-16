@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     导出 Docker 镜像+源码归档，供内网迁移使用。
     在有网络的机器上运行，生成三份 tar（postgres + backend + frontend）+ 源码归档 + manifest 到 migration_package/。
@@ -13,18 +13,23 @@
     并写入 manifest.json（commit、镜像 ID、各 tar 与源码归档的 SHA-256），
     目标机据此核验包完整性。
 .PARAMETER NoBuild
-    跳过 docker compose build（使用已有镜像；要求该镜像已带正确 commit 身份）
+    跳过 docker compose build（使用已有镜像；AUD10-02：必须先读取该镜像内
+    baked commit 且等于 HEAD，否则拒绝导出陈旧镜像）
 .PARAMETER NoArchive
     跳过 git archive 源码导出
+.PARAMETER AllowDirty
+    明确允许脏工作树导出：manifest 记录 worktree_dirty=true /
+    production_candidate=false，runner 会拒绝该包作为生产候选（AUD10-02）
 .EXAMPLE
     .\scripts\export-images.ps1              # 完整流程：build → save → archive → manifest
-    .\scripts\export-images.ps1 -NoBuild     # 跳过 build（镜像已存在）
+    .\scripts\export-images.ps1 -NoBuild     # 跳过 build（镜像已存在且身份正确）
     .\scripts\export-images.ps1 -NoArchive   # 跳过源码打包
 #>
 
 param(
     [switch]$NoBuild,
-    [switch]$NoArchive
+    [switch]$NoArchive,
+    [switch]$AllowDirty
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,7 +46,30 @@ Write-Host "========================================"
 Set-Location $ProjectRoot
 $BuildCommit = (git rev-parse HEAD).Trim()
 if (-not $BuildCommit) { throw "git rev-parse HEAD failed; cannot bake a build identity" }
+
+# AUD10-02：默认拒绝脏工作树——Docker build context 会包含未提交改动，而
+# git archive 与 build_commit 只代表已提交内容，镜像与源码归档天然不一致。
+$WorktreeDirty = $false
+$gitStatus = (git status --porcelain) -join "`n"
+if ($gitStatus.Trim()) {
+    if (-not $AllowDirty) {
+        throw "worktree is dirty; refusing to export a release package (AUD10-02). Commit or stash first, or pass -AllowDirty to produce an explicitly non-production package."
+    }
+    $WorktreeDirty = $true
+    Write-Host "[0/5] WARNING: dirty worktree allowed via -AllowDirty; manifest marks this package as a NON-production candidate"
+}
+
 $env:RELEASE_BUILD_COMMIT = $BuildCommit
+$ImageTag = if ($env:RELEASE_IMAGE_TAG) { $env:RELEASE_IMAGE_TAG } else { "latest" }
+$BackendImageRef = "exampracticesystem-backend:$ImageTag"
+
+# 读取镜像内烧录的构建 commit（AUD10-02：-NoBuild 时防陈旧镜像冒充新 HEAD）。
+function Get-BakedCommit([string]$Image) {
+    $value = docker run --rm --entrypoint /bin/sh $Image -c "cat /app/release_build_commit.txt"
+    if ($LASTEXITCODE -ne 0) { return "" }
+    return ("$value").Trim()
+}
+
 Write-Host "[0/5] Build commit: $BuildCommit"
 
 # --- Step 1: Create output directory ---
@@ -52,14 +80,20 @@ if (Test-Path $OutputDir) {
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 Write-Host "[1/5] Output directory: $OutputDir"
 
-# --- Step 2: Build images (unless --NoBuild) ---
+# --- Step 2: Build images (unless -NoBuild) ---
 if (-not $NoBuild) {
     Write-Host "[2/5] Building Docker images (commit baked into the image)..."
     docker compose build
     if ($LASTEXITCODE -ne 0) { throw "docker compose build failed" }
     Write-Host "      Build complete."
 } else {
-    Write-Host "[2/5] Skipped build (--NoBuild)"
+    # AUD10-02：-NoBuild 必须证明现有镜像就是 HEAD 的产物，拒绝陈旧镜像被
+    # 打上新 commit 的标签。
+    $baked = Get-BakedCommit $BackendImageRef
+    if ($baked -ne $BuildCommit) {
+        throw "-NoBuild: existing image $BackendImageRef was baked for commit '$baked', not HEAD $BuildCommit; refusing to export a stale image (AUD10-02)"
+    }
+    Write-Host "[2/5] Skipped build (-NoBuild; existing image identity verified: $baked)"
 }
 
 # --- Step 3: Save Docker images ---
@@ -101,13 +135,15 @@ Copy-Item -LiteralPath $envExample -Destination $envTemplate -Force
 Write-Host "[5/5] Copied .env.example template (real .env is intentionally excluded)."
 
 # --- Manifest: commit + image identity + SHA-256 of every artifact (AUD9-02/03) ---
-$backendImage = $images["exam-backend"]
+$backendImage = $BackendImageRef
 $imageId = docker image inspect --format "{{.Id}}" $backendImage
 if ($LASTEXITCODE -ne 0) { throw "docker image inspect $backendImage failed" }
 
 $manifest = [ordered]@{
     generated_at      = (Get-Date).ToUniversalTime().ToString("o")
     build_commit      = $BuildCommit
+    worktree_dirty    = $WorktreeDirty
+    production_candidate = (-not $WorktreeDirty)
     backend_image     = $backendImage
     backend_image_id  = $imageId
     artifacts         = [ordered]@{}

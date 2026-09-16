@@ -1,9 +1,28 @@
 # DEVELOPMENT.md  
 开发文档 – 局域网考试练习系统
 
-> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`requirements/Review9AuditReport.md`](./requirements/Review9AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R8 的 014 database phase、镜像工具集和 Q31 SQL 下推成果保留，但生产 service smoke 会写业务数据、离线包遗漏 release-check 镜像，且目标实例/退出码/构建身份未闭环；下文历史结论冲突时以本块为准。
+> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`requirements/Review10AuditReport.md`](./requirements/Review10AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R9 的生产只读 service probe、单镜像设计和 Q31 SQL 下推成果保留；但 database phase 在写入前不核验镜像 baked commit，manifest/package 未被 runner 强制验证，外置路径与 frontend 流量门禁也未闭环。下文历史结论冲突时以本块为准。
 
 ---
+
+## 2026-09-16 第十轮发布产物约束
+
+- database 与 service 两阶段必须共用最前置镜像身份 guard；在 `create_engine`、Alembic、回填和任何数据库访问前，镜像内 baked commit 必须与 manifest/调用参数精确一致。生产模式拒绝空值、`development`、`unknown` 和格式非法值。
+- Windows/Linux runner 不得把调用方传入的 commit 原样写入报告后当作事实；database 报告必须同时记录 expected/actual baked commit。身份错配须退出 3，并以测试证明 engine、Alembic、backfill 零调用。
+- export 默认拒绝脏工作树；`-NoBuild` 必须验证现有镜像 baked commit 等于 HEAD。runner 在停止业务和备份前验证 manifest 结构、产物 SHA-256 与源码归档，load 后验证 image ID 和 baked commit。
+- 包级演练必须直接消费待交付 `migration_package` 的 manifest/tar，不得用本机 `latest` 重新 save/load 代替；无 `.git` 的离线源码必须以 manifest 为唯一身份来源。
+- Windows/Linux 统一显式 package/manifest/report 路径，Compose 报告挂载与 runner 参数必须指向同一目录。service 阶段只先启动 backend，在内网探针全部通过后才启动 frontend，失败前不得开放 4074 流量。
+- 生产只读 probe 继续保留，但须补真实隔离 PostgreSQL 前后零变化证据，并强制校验未截断响应、管理员身份和 `health.status=healthy`。
+- Edge/Chrome（Chromium）仍是正式支持范围，Firefox/WebKit 与完整 GitHub CI 继续暂缓。完成 R10-S0～S2 后，仍须使用最终包完成线上 014 备份副本、Chromium、容量、灰度/回滚和具名签字；稳定发布后再启动 AI 接入。
+
+---
+
+## 2026-09-16 第十轮发布产物完整性约束（R10-S0～S2 已施工）
+
+- `release_check` 两个阶段都在任何数据库访问之前核验镜像内烧录的构建 commit（`/app/release_build_commit.txt` 必须等于 `--build-commit`，`development`/`unknown`/空/非 40-hex 一律 exit 3 零写入）；两阶段报告必须记录 `expected_build_commit` 与 `actual_baked_commit`。
+- 迁移包 `manifest.json` 是机器级门禁而不是标签：runner 在停机/备份前执行 `scripts/verify_release_manifest.py`（结构、`worktree_dirty`、全量 SHA-256），`-SkipBuild` 路径强制比对 `backend_image_id`，构建/加载后比对镜像内 baked commit；`export-images.ps1` 默认拒绝脏工作树，`-NoBuild` 拒绝 commit 不符的现有镜像。
+- 流量门禁：service 探针（Compose 内网）通过前只启动 backend，frontend 在验收通过后才启动；报告目录经 `RELEASE_REPORTS_DIR` 与 Compose `/reports` 卷严格一致。
+- 剩余阻断为 R10-S3：真实迁移包在线上 014 备份副本的升级/回滚演练、Chromium/Edge/Chrome 核心链、混合容量、灰度与具名签字。
 
 ## 2026-09-16 第九轮发布安全约束
 

@@ -53,10 +53,15 @@ pnpm run dev
 ### 生成迁移包（在可联网的开发机上执行）
 
 ```bash
-# 1. 构建镜像 + 导出 tar + 打包源码
+# 1. 构建镜像 + 导出 tar + 打包源码（要求工作树干净；-NoBuild 会核验
+#    现有镜像内烧录的 commit 必须等于 HEAD，否则拒绝导出陈旧镜像）
 .\scripts\export-images.ps1
 
-# 2. 备份数据库
+# 2. 包级演练（消费真实 migration_package：manifest/SHA-256 → load →
+#    image ID/baked commit 断言 → 临时 Compose 运行 release_check）
+.\scripts\verify_release_package.ps1
+
+# 3. 备份数据库
 .\scripts\backup.ps1
 ```
 
@@ -64,7 +69,7 @@ pnpm run dev
 
 ### 已有内网系统升级（保留原数据库）
 
-> **发布安全更新（Review9 → R9-S0～S2 已修复，2026-09-16）**：`--phase service` 已改为**严格只读生产探针**（未认证 401 → 管理员纯读登录 → release-identity 实例身份绑定 → 有界只读列表），完整 `smoke-api.py` 业务链**不再进入生产 service 阶段**，只能在恢复出的隔离副本上运行。backend 与 release-check 复用同一镜像 tag，离线包导出唯一 `exam-backend.tar` 即可闭环，并以 `scripts/verify_release_package.ps1` 完成“save → 删 tag → load → run”包级演练。推荐直接使用一键编排入口 `scripts/release.ps1`（Windows）/ `scripts/release.sh`（Linux），每步失败即停。详见 [`Review9AuditReport.md`](docs/requirements/Review9AuditReport.md) 及其施工关闭记录。
+> **发布安全更新（Review9/Review10 施工成果，2026-09-16）**：`--phase service` 是**只读生产探针**（未认证 401 → 管理员纯读登录 → release-identity 实例身份绑定 → 语义断言的只读列表），完整 `smoke-api.py` 业务链只能在恢复出的隔离副本上运行。backend 与 release-check 复用同一镜像 tag；`release_check` 两个阶段都在**任何数据库访问之前**核验镜像内烧录的构建 commit（与 `--build-commit` 精确一致，`development`/`unknown`/非 40-hex 一律拒绝）；runner 强制消费迁移包 `manifest.json`（结构/worktree_dirty/全量 SHA-256/image ID/baked commit）；service 探针通过前 **frontend 不会启动**。一键入口 `scripts/release.ps1` / `scripts/release.sh` 保持失败即停。历史施工记录见 [`Review9AuditReport.md`](docs/requirements/Review9AuditReport.md)、[`Review10AuditReport.md`](docs/requirements/Review10AuditReport.md)。
 
 以下命令全部在“内网目标机器”的 PowerShell 中执行。示例假设原项目目录为 `C:/ExamPracticeSystem`、迁移包目录为 `C:/migration_package`；如果实际目录不同，只修改前两行路径。
 
@@ -127,13 +132,18 @@ docker compose config --quiet
 
 该命令没有输出并返回成功，才继续下一步。
 
-#### 5. 加载迁移包镜像
+#### 5. 核验迁移包并加载镜像
+
+先按 manifest 校验包完整性（结构 + 全部 artifact 的 SHA-256），再做镜像加载：
 
 ~~~powershell
+python (Join-Path $ProjectDir "scripts/verify_release_manifest.py") (Join-Path $PackageDir "manifest.json")
 docker load -i (Join-Path $PackageDir "postgres-16-alpine.tar")
 docker load -i (Join-Path $PackageDir "exam-backend.tar")
 docker load -i (Join-Path $PackageDir "exam-frontend.tar")
 ~~~
+
+校验器输出本次包的 `build_commit`/`backend_image_id`；任何 SHA-256 不匹配、`worktree_dirty` 包或缺失 artifact 都会直接失败。也可以用一键入口 `.\scripts\release.ps1 -PackageDir $PackageDir`，其内部在停机/备份之前执行同样的校验。
 
 docker load 只导入镜像，不会删除或初始化 pgdata 数据卷。
 
@@ -163,30 +173,32 @@ docker compose ps
 ~~~powershell
 $DbName = (docker compose exec -T db printenv POSTGRES_DB)
 $DbName = $DbName.Trim()
+$BuildCommit = (python -c "import json;print(json.load(open(r'$PackageDir/manifest.json'))['build_commit'])")
 $Report = "/reports/release_database_{0}.json" -f (Get-Date -Format "yyyyMMdd_HHmmss")
 
-docker compose run --rm release-check uv run python scripts/release_check.py `
+docker compose run --rm --no-deps --pull never release-check uv run python scripts/release_check.py `
   --phase database `
   --expect-database $DbName `
   --confirm-backup-taken `
+  --build-commit $BuildCommit `
   --report-file $Report
 ~~~
 
 回显 `$DbName` 确认它就是原业务库名；如果不是，先修正 .env 的 `POSTGRES_DB` / `DATABASE_URL` 再继续，绝不带糊弄的库名跑检查。
 
-退出码只有三个：`0` 通过；`1` 某一步检查失败——迁移起点不是 `014` 属于这一类（prechecks 的步骤失败），迁移、回填、对账或报告写入失败同属此类，必须停止升级；`3` 目标被守卫拒绝——库名与 `--expect-database` 不一致（含 `current_database()` 服务端复核）、非 PostgreSQL 目标或缺少 `--confirm-backup-taken`。`--report-file` 的报告落在宿主机的 `./release-reports/` 目录。任一失败都不要“再跑一次碰运气”：先读报告中的失败步骤与有界诊断（重复会话 ID、未解析行 ID、对账差异），处置后从备份副本重新演练。
+退出码只有三个：`0` 通过；`1` 某一步检查失败——迁移起点不是 `014` 属于这一类（prechecks 的步骤失败），迁移、回填、对账或报告写入失败同属此类，必须停止升级；`3` 目标被守卫拒绝——库名与 `--expect-database` 不一致（含 `current_database()` 服务端复核）、非 PostgreSQL 目标、缺少 `--confirm-backup-taken`，或**镜像内烧录的构建 commit 与 `--build-commit` 不一致/非完整 40 位提交**（该核验发生在任何数据库访问之前，报告以 `expected_build_commit`/`actual_baked_commit` 记录）。`--report-file` 的报告落在宿主机的 `./release-reports/` 目录（或 `RELEASE_REPORTS_DIR` 指定目录）。任一失败都不要“再跑一次碰运气”：先读报告中的失败步骤与有界诊断（重复会话 ID、未解析行 ID、对账差异），处置后从备份副本重新演练。
 
 #### 8. 启动应用并完成服务阶段检查
 
-数据库阶段通过后才启动应用容器：
+数据库阶段通过后**先只启动 backend**（探针走 Compose 内网；frontend 是局域网流量入口，验收通过前不启动）：
 
 ~~~powershell
-docker compose up -d --no-build
+docker compose up -d --no-build backend
 docker compose ps
 docker compose logs --tail=100 backend
 ~~~
 
-此时迁移已经完成，backend 启动时 lifespan 中的迁移只会幂等重放（已在目标版本则跳过）。服务就绪后运行**严格只读**的服务阶段探针：未认证请求必须 401 → 管理员登录（登录端点为纯读，不写任何字段）→ 读取 `/about/release-identity` 并把数据库名、Alembic revision、构建 commit 与期望值精确比对（任一不匹配退出 3 且零写入）→ 有界只读列表。**探针绝不调用任何业务写接口**；完整 smoke-api.py 链只允许在隔离副本上另行运行：
+此时迁移已经完成，backend 启动时 lifespan 中的迁移只会幂等重放（已在目标版本则跳过）。服务就绪后运行**严格只读**的服务阶段探针：未认证请求必须 401 → 管理员登录（登录端点为纯读，不写任何字段）→ 读取 `/about/release-identity` 并把数据库名、Alembic revision、构建 commit 与期望值精确比对（任一不匹配退出 3 且零写入）→ 有界只读列表（含响应语义断言：health 必须 `healthy`、管理员身份、无截断响应）。**探针绝不调用任何业务写接口**；完整 smoke-api.py 链只允许在隔离副本上另行运行：
 
 ~~~powershell
 $DbName = (docker compose exec -T db printenv POSTGRES_DB).Trim()
@@ -201,9 +213,15 @@ docker compose run --rm --no-deps --pull never release-check uv run python scrip
   --report-file $Report
 ~~~
 
-`--build-commit` 必填且与镜像内烧录值一致（缺失或不匹配退出 3）。`docker compose run` 没有 `--no-build` 标志，"禁止现场构建"由 `--pull never`（缺失镜像时直接失败，绝不拉取/构建）保证。退出码语义与数据库阶段相同。通过后用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用。之后才把系统交回业务使用。
+`--build-commit` 必填，取迁移包 manifest.json 的 `build_commit`，且与镜像内烧录值一致（缺失、非 40 位提交或不匹配退出 3）。`docker compose run` 没有 `--no-build` 标志，"禁止现场构建"由 `--pull never`（缺失镜像时直接失败，绝不拉取/构建）保证。退出码语义与数据库阶段相同。**探针通过后才启动前端**（局域网流量入口）：
 
-> **一键编排（推荐）**：以上 2～8 步可用 `.\scripts\release.ps1 -SkipBuild` 一键执行（自动备份 → database 阶段 → 启动 → service 阶段），每一步都立即检查退出码，database 阶段失败绝不启动应用，service 阶段失败会把应用重新下线。
+~~~powershell
+docker compose up -d --no-build frontend
+~~~
+
+之后用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用，再把系统交回业务使用。
+
+> **一键编排（推荐）**：以上 2～8 步可用 `.\scripts\release.ps1 -SkipBuild -PackageDir $PackageDir` 一键执行（manifest/镜像身份校验 → 自动备份 → database 阶段 → 只启动 backend → service 阶段 → 通过后启动 frontend），每一步都立即检查退出码，database 阶段失败绝不启动应用，service 阶段失败会把 backend 重新下线且 frontend 从未启动。
 
 #### 9. 升级失败时
 
@@ -245,6 +263,8 @@ fi
 docker load -i "$PACKAGE_DIR/postgres-16-alpine.tar"
 docker load -i "$PACKAGE_DIR/exam-backend.tar"
 docker load -i "$PACKAGE_DIR/exam-frontend.tar"
+# manifest 强制校验（结构/worktree_dirty/全量 SHA-256；失败即停）
+python3 "$PROJECT_DIR/scripts/verify_release_manifest.py" "$PACKAGE_DIR/manifest.json"
 tar -xf "$PACKAGE_DIR/exam-system-source.tar" -C "$PROJECT_DIR"
 cd "$PROJECT_DIR"
 docker compose config --quiet
@@ -254,21 +274,22 @@ docker compose up -d db
 
 # release-check 数据库阶段（一次性容器，报告落宿主 ./release-reports/）
 DB_NAME="$(docker compose exec -T db printenv POSTGRES_DB | tr -d '\r')"
+BUILD_COMMIT="$(python3 -c 'import json;print(json.load(open("'$PACKAGE_DIR'/manifest.json"))["build_commit"])')"
 REPORT="/reports/release_database_$(date +%Y%m%d_%H%M%S).json"
-docker compose run --rm release-check uv run python scripts/release_check.py \
+docker compose run --rm --no-deps --pull never release-check uv run python scripts/release_check.py \
   --phase database \
   --expect-database "$DB_NAME" \
   --confirm-backup-taken \
-  --build-commit "$(python3 -c 'import json;print(json.load(open("'$PACKAGE_DIR'/manifest.json"))["build_commit"])')" \
+  --build-commit "$BUILD_COMMIT" \
   --report-file "$REPORT"
 # 注意：不要在本块末尾用 `echo "... exit code: $?"` 收尾——它会把整段脚本的
 # 退出码重置为 0，掩盖上游失败；`set -euo pipefail` 已保证任何一步失败立即中断。
 ~~~
 
-数据库阶段退出码为 0 才能继续。启动应用并完成**严格只读**的服务阶段探针（与 Windows 版一致：身份绑定 + 零业务写入；`--build-commit` 取迁移包 manifest.json 的 `build_commit`）：
+数据库阶段退出码为 0 才能继续。**先只启动 backend**，完成**严格只读**的服务阶段探针（与 Windows 版一致：身份绑定 + 零业务写入 + 响应语义断言；`--build-commit` 取迁移包 manifest.json 的 `build_commit`），通过后才启动 frontend：
 
 ~~~bash
-docker compose up -d --no-build
+docker compose up -d --no-build backend
 docker compose ps
 docker compose logs --tail=100 backend
 
@@ -280,9 +301,12 @@ docker compose run --rm --no-deps --pull never release-check uv run python scrip
   --build-commit "$BUILD_COMMIT" \
   --base-url http://backend:8000/api/v1 \
   --report-file "$REPORT"
+
+# 探针通过后才开放局域网流量入口
+docker compose up -d --no-build frontend
 ~~~
 
-服务阶段也通过后，用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用。Linux 上推荐直接使用一键编排入口：`bash scripts/release.sh --skip-build`（`set -euo pipefail`，每步失败即停）。
+服务阶段也通过后，用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用。Linux 上推荐直接使用一键编排入口：`bash scripts/release.sh --skip-build --package-dir "$PACKAGE_DIR"`（`set -euo pipefail`，每步失败即停；manifest 校验通过前不停机也不备份，service 探针通过前不启动 frontend）。
 
 如果当前用户不在 docker 用户组，备份命令也要使用 sudo bash ...，并给每条 docker compose/docker load 命令加 sudo；不要只给最后的 up 命令加 sudo。
 

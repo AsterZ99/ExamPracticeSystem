@@ -93,7 +93,9 @@ services:
       RELEASE_BUILD_COMMIT: ${RELEASE_BUILD_COMMIT:-}
       TZ: Asia/Shanghai
     volumes:
-      - ./release-reports:/reports
+      # AUD10-03：runner 通过 RELEASE_REPORTS_DIR 传入报告目录，保证
+      # --report-dir 与该 volume 严格一致（默认仍是项目内 ./release-reports）。
+      - ${RELEASE_REPORTS_DIR:-./release-reports}:/reports
     depends_on:
       db:
         condition: service_healthy

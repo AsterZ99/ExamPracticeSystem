@@ -8,9 +8,14 @@ cp``-ed into its writable layer.  Static source tests cannot catch that
 class of regression, so this script does what they cannot:
 
 1. build the backend image from the **repository root** context exactly the
-   way ``docker compose build`` does (``-f backend/Dockerfile .``);
+   way ``docker compose build`` does (``-f backend/Dockerfile .``), baking
+   the current HEAD commit via ``--build-arg RELEASE_BUILD_COMMIT``;
 2. assert every release tool exists inside the image;
-3. run ``uv run python scripts/release_check.py --help`` inside the fresh
+3. read the commit baked into ``/app/release_build_commit.txt`` and require
+   it to be the expected full 40-hex commit - a ``development`` or stale
+   identity fails the gate (AUD10-01/AC-R10-02: the audit showed the old
+   gate passed a ``development`` image);
+4. run ``uv run python scripts/release_check.py --help`` inside the fresh
    image and require exit 0, proving the interpreter can import the project
    dependencies (the audit showed the bare system Python cannot).
 
@@ -27,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -34,6 +40,10 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = Path("backend/Dockerfile")
+
+#: A release identity is a full git commit - the preflight inside
+#: release_check.py refuses anything else (AUD10-01).
+_COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 
 #: Files that MUST be in the image (AUD8-01: no docker cp, no writable-layer
 #: patches).  Keep this list in sync with backend/Dockerfile.
@@ -77,7 +87,32 @@ def _check(name: str, ok: bool, detail: str, checks: list[dict[str, Any]]) -> No
     checks.append({"check": name, "ok": bool(ok), "detail": detail[-2000:]})
 
 
-def run_gate(image_tag: str | None, keep_image: bool, skip_build: bool) -> tuple[int, dict[str, Any]]:
+def _git_head() -> str:
+    """The commit the gate must see baked into the image (AUD10-01)."""
+
+    result = _run(["git", "rev-parse", "HEAD"], timeout=30)
+    if result.returncode != 0:
+        return ""
+    return result.stdout.strip()
+
+
+def run_gate(
+    image_tag: str | None,
+    keep_image: bool,
+    skip_build: bool,
+    expect_commit: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    expected_commit = (expect_commit or "").strip() or _git_head()
+    if not _COMMIT_PATTERN.match(expected_commit):
+        return 2, {
+            "script": "verify_release_image",
+            "passed": False,
+            "error": (
+                "cannot determine the expected build commit: pass --expect-commit "
+                "(full 40-hex) or run inside a git checkout"
+            ),
+        }
+
     docker_missing = _run(["docker", "version", "--format", "{{.Server.Version}}"], timeout=60)
     if docker_missing.returncode != 0:
         return 2, {
@@ -95,7 +130,14 @@ def run_gate(image_tag: str | None, keep_image: bool, skip_build: bool) -> tuple
     else:
         tag = image_tag or f"exam-release-image-gate:{int(time.time())}"
         built_here = True
-        build = _run(["docker", "build", "-f", str(DOCKERFILE), "-t", tag, "."], timeout=1800)
+        build = _run(
+            [
+                "docker", "build",
+                "--build-arg", f"RELEASE_BUILD_COMMIT={expected_commit}",
+                "-f", str(DOCKERFILE), "-t", tag, ".",
+            ],
+            timeout=1800,
+        )
         _check(
             "build_image_from_root_context",
             build.returncode == 0,
@@ -110,6 +152,21 @@ def run_gate(image_tag: str | None, keep_image: bool, skip_build: bool) -> tuple
             "release_tools_present_in_image",
             ls_run.returncode == 0,
             ls_run.stderr or ls_run.stdout,
+            checks,
+        )
+
+        # AUD10-01/AC-R10-02: the gate must prove the image is the product of
+        # this very commit - a "development" or stale baked identity fails.
+        baked_run = _run(
+            ["docker", "run", "--rm", "--entrypoint", "/bin/sh", tag,
+             "-c", "cat /app/release_build_commit.txt"],
+            timeout=120,
+        )
+        baked = (baked_run.stdout or "").strip() if baked_run.returncode == 0 else ""
+        _check(
+            "baked_commit_matches_expectation",
+            baked == expected_commit,
+            f"expected {expected_commit}, baked {baked or '<unreadable>'!r}",
             checks,
         )
 
@@ -134,6 +191,7 @@ def run_gate(image_tag: str | None, keep_image: bool, skip_build: bool) -> tuple
         "passed": passed,
         "image": tag,
         "built_here": built_here,
+        "expected_build_commit": expected_commit,
         "checks": checks,
     }
 
@@ -148,11 +206,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image", default=None, help="use/build this image tag instead of a generated one")
     parser.add_argument("--keep-image", action="store_true", help="do not remove the image built by this run")
     parser.add_argument("--skip-build", action="store_true", help="check an existing image instead of building")
+    parser.add_argument(
+        "--expect-commit",
+        default=None,
+        help="the commit the image must be baked for (default: git rev-parse HEAD)",
+    )
     parser.add_argument("--report-file", default=None, help="optional path for the JSON report")
     args = parser.parse_args(argv)
 
     try:
-        exit_code, report = run_gate(args.image, args.keep_image, args.skip_build)
+        exit_code, report = run_gate(args.image, args.keep_image, args.skip_build, args.expect_commit)
     except Exception as error:  # noqa: BLE001 - any harness failure is a gate failure
         report = {"script": "verify_release_image", "passed": False, "error": repr(error)}
         exit_code = 1
