@@ -3,6 +3,20 @@
 
 ---
 
+## 2026-09-16 第七轮上线与 014 迁移约束
+
+- 线上数据库实际起点为 Alembic `014`。现有 `test_postgres_migration_lanes.py` 的 `023 → head` 证据不得替代真实发布路径；发布前必须增加 `014 → head` 正常/重复自动化车道，先纳入本地/容器 `release-check`，完整 CI 恢复后再接入，并在生产备份恢复出的隔离副本演练。
+- 第七轮小样本真实 PostgreSQL 证据：正常 `014 → 030` 保留业务样本行、成绩、试卷分值和历史快照；重复 `session_id` 在 024 处使整个升级事务回滚到 014，2 条 Attempt/165 分保持，无损解除冗余关联后可重试到 030。
+- 应用 lifespan **只运行 Alembic和管理员种子**，不会自动运行 Attempt 题库快照回填、answer facts 回填或 parity verifier。不得把 backend 成功启动等同于历史统计迁移完成。
+- 发布编排必须失败即停，顺序固定为：版本/重复/备份检查 → Alembic → 快照 dry-run → 快照回填 → facts 回填 → 全局及逐题库 verifier → head/健康/smoke。任何非零退出码均阻断流量切换。
+- 容器执行仓库根目录 `scripts` 时必须能导入 `/app/app`。第七轮实测 `backfill_attempt_bank_snapshots.py` 直接运行会 `ModuleNotFoundError: app`，临时需 `PYTHONPATH=/app`；正式上线前应统一脚本 fallback 并以容器测试固定。
+- 017/018 包含全量加载和逐行更新，且不能安全 downgrade。生产回滚依赖升级前备份恢复；必须记录生产副本耗时、RSS、锁等待和恢复耗时。
+- 浏览器正式支持范围为 Microsoft Edge 与 Google Chrome（Chromium）。Firefox、Safari/WebKit 暂不承诺兼容，三浏览器矩阵后移，不作为当前上线阻断。
+- 完整 GitHub CI 暂缓，不作为当前上线阻断。当前不得取消质量检查：下一轮须提供本地/容器一键 `release-check`，串联后端/前端门禁、014 迁移与回填对账、smoke 和 Chromium 真实业务 E2E；任一步骤非零即停止并归档结果。
+- Chromium E2E 必须连接真实隔离 PostgreSQL、FastAPI 与确定性 fixture，覆盖登录、考试恢复、多选交卷判分、标记/revision、1000+ 题、375px 和北京时间；Edge/Chrome 安装版各保留一次 smoke。
+- 当前发布判定见 `docs/requirements/Review7AcceptanceReport.md`。
+- **2026-09-16 施工关闭（R7-S0～S2 代码侧）**：上述约束中的待施工项已完成——五个维护脚本统一 `Path("/app")` 容器 fallback 并由 `test_release_check_gates.py` 静态钉住（`PYTHONPATH=/app` 临时手段不再需要）；新增 `scripts/release_check.py` 作为失败即停发布编排入口（prechecks → Alembic → 快照回填 → facts 回填 → parity verifier → final_revision，PostgreSQL-only + `--expect-database` + `--confirm-backup-taken`，退出码 0/1/3，有界 JSON 报告）；014 正常/重复 PostgreSQL 车道已自动化。统计有界化与多选状态闭环见 `Review7AcceptanceReport.md` §10。
+
 ## 2026-09-15 第四轮 S3～S5 工程约束更新
 
 **并发与迁移（S4）**
@@ -124,7 +138,7 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │
 ├── backend/             # FastAPI 后端
 │   ├── app/
-│   │   ├── main.py         # FastAPI 启动入口（lifespan: 建表 + Alembic 迁移 + 数据回填 + 种子管理员）
+│   │   ├── main.py         # FastAPI 启动入口（lifespan: Alembic 迁移 + 种子管理员；历史回填需独立执行）
 │   │   ├── api/v1/         # API 路由（users, questions, banks, exams, wrongs, rankings, analysis, supplements, notifications, feedback, practice_sessions）
 │   │   ├── core/           # 配置、数据库引擎、JWT 安全
 │   │   ├── models/         # SQLAlchemy ORM 模型（含考试、错题、知识补充、通知、公告和反馈）
@@ -633,6 +647,8 @@ uv run alembic revision --autogenerate -m "描述变更"
 
 内网已有数据时，升级只替换应用镜像和源码，不重建数据库。以下命令在目标机器原 Compose 项目目录执行；完整说明和变量解释见 README 的“已有内网系统升级”。
 
+> **发布阻断提示**：以下历史命令只说明如何保留原 pgdata，不构成 014→030 完整验收。第七轮确认当前流程缺少 014 预检、回填和 parity 的失败即停编排；在 `Review7AcceptanceReport.md` 的 R7-S0 完成前，不得直接用于正式线上升级。
+
 ~~~powershell
 $ProjectDir = "C:/ExamPracticeSystem"
 $PackageDir = "C:/migration_package"
@@ -762,7 +778,9 @@ Ubuntu/Docker 使用 bash scripts/backup.sh 和 bash scripts/restore.sh，Shell 
 
 ## 7. 质量门禁
 
-仓库提供 `.github/workflows/quality-gates.yml` 作为可复现基线：后端使用 PostgreSQL执行 compileall、unittest、pytest、Ruff、依赖审计、维护脚本编译和 Alembic upgrade/current；前端执行 type-check、Vitest、build、Playwright三浏览器和生产依赖审计，并检查Compose配置和提交范围内的diff空白。facts 双开关矩阵（off/off 与 on/on）均已接入非空确定性 fixture（白卷、改名实体、已删除题库/试卷/用户、旧空快照）和全局+逐题库对账；`postgres-integration` job 通过 `-p 'test_postgres_*.py'` 运行全部 PostgreSQL 并发与迁移契约测试（含 023→head 正常/重复两条车道）。当前 frontend job 仍未启动后端/数据库业务环境，也没有上传 Playwright trace artifact，因此不能把现有两个 smoke 当作 AC-REV4-23～25；最新发布判断见 `Review6AcceptanceReport.md`。
+仓库已有 `.github/workflows/quality-gates.yml` 作为自动化基线：后端使用 PostgreSQL执行 compileall、unittest、pytest、Ruff、依赖审计、维护脚本编译和 Alembic upgrade/current；前端执行 type-check、Vitest、build、Playwright 和生产依赖审计，并检查 Compose 配置和提交范围内的 diff 空白。facts 双开关矩阵（off/off 与 on/on）已接入非空确定性 fixture 和全局+逐题库对账，`postgres-integration` job 运行 PostgreSQL 并发与迁移契约测试。但当前迁移自动化只覆盖 023→head，frontend job 也未启动真实后端/数据库业务环境。
+
+按 2026-09-16 业务决策，完整 GitHub CI 与 Firefox/WebKit 矩阵暂缓，不作为当前上线阻断；当前发布候选必须由本地/容器一键 `release-check` 执行等价核心检查并归档，浏览器门禁限定为 Edge/Chrome（Chromium）真实业务链。CI 的作用是自动触发检查、阻止回归并留存证据，不影响线上服务本身，后续仍建议恢复。最新发布判断见 `Review7AcceptanceReport.md`。
 
 | 等级 | 触发条件 | 检查命令 |
 |------|---------|---------|
@@ -939,11 +957,11 @@ run with `--dry-run` before any write pass.
 
 ### 8.10 2026-09-15 第四轮发布工程约束
 
-- AC 定义和施工约束基线为 `docs/requirements/Review4ConstructionPlan.md`，当前发布验收判定为 `docs/requirements/Review6AcceptanceReport.md`；第三轮文档仅保留历史追踪用途。
+- AC 定义和施工约束基线为 `docs/requirements/Review4ConstructionPlan.md`，当前发布验收判定为 `docs/requirements/Review7AcceptanceReport.md`；第五、六轮报告保留历史追踪和施工证据。
 - facts 读取开启的必要条件是：非空隔离 fixture、全局及全部题库逐字段对账、当前数据对账、回填 unresolved 处置和灰度回滚演练全部通过。
 - 统计查询不得把大表用户组合、Attempt ID或fact source ID全量物化到Python；应使用数据库聚合、窗口函数和有界返回。
 - PostgreSQL并发测试必须保持facts写入开启，并覆盖可重试故障、下一轮恢复、手动交卷竞争和练习同题幂等。
-- Playwright发布门禁必须操作真实业务页面；直接调用浏览器 `Intl` 或只列出浏览器project不等于题目标记、revision、大题量和北京时间验收。
+- Playwright 发布门禁必须在 Chromium 操作真实业务页面；直接调用浏览器 `Intl` 或只列出浏览器 project 不等于多选交卷、题目标记、revision、大题量和北京时间验收。正式支持 Edge/Chrome；Firefox/WebKit 与完整 CI 后移。
 - 破坏性 fixture 不得仅凭 `current_schema()` 名称判断隔离：若支持独立 Schema，必须固定 `search_path` 且逐表核验实际 namespace；否则强制使用具名一次性数据库并要求精确 `--expect-database`。
 
 ### 8.11 2026-09-15 第四轮 S3～S5 验收命令
@@ -1027,4 +1045,4 @@ UPDATE attempts SET session_id = NULL WHERE id = <冗余 attempt id>;  -- 保留
 
 **本机脚本经验**：PowerShell 脚本里不要用 `Remove-Item` 清理输出文件——该命令在本机会被拦截，且**被拦截后其后的语句会静默不执行**，表现为"脚本 exit 1 且输出文件根本没生成"。改用 `Out-File`（不加 `-Append` 即为覆盖）直接写。
 
-最后更新：2026-09-15
+最后更新：2026-09-16

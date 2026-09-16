@@ -4,9 +4,21 @@
 
 ---
 
+## 2026-09-16 第七轮审计与 014 迁移纠偏
+
+- 最新验收基线见 [`Review7AcceptanceReport.md`](./Review7AcceptanceReport.md)。当前仍不可发布，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`。
+- **Q31 保持打开并纠正进度**：管理员 facts 看板只有“未知练习残差”真正收敛为标量；exam score 改为半连接后仍 `.all()` 全量物化 Attempt 分数，不能计为有界化完成。
+- **Q32 重新打开为部分通过**：合法旧字符串的复选框恢复和集合全选已修，但 `answers` 状态、导航、草稿 PUT 与交卷 POST 仍消费原始值，失效选项仍可出现“导航已答、复选框为空”。
+- **新增 Q33**：线上实际 Alembic 起点为 014，CI 只覆盖 023→head；部署流程没有把预检、迁移、快照回填、facts 回填、对账和失败即停编排成一个可复现发布车道。
+- Q28、Q30 和 AUD6-07 保持关闭；Q27 调整为 **Edge/Chrome（Chromium）真实 Playwright 业务链**保持打开。Firefox/WebKit 与完整 GitHub CI 按业务决策后移，不再阻断当前上线；本地/容器一键 `release-check` 作为当前替代门禁，须失败即停并归档结果。
+
+**2026-09-16 施工更新**：Q31、Q32、Q33 的代码侧已按第七轮顺序施工关闭（证据见各条目施工段与 `Review7AcceptanceReport.md` §10）；剩余开放项收敛为 Q27/R7-S3（Chromium 真实 E2E、生产备份副本演练与签字）。
+
+本轮在两个一次性 PostgreSQL 数据库完成 014 正常/重复/恢复车道：正常样本保留全部行、成绩、分值和快照；重复 session 在 024 处整事务回滚到 014，2 条 Attempt/165 分不变，无损解除冗余关联后可升级 030。该小样本证据不能替代线上备份恢复副本的同规模验收。两个审计库已删除，业务数据库零连接、零写入。
+
 ## 2026-09-16 第六轮验收纠偏
 
-- 最新验收基线见 [`Review6AcceptanceReport.md`](./Review6AcceptanceReport.md)。当前仍不可发布，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`。
+- 第六轮验收基线见 [`Review6AcceptanceReport.md`](./Review6AcceptanceReport.md)。该轮当时仍不可发布，并要求保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`；当前状态见上方第七轮纠偏。
 - **Q28 重新打开**：fixture 允许仅凭当前 Schema 名含隔离关键字放行，但未限定表名仍可能沿 PostgreSQL `search_path` 回退到 `public` 业务表；现有双条件闸不能证明 DML 实际命中隔离 Schema。
 - **Q31 保持打开**：排行榜、管理员看板、个人看板及旧 JSON 回滚路径仍按历史规模线性物化；AC-REV4-14～15 未通过。
 - **Q27 保持打开**：Playwright 仍只有两个 smoke；frontend CI job 未启动后端/数据库，也未上传 trace artifact，AC-REV4-23～25 未通过。
@@ -339,7 +351,7 @@ Q16（答题事实表对账与统计 SQL 切换）和 Q15（上传边界与内�
 
 当前已确认问题见“新增待解决问题”；除这些问题外，仍有以下验收风险。
 
-- 浏览器验收：历史Edge canary有标记、revision和大题量通过记录，但当前Playwright没有自动化这些业务场景；需补三浏览器真实页面证据。
+- 浏览器验收：正式支持范围为 Edge/Chrome（Chromium）。历史 Edge canary 有标记、revision 和大题量通过记录，但当前 Playwright 没有自动化这些业务场景；需补当前发布候选的 Chromium 真实页面证据。Firefox/WebKit 暂缓，不作为当前上线阻断。
 - 并发压力：AC-REV4-17/18 的 facts 开启双 worker 与一次 `OperationalError` 下一轮恢复测试已补入，并有第五轮施工批隔离 PostgreSQL 记录；第六轮本机未配置隔离库，9 项专项按设计跳过。仍缺的是几十人混合容量、连接池/RSS/P95-P99和 worker 积压恢复的发布候选证据。
 - 测试数据：API smoke 和专项脚本会创建带时间戳的测试用户、题库、题目、试卷及记录，当前不会自动清理。
 - 运行时复现：当前开发机只读统计30并发P95/P99约0.5951/0.5988秒、100并发约1.2821/1.2864秒，均无5xx；该结果不含生产副本连接池等待、混合业务写、并发上传内存或worker积压，不作为发布签字。
@@ -402,13 +414,13 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 - 新增 pytest 全局测试默认值，单文件测试可独立收集；本批未引入新的业务阻断问题。
 - 最新题目完整性审计：阻断问题 0，兼容 warning 68（随审计数据变化，需管理员逐条风险接受或人工修订）。
 - 隔离库 `exam_system_r4_ci` facts off/on 并发验收均通过；时间审计 `status=ok`。
-### Q26: Playwright 开发服务器冷启动造成导航误报（已修复，待 CI 复验）
+### Q26: Playwright 开发服务器冷启动造成导航误报（代码已修复，完整矩阵后移）
 
 **现象**：三浏览器回归在临时 Debian 容器中全部于默认 30 秒 `page.goto` 超时，未进入断言。
 
 **诊断**：Vite 首次依赖优化请求实测约 106 秒；问题来自开发服务器冷启动和并行工作区 IO，不是业务页面断言或 API 错误。
 
-**建议方案**：Playwright `webServer` 先构建生产 bundle，再用 `vite preview` 提供静态资源；导航等待使用 commit/DOMContentLoaded，并设置显式超时。代码已落地，需 GitHub Ubuntu `install --with-deps` 三浏览器矩阵复验后归档至 `ExamPracticeSystem.md`。
+**建议方案**：Playwright `webServer` 先构建生产 bundle，再用 `vite preview` 提供静态资源；导航等待使用 commit/DOMContentLoaded，并设置显式超时。代码已落地。按第七轮支持范围决策，下一轮只要求在本地/容器 Chromium 真实业务链中复验；GitHub Ubuntu 三浏览器矩阵后移。
 
 ### Q27: Playwright 已接入但核心业务回归缺失（Vitest 已关闭，Playwright 仍打开）
 
@@ -418,9 +430,11 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 
 **修复进展（Vitest，AC-REV4-22 通过）**：新增 `frontend/src/utils/examDraft.ts` 纯函数状态机（草稿 revision、标记/取消标记、409 冲突上下文、恢复决策、交卷门禁），`frontend/src/utils/examDraft.test.ts` 覆盖上述行为，`ExamDetail.vue` 已把内联决策改为委托调用该模块（页面只保留 ref、定时器、HTTP 与 sessionStorage）。Vitest 现为 3 文件 53 项全部通过，`vue-tsc -b --noEmit` 与生产构建退出码 0。
 
-**剩余（Playwright，AC-REV4-23～25）**：需要在 Chromium/Firefox/WebKit 中运行真实页面与大题量矩阵（标记/revision/1000-10000 题/375px/非北京时间页面时间），并归档 trace 与失败截图。本机无法安装三浏览器系统依赖，需 GitHub Ubuntu `install --with-deps` 环境。
+**剩余（Playwright）**：需要以 Chromium 运行真实页面与大题量矩阵（登录、考试恢复、多选全选及交卷判分、标记/revision、1000+ 题、375px、非北京时间宿主下的页面北京时间），并归档报告、trace 与失败截图；Edge/Chrome 安装版各执行一次 smoke。Firefox/WebKit 暂缓，不作为当前上线阻断。
 
 **第六轮补充诊断（2026-09-16）**：当前 frontend CI job 只构建并启动 Vite preview，没有 FastAPI、PostgreSQL、测试用户或考试 fixture，无法直接执行服务端草稿/交卷/判分业务闭环；workflow 也没有上传 Playwright `test-results`/trace 的 artifact 步骤。后续不能只增加 spec，必须同时补隔离后端环境、确定性数据和失败证据归档。
+
+**第七轮支持范围调整（2026-09-16）**：当前正式支持 Edge/Chrome（Chromium）；原三浏览器 AC 不再整体作为上线门禁。完整 GitHub CI 同步后移，下一轮先建设本地/容器一键 `release-check` 和 Chromium 真实业务链，失败即停并归档；Firefox/WebKit 与完整 CI 作为后续防回归优化恢复。
 
 ### Q28: parity fixture 误连业务库可能删除真实数据（已关闭，2026-09-16）
 
@@ -476,11 +490,13 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 
 **建议方案**：单独成批。先建 1×/10× 数据集与测量脚本，再逐入口把 Top N、排名与个人历史改为 PostgreSQL 排序/窗口/LIMIT，每一步都用 `verify_answer_facts.py` 的 `match=true` 与 10× 内存曲线双重验证。对应 AUD5-02、AC-REV4-14～15、AC-REV4-27。
 
-**2026-09-16 进展（部分推进，仍未通过）**：6 处中已消除 2 处 Python 物化——`analysis.py` 管理员看板的「Python 构造全量 `exam_source_ids` 再发大 `IN`」改为数据库端半连接；「一次性加载全部无法归属练习来源并在 Python 求残差」改为单标量聚合（用 `case` 表达式保持跨方言，避免 PG 专有 `GREATEST` 破坏 SQLite 单测）。隔离库 parity 复跑 `match=true`、`total_differences=0`、`scopes_checked=4`。
+**2026-09-16 施工进展**：管理员看板的「Python 构造全量 `exam_source_ids` 再发大 `IN`」改为数据库端半连接；「一次性加载全部无法归属练习来源并在 Python 求残差」改为单标量聚合（用 `case` 表达式保持跨方言）。施工批隔离库 parity 复跑 `match=true`、`total_differences=0`、`scopes_checked=4`。
 
-**仍未动**：`rankings.py` 全量分组后 Python 排序截 Top10、`analysis.py` 按 source 分组拉回全历史、`users.py` 按 source 加载全部事实行与加载用户全部 Attempt 后截取 20；且无 1×/10× 容量证据。AC-REV4-14～15 维持未通过。
+**第七轮纠偏**：只能把未知练习残差计为 1 处真正有界化。半连接后的 exam score 查询仍对所有带 fact 的 Attempt执行 `.all()` 并构造全量 `exam_scores`字典；同函数 `activity_rows` 仍按全部 source 分组拉回 Python，因此只是消除了巨大 `IN` 参数列表，没有消除历史规模线性内存。`rankings.py` Top10、`users.py` facts/Attempt 全量加载等其余缺口也仍存在，且无 1×/10× 容量证据。AC-REV4-14～15 维持未通过。
 
-### Q32: 考试多选草稿没有统一归一化（已关闭（代码与单测层面），2026-09-16）
+**2026-09-16 第七轮施工结果（代码侧完成，附 1×/10× 证据）**：管理员看板改为 per-source 两级 SQL 聚合（`MAX(case … Attempt.score)` 保证 Attempt 分数只计一次，只读身份级行），`exam_scores` 全量字典与 `activity_rows` 全量物化删除；`users.py` 个人看板 facts 读路径全部 SQL 化（fact 题库名分组、`MIN(bank_id_snapshot)` 决定性事实归属、`COALESCE(attempt 快照, 现存 Exam.bank_id, fact 推导)` 三级归属、`ROW_NUMBER` 窗口每题库最新 20 条 + 全局 LIMIT 20 且保持 NULLS-last 与 `round(…,1)` 语义）；`rankings.py` facts v2 路径经核验本就有界，无需改动。新增守卫式基准脚本 `scripts/bench_statistics.py`（隔离库实测，`--runs 5`）：facts **2005 → 20005（10×）** 时管理员看板 P50 **12.12 → 41.21ms（3.4×，亚线性）**、个人看板 P50 **17.48 → 18.76ms（持平）**、返回行恒定、**进程峰值 RSS 104164 → 104328 KB（+0.16%）**；隔离 fixture 全链复跑 `match=true`、`total_differences=0`、`scopes_checked=4`。AC-REV4-14～15 更新为**有条件通过**：本地规模证据已归档，生产数据副本的规模演练证据归入 R7-S3。详见 `Review7AcceptanceReport.md` §10.3。
+
+### Q32: 考试多选草稿没有统一归一化（部分修复，重新打开，2026-09-16）
 
 **现象**：`multipleChoice.ts` 已有 `normalizeMultipleAnswer()`，但 `ExamDetail.vue` 的 `getArrAnswer()` 仍只接受数组。服务端或旧本地草稿若保存 `"A,C"`、`"A，C"` 或 JSON 字符串，导航会把非空字符串视为已答，复选框却显示为全未选。`isEveryOptionSelected()` 只比较选项数和已选数，等长但内容错误时还可能禁用“全选”。
 
@@ -495,7 +511,21 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 
 **证据**：`multipleChoice.test.ts` 由 18 项扩至 **25 项**（归一化、去重、过期选项剔除、集合判断、空选项题）；前端 `vue-tsc -b --noEmit` 退出 0、Vitest 4 文件 78 项通过、`vite build` 退出 0。
 
-**尚未覆盖**：Vue 组件级测试与三浏览器真实"恢复→全选→同步→交卷→判分"回归，依赖 AUD6-03 的 E2E 环境，仍开放。另注：审计建议"选项文本含逗号时只接受 JSON 数组、禁止猜测拆分"未实现——当前归一化仍会按逗号拆分，若存量题目选项本身含逗号，可能把一个选项拆成两个。该风险依赖 F5 的 58 条逗号选项 warning 处置结论，需管理员决定后再收紧。
+**尚未覆盖**：Vue 组件级测试与 Chromium 真实"恢复→全选→同步→交卷→判分"回归，依赖 Q27 的 E2E 环境，仍开放。另注：审计建议"选项文本含逗号时只接受 JSON 数组、禁止猜测拆分"未实现——当前归一化仍会按逗号拆分，若存量题目选项本身含逗号，可能把一个选项拆成两个。该风险依赖 F5 的 58 条逗号选项 warning 处置结论，需管理员决定后再收紧。
+
+**第七轮纠偏**：`getArrAnswer()` 只返回供 checkbox 显示的临时数组，并没有规范化 `answers.value`。`isAnswered()`、`persistLocalDraft()`、`syncServerDraft()` 和 `doSubmit()` 仍读取原始值；例如旧值 `"X"` 或只包含已删除选项时，导航仍显示已答、复选框为空，且原始值继续进入 PUT/POST payload。因此合法 `"A,C"` 的显示修复和集合全选成果保留，但 Q32 不能关闭。下一步应在草稿恢复边界按题目一次性规范化整个状态，并补组件/API/E2E。
+
+**2026-09-16 第七轮施工结果（状态层闭环，代码侧关闭）**：新增 `examDraft.normalizeAnswerForQuestion()` / `normalizeAnswersState()` 纯函数，并在 `ExamDetail.vue` 的两个恢复边界（`restoreDraft()`——含本地题目列表覆盖场景——与 `acceptServerDraft()` 冲突接受路径）接线：整个 `answers` 状态按题目类型与当前 options 一次性规范化，导航、复选框、`persistLocalDraft()`、草稿 PUT 与交卷 payload 从第一次渲染起消费同一份归一化状态。单选/判断采用**精确匹配优先**规则：原始值精确等于某选项时优先保留（选项文本本身含逗号时不再被误拆），否则解析旧多选式草稿取第一个合法选项，无合法值则丢弃键；多选值归一为选项序结构化数组；不属于当前试卷的陈旧键直接丢弃。组件测试 `ExamDetail.draft.test.ts`（真实 element-plus 挂载 + mock 路由/store/http）覆盖三个恢复场景并断言 PUT 载荷、导航状态、sessionStorage 持久值；纯函数测试 `examDraft.test.ts` 扩充 9 例。前端 `vue-tsc` 退出 0、Vitest **89 项通过**、`vite build` 退出 0。仍开放的部分：Chromium 真实"恢复→全选→同步→交卷→判分"回归依赖 R7-S3 的 E2E 环境；Q32 的代码侧缺口关闭，E2E 归档后 Q32 整体关闭。
+
+### Q33: 线上 014→030 发布迁移车道不完整（新增，2026-09-16）
+
+**现象**：线上业务数据库当前为 Alembic 014，但 CI 的真实 PostgreSQL 迁移测试只从 023 升级到 head。README 的已有实例流程启动新 backend 后即视为自动迁移，未串联迁移前预检、历史快照 dry-run/回填、answer facts 回填、逐题库对账与失败即停。
+
+**诊断**：第七轮在一次性 PostgreSQL 数据库证明小样本 014→030 正常车道可保持用户/题库/题目/试卷/成绩/练习/补充记录和分值快照；重复 session 会在 024 处让整个升级事务回滚到 014，2 条 Attempt/165 分不变，无损解除错误关联后可重试成功。但 `backfill_attempt_bank_snapshots.py` 在 backend 容器直接运行会因缺少 `/app` fallback 报 `ModuleNotFoundError: app`，普通 shell 又可能在该步骤失败后继续 facts 和 verifier。迁移 017/018 还会全量加载并逐行更新历史数据，尚无线上备份副本的耗时、RSS、锁等待和恢复证据。
+
+**建议方案**：新增 014 正常/重复 PostgreSQL 自动化车道与单一发布编排入口，先纳入本地/容器 `release-check`，默认失败即停并输出有界 JSON 报告；完整 CI 恢复后再接入。统一所有脚本的容器导入路径；从线上 014 备份恢复隔离副本，验证迁移前后表行数、成绩和、快照、FK/索引、unresolved、全局/逐题库 parity、耗时/RSS/锁等待及备份恢复。017/018 不支持安全 downgrade，生产回滚必须依赖已演练的数据库备份。
+
+**2026-09-16 第七轮施工结果（代码侧关闭）**：`backend/tests/test_postgres_migration_lanes.py` 新增 014 双车道自动化——正常车道在 **013 播种**（还原 013/014 时代 schema）使真实 `014._backfill_attempt_snapshots` 在升级途中执行，重复车道验证 024 拒绝回滚整条升级事务后无损解除、两条 Attempt/165 分保持到 030；隔离库容器实测 `Ran 4 tests, OK`。新增单一编排入口 `scripts/release_check.py`：prechecks（版本/重复 session 有界采样/磁盘余量）→ Alembic → 快照 dry-run+回填 → facts 回填 → 进程内 parity verifier → final_revision，固定顺序失败即停，PostgreSQL-only + `--expect-database` 精确匹配 + `--confirm-backup-taken` 守卫，退出码契约 0/1/3，有界 JSON 报告；端到端实测一次性 014 库升级到 030 六步骤全 `ok`（退出码 0）、守卫拒绝路径实测退出码 3。五个维护脚本统一 `Path("/app")` 容器 fallback 并由 `test_release_check_gates.py` 静态钉住（AUD7-02 的 `ModuleNotFoundError` 复现路径关闭）。剩余开放部分：生产备份副本的恢复/升级/回滚演练与耗时/RSS/锁等待归档，归入 R7-S3。详见 `Review7AcceptanceReport.md` §10.1。
 
 
 
@@ -511,6 +541,7 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 - **S3 已闭环**：新增 `backend/app/services/display_names.py` 统一展示名称解析（两条读路径共用），排行/分析/管理员看板/个人看板改为有界投影；`test_display_names.py` 15 项 + `test_statistics_display_names.py` 9 项通过；隔离库逐题库对账 `match=true`、`total_differences=0`、`scopes_checked=4`、`failed_scopes=[]`。Q23、Q25 关闭，AC-REV4-13～16 通过。
 - **S4 已闭环**：新增 `backend/app/services/postgres_locks.py` 命名空间 advisory lock 与 `test_advisory_lock_namespace.py` 静态守卫；`test_postgres_concurrency.py` 增加手动/worker 单次结算、锁三元组断言与 20 路同题幂等；新增 `test_postgres_migration_lanes.py` 覆盖 023→head 正常/重复车道。隔离库 `test_postgres_*` `Ran 8 tests, OK`。Q20、Q21 关闭，AC-REV4-19～21 通过；AC-REV4-17/18 保留两项已知限缩（见 Q18）。
 - **S5 Vitest 已闭环**：`frontend/src/utils/examDraft.ts` + `ExamDetail.vue` 委托改造，Vitest 3 文件 53 项通过、`vue-tsc`/`vite build` 退出 0。Q27 的 Vitest 部分关闭，AC-REV4-22 通过。
-- **剩余阻断**：Playwright 三浏览器业务回归（AC-REV4-23～25）与 S6 数据/容量/灰度/签字（AC-REV4-26～28）。本批未新增数据库迁移，head 仍为 030；所有回填与迁移破坏性验证只在一次性隔离库执行，业务库零写入。
+- **当前剩余阻断（第七轮决策覆盖历史范围）**：Chromium 真实业务回归、本地/容器 `release-check`、S6 数据/容量/灰度/签字（AC-REV4-26～28）。Firefox/WebKit 和完整 GitHub CI 后移，不阻断当前上线。本批未新增数据库迁移，head 仍为 030；所有回填与迁移破坏性验证只在一次性隔离库执行，业务库零写入。
+- **2026-09-16 第七轮施工追加**：`release-check` 编排入口已施工（`scripts/release_check.py`）；014 正常/重复车道自动化；统计三条路径有界化与 1×/10× 证据；多选状态闭环。剩余阻断收敛为：Chromium 真实业务回归、生产备份副本演练与 S6 数据/容量/灰度/签字（AC-REV4-26～28）。
 
-最后更新：2026-09-15
+最后更新：2026-09-16

@@ -2,6 +2,8 @@
 
 最后更新：2026-09-16
 
+> **第七轮验收覆盖（2026-09-16）**：本报告保留第六轮发现与施工方追加记录；当前发布判断见 `Review7AcceptanceReport.md`。第七轮将 Q32 调整为部分通过，纠正 AUD6-02 的有界化进度，并新增线上 `014 → 030` 发布迁移门禁。
+
 ## 1. 文档目的
 
 本文记录提交 `cc9d2e8`（`fix(review5): AUD5-01/03/04/05/06 hardening plus multi-select testability`）后的第六轮只读验收，独立复核 `Review5AuditReport.md` 第 9 节施工方追加的关闭结论。

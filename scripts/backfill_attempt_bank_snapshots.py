@@ -17,6 +17,12 @@ from typing import Any
 from sqlalchemy import select
 
 BACKEND_DIR = Path(__file__).resolve().parents[1] / "backend"
+if not BACKEND_DIR.exists() and (Path("/app") / "app").exists():
+    # The production image keeps backend sources at /app while maintenance
+    # scripts live in /app/scripts; without this fallback the import below
+    # raised ``ModuleNotFoundError: No module named 'app'`` (AUD7-02) and one
+    # of the two backfills became unrunnable inside the backend container.
+    BACKEND_DIR = Path("/app")
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 

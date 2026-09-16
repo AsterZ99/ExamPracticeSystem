@@ -18,6 +18,8 @@ import {
   isSameDraft,
   keepLocalDraftState,
   nextMarkedIndex,
+  normalizeAnswerForQuestion,
+  normalizeAnswersState,
   resolveDraftRestore,
   resolveSyncAccepted,
   toggleMarked,
@@ -280,5 +282,71 @@ describe('status presentation', () => {
     expect(draftStatusTagType('synced')).toBe('success')
     expect(draftStatusTagType('pending')).toBe('warning')
     expect(draftStatusTagType('syncing')).toBe('info')
+  })
+})
+
+describe('answer state normalisation (AUD7-04)', () => {
+  const single = { id: 1, type: 'single', options: ['A', 'B'] }
+  const multiple = { id: 2, type: 'multiple', options: ['A', 'B', 'C'] }
+  const judge = { id: 3, type: 'judge', options: ['正确', '错误'] }
+  const fill = { id: 4, type: 'fill', options: [] }
+  const paper = [single, multiple, judge, fill]
+
+  it('keeps an exact option match before any comma parsing', () => {
+    // An option label may itself contain a comma - the raw value wins first.
+    const commaOption = { id: 5, type: 'single', options: ['A,C', 'B'] }
+    expect(normalizeAnswerForQuestion(commaOption, 'A,C')).toBe('A,C')
+    expect(normalizeAnswerForQuestion(single, 'A')).toBe('A')
+    expect(normalizeAnswerForQuestion(judge, '正确')).toBe('正确')
+  })
+
+  it('parses legacy multi-style drafts on a single choice to the first valid option', () => {
+    expect(normalizeAnswerForQuestion(single, 'A,B')).toBe('A')
+    expect(normalizeAnswerForQuestion(single, ['A', 'B'])).toBe('A')
+    expect(normalizeAnswerForQuestion(single, 'B,Z')).toBe('B')
+    expect(normalizeAnswerForQuestion(single, 'A，B')).toBe('A')
+  })
+
+  it('drops single-choice values that match no current option', () => {
+    expect(normalizeAnswerForQuestion(single, 'Z')).toBeUndefined()
+    expect(normalizeAnswerForQuestion(single, '')).toBeUndefined()
+    expect(normalizeAnswerForQuestion(single, null)).toBeUndefined()
+    expect(normalizeAnswerForQuestion(single, 'Z,W')).toBeUndefined()
+  })
+
+  it('normalises multiple-choice drafts to the option-ordered selection set', () => {
+    expect(normalizeAnswerForQuestion(multiple, 'A,C')).toEqual(['A', 'C'])
+    expect(normalizeAnswerForQuestion(multiple, 'C,A')).toEqual(['A', 'C'])
+    expect(normalizeAnswerForQuestion(multiple, 'A，C')).toEqual(['A', 'C'])
+    expect(normalizeAnswerForQuestion(multiple, '["A","C"]')).toEqual(['A', 'C'])
+    expect(normalizeAnswerForQuestion(multiple, ['C', 'A', 'C'])).toEqual(['A', 'C'])
+    expect(normalizeAnswerForQuestion(multiple, 'A,Z')).toEqual(['A'])
+  })
+
+  it('drops an empty multiple-choice selection instead of keeping an empty array', () => {
+    expect(normalizeAnswerForQuestion(multiple, 'Z')).toBeUndefined()
+    expect(normalizeAnswerForQuestion(multiple, '')).toBeUndefined()
+    expect(normalizeAnswerForQuestion(multiple, [])).toBeUndefined()
+  })
+
+  it('passes values through for questions without options', () => {
+    expect(normalizeAnswerForQuestion(fill, '答案')).toBe('答案')
+    expect(normalizeAnswerForQuestion({ id: 6, type: 'essay' }, '内容')).toBe('内容')
+    expect(normalizeAnswerForQuestion(fill, undefined)).toBeUndefined()
+  })
+
+  it('normalises a whole map and drops keys of questions not in the paper', () => {
+    expect(normalizeAnswersState(paper, {
+      '1': 'A',
+      '2': 'A,C',
+      '3': '正确',
+      '4': '答案',
+      '99': 'A',
+    })).toEqual({ '1': 'A', '2': ['A', 'C'], '3': '正确', '4': '答案' })
+  })
+
+  it('returns an empty map for a stale paper or empty answers', () => {
+    expect(normalizeAnswersState([], { '1': 'A' })).toEqual({})
+    expect(normalizeAnswersState(paper, {})).toEqual({})
   })
 })

@@ -155,6 +155,7 @@ import {
   isMarked as isQuestionMarked,
   keepLocalDraftState,
   nextMarkedIndex,
+  normalizeAnswersState,
   resolveDraftRestore,
   resolveSyncAccepted,
   toggleMarked as toggleMarkedIds,
@@ -458,7 +459,10 @@ function acceptServerDraft() {
   const conflict = draftConflict.value
   if (!conflict) return
   const serverState = acceptServerDraftState(conflict)
-  answers.value = serverState.answers
+  // AUD7-04: the accepted server map is normalised too, so a legacy server
+  // draft ("A,C", a stale option, a removed question's key) can never
+  // re-enter the reactive state through the conflict path.
+  answers.value = normalizeAnswersState(questions.value, serverState.answers)
   markedQuestionIds.value = serverState.markedQuestionIds
   draftRevision.value = serverState.revision
   draftConflict.value = null
@@ -524,7 +528,14 @@ function readLocalDraft(): ExamDraft | null {
 function restoreDraft(serverRevision: number, serverAnswers: Record<string, string | string[]>, serverMarked: number[]): boolean {
   const local = readLocalDraft()
   const decision = resolveDraftRestore({ serverRevision, serverAnswers, serverMarked, local })
-  answers.value = decision.answers
+  // AUD7-04: the restored map is normalised against the question list that
+  // will actually be shown - the locally stored one when the local draft
+  // wins, the loaded one otherwise.  Legacy "A,C" drafts, values for options
+  // that no longer exist and keys of removed questions collapse here, so the
+  // navigator state, the checkboxes and every later payload agree from the
+  // first render instead of only at display time.
+  const activeQuestions = decision.useLocal && local ? local.questions : questions.value
+  answers.value = normalizeAnswersState(activeQuestions, decision.answers)
   markedQuestionIds.value = decision.markedQuestionIds
   draftRevision.value = decision.revision
   draftDirty.value = decision.dirty

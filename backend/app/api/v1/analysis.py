@@ -3,7 +3,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import and_, case, func
 from sqlalchemy.exc import IntegrityError
 from app.core.database import get_db
 from app.core.config import settings
@@ -628,25 +628,55 @@ def _compute_bank_summary(
 
 
 def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
-    """Compact SQL-only admin dashboard used by the facts read path."""
+    """Compact SQL-only admin dashboard used by the facts read path.
+
+    Activity is rebuilt by a two-level SQL aggregate: the inner level groups
+    per ``(user, source)`` so an Attempt's scalar score is counted exactly
+    once, the outer level collapses to one row per user identity.  Only the
+    identity-level rows reach Python, so neither the returned row count nor
+    the memory grows with the number of historical events (AUD7-03: the
+    previous implementation pulled one row per source event *and* a full
+    ``exam_scores`` dict of every attempt that had facts).
+    """
     names = UserNames()
     bank_names = BankNames()
     # Activity is rebuilt from source-level groups.  Activity counts are
     # answered-item counts (the legacy contract), while exam total_score is
     # an Attempt-level value and must not be repeated for every fact row.
-    activity_rows = db.query(
-        AnswerFact.user_id_snapshot,
-        AnswerFact.username_snapshot,
-        AnswerFact.source_type,
-        AnswerFact.source_id,
-        func.count(AnswerFact.id).label("item_count"),
-        func.max(AnswerFact.answered_at).label("last_at"),
-        func.max(AnswerFact.id).label("last_row_id"),
+    per_source = (
+        db.query(
+            AnswerFact.user_id_snapshot.label("uid"),
+            AnswerFact.username_snapshot.label("uname"),
+            AnswerFact.source_type.label("stype"),
+            AnswerFact.source_id.label("sid"),
+            func.count(AnswerFact.id).label("item_count"),
+            func.max(AnswerFact.answered_at).label("last_at"),
+            func.max(AnswerFact.id).label("last_row_id"),
+            # MAX over the joined scalar score keeps one Attempt score per
+            # source (every fact row of an attempt carries the same score;
+            # practice sources join nothing and stay NULL).
+            func.max(case((AnswerFact.source_type == "exam", Attempt.score), else_=None)).label("exam_score"),
+        )
+        .select_from(AnswerFact)
+        .outerjoin(Attempt, and_(AnswerFact.source_type == "exam", Attempt.id == AnswerFact.source_id))
+        .group_by(
+            AnswerFact.user_id_snapshot,
+            AnswerFact.username_snapshot,
+            AnswerFact.source_type,
+            AnswerFact.source_id,
+        )
+        .subquery()
+    )
+    identity_rows = db.query(
+        per_source.c.uid,
+        per_source.c.uname,
+        func.sum(per_source.c.item_count).label("attempt_count"),
+        func.coalesce(func.sum(per_source.c.exam_score), 0).label("total_score"),
+        func.max(per_source.c.last_at).label("last_at"),
+        func.max(per_source.c.last_row_id).label("last_row_id"),
     ).group_by(
-        AnswerFact.user_id_snapshot,
-        AnswerFact.username_snapshot,
-        AnswerFact.source_type,
-        AnswerFact.source_id,
+        per_source.c.uid,
+        per_source.c.uname,
     ).all()
     bank_rows = db.query(
         AnswerFact.bank_id_snapshot,
@@ -664,7 +694,7 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
     # rows in (AC-REV4-13).  Only ids the aggregates actually produced are
     # looked up, which keeps the live-name map bounded by the result size.
     observed_user_ids: set[int] = set()
-    for uid, username, _source_type, _source_id, _count, last_at, last_row_id in activity_rows:
+    for uid, username, _count, _score, last_at, last_row_id in identity_rows:
         names.observe_row(
             user_id_snapshot=uid,
             username_snapshot=username,
@@ -683,9 +713,9 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
 
     # Recent submissions are a third source of user identities.  They must be
     # observed in this phase too: a white paper has no AnswerFact, so its author
-    # never appears in ``activity_rows`` and a rename would then be invisible on
-    # the recent-submission card while the activity board showed the new name
-    # (AUD5-06).
+    # never appears in the activity aggregate and a rename would then be
+    # invisible on the recent-submission card while the activity board showed
+    # the new name (AUD5-06).
     recent_rows = (
         db.query(
             Attempt.id,
@@ -719,24 +749,8 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
         )
     bank_names.add_live_rows(db.query(QuestionBank.id, QuestionBank.name).all())
 
-    # Exam total scores are Attempt-level values.  The set of exam sources used
-    # to be materialised in Python and replayed as a giant ``IN (...)`` list
-    # (AUD5-02 / AUD6-02); a database-side semi-join keeps the same set of
-    # attempts without shipping the ids back and forth.
-    exam_scores = {
-        int(attempt_id): int(score or 0)
-        for attempt_id, score in db.query(Attempt.id, Attempt.score)
-        .filter(
-            Attempt.id.in_(
-                select(AnswerFact.source_id)
-                .where(AnswerFact.source_type == "exam", AnswerFact.source_id.isnot(None))
-                .distinct()
-            )
-        )
-        .all()
-    }
     user_activity_map: dict[object, dict[str, Any]] = {}
-    for uid, username, source_type, source_id, item_count, _last_at, _last_row_id in activity_rows:
+    for uid, username, attempt_count, total_score, _last_at, _last_row_id in identity_rows:
         key = names.key(uid, None, username)
         row = user_activity_map.setdefault(key, {
             "user_id": uid,
@@ -744,9 +758,8 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
             "attempt_count": 0,
             "total_score": 0,
         })
-        row["attempt_count"] += int(item_count or 0)
-        if source_type == "exam":
-            row["total_score"] += exam_scores.get(int(source_id), 0)
+        row["attempt_count"] += int(attempt_count or 0)
+        row["total_score"] += int(total_score or 0)
     user_activity = list(user_activity_map.values())
     user_activity.sort(key=lambda item: (-item["attempt_count"], item["user_id"] is None,
                                          item["user_id"] or 0, item["username"]))

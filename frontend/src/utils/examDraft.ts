@@ -10,6 +10,8 @@
  * same inputs always produce the same outputs.
  */
 
+import { normalizeMultipleAnswer, selectionForQuestion } from './multipleChoice'
+
 export type DraftSyncStatus = 'synced' | 'pending' | 'syncing' | 'conflict' | 'error'
 
 export type AnswerValue = string | string[]
@@ -131,6 +133,71 @@ export function cloneAnswers(value: AnswerMap): AnswerMap {
   return Object.fromEntries(
     Object.entries(value).map(([key, answer]) => [key, Array.isArray(answer) ? [...answer] : answer]),
   )
+}
+
+/** The subset of a question definition the answer normaliser needs. */
+export interface NormalizableQuestion {
+  id: number
+  type?: string
+  options?: readonly string[] | null
+}
+
+/**
+ * Normalised draft value for one question, or ``undefined`` when nothing
+ * valid remains and the key should be dropped.
+ *
+ * Dispositions (AUD7-04):
+ * - **multiple**: any legacy format ("A,C", "A，C", a JSON array, duplicates,
+ *   options that no longer exist) becomes the option-ordered selection set;
+ *   an empty set drops the key, so the navigator, the checkboxes and the
+ *   payload agree from the first render instead of only at display time;
+ * - **option-bearing non-multiple** (single / judge): an exact match of the
+ *   raw value wins first - an option label may itself contain a comma -
+ *   otherwise the value is parsed as a legacy multi-style draft and the
+ *   first valid option is kept; anything else drops the key;
+ * - **questions without options** (fill / essay): the value passes through.
+ */
+export function normalizeAnswerForQuestion(
+  question: NormalizableQuestion | null | undefined,
+  answer: AnswerValue | null | undefined,
+): AnswerValue | undefined {
+  if (answer === null || answer === undefined) return undefined
+  if (question?.type === 'multiple') {
+    const selection = selectionForQuestion(question, answer)
+    return selection.length > 0 ? selection : undefined
+  }
+  const labels = [...(question?.options ?? [])]
+  if (labels.length === 0) return Array.isArray(answer) ? [...answer] : String(answer)
+  const raw = String(answer).trim()
+  if (labels.includes(raw)) return raw
+  const parts = normalizeMultipleAnswer(answer)
+  if (parts.length === 0) return undefined
+  const valid = parts.filter((part) => labels.includes(part))
+  return valid.length > 0 ? valid[0] : undefined
+}
+
+/**
+ * Normalise a whole restored answers map against the question list that will
+ * actually be rendered.
+ *
+ * Keys that do not belong to any question in the paper (a question removed
+ * between sessions) are dropped.  Called at every restore boundary - the
+ * page load path and the "use server draft" conflict path - so the stored
+ * state itself is clean, not just its presentation (AUD7-04).
+ */
+export function normalizeAnswersState(
+  questions: readonly NormalizableQuestion[],
+  answers: Record<string, AnswerValue>,
+): Record<string, AnswerValue> {
+  const byId = new Map(questions.map((question) => [String(question.id), question]))
+  const next: Record<string, AnswerValue> = {}
+  for (const [key, value] of Object.entries(answers)) {
+    const question = byId.get(key)
+    if (!question) continue
+    const normalized = normalizeAnswerForQuestion(question, value)
+    if (normalized !== undefined) next[key] = normalized
+  }
+  return next
 }
 
 export function isSameDraft(left: DraftPayload, right: DraftPayload): boolean {

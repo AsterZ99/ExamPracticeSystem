@@ -93,6 +93,10 @@ $BackupFile | Select-Object FullName, Length
 
 必须确认最后一条命令能看到备份文件且文件大小不是 0。备份文件应放在项目目录之外，避免更新源码时误操作。
 
+> **发布编排入口（第七轮起）**：备份确认后，数据库侧的迁移、回填与对账必须通过失败即停的编排脚本执行，而不是手动逐条运行：
+> `docker compose exec -T backend bash -lc "python scripts/release_check.py --expect-database <库名> --confirm-backup-taken"`
+> 任一步骤失败（退出码非 0）即停止升级并保持原版本运行；退出码 3 表示目标数据库未通过守卫校验。完整约束见 `docs/requirements/Review7AcceptanceReport.md` §10 与 `docs/DEVELOPMENT.md`。
+
 #### 3. 保留或创建目标机 .env
 
 如果原系统已有 .env，不要修改它，更不要用开发机的 .env 覆盖它：
@@ -297,9 +301,11 @@ sed -i 's/\r$//' scripts/backup.sh scripts/restore.sh
 
 ## 文档
 
+- 当前正式支持 Microsoft Edge 与 Google Chrome（Chromium）；Firefox/Safari(WebKit) 暂不保证兼容。完整 GitHub CI 暂缓，发布前仍须执行本地/容器 release-check 与 Chromium 真实业务验收。
 - `docs/DEVELOPMENT.md` — 工程规范、部署、调试指南
 - `docs/requirements/ExamPracticeSystem.md` — 业务需求、验收标准、进度和变更记录
-- `docs/requirements/Review6AcceptanceReport.md` — 2026-09-16 第六轮最新验收、风险和发布判定基线
+- `docs/requirements/Review6AcceptanceReport.md` — 2026-09-16 第六轮验收及 AUD6 施工历史记录
+- `docs/requirements/Review7AcceptanceReport.md` — 2026-09-16 第七轮代码审计、线上 014→030 迁移验证与最短上线门禁
 - `docs/requirements/Review4ConstructionPlan.md` — AC-REV4-1～28 定义、施工顺序和历史验收约束
 - `docs/requirements/OptimizationConstructionPlan.md` — 2026-09-12 稳定性、性能、安全、考试与大题量专项施工计划
 - `docs/requirements/FutureImprovements.md` — 待开发需求、已知问题和验收风险池
