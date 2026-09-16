@@ -25,16 +25,24 @@ services:
     restart: unless-stopped
 
   backend:
+    # 单镜像发布（AUD9-02）：backend 与 release-check 显式共用同一镜像 tag，
+    # 构建产物即离线包导出的那个镜像，两阶段必然运行同一构建。
+    image: exampracticesystem-backend:${RELEASE_IMAGE_TAG:-latest}
     build:
       # 仓库根上下文：backend/Dockerfile 负责精确复制运行时与 scripts/ 发布工具
       # （AUD8-01：release_check/backfill/verifier 必须随镜像交付，禁止 docker cp）。
       context: .
       dockerfile: backend/Dockerfile
+      args:
+        # 不可变构建身份（AUD9-03）：烧进 /app/release_build_commit.txt，
+        # 由 /about/release-identity 暴露并在 service phase 精确比对。
+        RELEASE_BUILD_COMMIT: ${RELEASE_BUILD_COMMIT:-development}
     logging: *default-logging
     environment:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env}
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set in .env}
+      RELEASE_BUILD_COMMIT: ${RELEASE_BUILD_COMMIT:-}
       DB_POOL_PRE_PING: ${DB_POOL_PRE_PING:-true}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
@@ -71,10 +79,10 @@ services:
   # 一次性发布编排容器（AUD8-01/R8-S0）：不随 `up -d` 启动，仅通过
   # `docker compose run --rm release-check <命令>` 运行 release_check 的
   # database / service 阶段；报告写到宿主机 ./release-reports/ 目录。
+  # AUD9-02：无独立 build 段——复用 backend 构建出的同一镜像 tag，
+  # 离线目标机 load 唯一的 backend tar 后即可 `run --no-build`。
   release-check:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
+    image: exampracticesystem-backend:${RELEASE_IMAGE_TAG:-latest}
     profiles:
       - release-tools
     logging: *default-logging

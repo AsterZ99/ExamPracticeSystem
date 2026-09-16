@@ -87,6 +87,13 @@ MAX_PROFILED_STATEMENTS = 40
 MAX_EXPLAIN_PLANS = 8
 MAX_PLAN_LINES = 60
 
+#: Contract bound for the statistics read paths (AUD9-04): no single SQL
+#: statement in the measured phase may return more rows than this.  The 10x
+#: two-axis evidence measured 80/22 actual rows; the contract keeps headroom
+#: for legitimate growth while failing an unbounded regression outright
+#: (an unbounded read would return thousands of rows here).
+MAX_CONTRACT_ROWS = 200
+
 
 def dataset_shape(axis: str, scale: int) -> dict[str, int]:
     """Row counts per table for one axis/scale combination.
@@ -399,6 +406,7 @@ class _SqlRecorder:
     def __init__(self, engine: Any) -> None:
         self._engine = engine
         self._t0 = 0.0
+        self._listening = False
         self.profiles: list[dict[str, Any]] = []
         self._samples: dict[str, tuple[str, tuple | list]] = {}
         self._head_by_sql: dict[str, str] = {}
@@ -406,10 +414,14 @@ class _SqlRecorder:
     def start(self) -> None:
         event.listen(self._engine, "before_cursor_execute", self._before)
         event.listen(self._engine, "after_cursor_execute", self._after)
+        self._listening = True
 
     def stop(self) -> None:
+        if not self._listening:
+            return  # idempotent: the measured phase stops the recorder itself
         event.remove(self._engine, "before_cursor_execute", self._before)
         event.remove(self._engine, "after_cursor_execute", self._after)
+        self._listening = False
 
     def _profile_for(self, statement: str) -> dict[str, Any] | None:
         head = self._head_by_sql.get(statement)
@@ -529,6 +541,7 @@ class _PoolGauge:
 
     def __init__(self, engine: Any) -> None:
         self._engine = engine
+        self._listening = False
         self.checkouts = 0
         self.checkins = 0
         self.current = 0
@@ -537,10 +550,14 @@ class _PoolGauge:
     def start(self) -> None:
         event.listen(self._engine, "checkout", self._on_checkout)
         event.listen(self._engine, "checkin", self._on_checkin)
+        self._listening = True
 
     def stop(self) -> None:
+        if not self._listening:
+            return
         event.remove(self._engine, "checkout", self._on_checkout)
         event.remove(self._engine, "checkin", self._on_checkin)
+        self._listening = False
 
     def _on_checkout(self, *_args: Any) -> None:
         self.current += 1
@@ -555,6 +572,7 @@ class _PoolGauge:
         return {
             "checkouts": self.checkouts,
             "checkins": self.checkins,
+            "current_checked_out": self.current,
             "peak_checked_out": self.peak_checked_out,
             "status_after": str(self._engine.pool.status()),
             "note": "requests are issued serially from one thread, so checkout waits "
@@ -614,6 +632,49 @@ def run_seed(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 "process to measure the statistics reads",
     })
     return 0, report
+
+
+def _self_judge(report: dict[str, Any]) -> list[str]:
+    """Turn the collected evidence into explicit pass/fail reasons (AUD9-04).
+
+    The bench is not just a sampling tool: a report whose EXPLAIN replays
+    errored, whose root row counts are missing, whose SQL rows breach the
+    contract or whose pool did not fully return must fail the run so it can
+    gate a release instead of decorating one.
+    """
+
+    problems: list[str] = []
+    plans = report.get("explain_plans") or []
+    if not plans:
+        problems.append("no EXPLAIN plans were collected")
+    for plan in plans:
+        head = str(plan.get("sql", ""))[:80]
+        if plan.get("error"):
+            problems.append(f"EXPLAIN replay failed for {head!r}: {plan['error']}")
+        elif plan.get("root_actual_rows") is None:
+            problems.append(f"EXPLAIN plan has no root actual rows for {head!r}")
+    max_rows = report.get("sql_returns_max_rows")
+    if max_rows is None:
+        problems.append("sql_returns_max_rows missing from the report")
+    elif int(max_rows) > MAX_CONTRACT_ROWS:
+        problems.append(
+            f"sql_returns_max_rows={max_rows} breaches the {MAX_CONTRACT_ROWS}-row read contract"
+        )
+    pool = report.get("pool") or {}
+    # "Leaked connection" = a connection still checked out after the
+    # measured session closed.  checkout/checkin *totals* legitimately drift
+    # (the session may check in early on an internal commit and re-checkout
+    # later), so the count difference alone is not evidence of a leak.
+    if int(pool.get("current_checked_out") or 0) != 0:
+        problems.append(
+            f"connection pool did not fully return: {pool.get('current_checked_out')} "
+            f"connection(s) still checked out (checkouts={pool.get('checkouts')} "
+            f"checkins={pool.get('checkins')})"
+        )
+    for field in ("admin_dashboard", "user_dashboard_worst", "rss"):
+        if field not in report:
+            problems.append(f"report field {field!r} missing")
+    return problems
 
 
 def run_measure(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
@@ -706,11 +767,14 @@ def run_measure(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         report["admin_dashboard"] = {**_timings_summary(admin_samples), "returned": admin_sizes}
         report["user_dashboard_worst"] = {**worst_user, "returned": user_sizes}
 
-        # The SQL evidence is read from the listener after the runs finished.
+        # The SQL evidence is read after the runs finished.  AUD9-04: stop
+        # the recorder FIRST, so the EXPLAIN replays below are never recorded
+        # as if they were business requests (the two-axis reports must be a
+        # pure request-profile list plus a separate explain section).
         report["sql_profiles"] = recorder.profiles
         report["sql_returns_max_rows"] = recorder.sql_returns_max_rows
+        recorder.stop()
         report["explain_plans"] = recorder.explain_plans()
-        report["pool"] = pool_gauge.report()
         report["rss"] = {
             "before_kb": rss_before,
             "after_kb": rss_after,
@@ -719,11 +783,23 @@ def run_measure(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     "seeding happened in a separate --seed-only process",
         }
     finally:
-        pool_gauge.stop()
         recorder.stop()
+        # The session connection must check in BEFORE the pool counts freeze,
+        # otherwise the session's own checkout looks like a leak (first run
+        # of the self-check caught exactly that ordering bug).
         session.close()
-    report["passed"] = True
-    return 0, report
+        pool_gauge.stop()
+
+    report["pool"] = pool_gauge.report()
+    # AUD9-04: self-judge the evidence; any problem fails the run.
+    problems = _self_judge(report)
+    report["self_check"] = {
+        "passed": not problems,
+        "max_contract_rows": MAX_CONTRACT_ROWS,
+        "failures": problems,
+    }
+    report["passed"] = not problems
+    return (0 if report.get("passed") else 1), report
 
 
 def main(argv: list[str] | None = None) -> int:

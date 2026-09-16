@@ -21,10 +21,19 @@ orchestration is never presented as a complete release check:
   6. final revision check (``current == head``).
 
 * ``--phase service`` - the post-start phase, run after the application
-  containers are up: an unauthenticated API reachability probe (must be
-  answered with 401) followed by the full ``smoke-api.py`` business chain.
-  Chromium E2E is the documented remaining part of the service phase and
-  stays deferred to R8-S3; the report says so explicitly.
+  containers are up: a **strictly read-only production probe** (AUD9-01).
+  The full ``smoke-api.py`` business chain is a development/isolated-replica
+  regression that writes business rows and reorders question banks - it must
+  never run against production and is no longer part of this phase.  The
+  probe instead: rejects unauthenticated access (401), authenticates the
+  administrator (``POST /users/login`` is a pure-read endpoint - no
+  ``last_login``/``token_version`` write), reads the release identity
+  endpoint and binds it to ``--expect-database`` / head revision /
+  ``--build-commit`` (mismatches refuse with exit 3, AUD9-03), and finally
+  exercises a bounded set of read-only list endpoints.  The probe issues
+  *zero* business writes; ``PROBE_REQUEST_CONTRACT`` pins the exact request
+  surface and is audited by tests (AC-R9-01).  Chromium E2E remains a
+  documented release gate (R9-S3) and the report says so explicitly.
 
 Every step contributes a bounded JSON report; failing steps carry their
 partial report (duplicate samples, unresolved ids, verifier diffs) so the
@@ -35,7 +44,8 @@ and returns
 * ``1`` - a step failed (the report names the failing step, reason and any
   bounded diagnostic payload),
 * ``3`` - a guard refused to run (wrong/missing ``--expect-database``,
-  non-PostgreSQL target, missing ``--confirm-backup-taken``).
+  non-PostgreSQL target, missing ``--confirm-backup-taken``, missing build
+  identity, or a service-phase target whose identity does not match).
 
 Argument validation failures exit ``2`` via argparse; negative thresholds
 are refused instead of silently disabling a gate (AUD8-02).
@@ -54,10 +64,13 @@ host under ``./release-reports/``)::
         --confirm-backup-taken \
         --report-file /reports/release-database.json
 
-    # after `docker compose up -d backend frontend`:
+    # after `docker compose up -d backend frontend` (strictly read-only:
+    # the full smoke-api.py chain must only ever run against an isolated
+    # replica, never production - AUD9-01):
     docker compose run --rm release-check uv run python scripts/release_check.py \
         --phase service \
         --expect-database <exact database name> \
+        --build-commit <commit of the loaded release image> \
         --base-url http://backend:8000/api/v1 \
         --report-file /reports/release-service.json
 
@@ -74,7 +87,6 @@ import io
 import json
 import os
 import shutil
-import subprocess
 import sys
 import time
 import urllib.error
@@ -103,12 +115,30 @@ from app.core.config import settings  # noqa: E402
 # must not enumerate unbounded identity data (AUD5-05 conventions).
 DUPLICATE_SAMPLE_LIMIT = 10
 DIFF_SAMPLE_LIMIT = 100
-SMOKE_TIMEOUT_SECONDS = 600
-SMOKE_STDOUT_TAIL_LINES = 20
-SMOKE_STDOUT_TAIL_CHARS = 4000
 
 #: The documented upgrade lane starts at the production revision 014.
 DEFAULT_EXPECTED_START_REVISION = "014"
+
+#: The production probe authenticates with this account.  ``POST /users/login``
+#: is a pure-read endpoint (no ``last_login`` or ``token_version`` write), so
+#: authenticating leaves zero persistent state behind (AUD9-01).
+PROBE_ADMIN_USERNAME = "admin"
+PROBE_TIMEOUT_SECONDS = 10
+PROBE_BODY_LIMIT_BYTES = 65536
+
+#: The exact request surface of the production probe (AUD9-01 / AC-R9-01).
+#: Every entry is strictly read-only at the endpoint level; the login POST is
+#: a pure-read authentication.  Nothing else - no settings, imports, exam
+#: submissions, feedback, notifications or password changes - may be called.
+#: The tests audit every outgoing probe request against this contract.
+PROBE_REQUEST_CONTRACT: tuple[tuple[str, str], ...] = (
+    ("GET", "/questions"),               # unauthenticated, must answer 401
+    ("POST", "/users/login"),            # pure-read authentication
+    ("GET", "/about/release-identity"),  # identity binding
+    ("GET", "/users/me"),                # admin token works
+    ("GET", "/banks"),                   # bounded business list
+    ("GET", "/about/health"),            # admin health surface
+)
 
 EXIT_OK = 0
 EXIT_STEP_FAILED = 1
@@ -118,17 +148,20 @@ PHASE_DATABASE = "database"
 PHASE_SERVICE = "service"
 
 #: AUD8-02: a database-only run must not be presented as a complete release
-#: check.  The service phase adds health + API smoke; Chromium E2E is the
-#: documented remaining gap and is tracked by R8-S3.
+#: check.  The service phase adds the identity-bound read-only probe;
+#: Chromium E2E is the documented remaining gap and is tracked by R9-S3.
 PHASE_NOTE = (
     "phase 'database' covers migrations/backfills/parity only; run "
-    "--phase service after starting the application (health + API smoke); "
-    "Chromium E2E remains a documented release gate tracked by R8-S3"
+    "--phase service after starting the application (identity-bound "
+    "read-only probe); Chromium E2E remains a documented release gate "
+    "tracked by R9-S3"
 )
 SERVICE_PHASE_NOTE = (
-    "phase 'service' covers the API reachability probe and the smoke-api.py "
-    "business chain; Chromium E2E remains a documented release gate tracked "
-    "by R8-S3"
+    "phase 'service' is a strictly read-only production probe: unauthenticated "
+    "401, admin login (pure-read), release-identity binding and bounded "
+    "read-only lists. The full smoke-api.py chain writes business rows and "
+    "must only ever run against an isolated replica; Chromium E2E remains a "
+    "documented release gate tracked by R9-S3"
 )
 
 
@@ -138,6 +171,20 @@ class _StepFailure(Exception):
     ``report`` carries the bounded diagnostic payload computed before the
     failure (duplicate samples, unresolved ids, verifier diffs) so the final
     JSON report is actionable instead of a prose-only reason (AUD8-02).
+    """
+
+    def __init__(self, reason: str, report: dict[str, Any] | None = None) -> None:
+        super().__init__(reason)
+        self.report: dict[str, Any] = report or {}
+
+
+class _IdentityMismatch(Exception):
+    """The service-phase target is not the instance the operator named.
+
+    Raised after the probe reads ``/about/release-identity`` and finds a
+    different database, an unexpected revision or a different build commit.
+    Like a guard refusal this is a *refusal*, not a failed probe step: the
+    run stops with exit 3 and zero writes (AUD9-03 / AC-R9-02).
     """
 
     def __init__(self, reason: str, report: dict[str, Any] | None = None) -> None:
@@ -170,10 +217,13 @@ def _head_revision() -> str:
 def _guard(args: argparse.Namespace) -> str | None:
     """Return a refusal reason, or ``None`` when the run may proceed.
 
-    The guard only gates the database phase: the service phase never opens a
-    database connection, so refusing it on database-identity grounds would be
-    meaningless.  ``--expect-database`` stays a required argument in both
-    phases so every report names its target.
+    * database phase: the PostgreSQL-only, exact-name and backup-confirmed
+      guards (the phase is about to write to that database).
+    * service phase: the build identity must be provided - the phase binds
+      the probed instance to this exact commit and must never run with an
+      unknown one (AUD9-03).  It never opens a database connection, so the
+      database guards do not apply; the *server-side* identity is verified
+      live via the release-identity endpoint instead.
     """
 
     url = make_url(settings.DATABASE_URL)
@@ -182,6 +232,14 @@ def _guard(args: argparse.Namespace) -> str | None:
             f"release_check targets PostgreSQL only (got driver {url.drivername!r}); "
             "the production upgrade lane is PostgreSQL-specific"
         )
+    if args.phase == PHASE_SERVICE:
+        if not (args.build_commit or "").strip():
+            return (
+                "--build-commit (or RELEASE_BUILD_COMMIT) is required for --phase service: "
+                "the probe refuses to start without knowing which build it must bind to "
+                "(AUD9-03)"
+            )
+        return None
     database_name = url.database
     if not database_name:
         return "DATABASE_URL does not contain a database name to verify"
@@ -366,23 +424,11 @@ def _step_api_reachable(base_url: str) -> dict[str, Any]:
     """The unauthenticated API probe must be answered with 401 (AUD8-02)."""
 
     url = base_url.rstrip("/") + "/questions"
-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
-    started = time.perf_counter()
-    try:
-        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - operator-provided URL
-            status = response.status
-    except urllib.error.HTTPError as exc:
-        status = exc.code
-    except OSError as exc:
-        raise _StepFailure(
-            f"backend API not reachable at {url}: {exc}; start the application containers first",
-            {"url": url},
-        ) from exc
+    status, _body = _probe_request("GET", url)
     report: dict[str, Any] = {
         "url": url,
         "status": int(status),
         "expected_status": 401,
-        "seconds": round(time.perf_counter() - started, 3),
     }
     if int(status) != 401:
         raise _StepFailure(
@@ -393,55 +439,192 @@ def _step_api_reachable(base_url: str) -> dict[str, Any]:
     return report
 
 
-def _step_api_smoke(base_url: str) -> dict[str, Any]:
-    smoke_script = SCRIPT_DIR / "smoke-api.py"
-    if not smoke_script.exists():
+def _probe_request(
+    method: str,
+    url: str,
+    *,
+    token: str | None = None,
+    payload: dict[str, Any] | None = None,
+    timeout: int = PROBE_TIMEOUT_SECONDS,
+) -> tuple[int, dict[str, Any] | None]:
+    """The single HTTP entry of the production service probe.
+
+    Every outgoing probe request goes through here, which is what makes the
+    request surface auditable: the tests intercept this one function and
+    pin the method/path set to ``PROBE_REQUEST_CONTRACT`` (AC-R9-01).
+    Response bodies are bounded by ``PROBE_BODY_LIMIT_BYTES``.
+    """
+
+    headers = {"Accept": "application/json"}
+    data = None
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - operator-provided URL
+            status = response.status
+            body = response.read(PROBE_BODY_LIMIT_BYTES)
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        try:
+            body = exc.read(PROBE_BODY_LIMIT_BYTES)
+        except OSError:
+            body = b""
+    except OSError as exc:
         raise _StepFailure(
-            "smoke-api.py is not installed next to release_check.py; the release image "
-            "must ship the full release toolset (AUD8-01)",
-            {"expected_path": str(smoke_script)},
-        )
-    if not os.environ.get("ADMIN_PASSWORD"):
+            f"{method} {url} not reachable: {exc}; start the application containers first",
+            {"url": url},
+        ) from exc
+    parsed: dict[str, Any] | None = None
+    if body:
+        try:
+            parsed = json.loads(body.decode("utf-8", "replace"))
+        except json.JSONDecodeError:
+            parsed = {"raw_bytes": len(body)}
+    return int(status), parsed
+
+
+def _step_probe_login(base_url: str) -> dict[str, Any]:
+    """Authenticate the administrator and carry the token forward.
+
+    ``POST /users/login`` is a pure-read endpoint: it neither writes
+    ``last_login`` nor bumps ``token_version`` (AUD9-01).  A forced
+    first-login password change is reported and fails the probe with an
+    explicit reason - unlike the full smoke, the probe NEVER clears
+    ``must_change_password``; the operator completes the change first and
+    re-runs the phase.
+    """
+
+    password = os.environ.get("ADMIN_PASSWORD")
+    if not password:
         raise _StepFailure(
-            "ADMIN_PASSWORD must be set for the API smoke step (the smoke creates its "
-            "own throwaway accounts and logs in as admin)",
+            "ADMIN_PASSWORD must be set for the service probe (the probe "
+            "authenticates as the administrator but never writes anything)",
             {"base_url": base_url},
         )
-    started = time.perf_counter()
-    try:
-        process = subprocess.run(
-            [sys.executable, str(smoke_script), "--base-url", base_url],
-            capture_output=True,
-            text=True,
-            timeout=SMOKE_TIMEOUT_SECONDS,
-            check=False,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise _StepFailure(
-            f"API smoke exceeded {SMOKE_TIMEOUT_SECONDS}s; treat the instance as unhealthy",
-            {"base_url": base_url, "timeout_seconds": SMOKE_TIMEOUT_SECONDS},
-        ) from exc
-    stdout_lines = (process.stdout or "").splitlines()
+    url = base_url.rstrip("/") + "/users/login"
+    status, body = _probe_request(
+        "POST", url, payload={"username": PROBE_ADMIN_USERNAME, "password": password}
+    )
     report: dict[str, Any] = {
-        "base_url": base_url,
-        "exit_code": int(process.returncode),
-        "seconds": round(time.perf_counter() - started, 3),
-        "stdout_tail": "\n".join(stdout_lines[-SMOKE_STDOUT_TAIL_LINES:])[-SMOKE_STDOUT_TAIL_CHARS:],
+        "url": url,
+        "status": int(status),
+        "must_change_password": bool(isinstance(body, dict) and body.get("must_change_password")),
     }
-    if process.returncode != 0:
-        stderr_lines = (process.stderr or "").splitlines()
+    if status != 200 or not isinstance(body, dict) or not body.get("access_token"):
         raise _StepFailure(
-            f"API smoke failed with exit code {process.returncode}; see stdout_tail/stderr_tail",
-            {**report, "stderr_tail": "\n".join(stderr_lines[-SMOKE_STDOUT_TAIL_LINES:])[-SMOKE_STDOUT_TAIL_CHARS:]},
+            f"admin login at {url} returned {status}; the probe needs the "
+            "administrator account to verify the release identity",
+            report,
+        )
+    if report["must_change_password"]:
+        raise _StepFailure(
+            "the administrator is still in the forced first-login password-change "
+            "state; complete the password change, then re-run --phase service "
+            "(the probe never changes passwords on production)",
+            report,
+        )
+    return {**report, "token": str(body["access_token"])}
+
+
+def _step_probe_identity(
+    base_url: str, token: str, expect_database: str, build_commit: str
+) -> dict[str, Any]:
+    """Bind the probed instance to the operator's expectations (AUD9-03).
+
+    The identity endpoint is strictly read-only and returns the connected
+    database name, the current Alembic revision and the immutable build
+    commit baked into the image.  Any mismatch is an ``_IdentityMismatch``:
+    the run refuses with exit 3 and zero writes (AC-R9-02).
+    """
+
+    url = base_url.rstrip("/") + "/about/release-identity"
+    status, body = _probe_request("GET", url, token=token)
+    report: dict[str, Any] = {
+        "url": url,
+        "status": int(status),
+        "expect_database": expect_database,
+        "expected_revision": _head_revision(),
+        "build_commit": build_commit,
+        "identity": body if isinstance(body, dict) else None,
+    }
+    if status != 200 or not isinstance(body, dict):
+        raise _StepFailure(
+            f"GET {url} returned {status}; the release image must ship the "
+            "identity endpoint (AUD9-03)",
+            report,
+        )
+    database = body.get("database") or {}
+    backend = body.get("backend") or {}
+    actual_db = database.get("name")
+    actual_revision = database.get("revision")
+    actual_commit = backend.get("build_commit")
+    report.update({
+        "actual_database": actual_db,
+        "actual_revision": actual_revision,
+        "actual_build_commit": actual_commit,
+    })
+    if actual_db != expect_database:
+        raise _IdentityMismatch(
+            f"the probed instance serves database {actual_db!r} but the release lane "
+            f"was run for {expect_database!r}; refusing with zero writes (AUD9-03)",
+            report,
+        )
+    if actual_revision != report["expected_revision"]:
+        raise _IdentityMismatch(
+            f"the probed instance is at Alembic revision {actual_revision!r} but the "
+            f"release lane requires {report['expected_revision']!r}; refusing with "
+            "zero writes (AUD9-03)",
+            report,
+        )
+    if not actual_commit or actual_commit != build_commit:
+        raise _IdentityMismatch(
+            f"the probed instance reports build commit {actual_commit!r} but the lane "
+            f"was started for {build_commit!r}; source, image and database phase must "
+            "come from one build (AUD9-03)",
+            report,
         )
     return report
 
 
+def _step_probe_read_only(base_url: str, token: str) -> dict[str, Any]:
+    """Exercise the bounded read-only surface of the live application.
+
+    Every endpoint here is a GET on an administrator-only read view; the
+    probe never calls any write, import, settings or deletion endpoint
+    (AUD9-01).
+    """
+
+    checks: list[dict[str, Any]] = []
+    for path in ("/users/me", "/banks", "/about/health"):
+        url = base_url.rstrip("/") + path
+        status, body = _probe_request("GET", url, token=token)
+        entry: dict[str, Any] = {"method": "GET", "path": path, "status": int(status)}
+        if path == "/users/me":
+            entry["username_is_admin"] = bool(isinstance(body, dict) and body.get("role") == "admin")
+        if path == "/banks" and isinstance(body, list):
+            # The bank list is naturally bounded (a handful of rows); record
+            # the count as evidence instead of echoing the payload.
+            entry["bank_count"] = len(body)
+            entry["items"] = None
+        if status != 200:
+            raise _StepFailure(
+                f"read-only probe GET {path} returned {status}; the application "
+                "must serve its admin read views after a release",
+                {"checks": checks, "failed": entry},
+            )
+        checks.append(entry)
+    return {"checks": checks, "write_requests": 0}
+
+
 def run_release_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
-    # The database guard only gates the database phase; the service phase
-    # never opens a database connection (see _guard).
-    refusal = _guard(args) if args.phase == PHASE_DATABASE else None
+    # Both phases are guarded: the database phase refuses unverified write
+    # targets, the service phase refuses to start without a build identity
+    # and binds its target live via the identity endpoint (AUD9-03).
+    refusal = _guard(args)
     if refusal is not None:
         return EXIT_GUARD_REFUSED, {
             "passed": False,
@@ -449,11 +632,13 @@ def run_release_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "refusal": refusal,
             "expect_database": args.expect_database,
             "confirm_backup_taken": args.confirm_backup_taken,
+            "build_commit": args.build_commit,
         }
 
     engine: Any = None
     steps: list[dict[str, Any]] = []
     passed = True
+    refused = False
     try:
         if args.phase == PHASE_DATABASE:
             engine = create_engine(settings.DATABASE_URL)
@@ -472,16 +657,38 @@ def run_release_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 ("final_revision", lambda: _step_final_revision(engine)),
             )
         else:
+            token_holder: dict[str, str] = {}
             plan = (
                 ("api_reachable", lambda: _step_api_reachable(args.base_url)),
-                ("api_smoke", lambda: _step_api_smoke(args.base_url)),
+                ("probe_login", lambda: _step_probe_login(args.base_url)),
+                (
+                    "probe_identity",
+                    lambda: _step_probe_identity(
+                        args.base_url,
+                        token_holder.get("token", ""),
+                        args.expect_database,
+                        args.build_commit,
+                    ),
+                ),
+                ("probe_read_only", lambda: _step_probe_read_only(args.base_url, token_holder["token"])),
             )
         for name, function in plan:
             started = time.perf_counter()
             entry: dict[str, Any] = {"step": name}
             try:
-                entry["report"] = function()
+                result = function()
+                if name == "probe_login":
+                    token_holder["token"] = result["token"]
+                    result = {k: v for k, v in result.items() if k != "token"}
+                entry["report"] = result
                 entry["status"] = "ok"
+            except _IdentityMismatch as exc:
+                entry["status"] = "refused"
+                entry["reason"] = str(exc)
+                if exc.report:
+                    entry["report"] = exc.report
+                passed = False
+                refused = True
             except _StepFailure as exc:
                 entry["status"] = "failed"
                 entry["reason"] = str(exc)
@@ -506,11 +713,14 @@ def run_release_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "phase": args.phase,
         "phase_note": PHASE_NOTE if args.phase == PHASE_DATABASE else SERVICE_PHASE_NOTE,
         "steps": steps,
-        "failed_step": next((entry["step"] for entry in steps if entry["status"] == "failed"), None),
+        "failed_step": next((entry["step"] for entry in steps if entry["status"] != "ok"), None),
         "expect_database": args.expect_database,
         "expected_start_revision": args.expect_revision,
         "build_commit": args.build_commit,
     }
+    if refused:
+        report["refusal"] = "the service-phase target does not match the release lane identity (AUD9-03)"
+        return EXIT_GUARD_REFUSED, report
     return (EXIT_OK if passed else EXIT_STEP_FAILED), report
 
 
@@ -522,7 +732,8 @@ def main() -> int:
         default=PHASE_DATABASE,
         help=(
             "database (default): migrations/backfills/parity against a stopped "
-            "application; service: health + API smoke against a started application"
+            "application; service: identity-bound read-only probe against a "
+            "started application"
         ),
     )
     parser.add_argument(
@@ -571,7 +782,11 @@ def main() -> int:
         "--build-commit",
         type=str,
         default=os.environ.get("RELEASE_BUILD_COMMIT"),
-        help="build commit recorded in the report (defaults to RELEASE_BUILD_COMMIT)",
+        help=(
+            "immutable build identity of the release image; recorded in every "
+            "report and, for --phase service, verified against the "
+            "release-identity endpoint (required; AUD9-03)"
+        ),
     )
     parser.add_argument(
         "--report-file",

@@ -2,6 +2,8 @@
 
 最后更新：2026-09-16
 
+> **后续审查提示**：本报告 §8 的施工成果已由 [`Review9AuditReport.md`](./Review9AuditReport.md) 复核。014 database phase、镜像工具集与 Q31 SQL 下推成果保留；“剩余唯一阻断 R8-S3”已被撤回，新增生产写入型 smoke、离线包遗漏 release-check 镜像以及 service 身份/fail-stop/commit 绑定问题。当前发布判定以 Review9 为准。
+
 ## 1. 审查目标与结论
 
 本轮以提交 `69cc50c`（R7-S0～S2）和 `Review7AcceptanceReport.md` 为基线，复核 014→030 发布编排、统计查询有界化、多选草稿闭环，以及按业务决策保留的 Edge/Chrome（Chromium）上线门禁。

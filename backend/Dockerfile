@@ -28,6 +28,12 @@ COPY scripts/bench_statistics.py scripts/seed_parity_fixture.py ./scripts/
 # 记录构建时间
 RUN date -Iseconds > /app/build_info.txt
 
+# 不可变构建身份（AUD9-03）：release_check --phase service 通过
+# /about/release-identity 读取并精确比对 --build-commit，空值/不匹配拒绝。
+# ARG 必须放在最后一个 COPY 之后：commit 变化只失效这一层，不破坏依赖缓存。
+ARG RELEASE_BUILD_COMMIT=development
+RUN printf '%s\n' "${RELEASE_BUILD_COMMIT:-development}" > /app/release_build_commit.txt
+
 EXPOSE 8000
 
 CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

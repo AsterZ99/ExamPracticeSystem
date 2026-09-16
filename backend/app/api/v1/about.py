@@ -6,6 +6,7 @@ import psutil
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 from sqlalchemy import text
+from sqlalchemy import func, inspect as sa_inspect
 
 from app.core.database import get_db, engine
 from app.core.security import require_password_ready, require_admin
@@ -17,7 +18,6 @@ from app.models.question import Question
 from app.models.exam import Exam
 from app.models.attempt import Attempt
 from app.models.practice_attempt import PracticeAttempt
-from sqlalchemy import func
 
 router = APIRouter(prefix="/about", tags=["about"])
 
@@ -37,6 +37,58 @@ try:
     _BUILD_TIME = bjt.strftime("%Y-%m-%d %H:%M:%S")
 except Exception:
     _BUILD_TIME = "development"
+
+
+def _read_release_commit() -> str:
+    """Read the immutable build identity baked into the image (AUD9-03).
+
+    ``backend/Dockerfile`` writes ``RELEASE_BUILD_COMMIT`` (a build ARG) to
+    ``/app/release_build_commit.txt``; outside a release image (development)
+    the file does not exist and the value says so explicitly instead of
+    pretending to be a build.
+    """
+
+    try:
+        with open("/app/release_build_commit.txt", encoding="utf-8") as f:
+            value = f.read().strip()
+        return value or "unknown"
+    except OSError:
+        return "development"
+
+
+_RELEASE_COMMIT = _read_release_commit()
+
+
+def _collect_release_identity(db: Session) -> dict:
+    """Read-only identity binding used by the release service check (AUD9-03).
+
+    Returns the connected database name, the current Alembic revision and
+    the immutable build identity, so ``release_check --phase service`` can
+    verify it is talking to the instance that just finished the database
+    phase.  Both queries are strictly read-only; a missing ``alembic_version``
+    table (development/SQLite) yields ``None`` instead of an error.
+    """
+
+    db_name: str | None = None
+    revision: str | None = None
+    try:
+        with engine.connect() as conn:
+            inspector = sa_inspect(conn)
+            if inspector.has_table("alembic_version"):
+                revision = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+            if conn.dialect.name == "postgresql":
+                db_name = conn.execute(text("SELECT current_database()")).scalar()
+    except Exception:
+        db_name = None
+        revision = None
+    return {
+        "database": {"name": db_name, "revision": revision},
+        "backend": {
+            "version": _BACKEND_VERSION,
+            "build_commit": _RELEASE_COMMIT,
+            "build_time": _BUILD_TIME,
+        },
+    }
 
 
 @router.get("")
@@ -126,6 +178,13 @@ def get_health(_=Depends(require_admin)):
             "disk": {"total": disk.total, "free": disk.free, "percent": disk.percent, "used": disk.used},
         },
     }
+
+
+@router.get("/release-identity")
+def get_release_identity(db: Session = Depends(get_db), _=Depends(require_admin)):
+    """Read-only release identity binding (AUD9-03): database name, Alembic
+    revision and immutable build identity for the release service check."""
+    return _collect_release_identity(db)
 
 
 @router.get("/health/logs")

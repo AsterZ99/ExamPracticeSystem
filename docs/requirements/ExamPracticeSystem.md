@@ -1,6 +1,6 @@
 # 局域网考试练习系统需求文档
 
-> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`Review8AuditReport.md`](./Review8AuditReport.md) 为准——系统仍**不可发布**，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`、Alembic `030 (head)`。第七轮"代码侧关闭"结论已被第八轮 AUD8-01～03 撤回并重新施工；AC-REV4-14～15 有条件通过（生产副本证据归 R8-S3）。下文各变更记录与该状态冲突时，以本块和 Review8 报告为准。
+> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`Review9AuditReport.md`](./Review9AuditReport.md) 为准——系统仍**不可发布**，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`、目标 Alembic `030 (head)`，AI 接入冻结。R8 的 014 database phase 与 Q31 SQL 成果保留；生产 service smoke、离线包和发布身份链需按 R9-S0～S2 修复。下文历史记录冲突时，以本块和 Review9 为准。
 
 ## 1. 系统概述
 本系统为局域网内考试练习平台，前端网页访问，后端 FastAPI 提供 API，数据库使用 PostgreSQL。  
@@ -462,7 +462,7 @@
 ### 当前进度
 | 模块 | 状态 | 说明 |
 |------|------|------|
-| 优化专项施工计划 | 第八轮审查完成，仍不可发布 | 最新基线为 `Review8AuditReport.md`。Q33 重新打开：release-check 未进入标准镜像且 runbook/解释器不可用；Q31 重新打开：管理员 Top20 与个人错题明细仍无界；Q32 保留代码成果但等待 Chromium 真链路。新增 Q34～Q36。完整 CI 和 Firefox/WebKit 继续后移 |
+| 优化专项施工计划 | 第九轮审查完成，仍不可发布 | 最新基线为 `Review9AuditReport.md`。R8 的 014 database phase、镜像内工具与 Q31 SQL 下推保留；新增 Q37～Q40。先修生产写入型 smoke、离线包缺镜像、实例/commit/digest/fail-stop，再做生产 014 副本与 Chromium/容量签字。完整 CI 和 Firefox/WebKit 继续后移 |
 | 用户系统 | 已实现 | 注册/登录/JWT 认证、access/refresh token 自动续期、服务端 token_version 撤销、强制改密门禁、交卷状态恢复、管理员用户管理 |
 | 题库管理 | 已实现 | 多题库、题目 CRUD、CSV/Excel/TXT 导入到指定题库、列映射预览、题目去重、Word → CSV 半自动转换；支持管理员自定义题库顺序和默认题库；手动创建/编辑题目保留 bank_id |
 | 上传安全边界 | 代码及运行验收通过，待归档 | CSV/XLSX/TXT/DOCX 分块读取、MIME/ZIP 防护、解压/条目/行数上限；Nginx 与前端选择器统一 10 MiB；直连及代理超限/损坏文件已实测返回结构化 413/422 |
@@ -528,6 +528,8 @@
 | 2026-09-16 第六轮 AUD6 施工 | 历史施工记录，当前状态见第七轮 | fixture 硬保护、试卷排名/CSV 展示名和维护脚本 lint 保持关闭；多选合法旧字符串显示与全选集合判断成果保留。第七轮确认多选状态/payload 尚未规范化，统计 exam score 半连接仍全量 `.all()`，故 Q32 重新打开、Q31 进度纠偏。详见 `Review7AcceptanceReport.md` |
 | 2026-09-16 第七轮审计与 014 迁移验收 | 仍为发布阻断 | 两个一次性 PostgreSQL 库验证 014 正常/重复/恢复车道；Q31/Q32/Q33、Chromium 真实 E2E、替代 release-check 与 AC26～28 未关闭。正式支持 Edge/Chrome；Firefox/WebKit 与完整 GitHub CI 后移，不再作为当前阻断 |
 | 运行时性能基线 | 开发机只读基线已有，生产副本待实测 | 开发机30/100并发统计无5xx，但facts路径仍物化无界ID/用户集合；需在脱敏生产副本同时记录统计与交卷P50/P95/P99、连接池、RSS、429/5xx和worker积压恢复 |
+| 2026-09-16 第九轮发布安全审查 | 阻断 | Q37：生产 service smoke 改写题库设置并残留数据；Q38：离线包遗漏 release-check 镜像；Q39：目标身份、失败传播、commit/digest 未闭环；Q40：bench 证据工具待收紧。详见 `Review9AuditReport.md` |
+| 2026-09-16 第九轮 R9-S0～S2 施工（含 AUD9-04） | 阻断收敛为 R9-S3 外部门禁 | `--phase service` 重写为严格只读探针（`PROBE_REQUEST_CONTRACT` 请求面契约测试）；新增 `GET /about/release-identity` 与 service 阶段库名/revision/commit 三方精确绑定（不匹配退出 3 零写入）；compose 单镜像（backend=release-check）+ `export-images.ps1` manifest + `verify_release_package.ps1` 包级演练 PASSED；新增 `release.ps1`/`release.sh` fail-stop runner；bench 去污染 + `_self_judge` 自判定（200 行契约/EXPLAIN/连接泄漏/字段完整性）。门禁：unittest 190 OK(13 设计跳过)、Ruff/compileall/compose config/镜像门禁全过、两轴 10× 复跑全绿。AC-R9-01～05 达成；AC-R9-06～08（014 生产副本、Chromium、签字）待验。详见 `Review9AuditReport.md` §9 |
 
 ### 任务记录模板
 后续每次开发或修复任务完成后，按以下格式追加记录：
@@ -614,6 +616,7 @@
 | 2026-09-15 | 重复 Attempt 迁移恢复改为无损裁决：不再把两条成绩求和合并后删除冗余行，改为把冗余行 `session_id` 置 `NULL`（该列可空、唯一索引为部分索引），保留两条 Attempt 与原始分数/答案/快照/时间 | L2 | `backend/tests/test_postgres_migration_lanes.py`、`backend/alembic/versions/024_unique_attempt_per_session.py`、`docs/*` | 隔离 PostgreSQL `test_postgres_*` `Ran 9 tests, OK`；测试逐列比较裁决前后两条历史记录（除 `session_id` 外无差异），断言恰一条保留关联、分数和仍为 165、可升级 head | AC-REV4-21、AUD5-03、Q21 | 禁止在生产迁移脚本中自动删除或合并 Attempt；人工裁决必须在隔离副本演练后进行 |
 | 日期 | 变更内容 |
 |------|---------|
+| 2026-09-16 | 完成第九轮发布安全审查并新增 `Review9AuditReport.md`：保留 R8 的 014 database phase、镜像工具集与 Q31 SQL 下推成果；新增 Q37～Q40，撤回“仅剩 R8-S3”的发布判断。生产 service smoke、离线包 release-check 镜像、实例身份/fail-stop/commit-digest 闭环完成前不得用于线上 014 升级；Edge/Chrome 为本次支持范围，Firefox/WebKit 与完整 CI 继续后移。 |
 | 2026-09-03 | 修复兼容旧客户端的 `GET /exams/{id}/questions` 答案泄露：仍返回随机题目、选项和分值，但答案与解析统一脱敏；API smoke 新增对应断言。 |
 | 2026-09-03 | 完成一次跨模块逻辑审计与验收修复：统一未认证响应为 401，修复 JSON 标签筛选、导入归属/分值/预览、自动试卷返回值、密码重置和错题并发 upsert；新增考试会话与 013 迁移，服务端冻结题目/答案/解析/分值快照并按 session 校验交卷，历史详情与 CSV 优先读取快照；练习记录改为服务端判分；前端同步 session、服务端倒计时、结果回填、路由认证和知识补充状态；补充 API smoke 与辅助脚本契约适配，并完成开发文档、需求进度和风险归口。 |
 | 2026-09-08 | 新增通知与公告闭环：知识补充提交自动通知管理员，采纳/驳回通知提交用户并保存审批意见；新增个人通知、全局公告、公告已读状态、顶部通知中心和管理员公告页；迁移 015；审批增加并发防重复处理，通知中心“全部已读”覆盖当前有效公告。 |

@@ -2,7 +2,14 @@
 
 本文档记录局域网考试练习系统的后续优化方向，供后续 AI 或人工开发按单任务拆分实现。
 
-> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`Review8AuditReport.md`](./Review8AuditReport.md) 为准——系统仍**不可发布**，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`。第七轮 R7-S0～S2 的"代码侧关闭"结论已被第八轮 AUD8-01～03 撤回，由第八轮 R8-S0/S1/S2 重新施工；R8-S3（Chromium E2E、生产备份副本、签字）仍未完成。下文按时间追加的历史段落与该状态冲突时，一律以本块和 Review8 报告为准。
+> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`Review9AuditReport.md`](./Review9AuditReport.md) 为准——系统仍**不可发布**，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`，AI 接入冻结。R8 的 database phase、镜像工具集与 Q31 SQL 下推成果保留；新增 Q37～Q40，其中生产破坏性 smoke 和离线包缺镜像为 P0。下文历史段落冲突时，以本块和 Review9 为准。
+
+## 2026-09-16 第九轮发布安全纠偏
+
+- 撤回“仅剩 R8-S3”的判断：生产 service phase 会运行完整写入型 smoke，且不会恢复题库顺序/默认值；离线包未包含独立 release-check 镜像。
+- service phase 的 `--expect-database` 当前未校验，base URL 也未绑定数据库 revision/构建身份；Windows/Linux runbook 不是机器级失败即停。
+- Q31 代码侧修复保留；两轴 bench 的 request profile 会被 EXPLAIN 自身污染，且脚本无阈值失败条件，转 Q40 后续收紧。
+- 最短顺序：R9-S0 生产只读探针与实例身份 → R9-S1 离线包闭环 → R9-S2 fail-stop/commit/digest → R9-S3 生产 014 副本、Chromium、容量、灰度和签字。
 
 ---
 
@@ -562,6 +569,48 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 **诊断**：现有 benchmark 只观察最终 API list 长度，天然看不到内部全量行；`ru_maxrss` 混入建表/清库/seed 峰值，没有 SQL 实际行数和 `EXPLAIN (ANALYZE, BUFFERS)`。Q31 与 AC-REV4-14～15 的关闭证据不足。
 
 **建议方案**：Top 20 完全下推 SQL；错题按 bank ID `COUNT(DISTINCT question_id)`；历史分页或设题库上限；分别放大历史和用户，外部预置数据后用新进程测请求 RSS、SQL 实际行、P95/P99、连接池与 EXPLAIN。
+
+**R8 施工结果**：管理员 Top20 已在 SQL 内排序/LIMIT，个人错题改为按 bank 的 `COUNT(DISTINCT question_id_snapshot)`，每题库历史限定最近 20 个题库；两轴 20,005 facts 报告已产生。Q36 的代码物化缺口关闭，bench 工具质量转 Q40，生产混合容量继续作为发布签字。
+
+### Q37: 生产 service smoke 改写业务配置并残留测试数据（P0，新增，2026-09-16）
+
+**现象**：`release_check --phase service` 直接执行完整 `smoke-api.py`。脚本创建用户、题库、题目、试卷、考试/练习记录、错题、通知、反馈等数据，还把全部现有题库倒序并更换默认题库；结束时没有完整清理或恢复原配置。
+
+**诊断**：这不是生产健康探针。任何中途失败都会留下已提交写入；即使成功，也会改变全局题库顺序/默认值。现有测试只断言脚本存在和被调用，没有零写入契约。
+
+**建议方案**：完整 smoke 仅在生产备份恢复出的隔离副本执行；生产 service phase 改为专用只读探针，并以业务表计数、题库配置和用户安全状态前后完全一致作为验收。
+
+**处置（R9-S0，2026-09-16，已关闭）**：service phase 已重写为严格只读探针（`PROBE_REQUEST_CONTRACT` 钉死请求面：未认证 401 + 纯读登录 + identity + 3 个只读 GET）；登录确认无 `last_login`/`token_version` 副作用；遇强制改密状态明确失败而非清标志。契约测试审计每一次出站请求（`test_release_check_gates.py::ServicePhaseTests`）。
+
+### Q38: 离线包遗漏 release-check 镜像（P0，新增，2026-09-16）
+
+**现象**：Compose 的 release-tools profile 需要独立 `exampracticesystem-release-check` 镜像，但 `export-images.ps1` 只导出 postgres/backend/frontend 三个 tar；README 加载三份镜像后就运行 release-check。
+
+**诊断**：离线目标机只能现场 build 或直接失败，不能证明运行的是已验收不可变产物。现有镜像门禁没有覆盖 export/load/Compose 链路。
+
+**建议方案**：backend/release-check 共用同一固定 image tag/digest，或显式导出第四镜像；新增 build→export→load→`compose run --no-build` 包级演练和 SHA-256 manifest。
+
+**处置（R9-S1，2026-09-16，已关闭）**：compose 中 backend 与 release-check 复用同一 `exampracticesystem-backend:${RELEASE_IMAGE_TAG:-latest}`（release-check 无独立 build 段）；导出脚本生成 manifest.json（commit/镜像 ID/各产物 SHA-256）；新增 `scripts/verify_release_package.ps1` 包级演练（隔离 tag save→rmi→load→临时 Compose 项目 `run --pull never`），本机实跑 PASSED。注意 compose v2 `run` 无 `--no-build` 标志，"禁止构建"由 `--pull never` + 无构建上下文保证。
+
+### Q39: service 目标身份、runbook 失败传播和构建身份未闭环（P1，新增，2026-09-16）
+
+**现象**：service phase 不调用数据库 guard，`--expect-database` 只写报告；health 不返回数据库名/revision/commit。PowerShell 不检查 `$LASTEXITCODE`，Linux 的 `echo $?` 会把最终状态重置为 0。`RELEASE_BUILD_COMMIT` 可空，镜像也无 Git commit label。
+
+**诊断**：操作者可对错误实例运行 service check；脚本化执行可能在失败后继续；database/service/源码归档可能来自不同构建而报告仍显示通过。
+
+**建议方案**：增加管理员 release identity 并精确核验；提供 PowerShell/bash 一键 fail-stop runner；构建时写入非空 release ID/commit，manifest 与两阶段报告记录并比对 image digest。
+
+**处置（R9-S0/S2，2026-09-16，已关闭）**：新增 `GET /about/release-identity`（require_admin，纯读）返回 `current_database()`、alembic revision 与烧录 commit；service phase 精确比对库名/revision/`--build-commit`，不匹配退出 3 且零写入（契约测试覆盖错库/错 revision/错 commit 三场景）。新增 `scripts/release.ps1` / `release.sh` 一键 fail-stop runner（每步显式检查退出码；database 阶段失败绝不启动应用；service 阶段失败立即下线应用）；Linux runbook 加 `set -euo pipefail` 并移除会重置退出码的 `echo $?` 收尾；构建 commit 经 `ARG RELEASE_BUILD_COMMIT` 烧入镜像。image digest 级绑定列入 R9-S3 签字范围。
+
+### Q40: 两轴统计 bench 报告污染且不会按阈值失败（P2，新增，2026-09-16）
+
+**现象**：request recorder 未停止就执行 EXPLAIN，导致 EXPLAIN 自身进入 `sql_profiles`；`run_measure()` 不检查 EXPLAIN error/root null、SQL 返回行、RSS 或连接池阈值，最终无条件 `passed=true`。
+
+**诊断**：本次 80/22 在重放前计算，既有 R8 数值可保留，但报告 SQL 清单不纯，脚本也只是采证器而非自动门禁。
+
+**建议方案**：停止 recorder 后重放或使用独立 engine；分开 request/explain profiles；把缺失字段、计划错误、返回行超限、连接未归还与容量阈值转为失败退出码。
+
+**处置（R9-S2b，2026-09-16，已关闭）**：`run_measure` 先 `recorder.stop()` 再做 EXPLAIN 重放（request profiles 不再含 EXPLAIN 语句，explain 独立成段）；新增 `_self_judge` 自判定（EXPLAIN error/root null、`sql_returns_max_rows` 超 200 行契约、连接泄漏、报告字段缺失均转失败退出码 1）。首轮实跑即抓到 gauge 先于 session.close 定格的时序 bug，修正后两轴 10× 复跑全绿（history P50 48.29ms/max_rows 80、users P50 37.65ms/max_rows 22、`current_checked_out=0`）。混合容量阈值本身仍归 R9-S3 签字。
 
 
 

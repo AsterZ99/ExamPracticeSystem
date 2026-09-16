@@ -103,7 +103,7 @@ def _args(**overrides: object) -> argparse.Namespace:
         "expect_revision": "014",
         "phase": "database",
         "base_url": None,
-        "build_commit": None,
+        "build_commit": "cf67f7a-test-build",
         "report_file": None,
     }
     values.update(overrides)
@@ -183,16 +183,28 @@ class ReleaseCheckGuardTests(unittest.TestCase):
         self.assertEqual(report["expect_database"], "exam_system_release")
         self.assertTrue(report["confirm_backup_taken"])
 
-    def test_service_phase_skips_the_database_guard(self) -> None:
-        # The service phase never opens a database connection, so refusing it
-        # on database-identity grounds would be meaningless (AUD8-02).
+    def test_service_phase_has_its_own_build_identity_guard(self) -> None:
+        # The service phase never opens a database connection, so the
+        # database guards do not apply - but it must refuse to start
+        # without a build identity to bind the probed instance to
+        # (AUD9-03).
         with mock.patch.object(RELEASE.settings, "DATABASE_URL",
                                "postgresql://user:pass@db:5432/exam_system"):
-            exit_code, _report = RELEASE.run_release_check(
+            exit_code, report = RELEASE.run_release_check(
+                _args(phase="service", base_url="http://backend:8000/api/v1", build_commit=None)
+            )
+        self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
+        self.assertFalse(report["passed"])
+        self.assertIn("--build-commit", report["refusal"])
+
+    def test_service_phase_fails_stoppable_against_no_server(self) -> None:
+        with mock.patch.object(RELEASE.settings, "DATABASE_URL",
+                               "postgresql://user:pass@db:5432/exam_system"):
+            exit_code, report = RELEASE.run_release_check(
                 _args(phase="service", base_url="http://backend:8000/api/v1")
             )
         self.assertEqual(exit_code, RELEASE.EXIT_STEP_FAILED)  # api_reachable fails against no server
-        self.assertEqual(_report["phase"], "service")
+        self.assertEqual(report["phase"], "service")
 
     def test_exit_code_contract(self) -> None:
         self.assertEqual(RELEASE.EXIT_OK, 0)
@@ -326,22 +338,157 @@ class BankSnapshotGateTests(unittest.TestCase):
 
 
 class ServicePhaseTests(unittest.TestCase):
-    """AUD8-02: phase 2 = reachability probe + smoke-api.py."""
+    """AUD9-01: phase 2 is a strictly read-only production probe.
 
-    def test_api_smoke_requires_admin_password(self) -> None:
+    The full ``smoke-api.py`` business chain writes rows, reorders question
+    banks and clears forced password changes - it is banned from the
+    production service phase.  The probe's entire HTTP surface is pinned to
+    ``PROBE_REQUEST_CONTRACT``: one pure-read login POST plus GET-only
+    admin read views.
+    """
+
+    def test_probe_login_requires_admin_password(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ADMIN_PASSWORD", None)
             with self.assertRaises(RELEASE._StepFailure) as ctx:
-                RELEASE._step_api_smoke("http://backend:8000/api/v1")
+                RELEASE._step_probe_login("http://backend:8000/api/v1")
         self.assertIn("ADMIN_PASSWORD", str(ctx.exception))
 
-    def test_smoke_script_must_ship_next_to_release_check(self) -> None:
-        # Static pin: the orchestration references smoke-api.py from its own
-        # directory, which the image must therefore deliver (AUD8-01).
+    def test_service_phase_never_calls_the_full_smoke(self) -> None:
+        # Static pin: the orchestration must not invoke smoke-api.py; the
+        # script stays in the image for isolated-replica drills only.  The
+        # docstring is allowed to *mention* the smoke (explaining why it is
+        # banned) but must not reference the script path or a smoke step.
         source = _script_path(SCRIPT_NAME).read_text(encoding="utf-8")
-        self.assertIn("smoke-api.py", source)
-        self.assertIn("api_reachable", source)
-        self.assertIn("api_smoke", source)
+        self.assertNotIn("api_smoke", source)
+        self.assertNotIn("scripts/smoke-api.py", source)
+        self.assertIn("probe_login", source)
+        self.assertIn("probe_identity", source)
+        self.assertIn("probe_read_only", source)
+        self.assertIn("smoke", RELEASE.SERVICE_PHASE_NOTE.lower(),
+                      "the report must state that the smoke is not part of production")
+
+    def test_probe_request_contract_is_get_only_plus_one_pure_read_login(self) -> None:
+        methods = {method for method, _path in RELEASE.PROBE_REQUEST_CONTRACT}
+        write_methods = methods - {"GET"}
+        self.assertEqual(
+            write_methods, {"POST"},
+            "the probe may only add a single POST (the pure-read login) on top of GETs",
+        )
+        posts = [path for method, path in RELEASE.PROBE_REQUEST_CONTRACT if method == "POST"]
+        self.assertEqual(posts, ["/users/login"])
+
+    def test_probe_issues_exactly_the_contract_requests(self) -> None:
+        # Audit the live request surface: run the whole service phase with
+        # the HTTP entry mocked and record every outgoing request.
+        issued: list[tuple[str, str]] = []
+
+        def fake_request(method: str, url: str, **_kwargs: object):
+            path = url[url.index("/api/v1/") + len("/api/v1"):] if "/api/v1/" in url else url
+            issued.append((method, path))
+            if (method, path) == ("GET", "/questions"):
+                return 401, None
+            if (method, path) == ("POST", "/users/login"):
+                return 200, {"access_token": "token-1", "must_change_password": False}
+            if (method, path) == ("GET", "/about/release-identity"):
+                return 200, {
+                    "database": {"name": "exam_system_release", "revision": RELEASE._head_revision()},
+                    "backend": {"version": "1.0.0", "build_commit": "cf67f7a-test-build"},
+                }
+            if (method, path) == ("GET", "/users/me"):
+                return 200, {"role": "admin"}
+            if (method, path) == ("GET", "/banks"):
+                return 200, [{"id": 1}]
+            if (method, path) == ("GET", "/about/health"):
+                return 200, {"status": "healthy"}
+            raise AssertionError(f"unexpected probe request {method} {path}")
+
+        with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "test-only-password"}):
+            with mock.patch.object(RELEASE, "_probe_request", side_effect=fake_request):
+                exit_code, report = RELEASE.run_release_check(
+                    _args(
+                        phase="service",
+                        base_url="http://backend:8000/api/v1",
+                        expect_revision="999",  # not used by the service phase
+                    )
+                )
+        self.assertEqual(exit_code, RELEASE.EXIT_OK, report)
+        self.assertTrue(report["passed"])
+        self.assertEqual(
+            issued, [tuple(item) for item in RELEASE.PROBE_REQUEST_CONTRACT],
+            "the probe request surface drifted from the pinned contract",
+        )
+
+    def _identity_probe_run(self, identity: dict[str, object]) -> tuple[int, dict[str, object]]:
+        """Run the service phase against a fake instance with this identity."""
+
+        def fake_request(method: str, url: str, **_kwargs: object):
+            if method == "GET" and url == "http://backend:8000/api/v1/questions":
+                return 401, None
+            if method == "POST" and url == "http://backend:8000/api/v1/users/login":
+                return 200, {"access_token": "token-1", "must_change_password": False}
+            if method == "GET" and url == "http://backend:8000/api/v1/about/release-identity":
+                return 200, identity
+            raise AssertionError(f"unexpected probe request {method} {url}")
+
+        with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "test-only-password"}):
+            with mock.patch.object(RELEASE, "_probe_request", side_effect=fake_request):
+                return RELEASE.run_release_check(
+                    _args(phase="service", base_url="http://backend:8000/api/v1")
+                )
+
+    def test_mismatched_database_refuses_with_exit_3(self) -> None:
+        # The base URL points at another system (AC-R9-02): the probe stops
+        # at the identity step, refuses (exit 3) and never issues any
+        # further request - zero writes by construction.
+        exit_code, report = self._identity_probe_run({
+            "database": {"name": "exam_system_other", "revision": RELEASE._head_revision()},
+            "backend": {"version": "1.0.0", "build_commit": "cf67f7a-test-build"},
+        })
+        self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
+        self.assertFalse(report["passed"])
+        self.assertIn("refusal", report)
+        identity_step = next(s for s in report["steps"] if s["step"] == "probe_identity")
+        self.assertEqual(identity_step["status"], "refused")
+        self.assertEqual(identity_step["report"]["actual_database"], "exam_system_other")
+
+    def test_mismatched_revision_refuses_with_exit_3(self) -> None:
+        exit_code, report = self._identity_probe_run({
+            "database": {"name": "exam_system_release", "revision": "022"},
+            "backend": {"version": "1.0.0", "build_commit": "cf67f7a-test-build"},
+        })
+        self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
+        identity_step = next(s for s in report["steps"] if s["step"] == "probe_identity")
+        self.assertEqual(identity_step["report"]["actual_revision"], "022")
+
+    def test_mismatched_build_commit_refuses_with_exit_3(self) -> None:
+        exit_code, report = self._identity_probe_run({
+            "database": {"name": "exam_system_release", "revision": RELEASE._head_revision()},
+            "backend": {"version": "1.0.0", "build_commit": "deadbeef-other-build"},
+        })
+        self.assertEqual(exit_code, RELEASE.EXIT_GUARD_REFUSED)
+        identity_step = next(s for s in report["steps"] if s["step"] == "probe_identity")
+        self.assertEqual(identity_step["report"]["actual_build_commit"], "deadbeef-other-build")
+
+    def test_probe_fails_instead_of_clearing_a_forced_password_change(self) -> None:
+        # Unlike the full smoke, the probe must NEVER clear
+        # must_change_password; it fails with an explicit reason instead.
+        def fake_request(method: str, url: str, **_kwargs: object):
+            if method == "GET" and url.endswith("/questions"):
+                return 401, None
+            if method == "POST" and url.endswith("/users/login"):
+                return 200, {"access_token": "token-1", "must_change_password": True}
+            raise AssertionError(f"unexpected probe request {method} {url}")
+
+        with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "test-only-password"}):
+            with mock.patch.object(RELEASE, "_probe_request", side_effect=fake_request):
+                exit_code, report = RELEASE.run_release_check(
+                    _args(phase="service", base_url="http://backend:8000/api/v1")
+                )
+        self.assertEqual(exit_code, RELEASE.EXIT_STEP_FAILED)
+        self.assertEqual(report["failed_step"], "probe_login")
+        login_step = next(s for s in report["steps"] if s["step"] == "probe_login")
+        self.assertIn("never changes passwords", login_step["reason"])
 
 
 class MaintenanceScriptContainerFallbackTests(unittest.TestCase):
@@ -378,7 +525,9 @@ class MaintenanceScriptContainerFallbackTests(unittest.TestCase):
             "--expect-revision",
             "current_database()",
             "api_reachable",
-            "api_smoke",
+            "probe_login",
+            "probe_identity",
+            "probe_read_only",
         ):
             self.assertIn(expected, source)
 

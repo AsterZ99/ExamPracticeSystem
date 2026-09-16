@@ -1,9 +1,18 @@
 # DEVELOPMENT.md  
 开发文档 – 局域网考试练习系统
 
-> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`requirements/Review8AuditReport.md`](./requirements/Review8AuditReport.md) 为准——系统仍**不可发布**。下文出现的"R7-S0～S2 施工关闭"等历史结论已被第八轮 AUD8-01～03 撤回（发布脚本不在镜像内、release-check 假绿风险、统计无界读未关闭），由第八轮 R8-S0/S1/S2 重新施工；历史段落仅作过程记录，冲突时以本块为准。
+> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`requirements/Review9AuditReport.md`](./requirements/Review9AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R8 的 014 database phase、镜像工具集和 Q31 SQL 下推成果保留，但生产 service smoke 会写业务数据、离线包遗漏 release-check 镜像，且目标实例/退出码/构建身份未闭环；下文历史结论冲突时以本块为准。
 
 ---
+
+## 2026-09-16 第九轮发布安全约束
+
+- 正式生产 service check 必须只读；完整 `scripts/smoke-api.py` 只能在恢复出的隔离副本运行，不得对生产实例执行。
+- service phase 必须从目标 API 核验数据库名、Alembic revision 和非空构建 release ID，不能只把 `--expect-database` 原样写入报告。
+- backend 与 release-check 应复用同一固定镜像，或将 release-check 作为第四镜像显式导出；离线发布必须以 `--no-build`/禁止 pull 的包级演练证明闭环。
+- Windows/Linux 发布入口必须由脚本逐步捕获外部命令退出码，任何失败立即停止；PowerShell 的 `$ErrorActionPreference` 不能替代 `$LASTEXITCODE` 检查，Linux 不得用后续 `echo` 掩盖失败码。
+- 构建 commit/release ID 和镜像 digest 必须进入 manifest 与两阶段报告并互相匹配；空值不得放行。
+- Edge/Chrome（Chromium）仍是本次正式支持范围；Firefox/WebKit 与完整 GitHub CI 继续后移。完成 R9-S0～S3、生产 014 备份副本演练及具名签字前不得发布；稳定观察后再开始 AI 接入。
 
 ## 2026-09-16 第八轮审查纠偏
 

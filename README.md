@@ -64,6 +64,8 @@ pnpm run dev
 
 ### 已有内网系统升级（保留原数据库）
 
+> **发布安全更新（Review9 → R9-S0～S2 已修复，2026-09-16）**：`--phase service` 已改为**严格只读生产探针**（未认证 401 → 管理员纯读登录 → release-identity 实例身份绑定 → 有界只读列表），完整 `smoke-api.py` 业务链**不再进入生产 service 阶段**，只能在恢复出的隔离副本上运行。backend 与 release-check 复用同一镜像 tag，离线包导出唯一 `exam-backend.tar` 即可闭环，并以 `scripts/verify_release_package.ps1` 完成“save → 删 tag → load → run”包级演练。推荐直接使用一键编排入口 `scripts/release.ps1`（Windows）/ `scripts/release.sh`（Linux），每步失败即停。详见 [`Review9AuditReport.md`](docs/requirements/Review9AuditReport.md) 及其施工关闭记录。
+
 以下命令全部在“内网目标机器”的 PowerShell 中执行。示例假设原项目目录为 `C:/ExamPracticeSystem`、迁移包目录为 `C:/migration_package`；如果实际目录不同，只修改前两行路径。
 
 #### 1. 设置路径并确认当前实例
@@ -172,7 +174,7 @@ docker compose run --rm release-check uv run python scripts/release_check.py `
 
 回显 `$DbName` 确认它就是原业务库名；如果不是，先修正 .env 的 `POSTGRES_DB` / `DATABASE_URL` 再继续，绝不带糊弄的库名跑检查。
 
-退出码只有三个：`0` 通过；`1` 某一步检查失败（迁移、回填、对账或报告写入失败），必须停止升级；`3` 目标数据库未通过守卫校验（库名与 `--expect-database` 不一致、缺少隔离标识或迁移起点不是 014 等）。`--report-file` 的报告落在宿主机的 `./release-reports/` 目录。任一失败都不要“再跑一次碰运气”：先读报告中的失败步骤与有界诊断（重复会话 ID、未解析行 ID、对账差异），处置后从备份副本重新演练。
+退出码只有三个：`0` 通过；`1` 某一步检查失败——迁移起点不是 `014` 属于这一类（prechecks 的步骤失败），迁移、回填、对账或报告写入失败同属此类，必须停止升级；`3` 目标被守卫拒绝——库名与 `--expect-database` 不一致（含 `current_database()` 服务端复核）、非 PostgreSQL 目标或缺少 `--confirm-backup-taken`。`--report-file` 的报告落在宿主机的 `./release-reports/` 目录。任一失败都不要“再跑一次碰运气”：先读报告中的失败步骤与有界诊断（重复会话 ID、未解析行 ID、对账差异），处置后从备份副本重新演练。
 
 #### 8. 启动应用并完成服务阶段检查
 
@@ -184,20 +186,24 @@ docker compose ps
 docker compose logs --tail=100 backend
 ~~~
 
-此时迁移已经完成，backend 启动时 lifespan 中的迁移只会幂等重放（已在目标版本则跳过）。服务就绪后运行服务阶段检查（API 可达性探针 + 登录 smoke），报告同样落盘：
+此时迁移已经完成，backend 启动时 lifespan 中的迁移只会幂等重放（已在目标版本则跳过）。服务就绪后运行**严格只读**的服务阶段探针：未认证请求必须 401 → 管理员登录（登录端点为纯读，不写任何字段）→ 读取 `/about/release-identity` 并把数据库名、Alembic revision、构建 commit 与期望值精确比对（任一不匹配退出 3 且零写入）→ 有界只读列表。**探针绝不调用任何业务写接口**；完整 smoke-api.py 链只允许在隔离副本上另行运行：
 
 ~~~powershell
 $DbName = (docker compose exec -T db printenv POSTGRES_DB).Trim()
+$BuildCommit = "cf67f7a"   # 必须是本次加载镜像对应的构建 commit（见迁移包 manifest.json）
 $Report = "/reports/release_service_{0}.json" -f (Get-Date -Format "yyyyMMdd_HHmmss")
 
-docker compose run --rm release-check uv run python scripts/release_check.py `
+docker compose run --rm --no-deps --pull never release-check uv run python scripts/release_check.py `
   --phase service `
   --expect-database $DbName `
+  --build-commit $BuildCommit `
   --base-url http://backend:8000/api/v1 `
   --report-file $Report
 ~~~
 
-退出码语义与数据库阶段相同。通过后用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用。之后才把系统交回业务使用。
+`--build-commit` 必填且与镜像内烧录值一致（缺失或不匹配退出 3）。`docker compose run` 没有 `--no-build` 标志，"禁止现场构建"由 `--pull never`（缺失镜像时直接失败，绝不拉取/构建）保证。退出码语义与数据库阶段相同。通过后用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用。之后才把系统交回业务使用。
+
+> **一键编排（推荐）**：以上 2～8 步可用 `.\scripts\release.ps1 -SkipBuild` 一键执行（自动备份 → database 阶段 → 启动 → service 阶段），每一步都立即检查退出码，database 阶段失败绝不启动应用，service 阶段失败会把应用重新下线。
 
 #### 9. 升级失败时
 
@@ -210,6 +216,7 @@ docker compose run --rm release-check uv run python scripts/release_check.py `
 以下命令在 Ubuntu 内网服务器的原项目目录执行。示例路径可以按实际情况修改；如果 Docker 需要 root 权限，请统一在 Docker 命令前加 sudo，不要只对部分命令加 sudo。
 
 ~~~bash
+set -euo pipefail
 PROJECT_DIR=/opt/exam-practice-system
 PACKAGE_DIR=/opt/migration_package
 BACKUP_DIR=/opt/exam-practice-backups
@@ -252,11 +259,13 @@ docker compose run --rm release-check uv run python scripts/release_check.py \
   --phase database \
   --expect-database "$DB_NAME" \
   --confirm-backup-taken \
+  --build-commit "$(python3 -c 'import json;print(json.load(open("'$PACKAGE_DIR'/manifest.json"))["build_commit"])')" \
   --report-file "$REPORT"
-echo "release-check database phase exit code: $?"
+# 注意：不要在本块末尾用 `echo "... exit code: $?"` 收尾——它会把整段脚本的
+# 退出码重置为 0，掩盖上游失败；`set -euo pipefail` 已保证任何一步失败立即中断。
 ~~~
 
-数据库阶段退出码为 0 才能继续。启动应用并完成服务阶段检查：
+数据库阶段退出码为 0 才能继续。启动应用并完成**严格只读**的服务阶段探针（与 Windows 版一致：身份绑定 + 零业务写入；`--build-commit` 取迁移包 manifest.json 的 `build_commit`）：
 
 ~~~bash
 docker compose up -d --no-build
@@ -264,15 +273,16 @@ docker compose ps
 docker compose logs --tail=100 backend
 
 REPORT="/reports/release_service_$(date +%Y%m%d_%H%M%S).json"
-docker compose run --rm release-check uv run python scripts/release_check.py \
+BUILD_COMMIT="$(python3 -c 'import json;print(json.load(open("'$PACKAGE_DIR'/manifest.json"))["build_commit"])')"
+docker compose run --rm --no-deps --pull never release-check uv run python scripts/release_check.py \
   --phase service \
   --expect-database "$DB_NAME" \
+  --build-commit "$BUILD_COMMIT" \
   --base-url http://backend:8000/api/v1 \
   --report-file "$REPORT"
-echo "release-check service phase exit code: $?"
 ~~~
 
-服务阶段也通过后，用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用。
+服务阶段也通过后，用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用。Linux 上推荐直接使用一键编排入口：`bash scripts/release.sh --skip-build`（`set -euo pipefail`，每步失败即停）。
 
 如果当前用户不在 docker 用户组，备份命令也要使用 sudo bash ...，并给每条 docker compose/docker load 命令加 sudo；不要只给最后的 up 命令加 sudo。
 
