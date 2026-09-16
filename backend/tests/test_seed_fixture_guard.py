@@ -2,14 +2,15 @@
 
 ``scripts/seed_parity_fixture.py`` deletes every row with ``id >= 9000`` before
 seeding.  AUD5-01 found that it would happily do that against a business
-database, so the target is now vetted twice over (explicit ``--allow-reset``
-plus an isolation marker in the database/schema name) before any DML runs.
+database; AUD6-01 then showed that accepting an isolation marker from the
+*schema* name was still unsafe, because an unqualified table name follows
+``search_path`` and can fall through to ``public``.
 
-These tests pin the three outcomes the audit asked for - wrong database name,
-missing destructive flag, and a correctly identified isolated database - as
-well as the marker table itself, so adding a marker that accidentally matches
-the business database name (``exam_system``) fails here instead of in a
-production incident.
+The guard now requires a marker in the **database** name plus an exact
+``--expect-database`` match, and separately verifies table ownership via
+``pg_class``/``pg_namespace``.  These tests pin every refusal path as a pure
+function of strings; the real-PostgreSQL dual-schema scenario lives in
+``test_postgres_fixture_guard.py``.
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ def _script_path() -> Path:
 # The real business database name.  Nothing in the marker table may match it.
 BUSINESS_DATABASE = "exam_system"
 BUSINESS_SCHEMA = "public"
+ISOLATED_DATABASE = "exam_system_parity"
 
 
 def _load_script():
@@ -69,7 +71,7 @@ SEED = _load_script()
 class FixtureTargetGuardTests(unittest.TestCase):
     def test_business_database_is_refused_even_with_allow_reset(self) -> None:
         problems = SEED.target_guard_problems(
-            BUSINESS_DATABASE, BUSINESS_SCHEMA, allow_reset=True
+            BUSINESS_DATABASE, BUSINESS_SCHEMA, allow_reset=True, expect_database=BUSINESS_DATABASE
         )
         self.assertTrue(problems, "a business database must never be seeded")
         self.assertTrue(
@@ -79,7 +81,7 @@ class FixtureTargetGuardTests(unittest.TestCase):
 
     def test_missing_allow_reset_is_refused_on_an_isolated_database(self) -> None:
         problems = SEED.target_guard_problems(
-            "exam_system_parity", BUSINESS_SCHEMA, allow_reset=False
+            ISOLATED_DATABASE, BUSINESS_SCHEMA, allow_reset=False, expect_database=ISOLATED_DATABASE
         )
         self.assertTrue(problems, "the destructive reset needs explicit confirmation")
         self.assertTrue(
@@ -89,56 +91,84 @@ class FixtureTargetGuardTests(unittest.TestCase):
 
     def test_isolated_database_with_confirmation_is_allowed(self) -> None:
         self.assertEqual(
-            SEED.target_guard_problems("exam_system_parity", BUSINESS_SCHEMA, allow_reset=True),
+            SEED.target_guard_problems(
+                ISOLATED_DATABASE, BUSINESS_SCHEMA, allow_reset=True, expect_database=ISOLATED_DATABASE
+            ),
             [],
         )
         self.assertEqual(
-            SEED.target_guard_problems("exam_system_r4", BUSINESS_SCHEMA, allow_reset=True),
+            SEED.target_guard_problems(
+                "exam_system_r4", BUSINESS_SCHEMA, allow_reset=True, expect_database="exam_system_r4"
+            ),
             [],
+        )
+
+    def test_schema_marker_alone_is_not_enough(self) -> None:
+        """AUD6-01: a schema called ``parity_fixture`` must not unlock the reset.
+
+        The database name carries no marker, so the reset must be refused even
+        though the schema does: an unqualified table name follows search_path
+        and can fall through to ``public``.
+        """
+
+        problems = SEED.target_guard_problems(
+            BUSINESS_DATABASE, "parity_fixture", allow_reset=True, expect_database=BUSINESS_DATABASE
+        )
+        self.assertTrue(problems, "a schema-only marker must not be accepted")
+        self.assertTrue(
+            any("isolation marker" in problem for problem in problems),
+            f"the refusal must name the missing database marker, got {problems}",
+        )
+
+    def test_expect_database_is_mandatory(self) -> None:
+        problems = SEED.target_guard_problems(
+            ISOLATED_DATABASE, BUSINESS_SCHEMA, allow_reset=True, expect_database=""
+        )
+        self.assertTrue(problems)
+        self.assertTrue(
+            any("--expect-database" in problem for problem in problems),
+            f"the refusal must demand the exact database name, got {problems}",
         )
 
     def test_expect_database_mismatch_is_refused(self) -> None:
         problems = SEED.target_guard_problems(
-            "exam_system_parity",
-            BUSINESS_SCHEMA,
-            allow_reset=True,
-            expect_database="exam_system_r4",
+            ISOLATED_DATABASE, BUSINESS_SCHEMA, allow_reset=True, expect_database="exam_system_r4"
         )
         self.assertTrue(problems)
         self.assertTrue(any("expected database" in problem for problem in problems))
 
-    def test_schema_marker_alone_is_enough(self) -> None:
-        """A throwaway schema on a shared server is also a valid target."""
-
-        self.assertEqual(
-            SEED.target_guard_problems("scratch", "parity_fixture", allow_reset=True),
-            [],
-        )
-
     def test_marker_matching_is_case_insensitive(self) -> None:
-        self.assertEqual(
-            SEED.target_guard_problems("EXAM_SYSTEM_PARITY", BUSINESS_SCHEMA, allow_reset=True),
-            [],
+        """Case differences must not break the marker check itself.
+
+        ``EXAM_SYSTEM_PARITY`` carries the marker, so the only remaining reason
+        is the exact-name mismatch with ``exam_system_parity``.
+        """
+
+        problems = SEED.target_guard_problems(
+            "EXAM_SYSTEM_PARITY", BUSINESS_SCHEMA, allow_reset=True, expect_database="exam_system_parity"
         )
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("expected database", problems[0])
 
     def test_no_marker_matches_the_business_database(self) -> None:
         """Guard the marker table itself against a catastrophic addition."""
 
-        haystack = f"{BUSINESS_DATABASE}.{BUSINESS_SCHEMA}"
-        matching = [marker for marker in SEED.ISOLATION_MARKERS if marker in haystack]
+        matching = [marker for marker in SEED.ISOLATION_MARKERS if marker in BUSINESS_DATABASE]
         self.assertEqual(
             matching,
             [],
             f"marker(s) {matching} would treat the business database as disposable",
         )
 
-    def test_both_missing_conditions_are_reported_together(self) -> None:
+    def test_every_reason_is_reported_at_once(self) -> None:
         """An operator should see every reason at once, not fix them one at a time."""
 
         problems = SEED.target_guard_problems(
-            BUSINESS_DATABASE, BUSINESS_SCHEMA, allow_reset=False
+            BUSINESS_DATABASE, BUSINESS_SCHEMA, allow_reset=False, expect_database=BUSINESS_DATABASE
         )
         self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(any("--allow-reset" in problem for problem in problems))
+        self.assertTrue(any("isolation marker" in problem for problem in problems))
 
 
 if __name__ == "__main__":  # pragma: no cover - manual invocation

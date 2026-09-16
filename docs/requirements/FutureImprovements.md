@@ -4,13 +4,25 @@
 
 ---
 
+## 2026-09-16 第六轮验收纠偏
+
+- 最新验收基线见 [`Review6AcceptanceReport.md`](./Review6AcceptanceReport.md)。当前仍不可发布，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`。
+- **Q28 重新打开**：fixture 允许仅凭当前 Schema 名含隔离关键字放行，但未限定表名仍可能沿 PostgreSQL `search_path` 回退到 `public` 业务表；现有双条件闸不能证明 DML 实际命中隔离 Schema。
+- **Q31 保持打开**：排行榜、管理员看板、个人看板及旧 JSON 回滚路径仍按历史规模线性物化；AC-REV4-14～15 未通过。
+- **Q27 保持打开**：Playwright 仍只有两个 smoke；frontend CI job 未启动后端/数据库，也未上传 trace artifact，AC-REV4-23～25 未通过。
+- **Q30 保持打开**：试卷成绩排名与 CSV 导出仍优先历史 `username_snapshot`，未走统一展示名解析。
+- **新增 Q32**：多选归一化纯函数未接入考试草稿恢复，旧字符串草稿可能出现“导航已答但复选框未选”，全选状态又只比较数组长度。
+- AUD5-03/04/05/06 的代码修复证据保留；本轮未配置隔离 PostgreSQL，相关 9 项测试按设计跳过，不把历史结果写成本轮实测。
+
+本轮后端普通门禁实测为 unittest **133 项 OK（9 skipped）**、pytest **124 passed/9 skipped/37 subtests**、Ruff `app tests` 通过；前端因 Node/Corepack 二进制不可用未复跑。完整证据、命令和施工顺序见第六轮报告。
+
 ## 2026-09-15 第五轮只读审计纠偏
 
-- 最新审计基线见 [`Review5AuditReport.md`](./Review5AuditReport.md)。第四轮文档中的需求定义继续有效，但部分“已关闭/已通过”状态证据不足。
+- 第五轮审计基线见 [`Review5AuditReport.md`](./Review5AuditReport.md)。第四轮文档中的需求定义继续有效，但部分“已关闭/已通过”状态证据不足。
 - **Q25 重新打开**：排行榜、管理员看板和个人看板仍会按历史 source、用户全部 Attempt 或历史名称分组把无界标量行拉回 Python；AC-REV4-14～15 未通过。
 - **Q21 重新打开**：迁移阻断本身安全，但重复车道通过合并 88+77 为 165 分并删除一条 Attempt 恢复升级，违反不删除/不覆盖历史成绩的施工约定；AC-REV4-21 仅部分通过。
 - **Q23 部分重新打开**：统一解析器已覆盖主要统计卡片，但管理员 `recent_submissions` 仍直接显示 `username_snapshot`；AC-REV4-13 仅部分通过。
-- **Q18 保持打开**：20 会话双 worker 用例关闭 facts 写入，故障用例不是可重试数据库异常；AC-REV4-17～18 未通过。
+- **Q18 当时保持打开**：20 会话双 worker 用例关闭 facts 写入，故障用例不是可重试数据库异常；AC-REV4-17～18 未通过。
 - **Q27 保持打开**：Playwright 仍只有两个 smoke，多选全选判分、标记/revision、大题量、375px 和真实页面时间没有端到端证据。
 - 新增 Q28（fixture 误删业务数据风险）和 Q29（verifier 输出不严格有界）。
 
@@ -20,14 +32,14 @@
 
 ### 2026-09-15 第五轮 AUD5 施工结果（施工方追加）
 
-- **Q28 已关闭**：fixture 默认拒绝执行，需同时满足 `--allow-reset` 与数据库名/Schema 隔离标识；校验在 DML 之前，拒绝退出码 3。隔离库实测拒绝后预留区行数为 0；新增 `test_seed_fixture_guard.py` 8 项（含 marker 不得匹配业务库名 `exam_system`）。
+- **Q28 施工当时标记为已关闭**：fixture 默认拒绝执行，需同时满足 `--allow-reset` 与数据库名/Schema 隔离标识；校验在 DML 之前，拒绝退出码 3。隔离库实测拒绝后预留区行数为 0；新增 `test_seed_fixture_guard.py` 8 项（含 marker 不得匹配业务库名 `exam_system`）。该结论已由第六轮验收重新打开，见本文顶部纠偏说明。
 - **Q29 已关闭**：`_shape()` 限制 key 数与深度，`failed_scopes` 有上限并给出精确 `distinct_failed_scopes` / `failed_scopes_truncated`，报告新增 `report_bounds`；新增 `test_verify_answer_facts_bounds.py` 14 项。`match` 与 `total_differences` 仍由全部比较决定，截断不会把失败变成成功。
 - **Q21 已关闭**：重复车道改为把冗余行 `session_id` 置 `NULL`，保留两条 Attempt 与 88/77 原始分数，逐列比较裁决前后记录；迁移报错信息补上无损裁决指引。
 - **Q18 已关闭**：20 会话双 worker 用例在 facts 写入开启下断言 Attempt/AnswerFact/Wrong 恰一次；新增 `test_retryable_failure_recovers_on_the_next_sweep` 注入可重试 `OperationalError`，证明失败会话保持 `active` 并在下一轮恢复。
 - **Q23 已关闭（本缺口）**：`recent_submissions` 纳入观察阶段后经 `UserNames` 解析，`user_id` 统一按不可变快照优先；新增"只有白卷的已改名 live 用户"可证伪用例。**同类未覆盖点**：`exams.py` 的试卷成绩排名与 CSV 导出仍用 `username_snapshot or f"用户#{...}"`，未走统一解析器，见新增 Q30。
 - **Q25 仍打开**：AUD5-02 的 6 处线性物化未改动，理由与下一步见 `Review5AuditReport.md` §9.2。AC-REV4-14～15 维持未通过。
 - **Q27 部分关闭**：多选全选/清除/归一化/错选高亮已抽为 `frontend/src/utils/multipleChoice.ts` 并补 18 项 Vitest（Vitest 现 4 文件 71 项）；Playwright 三浏览器矩阵仍未施工。
-- 本批实测门禁：后端 unittest 127 项 OK（8 跳过）、隔离 PG `test_postgres_*` 9 项 OK、隔离库对账 `match=true`/`total_differences=0`/`scopes_checked=4`、Ruff `All checks passed!`、前端 type-check 退出 0、Vitest 71 项、`vite build` 退出 0。发布结论不变。
+- 本批施工记录中的 unittest 数量经第六轮复验纠正为 133 项 OK（9 项 PostgreSQL 测试跳过）；隔离 PG `test_postgres_*` 既有记录为 9 项 OK、隔离库对账 `match=true`/`total_differences=0`/`scopes_checked=4`，Ruff `app tests`、前端 type-check、Vitest 71 项与 `vite build` 的施工批证据保留。发布结论不变。
 
 ## 2026-09-15 第四轮复审状态
 
@@ -328,7 +340,7 @@ Q16（答题事实表对账与统计 SQL 切换）和 Q15（上传边界与内�
 当前已确认问题见“新增待解决问题”；除这些问题外，仍有以下验收风险。
 
 - 浏览器验收：历史Edge canary有标记、revision和大题量通过记录，但当前Playwright没有自动化这些业务场景；需补三浏览器真实页面证据。
-- 并发压力：手动交卷与 worker 竞争（AC-REV4-19）与同题幂等（AC-REV4-20）已在隔离 PostgreSQL 关闭；仍缺“20 会话双 worker 在 facts 写入开启下恰写一次”与“可重试数据库异常后下一轮恢复”的同次执行证据（AC-REV4-17/18），以及几十人混合容量。
+- 并发压力：AC-REV4-17/18 的 facts 开启双 worker 与一次 `OperationalError` 下一轮恢复测试已补入，并有第五轮施工批隔离 PostgreSQL 记录；第六轮本机未配置隔离库，9 项专项按设计跳过。仍缺的是几十人混合容量、连接池/RSS/P95-P99和 worker 积压恢复的发布候选证据。
 - 测试数据：API smoke 和专项脚本会创建带时间戳的测试用户、题库、题目、试卷及记录，当前不会自动清理。
 - 运行时复现：当前开发机只读统计30并发P95/P99约0.5951/0.5988秒、100并发约1.2821/1.2864秒，均无5xx；该结果不含生产副本连接池等待、混合业务写、并发上传内存或worker积压，不作为发布签字。
 - 依赖审计：本轮 `pip-audit --strict` 无已知漏洞；前端生产审计仍以发布候选CI归档结果为准，不能沿用历史数量。
@@ -408,7 +420,9 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 
 **剩余（Playwright，AC-REV4-23～25）**：需要在 Chromium/Firefox/WebKit 中运行真实页面与大题量矩阵（标记/revision/1000-10000 题/375px/非北京时间页面时间），并归档 trace 与失败截图。本机无法安装三浏览器系统依赖，需 GitHub Ubuntu `install --with-deps` 环境。
 
-### Q28: parity fixture 误连业务库可能删除真实数据（已关闭，2026-09-15）
+**第六轮补充诊断（2026-09-16）**：当前 frontend CI job 只构建并启动 Vite preview，没有 FastAPI、PostgreSQL、测试用户或考试 fixture，无法直接执行服务端草稿/交卷/判分业务闭环；workflow 也没有上传 Playwright `test-results`/trace 的 artifact 步骤。后续不能只增加 spec，必须同时补隔离后端环境、确定性数据和失败证据归档。
+
+### Q28: parity fixture 误连业务库可能删除真实数据（已关闭，2026-09-16）
 
 **现象**：`scripts/seed_parity_fixture.py` 运行时会先删除多个模型中所有 `id >= 9000` 的行，再写入固定 ID 测试数据。
 
@@ -417,6 +431,16 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 **修复**：新增纯函数 `target_guard_problems(database, schema, *, allow_reset, expect_database)`，默认拒绝 reset，要求**同时**满足「显式 `--allow-reset`」与「数据库名/Schema 含隔离标识（`parity`/`_r4`/`review`/`fixture`/`_ci`/`_test`/`sandbox`）」，可选 `--expect-database` 作第三重断言。校验在任何 DML 之前完成，被拒绝时打印**全部**原因并以退出码 `3` 结束，目标库零写入。CI `backend` job 数据库名改为 `exam_system_ci` 并在 seed 步骤传入 `--allow-reset --expect-database exam_system_ci`。
 
 **证据**：`backend/tests/test_seed_fixture_guard.py` 8 项通过，覆盖错误库名、缺参数、两条件同时缺失、正确隔离库、Schema 单独命中、大小写不敏感，以及「没有任何标识匹配业务库名 `exam_system`」的守护。隔离库实测：无 `--allow-reset` → 退出 3 且六张表预留区计数全为 0；`--expect-database` 不匹配 → 退出 3；两条件满足 → `parity fixture ready`。
+
+**第六轮重新打开原因**：`current_schema()` 只表明 `search_path` 中第一个现存 Schema，不证明每个未限定表名实际属于该 Schema。若 `search_path=parity_fixture,public`、前者无目标表而后者存在业务表，现有 guard 会因 Schema 名含 `parity` 放行，随后 ORM DML 仍可能落到 `public`。纯函数还会放行 `production_review.public`，说明 marker 是宽松子串而非严格隔离身份。修复必须取消 Schema-only 放行或锁定 search path 并逐表校验 namespace，同时把 `--expect-database` 变为强制精确确认。
+
+**修复（2026-09-16，按第六轮要求）**：三项要求全部落地。
+
+1. **Schema-only 放行取消**：只有**数据库名**含隔离标识才可能放行；拒绝信息明确说明"Schema 名含标识不被接受，未限定的表名会沿 search_path 落到 public"。
+2. **`--expect-database` 强制精确确认**：改为 argparse 必填，且须与连接的数据库完全一致，消除"过期的 DATABASE_URL 恰好含标识"的可能。
+3. **锁定 search path + 逐表 namespace 校验**：连接成功后先 `set_config('search_path', <schema>)`，再通过 `pg_class`/`pg_namespace` 逐表核验每个将被删除的表都**唯一**归属于该 Schema；`RESET_MODELS` 同时供守卫与 `_reset` 使用，避免两处清单漂移。
+
+**证据**：单测 `backend/tests/test_seed_fixture_guard.py` 9 项（含「Schema 标识单独命中必须拒绝」「缺 `--expect-database` 必须拒绝」）；真实 PostgreSQL 双 Schema 测试 `backend/tests/test_postgres_fixture_guard.py` 4 项（`parity_fixture` 无表 + `public` 有表的场景被拒，且拒绝后预留区行数为 0）。隔离库端到端：以业务库名 `exam_system` 运行 → 退出 3、同时报出"无标识"与"库名不一致"两个原因、六张表预留区计数保持 0。隔离库 parity 复跑 `match=true`、`total_differences=0`、`scopes_checked=4`。
 
 ### Q29: facts verifier 差异报告没有完整输出上界（已关闭，2026-09-15）
 
@@ -428,7 +452,7 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 
 **证据**：`backend/tests/test_verify_answer_facts_bounds.py` 14 项通过，含 5000 key 的截断标记、40 层嵌套的深度上限、**500 vs 50000 key 输入下负载差值 ≤10 字符且 <2000**（证明不随数据线性增长）、`failed_scopes` 上限但计数精确、上限内不置截断标志、以及「`--max-diffs` 不能掩盖失败」。隔离库实跑报告含 `report_bounds` 与 `distinct_failed_scopes`，`match=true`。
 
-### Q30: 试卷成绩排名与 CSV 导出未走统一展示名解析（新发现，2026-09-15）
+### Q30: 试卷成绩排名与 CSV 导出未走统一展示名解析（已关闭，2026-09-16）
 
 **现象**：`backend/app/api/v1/exams.py` 的 `GET /exams/{id}/rankings`（约 1011 行）与 `GET /exams/{id}/export`（约 1192 行）仍用 `attempt.username_snapshot or f"用户#{attempt.user_id or '已删除'}"` 直接取历史快照名，未经过 `app/services/display_names.py`。
 
@@ -438,6 +462,12 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 
 **建议方案**：与 `recent_submissions` 同样处理——把排名/导出涉及的 Attempt 纳入观察阶段后用 `UserNames` 解析，并把兜底改为 `USER_FALLBACK`。需同时补充考试域的两路径/改名契约测试，并注意导出 CSV 是外部交付物，变更前确认前端与使用者对名称列的预期。本批未改动。
 
+**修复（2026-09-16）**：`exams.py` 新增共享接缝 `_attempt_display_names(db, attempts)` / `_attempt_display_name(names, attempt)`，排名与 CSV 导出都改为经 `UserNames` 解析：现存实体显示当前名称（改名立即生效）、删除实体回退最新快照、无 ID 用 `USER_FALLBACK`（替代原先的 `用户#N`）。现存用户只按 Attempt **实际引用的 ID** 投影，替代原先 `db.query(User).all()` 的全表读取。
+
+**证据**：`backend/tests/test_exam_display_names.py` 5 项通过——改名用户显示当前名称且旧名不出现、删除用户显示最新快照、无 ID 行用 `已删除用户`、live 查询**必须**带 `IN` 过滤且只查一次（有界性断言）、行序无关性。
+
+**注意**：导出 CSV 是外部交付物，名称列语义从"历史快照优先"变为"当前名称优先"，与看板一致；如线下有依赖旧名称列的对账流程需同步知会。
+
 ### Q31: AUD5-02 统计路径有界化（保留，含 10× 证据要求）
 
 **现象**：`rankings.py` 全量分组后 Python 排序截 Top10；`analysis.py` 全量 source 分组、Python 构造全量 `exam_source_ids` 再发大 `IN` 查询、一次性加载全部无法归属练习来源；`users.py` 按 source 分组加载全部事实行、加载用户全部历史 Attempt 后才在 Python 截取 20。
@@ -445,6 +475,27 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 **诊断**：审计已给出逐行证据（`Review5AuditReport.md` §4 AUD5-02）。本批未施工的原因不是不可施工，而是无法同时提供 AC-REV4-14/15 要求的另一半证据——「代表数据规模扩大 10 倍时应用内存不随历史明细线性增长」需要 1×/10× 数据集的 `EXPLAIN (ANALYZE, BUFFERS)`、实际返回行、RSS 与 P95/P99 归档；只改查询不补规模证据仍只能判部分通过，却会引入跨三个统计模块且必须维持 `match=true` 的重构风险。
 
 **建议方案**：单独成批。先建 1×/10× 数据集与测量脚本，再逐入口把 Top N、排名与个人历史改为 PostgreSQL 排序/窗口/LIMIT，每一步都用 `verify_answer_facts.py` 的 `match=true` 与 10× 内存曲线双重验证。对应 AUD5-02、AC-REV4-14～15、AC-REV4-27。
+
+**2026-09-16 进展（部分推进，仍未通过）**：6 处中已消除 2 处 Python 物化——`analysis.py` 管理员看板的「Python 构造全量 `exam_source_ids` 再发大 `IN`」改为数据库端半连接；「一次性加载全部无法归属练习来源并在 Python 求残差」改为单标量聚合（用 `case` 表达式保持跨方言，避免 PG 专有 `GREATEST` 破坏 SQLite 单测）。隔离库 parity 复跑 `match=true`、`total_differences=0`、`scopes_checked=4`。
+
+**仍未动**：`rankings.py` 全量分组后 Python 排序截 Top10、`analysis.py` 按 source 分组拉回全历史、`users.py` 按 source 加载全部事实行与加载用户全部 Attempt 后截取 20；且无 1×/10× 容量证据。AC-REV4-14～15 维持未通过。
+
+### Q32: 考试多选草稿没有统一归一化（已关闭（代码与单测层面），2026-09-16）
+
+**现象**：`multipleChoice.ts` 已有 `normalizeMultipleAnswer()`，但 `ExamDetail.vue` 的 `getArrAnswer()` 仍只接受数组。服务端或旧本地草稿若保存 `"A,C"`、`"A，C"` 或 JSON 字符串，导航会把非空字符串视为已答，复选框却显示为全未选。`isEveryOptionSelected()` 只比较选项数和已选数，等长但内容错误时还可能禁用“全选”。
+
+**诊断**：第五轮新增的 18 项 Vitest 验证了纯函数，但归一化函数只用于提交后的正确答案高亮，没有接入考试草稿恢复或 `getArrAnswer()`；也没有组件/API/Playwright 覆盖“恢复→全选→同步→交卷→服务端判分”。因此不能据纯函数测试关闭用户反馈的偶发链路问题。
+
+**建议方案**：恢复草稿时按题目类型和当前 options 将多选值规范为结构化数组；选项文本含逗号时只接受 JSON 数组，禁止猜测拆分；全选状态改为集合包含关系；补 Vue 组件测试、后端契约测试和三浏览器真实交卷回归。
+
+**修复（2026-09-16）**：
+- 新增 `selectionForQuestion(question, answer)`：按当前题目的 options 把草稿值归一化为**结构化数组**，兼容 `"A,C"`、`"A，C"`、JSON 字符串、重复值与已不存在的选项；`ExamDetail.vue` 的 `getArrAnswer()` 改为调用它，修复"导航显示已答但复选框全空"的不一致。
+- `isEveryOptionSelected()` 改为**集合包含**判断而非长度相等：等长但含重复值或过期选项时不再错误禁用"全选"。
+- 零选项题保持禁用（与抽取前 `0 === 0` 行为一致），避免纯抽取改变行为。
+
+**证据**：`multipleChoice.test.ts` 由 18 项扩至 **25 项**（归一化、去重、过期选项剔除、集合判断、空选项题）；前端 `vue-tsc -b --noEmit` 退出 0、Vitest 4 文件 78 项通过、`vite build` 退出 0。
+
+**尚未覆盖**：Vue 组件级测试与三浏览器真实"恢复→全选→同步→交卷→判分"回归，依赖 AUD6-03 的 E2E 环境，仍开放。另注：审计建议"选项文本含逗号时只接受 JSON 数组、禁止猜测拆分"未实现——当前归一化仍会按逗号拆分，若存量题目选项本身含逗号，可能把一个选项拆成两个。该风险依赖 F5 的 58 条逗号选项 warning 处置结论，需管理员决定后再收紧。
 
 
 

@@ -54,7 +54,7 @@ jobs:
       - name: Pytest collection and tests
         run: uv run --directory backend pytest -q
       - name: Ruff lint
-        run: uv run --directory backend ruff check app tests
+        run: uv run --directory backend ruff check app tests ../scripts
       - name: Dependency audit
         run: uv run --directory backend pip-audit --strict
       - name: Compile maintenance scripts

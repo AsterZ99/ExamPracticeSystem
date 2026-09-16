@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 import os
 import sys
@@ -396,7 +396,7 @@ def main() -> int:
         invalid_answer_import["imported"] == 0 and len(invalid_answer_import["skipped"]) == 1,
         "Formal import should skip answers outside options",
     )
-    fill = admin.request(
+    admin.request(
         "POST",
         "/questions",
         {
@@ -407,7 +407,7 @@ def main() -> int:
             "bank_id": bank["id"],
         },
         expected=201,
-    ).data
+    )
 
     score_exam = admin.request(
         "POST",

@@ -299,7 +299,8 @@ sed -i 's/\r$//' scripts/backup.sh scripts/restore.sh
 
 - `docs/DEVELOPMENT.md` — 工程规范、部署、调试指南
 - `docs/requirements/ExamPracticeSystem.md` — 业务需求、验收标准、进度和变更记录
-- `docs/requirements/Review4ConstructionPlan.md` — 2026-09-15 第四轮复审后的当前施工、验收、灰度与发布基线
+- `docs/requirements/Review6AcceptanceReport.md` — 2026-09-16 第六轮最新验收、风险和发布判定基线
+- `docs/requirements/Review4ConstructionPlan.md` — AC-REV4-1～28 定义、施工顺序和历史验收约束
 - `docs/requirements/OptimizationConstructionPlan.md` — 2026-09-12 稳定性、性能、安全、考试与大题量专项施工计划
 - `docs/requirements/FutureImprovements.md` — 待开发需求、已知问题和验收风险池
 - `AGENTS.md` — AI 协作规范

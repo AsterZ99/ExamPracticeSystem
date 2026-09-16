@@ -165,6 +165,7 @@ import {
   hasSelection,
   isCorrectOption,
   isEveryOptionSelected,
+  selectionForQuestion,
   selectAllOptions,
   selectedWrongOptions,
 } from '../utils/multipleChoice'
@@ -290,8 +291,14 @@ function setAnswer(qid: number, val: string) {
 }
 
 function getArrAnswer(qid: number): string[] {
-  const a = answers.value[String(qid)]
-  return Array.isArray(a) ? a : []
+  // Only ever called for the question on screen, so the normalisation can be
+  // keyed to that question's own options: a draft restored from the server or
+  // from an old local storage entry can carry a legacy string ("A,C", "A，C"
+  // or a JSON array), duplicates, or options that no longer exist.  Without
+  // this, such a draft showed as "answered" in the navigator while no checkbox
+  // was ticked, and the submitted payload disagreed with what the user saw
+  // (AUD6-04).
+  return selectionForQuestion(question.value, answers.value[String(qid)])
 }
 
 function setArrAnswer(qid: number, val: string[]) {

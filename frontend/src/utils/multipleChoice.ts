@@ -53,19 +53,44 @@ export function clearOptions(): string[] {
 }
 
 /**
+ * The user's selection for one question, normalised against that question's
+ * own options.
+ *
+ * A draft restored from the server or from old local storage can carry a
+ * legacy string, duplicates, or options that no longer exist.  Filtering to
+ * the question's current options - in the order the UI renders them - is what
+ * keeps the checkboxes, the navigator's answered state and the HTTP payload in
+ * agreement (AUD6-04): without it a ``"A,C"`` draft rendered as "answered" in
+ * the navigator while no checkbox was ticked.
+ */
+export function selectionForQuestion(
+  question: { options?: readonly string[] | null } | null | undefined,
+  answer: MultipleAnswer,
+): string[] {
+  const labels = [...(question?.options ?? [])]
+  if (labels.length === 0) return []
+  const chosen = new Set(normalizeMultipleAnswer(answer))
+  return labels.filter((label) => chosen.has(label))
+}
+
+/**
  * Whether "select all" has nothing left to add.
  *
- * Deliberately equivalent to the page's original condition
- * (``options.length === selected.length``): a question with no options reports
- * itself as fully selected, which keeps the button disabled just as it was
- * before this logic was extracted.  Extracting shared logic must not quietly
- * change behaviour.
+ * This is a **set** comparison against the question's own options, not a length
+ * comparison: a selection of the same length that contains a duplicate or an
+ * option that no longer exists must not disable the button (AUD6-04).
+ *
+ * A question with no options reports itself as fully selected, which keeps the
+ * button disabled exactly as the page did before this logic was extracted
+ * (``0 === 0`` counted as "nothing left to add").  Extracting shared logic must
+ * not quietly change behaviour.
  */
 export function isEveryOptionSelected(
   options: readonly string[] | null | undefined,
   selected: readonly string[] | null | undefined,
 ): boolean {
-  return (options ?? []).length === (selected ?? []).length
+  const chosen = new Set(selected ?? [])
+  return (options ?? []).every((label) => chosen.has(label))
 }
 
 /** Whether "clear" has anything to remove. */

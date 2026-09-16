@@ -3,7 +3,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.exc import IntegrityError
 from app.core.database import get_db
 from app.core.config import settings
@@ -719,16 +719,22 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
         )
     bank_names.add_live_rows(db.query(QuestionBank.id, QuestionBank.name).all())
 
-    exam_source_ids = {
-        int(source_id)
-        for _uid, _username, source_type, source_id, _count, _last_at, _last_row_id in activity_rows
-        if source_type == "exam" and source_id is not None
-    }
+    # Exam total scores are Attempt-level values.  The set of exam sources used
+    # to be materialised in Python and replayed as a giant ``IN (...)`` list
+    # (AUD5-02 / AUD6-02); a database-side semi-join keeps the same set of
+    # attempts without shipping the ids back and forth.
     exam_scores = {
         int(attempt_id): int(score or 0)
         for attempt_id, score in db.query(Attempt.id, Attempt.score)
-        .filter(Attempt.id.in_(exam_source_ids)).all()
-    } if exam_source_ids else {}
+        .filter(
+            Attempt.id.in_(
+                select(AnswerFact.source_id)
+                .where(AnswerFact.source_type == "exam", AnswerFact.source_id.isnot(None))
+                .distinct()
+            )
+        )
+        .all()
+    }
     user_activity_map: dict[object, dict[str, Any]] = {}
     for uid, username, source_type, source_id, item_count, _last_at, _last_row_id in activity_rows:
         key = names.key(uid, None, username)
@@ -763,27 +769,56 @@ def _compute_admin_dashboard_from_facts(db: Session) -> dict[str, Any]:
         row["bank_name"] = bank_names.name(key)
     # Legacy practice rows created before bank snapshots may still carry
     # answered items that cannot be attributed to a bank.  Compute the
-    # residual per source event.  A legacy event may already have
-    # facts assigned to a historical bank; subtracting all unknown-bank facts
+    # residual per source event.  A legacy event may already have facts
+    # assigned to a historical bank; subtracting all unknown-bank facts
     # globally would then over-count that event in the unknown bucket.
-    unknown_practice_rows = db.query(PracticeAttempt.id, PracticeAttempt.total_count).filter(
-        PracticeAttempt.bank_id_snapshot.is_(None),
-        PracticeAttempt.bank_id.is_(None),
-    ).all()
-    unknown_source_ids = [int(source_id) for source_id, _total in unknown_practice_rows]
-    fact_counts_by_source = {
-        int(source_id): int(count or 0)
-        for source_id, count in db.query(
-            AnswerFact.source_id,
-            func.count(AnswerFact.id),
-        ).filter(
-            AnswerFact.source_type == "practice",
-            AnswerFact.source_id.in_(unknown_source_ids),
-        ).group_by(AnswerFact.source_id).all()
-    } if unknown_source_ids else {}
-    unknown_delta = sum(
-        max(int(total or 0) - fact_counts_by_source.get(int(source_id), 0), 0)
-        for source_id, total in unknown_practice_rows
+    #
+    # This used to load every unattributed practice event and every fact count
+    # into Python and reconcile them there (AUD5-02 / AUD6-02).  The same
+    # ``max(total - facts, 0)`` residual is now one scalar aggregate; the
+    # fact-count subquery is scoped to exactly those events so PostgreSQL does
+    # not aggregate more than it needs.
+    fact_counts = (
+        db.query(
+            AnswerFact.source_id.label("source_id"),
+            func.count(AnswerFact.id).label("fact_count"),
+        )
+        .select_from(AnswerFact)
+        .join(
+            PracticeAttempt,
+            and_(
+                PracticeAttempt.id == AnswerFact.source_id,
+                PracticeAttempt.bank_id_snapshot.is_(None),
+                PracticeAttempt.bank_id.is_(None),
+            ),
+        )
+        .filter(AnswerFact.source_type == "practice")
+        .group_by(AnswerFact.source_id)
+        .subquery()
+    )
+    unknown_delta = int(
+        db.query(
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            PracticeAttempt.total_count > func.coalesce(fact_counts.c.fact_count, 0),
+                            PracticeAttempt.total_count - func.coalesce(fact_counts.c.fact_count, 0),
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            )
+        )
+        .select_from(PracticeAttempt)
+        .outerjoin(fact_counts, fact_counts.c.source_id == PracticeAttempt.id)
+        .filter(
+            PracticeAttempt.bank_id_snapshot.is_(None),
+            PracticeAttempt.bank_id.is_(None),
+        )
+        .scalar()
+        or 0
     )
     normalized_bank_usage.setdefault(None, {
         "bank_id": None,

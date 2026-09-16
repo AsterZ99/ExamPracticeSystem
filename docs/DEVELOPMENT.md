@@ -762,7 +762,7 @@ Ubuntu/Docker 使用 bash scripts/backup.sh 和 bash scripts/restore.sh，Shell 
 
 ## 7. 质量门禁
 
-仓库提供 `.github/workflows/quality-gates.yml` 作为可复现基线：后端使用 PostgreSQL执行 compileall、unittest、pytest、Ruff、依赖审计、维护脚本编译和 Alembic upgrade/current；前端执行 type-check、Vitest、build、Playwright三浏览器和生产依赖审计，并检查Compose配置和提交范围内的diff空白。facts 双开关矩阵（off/off 与 on/on）均已接入非空确定性 fixture（白卷、改名实体、已删除题库/试卷/用户、旧空快照）和全局+逐题库对账；`postgres-integration` job 通过 `-p 'test_postgres_*.py'` 运行全部 PostgreSQL 并发与迁移契约测试（含 023→head 正常/重复两条车道）。仍未持续覆盖的是 Playwright 三浏览器真实业务场景与生产副本容量基线；“步骤存在”不得替代 `Review4ConstructionPlan.md` 的业务验收。
+仓库提供 `.github/workflows/quality-gates.yml` 作为可复现基线：后端使用 PostgreSQL执行 compileall、unittest、pytest、Ruff、依赖审计、维护脚本编译和 Alembic upgrade/current；前端执行 type-check、Vitest、build、Playwright三浏览器和生产依赖审计，并检查Compose配置和提交范围内的diff空白。facts 双开关矩阵（off/off 与 on/on）均已接入非空确定性 fixture（白卷、改名实体、已删除题库/试卷/用户、旧空快照）和全局+逐题库对账；`postgres-integration` job 通过 `-p 'test_postgres_*.py'` 运行全部 PostgreSQL 并发与迁移契约测试（含 023→head 正常/重复两条车道）。当前 frontend job 仍未启动后端/数据库业务环境，也没有上传 Playwright trace artifact，因此不能把现有两个 smoke 当作 AC-REV4-23～25；最新发布判断见 `Review6AcceptanceReport.md`。
 
 | 等级 | 触发条件 | 检查命令 |
 |------|---------|---------|
@@ -939,11 +939,12 @@ run with `--dry-run` before any write pass.
 
 ### 8.10 2026-09-15 第四轮发布工程约束
 
-- 当前发布施工基线为 `docs/requirements/Review4ConstructionPlan.md`；第三轮文档仅保留历史追踪用途。
+- AC 定义和施工约束基线为 `docs/requirements/Review4ConstructionPlan.md`，当前发布验收判定为 `docs/requirements/Review6AcceptanceReport.md`；第三轮文档仅保留历史追踪用途。
 - facts 读取开启的必要条件是：非空隔离 fixture、全局及全部题库逐字段对账、当前数据对账、回填 unresolved 处置和灰度回滚演练全部通过。
 - 统计查询不得把大表用户组合、Attempt ID或fact source ID全量物化到Python；应使用数据库聚合、窗口函数和有界返回。
 - PostgreSQL并发测试必须保持facts写入开启，并覆盖可重试故障、下一轮恢复、手动交卷竞争和练习同题幂等。
 - Playwright发布门禁必须操作真实业务页面；直接调用浏览器 `Intl` 或只列出浏览器project不等于题目标记、revision、大题量和北京时间验收。
+- 破坏性 fixture 不得仅凭 `current_schema()` 名称判断隔离：若支持独立 Schema，必须固定 `search_path` 且逐表核验实际 namespace；否则强制使用具名一次性数据库并要求精确 `--expect-database`。
 
 ### 8.11 2026-09-15 第四轮 S3～S5 验收命令
 
@@ -979,14 +980,17 @@ node_modules/.bin/vue-tsc -b && node_modules/.bin/vite build   # built, 退出�
 
 ### 8.12 2026-09-15 第五轮 AUD5 工程约束
 
-**破坏性 fixture 的两道闸（AUD5-01）**
+**破坏性 fixture 的三道闸（AUD5-01，AUD6-01 收紧）**
 
-`scripts/seed_parity_fixture.py` 会删除预留 `id >= 9000` 的全部行，因此**默认拒绝运行**。只有两个条件同时满足才会真正写入：
+`scripts/seed_parity_fixture.py` 会删除预留 `id >= 9000` 的全部行，因此**默认拒绝运行**。只有三个条件同时满足才会真正写入：
 
 1. 显式传入 `--allow-reset`；
-2. 连接的数据库名或 Schema 含隔离标识（`parity` / `_r4` / `review` / `fixture` / `_ci` / `_test` / `sandbox` 之一）。
+2. **数据库名**含隔离标识（`parity` / `_r4` / `review` / `fixture` / `_ci` / `_test` / `sandbox` 之一）；
+3. `--expect-database <name>` 与连接的数据库**完全一致**（argparse 层面即必填）。
 
-可选 `--expect-database <name>` 作为第三重断言。校验在任何 DML 之前完成，被拒绝时打印全部原因并以退出码 `3` 结束，目标库零写入。判定逻辑是纯函数 `target_guard_problems(database, schema, *, allow_reset, expect_database)`，由 `backend/tests/test_seed_fixture_guard.py` 覆盖（错误库名、缺参数、正确隔离库、marker 不匹配业务库名等）。新增隔离标识时必须确认它**不匹配**业务库名 `exam_system`，该断言已写成测试。
+**AUD6-01 关键修正**：Schema 名含标识**不再**作为放行条件。PostgreSQL 解析未限定的表名时会沿 `search_path` 查找——一个叫 `parity_fixture` 但没有任何表的 Schema，后面的 `public` 里若有同名业务表，ORM 的 `DELETE FROM <table>` 仍会落到 `public`。因此连接成功后脚本会先用 `set_config('search_path', <schema>)` **钉死 search_path**，再通过 `pg_class`/`pg_namespace` **逐表核验**每个将被删除的表都唯一归属于该 Schema（`RESET_MODELS` 同时被守卫与 `_reset` 使用，避免两处清单漂移）。
+
+校验在任何 DML 之前完成，被拒绝时打印全部原因并以退出码 `3` 结束，目标库零写入。判定逻辑是纯函数 `target_guard_problems(database, schema, *, allow_reset, expect_database)`（`backend/tests/test_seed_fixture_guard.py`，9 项），双 Schema 场景的真实 PostgreSQL 测试在 `backend/tests/test_postgres_fixture_guard.py`（4 项，已并入 `test_postgres_*` 门禁）。新增隔离标识时必须确认它**不匹配**业务库名 `exam_system`，该断言已写成测试。
 
 CI 的 `backend` job 因此把数据库名从 `exam_system` 改为 `exam_system_ci`，使"一次性"成为显式事实而不是约定。
 
@@ -1015,7 +1019,11 @@ UPDATE attempts SET session_id = NULL WHERE id = <冗余 attempt id>;  -- 保留
 
 `analysis.py` 的 `recent_submissions` 曾直接返回 `username_snapshot`，改名用户会在活跃榜显示新名、在最近提交显示旧名。现在两条读路径都把最近提交纳入**观察阶段**（白卷没有 AnswerFact，否则其作者不会进入观察集合），再经 `UserNames` 解析；`user_id` 统一由 `_recent_user_id` 按不可变快照优先解析（facts 路径原先偏好 live id，与旧路径不一致）。排序加 `Attempt.id DESC` 作为时间并列的确定性决胜。
 
-**同类未覆盖点**：`backend/app/api/v1/exams.py` 的试卷成绩排名与 CSV 导出仍使用 `username_snapshot or f"用户#{...}"`，未走统一解析器；本批未改动，已记入 `FutureImprovements.md`。
+**同类未覆盖点**：`backend/app/api/v1/exams.py` 的试卷成绩排名与 CSV 导出**已在本轮（AUD6-05/Q30）改为经 `UserNames` 解析**，共享接缝是 `_attempt_display_names` / `_attempt_display_name`，现存用户只按 Attempt 实际引用的 ID 投影；覆盖测试在 `backend/tests/test_exam_display_names.py`。
+
+**维护脚本已纳入 Ruff（AUD6-07）**：CI 改为 `ruff check app tests ../scripts`（CI 从 `backend/` 起跑，所以用 `../scripts`；容器内 `/app` 下则是 `scripts`）。此前 `scripts/smoke-api.py` 有未使用导入/局部变量，已修复。
+
+**多选草稿归一化（AUD6-04/Q32）**：`ExamDetail.vue` 的 `getArrAnswer()` 改为 `selectionForQuestion(question, answer)`——按当前题目的 options 把草稿值归一化为数组（兼容 `"A,C"`、`"A，C"`、JSON 字符串、重复值与已不存在的选项）。此前服务端或旧本地草稿里的字符串会让导航显示"已答"而复选框全空。`isEveryOptionSelected()` 改为**集合**包含判断而非长度相等，等长但含重复/过期选项时不再错误禁用"全选"；零选项题仍保持禁用（与抽取前一致）。
 
 **本机脚本经验**：PowerShell 脚本里不要用 `Remove-Item` 清理输出文件——该命令在本机会被拦截，且**被拦截后其后的语句会静默不执行**，表现为"脚本 exit 1 且输出文件根本没生成"。改用 `Out-File`（不加 `-Append` 即为覆盖）直接写。
 

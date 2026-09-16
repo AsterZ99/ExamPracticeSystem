@@ -38,6 +38,7 @@ from app.schemas.question import ExamQuestionOut, QuestionOut
 from app.schemas.attempt import AttemptSubmit, AttemptOut, AttemptResult, QuestionResult
 from app.models.user import User
 from app.services.history import historical_answered_items
+from app.services.display_names import UserNames
 from app.services.statistics_cache import invalidate_statistics_cache, statistics_cache
 
 router = APIRouter(prefix="/exams", tags=["exams"])
@@ -980,13 +981,49 @@ def get_results(exam_id: int, db: Session = Depends(get_db), current_user: User 
     return db.query(Attempt).filter(*q_filter).order_by(Attempt.timestamp.desc()).all()
 
 
+def _attempt_display_names(db: Session, attempts: list[Attempt]) -> UserNames:
+    """Resolve attempt user names through the shared display-name rule.
+
+    AUD6-05: the exam ranking and the CSV export both used to prefer the
+    immutable ``username_snapshot``, so a renamed user appeared with their old
+    name here while the admin dashboard already showed the current one.  The
+    fallback is also ``USER_FALLBACK`` instead of a ``用户#N`` guess, matching
+    the rule used by every other statistical row.
+    """
+
+    names = UserNames()
+    observed: set[int] = set()
+    for attempt in attempts:
+        names.observe_row(
+            user_id_snapshot=attempt.user_id_snapshot,
+            user_id=attempt.user_id,
+            username_snapshot=attempt.username_snapshot,
+            event_at=attempt.timestamp,
+            row_id=attempt.id,
+        )
+        resolved = attempt.user_id_snapshot or attempt.user_id
+        if resolved is not None:
+            observed.add(int(resolved))
+    if observed:
+        # Only the ids the attempts actually reference, so the live lookup stays
+        # bounded by the attempt set rather than the whole user table.
+        names.add_live_rows(
+            db.query(User.id, User.username).filter(User.id.in_(observed)).all()
+        )
+    return names
+
+
+def _attempt_display_name(names: UserNames, attempt: Attempt) -> str:
+    return names.name(names.key(attempt.user_id_snapshot, attempt.user_id, attempt.username_snapshot))
+
+
 def _compute_exam_rankings(exam_id: int, db: Session, current_user: User) -> list[dict[str, object]]:
     exam = db.query(Exam).filter(Exam.id == exam_id).first()
     if not exam:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam not found")
     _ensure_exam_visible(exam, current_user)
     attempts = db.query(Attempt).filter(Attempt.exam_id == exam_id).order_by(Attempt.timestamp.asc(), Attempt.id.asc()).all()
-    user_names = {u.id: u.username for u in db.query(User).all()}
+    names = _attempt_display_names(db, attempts)
     best: dict[object, Attempt] = {}
     for attempt in attempts:
         key: object = attempt.user_id_snapshot or attempt.user_id or attempt.username_snapshot
@@ -1008,7 +1045,7 @@ def _compute_exam_rankings(exam_id: int, db: Session, current_user: User) -> lis
         {
             "rank": i + 1,
             "user_id": attempt.user_id_snapshot or attempt.user_id,
-            "username": attempt.username_snapshot or user_names.get(attempt.user_id, f"用户#{attempt.user_id or '已删除'}"),
+            "username": _attempt_display_name(names, attempt),
             "score": attempt.score,
             "time": attempt.timestamp.isoformat() if attempt.timestamp else None,
         }
@@ -1160,8 +1197,7 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
         output.write("暂无提交记录\n")
         return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=exam_{exam_id}_results.csv"})
 
-    user_ids = list(set(a.user_id for a in attempts if a.user_id is not None))
-    users = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
+    names = _attempt_display_names(db, attempts)
 
     def user_key(attempt: Attempt):
         return attempt.user_id_snapshot or attempt.user_id or attempt.username_snapshot or f"deleted-{attempt.id}"
@@ -1188,8 +1224,7 @@ def export_exam_results(exam_id: int, db: Session = Depends(get_db), current_use
     writer.writerow(["用户名", "总分", "平均分", "正确率"])
 
     for a in attempts:
-        user = users.get(a.user_id) if a.user_id is not None else None
-        username = a.username_snapshot or (user.username if user else f"用户#{a.user_id or '已删除'}")
+        username = _attempt_display_name(names, a)
         key = user_key(a)
         user_scores = scores_by_user.get(key, [])
         user_avg = round(sum(user_scores) / len(user_scores), 1) if user_scores else 0.0

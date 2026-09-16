@@ -20,20 +20,24 @@ Run before ``backfill_answer_facts.py``.  The seed is idempotent: rows in the
 reserved 9xxx ID range are removed first, so a rerun on the same isolated
 database reproduces the same state.
 
-Safety contract (AUD5-01)
--------------------------
+Safety contract (AUD5-01, hardened by AUD6-01)
+----------------------------------------------
 
 ``_reset`` deletes every row with ``id >= 9000``, so pointing this script at a
 business database would destroy real history.  The script therefore **refuses by
-default** and only seeds when *both* independent conditions hold:
+default** and only seeds when *all three* conditions hold:
 
-1. ``--allow-reset`` is passed explicitly, and
-2. the connected database name or schema carries an isolation marker
-   (``parity``/``_r4``/``review``/``fixture``/``_ci``/``_test``/``sandbox``).
+1. ``--allow-reset`` is passed explicitly;
+2. the **database name** carries an isolation marker
+   (``parity``/``_r4``/``review``/``fixture``/``_ci``/``_test``/``sandbox``) - a
+   marker in the *schema* name is not accepted, because an unqualified table
+   name follows ``search_path`` and can fall through to ``public``;
+3. ``--expect-database`` names the connected database exactly.
 
-The check runs before any DML, so a refused run leaves the target untouched.
-Pass ``--expect-database`` as a third belt-and-braces assertion when the job
-knows the exact throwaway database name.
+After those checks the session pins ``search_path`` to the connected schema and
+verifies, table by table through ``pg_class``/``pg_namespace``, that every table
+the reset touches is unambiguously owned by that schema.  The checks run before
+any DML, so a refused run leaves the target untouched.
 """
 
 from __future__ import annotations
@@ -63,14 +67,33 @@ from app.models.user import User  # noqa: E402
 
 AT = datetime(2026, 1, 1, 8, 0, tzinfo=timezone.utc)
 
+# The tables the destructive reset touches.  Both the guard and ``_reset`` read
+# this list, so a model cannot be added to one and forgotten by the other.
+RESET_MODELS: Final[tuple[type[Any], ...]] = (
+    AnswerFact,
+    PracticeAttempt,
+    Attempt,
+    Exam,
+    Question,
+    QuestionBank,
+    User,
+)
+
 BANK_A = 9101
 BANK_B = 9102
 BANK_GONE = 9103
 BANK_A_ORIGINAL_NAME = "Parity Bank A"
 BANK_A_RENAMED_NAME = "Parity Bank A (renamed)"
 
-# A database must advertise one of these to be considered disposable.  The
-# business database is ``exam_system``, which deliberately matches none of them.
+# Only the *database name* may advertise one of these to be considered
+# disposable.  The business database is ``exam_system``, which deliberately
+# matches none of them.
+#
+# AUD6-01: a marker in the *schema* name is no longer accepted.  PostgreSQL
+# resolves an unqualified table name through ``search_path``, so a schema
+# called ``parity_fixture`` that holds no tables does not prove the DELETE
+# statements land there - they can fall through to ``public``.  The database
+# itself must be marked and confirmed by exact name.
 ISOLATION_MARKERS: Final[tuple[str, ...]] = (
     "parity",
     "_r4",
@@ -87,14 +110,18 @@ def target_guard_problems(
     schema: str,
     *,
     allow_reset: bool,
-    expect_database: str | None = None,
+    expect_database: str,
     markers: tuple[str, ...] = ISOLATION_MARKERS,
 ) -> list[str]:
-    """Return the reasons ``database``/``schema`` may not be seeded.
+    """Return the reasons this target may not be seeded.
 
     Empty list means the target is disposable and the caller may proceed.  This
     is deliberately a pure function of strings so the refusal paths are unit
     testable without a database.
+
+    ``expect_database`` is **required** and must match ``database`` exactly: the
+    caller has to name the throwaway database it believes it is talking to, so a
+    stale ``DATABASE_URL`` cannot silently satisfy the marker check.
     """
 
     problems: list[str] = []
@@ -105,15 +132,19 @@ def target_guard_problems(
             "every row with id >= 9000 in this database will be deleted"
         )
 
-    haystack = f"{database}.{schema}".lower()
+    haystack = database.lower()
     if not any(marker in haystack for marker in markers):
         problems.append(
-            f"database/schema {database}.{schema} carries no isolation marker "
+            f"database {database!r} carries no isolation marker "
             f"(expected one of: {', '.join(markers)}); it does not look like a "
-            "throwaway database"
+            "throwaway database.  A marker in the schema name is not accepted: "
+            "an unqualified table name follows search_path and may fall through "
+            "to public"
         )
 
-    if expect_database is not None and database != expect_database:
+    if not expect_database:
+        problems.append("--expect-database is required: name the exact throwaway database")
+    elif database != expect_database:
         problems.append(f"expected database {expect_database!r} but connected to {database!r}")
 
     return problems
@@ -123,20 +154,26 @@ def _guard_target(
     db: Any,
     *,
     allow_reset: bool,
-    expect_database: str | None,
-) -> list[str]:
-    """Read the live identity of the connected session and vet it."""
+    expect_database: str,
+) -> tuple[list[str], str]:
+    """Read the live identity of the connected session and vet it.
+
+    Returns the refusal reasons plus the schema the session is attached to, so
+    the caller can pin ``search_path`` and verify the table namespaces.
+    """
 
     try:
         row = db.execute(text("SELECT current_database(), current_schema()")).one()
     except Exception as error:  # pragma: no cover - dialect/connection failure
-        return [f"unable to determine the target database identity: {error}"]
-    return target_guard_problems(
+        return [f"unable to determine the target database identity: {error}"], ""
+    schema = str(row[1] or "")
+    problems = target_guard_problems(
         str(row[0]),
-        str(row[1] or ""),
+        schema,
         allow_reset=allow_reset,
         expect_database=expect_database,
     )
+    return problems, schema
 
 
 def _snapshot(qid: int, bank_id: int, bank_name: str, answer: str) -> list[dict[str, Any]]:
@@ -156,17 +193,58 @@ def _snapshot(qid: int, bank_id: int, bank_name: str, answer: str) -> list[dict[
 def _reset(db: Any) -> None:
     """Remove any previous fixture rows in the reserved ID range."""
 
-    for model, column in (
-        (AnswerFact, AnswerFact.id),
-        (PracticeAttempt, PracticeAttempt.id),
-        (Attempt, Attempt.id),
-        (Exam, Exam.id),
-        (Question, Question.id),
-        (QuestionBank, QuestionBank.id),
-        (User, User.id),
-    ):
-        db.query(model).filter(column >= 9000).delete(synchronize_session=False)
+    for model in RESET_MODELS:
+        db.query(model).filter(model.id >= 9000).delete(synchronize_session=False)
     db.commit()
+
+
+def _pin_search_path(db: Any, schema: str) -> None:
+    """Remove any ``public`` fallback for the remainder of the session.
+
+    Called after the identity check and before the namespace check, so neither
+    the verification nor the ORM DML can resolve a table through ``public``
+    (AUD6-01 requirement 2).
+    """
+
+    # ``SET search_path TO :name`` cannot take a bind parameter for the
+    # identifier; ``set_config`` can.
+    db.execute(text("SELECT set_config('search_path', :schema, false)"), {"schema": schema})
+
+
+def _guard_table_namespaces(db: Any, schema: str) -> list[str]:
+    """Prove every reset target resolves to a table owned by ``schema``.
+
+    AUD6-01 requirement 3: a schema that merely *carries* the isolation marker
+    does not prove the DML lands there.  If ``public`` also holds a table with
+    the same name, the ORM's ``DELETE FROM <table>`` follows ``search_path`` and
+    can reach the business rows.  Each target must therefore exist exactly once,
+    inside the connected schema.
+    """
+
+    problems: list[str] = []
+    for model in RESET_MODELS:
+        table = model.__tablename__
+        rows = db.execute(
+            text(
+                "SELECT n.nspname FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.relname = :table AND c.relkind = 'r'"
+            ),
+            {"table": table},
+        ).all()
+        owners = {str(row[0]) for row in rows}
+        if not owners:
+            problems.append(
+                f"table {table!r} does not exist in this database; cannot verify it "
+                "belongs to the isolated schema"
+            )
+        elif owners != {schema}:
+            problems.append(
+                f"table {table!r} is not unambiguously owned by schema {schema!r} "
+                f"(found in: {', '.join(sorted(owners))}); the search path could "
+                "reach a different schema"
+            )
+    return problems
 
 
 def _seed(db: Any) -> None:
@@ -347,13 +425,16 @@ def main() -> int:
     )
     parser.add_argument(
         "--expect-database",
-        default=None,
-        help="optional exact database name assertion, e.g. exam_system_parity",
+        required=True,
+        help=(
+            "exact name of the throwaway database; mandatory because the marker "
+            "check must not be satisfiable by a stale DATABASE_URL"
+        ),
     )
     args = parser.parse_args()
 
     with SessionLocal() as db:
-        problems = _guard_target(
+        problems, schema = _guard_target(
             db,
             allow_reset=args.allow_reset,
             expect_database=args.expect_database,
@@ -363,6 +444,16 @@ def main() -> int:
                 print(f"refusing to seed: {problem}", file=sys.stderr)
             # Return before any DML: the session is discarded with an implicit
             # rollback, so a business database is left byte-for-byte untouched.
+            return 3
+
+        # Pin the search path and prove the tables live in it before touching
+        # any row (AUD6-01): an unqualified table name must not be able to fall
+        # through to public.
+        _pin_search_path(db, schema)
+        table_problems = _guard_table_namespaces(db, schema)
+        if table_problems:
+            for problem in table_problems:
+                print(f"refusing to seed: {problem}", file=sys.stderr)
             return 3
 
         _reset(db)

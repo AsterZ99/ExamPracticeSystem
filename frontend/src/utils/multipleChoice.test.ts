@@ -18,6 +18,7 @@ import {
   optionLabels,
   selectAllOptions,
   selectedWrongOptions,
+  selectionForQuestion,
 } from './multipleChoice'
 
 describe('normalizeMultipleAnswer', () => {
@@ -78,9 +79,19 @@ describe('button enablement', () => {
     expect(isEveryOptionSelected(options, ['A', 'B'])).toBe(true)
   })
 
+  it('compares sets, not lengths (AUD6-04)', () => {
+    // Same length, but "B" was never picked: the button must stay enabled
+    // instead of reporting "nothing left to add".
+    expect(isEveryOptionSelected(['A', 'B'], ['A', 'A'])).toBe(false)
+    // A stale option that no longer exists must not satisfy a real one.
+    expect(isEveryOptionSelected(['A', 'B', 'C'], ['A', 'B', 'X'])).toBe(false)
+    // Extra non-option entries still cover every real option.
+    expect(isEveryOptionSelected(['A', 'B'], ['A', 'B', 'Z'])).toBe(true)
+  })
+
   it('keeps an option-less question disabled, matching the original page', () => {
-    // The pre-extraction condition was `options.length === selected.length`,
-    // so 0 === 0 counted as "nothing left to add".  Preserved on purpose.
+    // Vacuously true, so the button stays disabled just as the pre-extraction
+    // `0 === 0` condition did.
     expect(isEveryOptionSelected([], [])).toBe(true)
     expect(isEveryOptionSelected(null, null)).toBe(true)
   })
@@ -89,6 +100,39 @@ describe('button enablement', () => {
     expect(hasSelection([])).toBe(false)
     expect(hasSelection(null)).toBe(false)
     expect(hasSelection(['A'])).toBe(true)
+  })
+})
+
+describe('selectionForQuestion', () => {
+  const question = { options: ['A', 'B', 'C', 'D'] }
+
+  it('normalises a legacy comma separated draft into real options', () => {
+    expect(selectionForQuestion(question, 'A,C')).toEqual(['A', 'C'])
+    expect(selectionForQuestion(question, 'A，C')).toEqual(['A', 'C'])
+  })
+
+  it('normalises a legacy JSON string draft', () => {
+    expect(selectionForQuestion(question, '["B","D"]')).toEqual(['B', 'D'])
+  })
+
+  it('drops options that no longer exist, in option order', () => {
+    expect(selectionForQuestion(question, ['D', 'X', 'A', 'D'])).toEqual(['A', 'D'])
+  })
+
+  it('drops duplicates', () => {
+    expect(selectionForQuestion(question, ['A', 'A', 'B'])).toEqual(['A', 'B'])
+  })
+
+  it('returns nothing for a question without options', () => {
+    expect(selectionForQuestion({ options: null }, ['A'])).toEqual([])
+    expect(selectionForQuestion({ options: [] }, 'A')).toEqual([])
+    expect(selectionForQuestion(null, 'A')).toEqual([])
+  })
+
+  it('keeps an empty answer empty', () => {
+    expect(selectionForQuestion(question, [])).toEqual([])
+    expect(selectionForQuestion(question, '')).toEqual([])
+    expect(selectionForQuestion(question, null)).toEqual([])
   })
 })
 
