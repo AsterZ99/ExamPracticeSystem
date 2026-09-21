@@ -331,6 +331,79 @@ class OfflinePackageClosureTests(unittest.TestCase):
         self.assertIn("frontend_baked_commit_matches_expectation", source)
         self.assertIn("/usr/share/nginx/html/release_build_commit.txt", source)
 
+    def test_bash_export_lane_exists_and_is_the_posix_twin(self) -> None:
+        # The migration package used to be producible only on a Windows host
+        # with PowerShell, so no immutable package could be built from WSL/Linux.
+        # The POSIX lane closes that gap with the same schema, not a looser one.
+        path = _repo_root() / "scripts" / "export-images.sh"
+        self.assertTrue(path.is_file(), "scripts/export-images.sh is missing")
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("#!/usr/bin/env bash"))
+
+    def test_bash_export_refuses_a_dirty_worktree_by_default(self) -> None:
+        source = _script_source("export-images.sh")
+        self.assertIn("worktree is dirty", source)
+        self.assertIn("--allow-dirty", source)
+        self.assertIn("git status --porcelain", source)
+        self.assertIn("worktree_dirty", source)
+        self.assertIn("production_candidate", source)
+
+    def test_bash_export_marks_an_archiveless_package_non_production(self) -> None:
+        # AUD11-02: --no-archive may never still claim production_candidate=true.
+        source = _script_source("export-images.sh")
+        self.assertIn("no_source_archive", source)
+        self.assertIn("production_blockers", source)
+
+    def test_bash_export_verifies_both_application_images(self) -> None:
+        # AUD10-02/AUD11-02: --no-build must read both baked commits, and a build
+        # must be re-verified afterwards instead of trusted.
+        source = _script_source("export-images.sh")
+        self.assertIn("assert_image_matches_head", source)
+        self.assertIn('assert_image_matches_head "backend"', source)
+        self.assertIn('assert_image_matches_head "frontend"', source)
+        self.assertIn("frontend_build_commit", source)
+        self.assertIn("frontend_image_id", source)
+        self.assertIn("schema_version", source)
+
+    def test_bash_package_drill_consumes_the_real_export(self) -> None:
+        # AC-R10-04 / AC-R11-04 on the POSIX side: the drill must exercise the
+        # delivered package itself - manifest validation, the real backend *and*
+        # frontend tars, the loaded images' IDs and baked commits.
+        path = _repo_root() / "scripts" / "verify_release_package.sh"
+        self.assertTrue(path.is_file(), "scripts/verify_release_package.sh is missing")
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("#!/usr/bin/env bash"))
+        source = _script_source("verify_release_package.sh")
+        self.assertIn("migration_package", source)
+        self.assertIn("verify_release_manifest.py", source)
+        self.assertIn("exam-backend.tar", source)
+        self.assertIn("exam-frontend.tar", source)
+        self.assertIn("docker load -i", source)
+        self.assertIn("backend_image_id", source)
+        self.assertIn("frontend_image_id", source)
+        self.assertIn("release_build_commit.txt", source)
+        self.assertIn("--pull never", source)
+
+    def test_every_export_and_drill_lane_delegates_the_manifest_judgement(self) -> None:
+        # AUD11-04: no lane may carry its own, looser manifest schema.  Both
+        # exporters record the same versioned fields, and both drills hand the
+        # manifest to the single shared validator instead of judging it themselves.
+        for name in ("export-images.ps1", "export-images.sh"):
+            source = _script_source(name)
+            with self.subTest(exporter=name):
+                for field in (
+                    "schema_version",
+                    "worktree_dirty",
+                    "production_candidate",
+                    "production_blockers",
+                    "backend_image_id",
+                    "frontend_image_id",
+                    "frontend_build_commit",
+                ):
+                    self.assertIn(field, source)
+        self.assertIn("verify_release_manifest.py", _script_source("export-images.sh"))
+        for name in ("verify_release_package.ps1", "verify_release_package.sh"):
+            with self.subTest(drill=name):
+                self.assertIn("verify_release_manifest.py", _script_source(name))
+
 
 class ProbeZeroChangeDrillTests(unittest.TestCase):
     """AC-R11-08: the read-only probe needs real-database evidence, and the
@@ -378,11 +451,7 @@ class ManifestValidatorTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        path = _repo_root() / "scripts" / "verify_release_manifest.py"
-        spec = importlib.util.spec_from_file_location("verify_release_manifest_under_test", path)
-        assert spec is not None and spec.loader is not None
-        cls.module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.module)
+        cls.module = _load_manifest_validator()
 
     def _manifest(self, tmp: Path, **overrides: object) -> Path:
         manifest = _package_manifest(**overrides)  # type: ignore[arg-type]
@@ -543,6 +612,47 @@ esac
 """
 
 
+def _find_bash() -> str | None:
+    """Locate a bash that can run the project layout.
+
+    Prefer an explicit Git Bash; ``bash`` on some Windows hosts resolves to the
+    WSL stub in System32, which cannot run these lanes.
+    """
+
+    for candidate in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe"):
+        if Path(candidate).exists():
+            return candidate
+    found = shutil.which("bash")
+    if found and "system32" not in found.lower():
+        return found
+    return None
+
+
+def _bash_env(shim: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for a bash lane: POSIX PATH with the shim directory first.
+
+    bash expects a POSIX PATH, so every Windows entry is converted and the fake
+    ``docker``/``git``/``python3`` shims are prepended.
+    """
+
+    env = os.environ.copy()
+    posix_entries = [_to_bash_path(Path(entry)) for entry in env.get("PATH", "").split(os.pathsep) if entry]
+    env["PATH"] = ":".join([_to_bash_path(shim)] + posix_entries)
+    env.update(extra or {})
+    return env
+
+
+def _load_manifest_validator():
+    """Import the single shared manifest validator under a private name."""
+
+    path = _repo_root() / "scripts" / "verify_release_manifest.py"
+    spec = importlib.util.spec_from_file_location("verify_release_manifest_shared", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class BashRunnerDynamicTests(unittest.TestCase):
     """AC-R11-01/03/06 (dynamic half): execute the real bash runner against a
     fake docker/python3 shim and assert the exact command sequence under
@@ -551,17 +661,7 @@ class BashRunnerDynamicTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        # Prefer an explicit Git Bash; `bash` on some Windows hosts resolves
-        # to the WSL stub in System32, which cannot run the project layout.
-        cls.bash = None
-        for candidate in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe"):
-            if Path(candidate).exists():
-                cls.bash = candidate
-                break
-        if cls.bash is None:
-            found = shutil.which("bash")
-            if found and "system32" not in found.lower():
-                cls.bash = found
+        cls.bash = _find_bash()
 
     def setUp(self) -> None:
         if not type(self).bash:
@@ -611,17 +711,14 @@ class BashRunnerDynamicTests(unittest.TestCase):
         shim = self._shims(tmp)
         log = tmp / "docker_calls.log"
         log.touch()
-        env = os.environ.copy()
-        # bash expects a POSIX PATH: convert every Windows entry, then
-        # prepend the shim directory (fake docker/python3).
-        posix_entries = [_to_bash_path(Path(entry)) for entry in env.get("PATH", "").split(os.pathsep) if entry]
-        env["PATH"] = ":".join([_to_bash_path(shim)] + posix_entries)
-        env["DOCKER_CALL_LOG"] = _to_bash_path(log)
-        env["FAKE_BAKED_COMMIT"] = fake_baked_commit
-        env["FAKE_BACKEND_ID"] = fake_backend_id
-        env["FAKE_FRONTEND_ID"] = fake_frontend_id
-        env["FAKE_DATABASE_EXIT"] = fake_database_exit
-        env["FAKE_SERVICE_EXIT"] = fake_service_exit
+        env = _bash_env(shim, {
+            "DOCKER_CALL_LOG": _to_bash_path(log),
+            "FAKE_BAKED_COMMIT": fake_baked_commit,
+            "FAKE_BACKEND_ID": fake_backend_id,
+            "FAKE_FRONTEND_ID": fake_frontend_id,
+            "FAKE_DATABASE_EXIT": fake_database_exit,
+            "FAKE_SERVICE_EXIT": fake_service_exit,
+        })
         bash = type(self).bash
         result = subprocess.run(
             [bash, "scripts/release.sh", "--phase", phase],
@@ -748,6 +845,189 @@ class BashRunnerDynamicTests(unittest.TestCase):
         self.assertFalse(any("--phase database" in call for call in calls))
         self._assert_traffic_gate(calls)
         self._assert_no_build(calls)
+
+
+#: Fake git for the bash export lane: records every invocation, answers the
+#: status/identity probes and materialises the archive the exporter asks for.
+FAKE_GIT_SH = """#!/bin/sh
+printf 'git %s\\n' "$*" >> "$GIT_CALL_LOG"
+case "$1" in
+  rev-parse) printf '%s\\n' "$FAKE_HEAD" ;;
+  status)
+    if [ "${FAKE_DIRTY:-0}" = "1" ]; then printf ' M docs/changed.md\\n'; fi ;;
+  archive)
+    out=""
+    for arg in "$@"; do
+      case "$arg" in --output=*) out="${arg#--output=}" ;; esac
+    done
+    if [ -n "$out" ]; then printf 'fake source archive\\n' > "$out"; fi ;;
+esac
+exit 0
+"""
+
+#: Fake docker for the bash export lane: records every invocation, answers the
+#: two baked-commit probes and the two image-id probes, and writes the saved tars.
+FAKE_EXPORT_DOCKER_SH = """#!/bin/sh
+printf 'docker %s\\n' "$*" >> "$DOCKER_CALL_LOG"
+case "$*" in
+  "image inspect "*)
+    case "$*" in
+      *exampracticesystem-backend*) printf 'sha256:%s\\n' "$FAKE_BACKEND_ID" ;;
+      *exampracticesystem-frontend*) printf 'sha256:%s\\n' "$FAKE_FRONTEND_ID" ;;
+      *) exit 1 ;;
+    esac ;;
+  "run --rm --entrypoint /bin/sh exampracticesystem-backend"*)
+    printf '%s\\n' "$FAKE_BACKEND_BAKED" ;;
+  "run --rm --entrypoint /bin/sh exampracticesystem-frontend"*)
+    printf '%s\\n' "$FAKE_FRONTEND_BAKED" ;;
+  "save "*)
+    out=""
+    previous=""
+    for arg in "$@"; do
+      if [ "$previous" = "-o" ]; then out="$arg"; fi
+      case "$arg" in -o=*) out="${arg#-o=}" ;; esac
+      previous="$arg"
+    done
+    if [ -n "$out" ]; then printf 'fake tar payload for %s\\n' "$*" > "$out"; fi ;;
+esac
+exit 0
+"""
+
+
+class BashExportLaneDynamicTests(unittest.TestCase):
+    """AUD11-02 parity (dynamic half): the POSIX export lane must produce the
+    same versioned production manifest as the PowerShell one, refuse the same
+    inputs at the same points, and emit output the *shared* validator accepts -
+    otherwise a package built from WSL would be a second, weaker contract.
+    Skipped where no bash exists (pure-Windows hosts)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.bash = _find_bash()
+        cls.validator = _load_manifest_validator()
+
+    def setUp(self) -> None:
+        if not type(self).bash:
+            self.skipTest("bash is not available on this host; the bash export "
+                          "lane dynamic tests run on Linux/CI")
+
+    def _write_sh(self, path: Path, content: str) -> None:
+        path.write_text(content.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
+        # The shim must carry the executable bit: on POSIX hosts bash skips a
+        # non-executable PATH entry, silently calls the host's real binary and
+        # the assertions then describe the host, not the fake (AUD11-04).
+        path.chmod(0o755)
+
+    def _sandbox(self, root: Path) -> Path:
+        """A throwaway project: the export script, the shared validator, the env
+        template, plus fake git/docker/python3 on PATH."""
+
+        (root / "scripts").mkdir(parents=True)
+        for name in ("export-images.sh", "verify_release_manifest.py"):
+            self._write_sh(root / "scripts" / name, _script_source(name))
+        (root / ".env.example").write_text("POSTGRES_DB=exam_system\n", encoding="utf-8")
+        shim = root / "shims"
+        shim.mkdir()
+        self._write_sh(shim / "git", FAKE_GIT_SH)
+        self._write_sh(shim / "docker", FAKE_EXPORT_DOCKER_SH)
+        self._write_sh(shim / "python3", f'#!/bin/sh\nexec "{_to_bash_path(Path(sys.executable))}" "$@"\n')
+        return shim
+
+    def _run_export(
+        self,
+        tmp: Path,
+        *args: str,
+        dirty: bool = False,
+        backend_baked: str = TEST_COMMIT,
+        frontend_baked: str = TEST_COMMIT,
+    ) -> tuple[int, str, list[str]]:
+        shim = self._sandbox(tmp)
+        git_log = tmp / "git_calls.log"
+        docker_log = tmp / "docker_calls.log"
+        git_log.touch()
+        docker_log.touch()
+        env = _bash_env(shim, {
+            "GIT_CALL_LOG": _to_bash_path(git_log),
+            "DOCKER_CALL_LOG": _to_bash_path(docker_log),
+            "FAKE_HEAD": TEST_COMMIT,
+            "FAKE_DIRTY": "1" if dirty else "0",
+            "FAKE_BACKEND_ID": BACKEND_IMAGE_ID.split(":", 1)[1],
+            "FAKE_FRONTEND_ID": FRONTEND_IMAGE_ID.split(":", 1)[1],
+            "FAKE_BACKEND_BAKED": backend_baked,
+            "FAKE_FRONTEND_BAKED": frontend_baked,
+        })
+        result = subprocess.run(
+            [type(self).bash, "scripts/export-images.sh", *args],
+            cwd=str(tmp), env=env, capture_output=True, text=True,
+            errors="replace", timeout=300,
+        )
+        calls = docker_log.read_text(encoding="utf-8").splitlines() if docker_log.exists() else []
+        return result.returncode, result.stdout + result.stderr, calls
+
+    def test_export_writes_a_manifest_the_shared_validator_accepts(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, _ = self._run_export(tmp)
+            package = tmp / "migration_package"
+            manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+            identity = type(self).validator.validate_manifest(package / "manifest.json")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertIs(manifest["production_candidate"], True)
+        self.assertEqual(manifest["production_blockers"], [])
+        self.assertEqual(sorted(manifest["artifacts"]), sorted(REQUIRED_ARTIFACTS))
+        self.assertEqual(identity["build_commit"], TEST_COMMIT)
+        self.assertEqual(identity["artifacts_verified"], len(REQUIRED_ARTIFACTS))
+        self.assertIn("Self-check passed", output)
+
+    def test_export_refuses_a_dirty_worktree_and_leaves_no_package(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, calls = self._run_export(tmp, dirty=True)
+        self.assertNotEqual(code, 0)
+        self.assertIn("worktree is dirty", output)
+        self.assertEqual(calls, [], "a dirty worktree must be refused before any docker call")
+        self.assertFalse((tmp / "migration_package" / "manifest.json").exists())
+
+    def test_export_marks_dirty_and_archiveless_packages_non_production(self) -> None:
+        # AUD11-02: both blockers are recorded explicitly, and the shared
+        # validator refuses to let such a package into the release lane.
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, _ = self._run_export(tmp, "--allow-dirty", "--no-archive", dirty=True)
+            manifest_path = tmp / "migration_package" / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            with self.assertRaises(SystemExit) as ctx:
+                type(self).validator.validate_manifest(manifest_path)
+        self.assertEqual(code, 0, output)
+        self.assertIs(manifest["worktree_dirty"], True)
+        self.assertIs(manifest["production_candidate"], False)
+        self.assertEqual(sorted(manifest["production_blockers"]), ["no_source_archive", "worktree_dirty"])
+        self.assertNotIn("exam-system-source.tar", manifest["artifacts"])
+        self.assertIn("worktree_dirty", str(ctx.exception))
+
+    def test_export_refuses_a_stale_frontend_before_saving_anything(self) -> None:
+        # AUD11-02: "current backend + stale frontend" must never be packaged.
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, calls = self._run_export(tmp, frontend_baked="deadbeef")
+            leftovers = sorted(entry.name for entry in (tmp / "migration_package").iterdir())
+        self.assertNotEqual(code, 0)
+        self.assertIn("frontend image", output)
+        self.assertFalse([call for call in calls if call.startswith("docker save")],
+                         f"a stale image must be refused before any docker save: {calls}")
+        self.assertEqual(leftovers, [], "a refused export must not leave a partial package")
+
+    def test_export_no_build_still_verifies_both_images(self) -> None:
+        # AUD10-02/AUD11-02: --no-build may not trust an existing tag.
+        with tempfile.TemporaryDirectory() as raw:
+            code, output, calls = self._run_export(Path(raw), "--no-build")
+        self.assertEqual(code, 0, output)
+        self.assertFalse([call for call in calls if "compose build" in call],
+                         f"--no-build must not build an image: {calls}")
+        reads = [call for call in calls if "release_build_commit.txt" in call]
+        self.assertTrue(any("backend" in call for call in reads), calls)
+        self.assertTrue(any("frontend" in call for call in reads), calls)
 
 
 #: Fake docker for the PowerShell lane: a batch file delegates to this script

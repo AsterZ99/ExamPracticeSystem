@@ -715,7 +715,12 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 - **修复后 WSL 门禁**：pytest **227 passed / 23 skipped / 93 subtests**；unittest **246 项 OK（21 skipped）**；`ruff` 与 `compileall` 全绿；前端 `vue-tsc -b --noEmit` 退出 0、Vitest **89 项通过**。与 Windows 基线（235 passed / 15 skipped / 95 subtests）的差值全部来自 8 个 PowerShell 车道的按设计跳过（`PowerShell is not available on this host`）。
 - **判定影响**：不改变发布判定。R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、混合容量、灰度/回滚与具名签字）仍是唯一剩余阻断。
 
-
+**2026-09-21 POSIX 出包车道补齐（R11-S3 §2 工程缺口 1 关闭）**：上一条把 bash 车道修绿了，但**发布链本身仍是 Windows-only**——`export-images.ps1`（生成最终不可变包）与 `verify_release_package.ps1`（包级演练）只有 PowerShell 实现，而 Windows 侧 `C:\Users\aster\projects\ExamPracticeSystem` 只是一份落后多个提交的旧快照，不可用于出包。即"代码侧全绿"与"能产出可交付的不可变包"之间仍缺一环。
+- **施工**：新增 `scripts/export-images.sh` 与 `scripts/verify_release_package.sh`，与 `.ps1` 逐条对齐（脏树默认拒绝、`--no-archive` 记 `production_blockers` 且非生产候选、构建后重读两个镜像的 baked commit 并与 HEAD 比对、frontend tar 用 manifest 记录的 tag），并共用 `scripts/verify_release_manifest.py`——**没有第二套 Schema**，Linux 车道不得比 Windows 宽松。
+- **额外收紧**：bash 导出器在写出**生产候选** manifest 后立即用共享校验器自检自身输出，不通过即 `FAIL-STOP`；演练脚本在 `docker rmi` 前先检测是否有运行中容器占用镜像，占用时明确要求先 `docker compose down`（不带 `-v`），避免把 tag 冲突误判为包缺陷。
+- **踩坑记录（非 Linux 独有，但只在 Git Bash 上暴露）**：把项目内的 POSIX 绝对路径传给原生 Python 会被 MSYS 改写成 Windows 形式，校验器收到 `\tmp\...` 报 `manifest not found`。两条新脚本统一改传**项目内相对路径**；Linux 上行为不变。
+- **门禁证据**：新增静态 pin（四条车道都必须委托同一校验器）与动态车道 `BashExportLaneDynamicTests`（假 git/docker/python3 真实执行导出脚本，覆盖干净树成功、脏树提前拒绝且不留半成品、dirty+no-archive 记两个 blocker 并被子校验器拒绝、陈旧 frontend 在 `docker save` 前被拒、`--no-build` 不构建但双镜像都验）。WSL 基线更新为 pytest **238 passed / 23 skipped / 97 subtests**、unittest **257 项 OK（21 skipped）**，`ruff check app tests ../scripts` 与 `compileall app` 全绿。
+- **判定影响**：不改变发布判定，但把 S3-0 从"只能在 Windows 做"变成"WSL/Windows 等价可做"，主开发环境与发布链重新合并。R11-S3 其余五项外部验收仍是唯一剩余阻断。
 
 ### 2026-09-15 第四轮复审施工基线
 

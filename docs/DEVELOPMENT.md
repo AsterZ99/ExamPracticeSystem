@@ -5,12 +5,24 @@
 
 ---
 
+## 2026-09-21 WSL 侧发布链闭环（POSIX 出包与包级演练）
+
+- 发布链最后两个 **PowerShell-only 环节已补齐 POSIX 孪生实现**：`scripts/export-images.sh`（生成最终不可变包）与 `scripts/verify_release_package.sh`（包级演练）。此前"生成最终不可变包"和"验证包可用"只能在 Windows 侧完成，主开发环境（WSL）与发布链分裂；现在两条环节在 WSL/Linux 上可独立走完。`.ps1` 版本保留，两条车道**共用** `scripts/verify_release_manifest.py`，不存在第二套更宽松的 Schema。两个新脚本在 Git 索引中带可执行位（`100755`），可直接 `./scripts/export-images.sh` 调用；仓库里既有的 `.sh` 多为 `100644`，仍按原文档用 `bash scripts/...` 调用。
+- `export-images.sh` 与 PowerShell 版逐条对齐，不得任一条车道放宽：默认拒绝脏工作树（仅 `--allow-dirty` 放行并记 `worktree_dirty=true`）；`--no-archive` 记 `production_blockers=no_source_archive` 且 `production_candidate=false`；`docker compose build` 之后**重读** backend 与 frontend 两个镜像内的 baked commit 并与 HEAD 比对（`--no-build` 同样必须两个都通过，防止陈旧 frontend 冒充新 HEAD）；frontend tar 使用 manifest 记录的 tag 而非硬编码 `:latest`；manifest 固定写 `schema_version`/`backend_image_id`/`frontend_image_id`/`frontend_build_commit`/`production_blockers`。
+- **导出脚本自检**：生产候选包写完 manifest 后立即用共享校验器验自己一遍，不通过即 `FAIL-STOP`（导出器的输出必须能过目标机的门禁，否则是打包缺陷而不是目标机问题）。非生产候选包**不自检**——校验器本来就会拒绝，属预期行为。
+- `verify_release_package.sh` 在移除本机 tag 前会检查是否有运行中的容器占用该镜像；占用时明确要求先 `docker compose down`（**不带 `-v`**，保留 pgdata 卷），避免 `docker rmi` 的 conflict 被误读成"包有问题"。
+- **bash 车道传路径给解释器时必须用项目内相对路径**：Git Bash 上 MSYS 会把 POSIX 绝对路径改写成 Windows 形式，原生解释器拿到的是错路径（实测报 `FAIL-STOP: manifest not found: \tmp\...`）。Linux 无此问题，用相对路径两边都对。
+- 新增门禁证据（`backend/tests/test_release_runner.py`）：
+  - **静态 pin**：两套 export/drill 都必须把 manifest 交给同一个共享校验器，禁止自建宽松内联实现；四条车道（2 export + 2 drill）的版本化字段集合一致。
+  - **动态车道** `BashExportLaneDynamicTests`：假 `git`/`docker`/`python3` 真实执行 `export-images.sh`，断言①干净树产出的 manifest 被共享校验器接受（4 个 required artifact 齐备、双身份一致）；②脏工作树在**任何 docker 调用之前**被拒且不留半成品；③`--allow-dirty --no-archive` 记两个 blocker、`production_candidate=false`，并被校验器拒绝；④陈旧 frontend 在 `docker save` 之前就被拒；⑤`--no-build` 不构建但两个镜像都验。
+- **WSL/Linux 门禁基线（2026-09-21 复核）**：`unittest discover` 257 项（21 skipped，其中 8 项是 PowerShell 车道按设计跳过）；`pytest` 238 passed / 23 skipped / 97 subtests；`ruff check app tests ../scripts` 全绿；`compileall app` 全绿。相对上一条基线（227/23/93、246 项）的全部增量来自本次新增的 11 项发布链契约测试，无新增跳过项。
+
 ## 2026-09-21 发布车道测试的跨平台约束（POSIX 车道假阳性修复）
 
 - **bash 动态车道的假 shim 必须带可执行位。** `backend/tests/test_release_runner.py` 的 `_write_sh()` 原先只做 `write_text`，在 POSIX 主机上文件权限为 `0644`；bash 查找 PATH 时会**跳过不可执行条目并静默回退到系统真实的 `docker`/`python3`**，于是断言对着宿主状态而不是记录的假命令序列，四个动态用例（happy path、database 失败、service 失败、service-only 且前端已在运行）必然失败。现已在 `_write_sh()` 内追加 `chmod 0o755`（Windows 上该位无副作用）。
 - **PATH 分隔符必须跨平台。** 两条 bash 车道原先用 `env["PATH"].split(";")`（Windows 分隔符），在 Linux 下整条 PATH 会退化成单个条目；现改为 `os.pathsep`，与 PowerShell 车道写法一致。
 - **本次只改测试**：`scripts/release.sh`、`scripts/release.ps1`、`verify_release_manifest.py` 与全部生产逻辑未改动。对照实验（手工 `chmod 755` 后重跑同一流程）得到 `RC=0` 与 16 次 docker 调用，证明缺陷在测试夹具而非发布脚本。
-- **WSL/Linux 门禁基线（2026-09-21 实测）**：`unittest discover` 246 项（21 skipped，其中 8 项是 PowerShell 车道因 `PowerShell is not available on this host` 跳过）；`pytest` 227 passed / 23 skipped / 93 subtests；`ruff` 与 `compileall` 全绿；前端 `vue-tsc -b --noEmit` 退出 0、Vitest 89 项通过。与 Windows 基线（235 passed / 15 skipped / 95 subtests）的差值全部来自那 8 个 PowerShell 车道，属设计内跳过，不构成新的跨平台缺口。
+- **WSL/Linux 门禁基线（2026-09-21 实测）**：`unittest discover` 246 项（21 skipped，其中 8 项是 PowerShell 车道因 `PowerShell is not available on this host` 跳过）；`pytest` 227 passed / 23 skipped / 93 subtests（**已被上方"WSL 侧发布链闭环"一节的 238 / 257 复核取代**）；`ruff` 与 `compileall` 全绿；前端 `vue-tsc -b --noEmit` 退出 0、Vitest 89 项通过。与 Windows 基线（235 passed / 15 skipped / 95 subtests）的差值全部来自那 8 个 PowerShell 车道，属设计内跳过，不构成新的跨平台缺口。
 - 跑后端门禁前必须提供 `DATABASE_URL` / `SECRET_KEY` / `ADMIN_PASSWORD`（或先 `set -a; . .env; set +a`），否则 pytest 在收集阶段就会因 Settings 校验失败整批报错。
 
 ---
@@ -284,7 +296,13 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   ├── smoke-api.py        # API Smoke Test
 │   ├── audit_question_integrity.py # 只读题目答案/选项完整性审计
 │   ├── audit_time_contract.py      # 只读数据库时间列/运行时区审计
-│   └── export-images.ps1           # 生成内网迁移包（build + save images + archive）
+│   ├── export-images.ps1           # Windows：生成内网迁移包（build + save images + archive）
+│   ├── export-images.sh            # Linux/WSL 孪生实现；共用同一 Manifest Schema v1 校验器
+│   ├── verify_release_package.ps1  # Windows：离线包级演练（manifest + 双 tar + --pull never）
+│   ├── verify_release_package.sh   # Linux/WSL 孪生实现（跑演练前需先 docker compose down，不带 -v）
+│   ├── verify_release_manifest.py  # manifest 的唯一判定（Schema v1），四条车道共用
+│   ├── release.ps1                 # Windows 发布编排（fail-stop，永不构建镜像）
+│   └── release.sh                  # Linux 发布编排（fail-stop，永不构建镜像）
 │
 ├── migration_package/      # 迁移包输出目录（gitignored）
 │   ├── postgres-16-alpine.tar

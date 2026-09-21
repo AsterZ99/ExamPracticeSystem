@@ -25,13 +25,13 @@ PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 
 不存在"复用上次包"的捷径。
 另注：manifest 要求 `worktree_dirty=false`，**导出前工作树必须干净**（含文档改动一并提交）。
 
-## 2. 必须先解决的三个工程缺口
+## 2. 必须先解决的工程缺口
 
-| 缺口 | 影响 | 建议 |
+| 缺口 | 影响 | 状态 |
 |---|---|---|
-| `export-images.ps1` 与 `verify_release_package.ps1` **只有 PowerShell 实现**（Linux 侧只有 `release.sh`/`backup.sh`/`restore.sh`/`verify_probe_zero_change.sh`） | "生成最终不可变包"和"包级演练"这两个关键环节在 WSL 里做不了，主开发环境与发布链分裂 | 短期继续在 Windows 侧打包（已验证路径）；中期补 bash 实现，或在 WSL 安装 pwsh 让 `.ps1` 可跑 |
-| `frontend/e2e/` 只有 `smoke.spec.ts`（Q27） | 阻断项 2 没有对应用例，`smoke.spec.ts` 只能证明页面可达 | 补核心业务链 e2e：登录 → 题库管理 → 组卷 → 考试 → 交卷 → 看板/错题本 |
-| 没有线上 014 备份副本 | 阻断项 1、4 无法启动 | 由运维提供备份文件、线上 schema 确认（`alembic_version=014`）与耗时基线 |
+| ~~`export-images.ps1` 与 `verify_release_package.ps1` **只有 PowerShell 实现**（Linux 侧只有 `release.sh`/`backup.sh`/`restore.sh`/`verify_probe_zero_change.sh`）~~ | "生成最终不可变包"和"包级演练"在 WSL 里做不了，主开发环境与发布链分裂 | **已关闭（2026-09-21）**：补齐 `scripts/export-images.sh` 与 `scripts/verify_release_package.sh`，与 `.ps1` 逐条对齐并共用 `verify_release_manifest.py`；新增静态 pin + `BashExportLaneDynamicTests` 动态车道 |
+| `frontend/e2e/` 只有 `smoke.spec.ts`（Q27） | 阻断项 2 没有对应用例，`smoke.spec.ts` 只能证明页面可达 | 未开始（代码侧）：补核心业务链 e2e —— 登录 → 题库管理 → 组卷 → 考试 → 交卷 → 看板/错题本 |
+| 没有线上 014 备份副本 | 阻断项 1、4 无法启动 | 等待运维（索取单见 §6）：备份文件、`alembic_version=014` 确认与耗时基线 |
 
 ## 3. 分阶段执行
 
@@ -39,12 +39,21 @@ PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 
 
 前置：工作树完全干净（`git status` 无输出）。
 
-1. 在干净发布树上构建并导出：Windows 侧执行 `scripts/export-images.ps1`。
-2. 校验：`python scripts/verify_release_manifest.py migration_package/manifest.json`。
-3. 包级演练：`scripts/verify_release_package.ps1`（实际 `docker load` backend + frontend 两份真实 tar）。
+两条等价车道任选其一，产出必须完全一致（同一 Schema v1、同一校验器）：
+
+1. 在干净发布树上构建并导出：
+   - WSL/Linux：`./scripts/export-images.sh`（脚本自带生产候选自检）
+   - Windows：`scripts\export-images.ps1`
+2. 校验：`python3 scripts/verify_release_manifest.py migration_package/manifest.json`。
+3. 包级演练（实际 `docker load` backend + frontend 两份真实 tar）：
+   - WSL/Linux：先 `docker compose down`（**不带 `-v`**，保留 pgdata 卷）再 `./scripts/verify_release_package.sh`
+   - Windows：`scripts\verify_release_package.ps1`
 
 产出：`migration_package/`（4 个 artifact + `manifest.json`）、演练日志。
 判据：`schema_version=1`、`worktree_dirty=false`、`production_candidate=true`、四个 artifact SHA-256 全通过、包级演练 PASSED。
+
+> 演练会先移除本机两个应用 tag（模拟目标机没有镜像），再从交付 tar 重新 `load`。因此必须先停栈；
+> 演练结束用 `docker compose up -d` 恢复。这不会删除 pgdata 卷。
 
 ### S3-1 数据库升级与恢复演练（隔离副本）
 

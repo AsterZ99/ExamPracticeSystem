@@ -52,7 +52,7 @@ pnpm run dev
 
 ### 生成迁移包（在可联网的开发机上执行）
 
-```bash
+```powershell
 # 1. 构建镜像 + 导出 tar + 打包源码（要求工作树干净；-NoBuild 会核验
 #    现有镜像内烧录的 commit 必须等于 HEAD，否则拒绝导出陈旧镜像）
 .\scripts\export-images.ps1
@@ -65,7 +65,21 @@ pnpm run dev
 .\scripts\backup.ps1
 ```
 
-产物在 `migration_package/` + 一个 `.sql` 备份文件，拷贝到目标离线机器。迁移包只包含 `.env.example`，不包含任何真实 `.env` 或数据库数据。
+WSL/Linux 侧有**完全等价**的两条 POSIX 车道（同一 Schema v1，同一校验器），不必切到 Windows 打包：
+
+```bash
+# 1. 出包（默认拒绝脏工作树；--no-build 核验两个镜像的 baked commit 等于 HEAD）
+./scripts/export-images.sh
+
+# 2. 包级演练（先停栈，untag 后从交付 tar 重新 load；down 不带 -v，保留 pgdata 卷）
+docker compose down
+./scripts/verify_release_package.sh
+
+# 3. 备份数据库
+./scripts/backup.sh
+```
+
+产物在 `migration_package/` + 一个 `.sql` 备份文件，拷贝到目标离线机器。迁移包只包含 `.env.example`，不包含任何真实 `.env` 或数据库数据。出包脚本在写出生产候选 manifest 后会立即用共享校验器自检一遍，自检不通过即 `FAIL-STOP`。
 
 ### 已有内网系统升级（保留原数据库）
 
