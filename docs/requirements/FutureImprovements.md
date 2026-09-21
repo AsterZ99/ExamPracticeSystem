@@ -708,6 +708,13 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 
 **处置（R11-S2，2026-09-16，代码侧关闭）**：manifest 判定已收敛为 `verify_release_manifest.py` 单点（Windows/Linux/drill 共用）。新增 `PowerShellRunnerDynamicTests`：临时项目携带真实 `release.ps1`，PATH 前置假 `docker.cmd`（转发到 `docker_shim.py`）、假 `python.cmd`、假 `backup.ps1`，真实执行脚本并记录每次 docker 调用，覆盖 happy、service-only（前端已运行）、manifest 失效、backup 失败、database 失败、service 失败、backend/frontend image ID 错配、baked commit 陈旧；`Get-PythonInterpreter` 的 Store 空壳探测也在该路径上被真实走到（只提供 `python.cmd`，`py`/`python` 缺失时逐级回退）。
 
+**2026-09-21 跨平台补强（AUD11-04 延伸，bash 车道，仅测试改动）**：在 WSL/Linux 上执行时发现 `BashRunnerDynamicTests` 的四个动态用例必然失败（happy path、database 失败、service 失败、service-only 且前端已在运行），报错统一为 `AssertionError: 1 != 0 : []`。
+- **根因在测试夹具而非 runner**：`_write_sh()` 只做 `write_text`，没给假 `docker`/`python3` shim 加可执行位；POSIX 下 bash 会跳过不可执行的 PATH 条目并**静默回退到系统真实 docker**，真实镜像 ID 与夹具 manifest 不符后 `release.sh` 按设计 `FAIL-STOP`，docker 调用日志因此为空。另一处 `env["PATH"].split(";")` 用了 Windows 分隔符（Linux 下整条 PATH 退化为单个条目）。
+- **修复**：`_write_sh()` 追加 `chmod 0o755`；两处 PATH 切分改为 `os.pathsep`。`release.sh`、`release.ps1`、`verify_release_manifest.py` 等生产逻辑**零改动**。
+- **对照实验（判据）**：手工 `chmod 755` 后重跑同一流程得到 `RC=0`、记录 **16 次 docker 调用**，完整走完 stop → backup → 无 build → database → service probe → 开 LAN 入口，证明缺陷在夹具。
+- **修复后 WSL 门禁**：pytest **227 passed / 23 skipped / 93 subtests**；unittest **246 项 OK（21 skipped）**；`ruff` 与 `compileall` 全绿；前端 `vue-tsc -b --noEmit` 退出 0、Vitest **89 项通过**。与 Windows 基线（235 passed / 15 skipped / 95 subtests）的差值全部来自 8 个 PowerShell 车道的按设计跳过（`PowerShell is not available on this host`）。
+- **判定影响**：不改变发布判定。R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、混合容量、灰度/回滚与具名签字）仍是唯一剩余阻断。
+
 
 
 ### 2026-09-15 第四轮复审施工基线

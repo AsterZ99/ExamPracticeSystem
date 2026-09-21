@@ -5,6 +5,16 @@
 
 ---
 
+## 2026-09-21 发布车道测试的跨平台约束（POSIX 车道假阳性修复）
+
+- **bash 动态车道的假 shim 必须带可执行位。** `backend/tests/test_release_runner.py` 的 `_write_sh()` 原先只做 `write_text`，在 POSIX 主机上文件权限为 `0644`；bash 查找 PATH 时会**跳过不可执行条目并静默回退到系统真实的 `docker`/`python3`**，于是断言对着宿主状态而不是记录的假命令序列，四个动态用例（happy path、database 失败、service 失败、service-only 且前端已在运行）必然失败。现已在 `_write_sh()` 内追加 `chmod 0o755`（Windows 上该位无副作用）。
+- **PATH 分隔符必须跨平台。** 两条 bash 车道原先用 `env["PATH"].split(";")`（Windows 分隔符），在 Linux 下整条 PATH 会退化成单个条目；现改为 `os.pathsep`，与 PowerShell 车道写法一致。
+- **本次只改测试**：`scripts/release.sh`、`scripts/release.ps1`、`verify_release_manifest.py` 与全部生产逻辑未改动。对照实验（手工 `chmod 755` 后重跑同一流程）得到 `RC=0` 与 16 次 docker 调用，证明缺陷在测试夹具而非发布脚本。
+- **WSL/Linux 门禁基线（2026-09-21 实测）**：`unittest discover` 246 项（21 skipped，其中 8 项是 PowerShell 车道因 `PowerShell is not available on this host` 跳过）；`pytest` 227 passed / 23 skipped / 93 subtests；`ruff` 与 `compileall` 全绿；前端 `vue-tsc -b --noEmit` 退出 0、Vitest 89 项通过。与 Windows 基线（235 passed / 15 skipped / 95 subtests）的差值全部来自那 8 个 PowerShell 车道，属设计内跳过，不构成新的跨平台缺口。
+- 跑后端门禁前必须提供 `DATABASE_URL` / `SECRET_KEY` / `ADMIN_PASSWORD`（或先 `set -a; . .env; set +a`），否则 pytest 在收集阶段就会因 Settings 校验失败整批报错。
+
+---
+
 ## 2026-09-16 第十一轮发布不可变性约束（R11-S0～S2 已施工）
 
 - 生产 runner（`scripts/release.ps1` / `scripts/release.sh`）**没有任何构建路径**：`-SkipBuild` / `SKIP_BUILD` 已删除，旧 `--skip-build` 显式退出 2。runner 从 manifest 的 `backend_image`/`frontend_image` 解析 tag 并导出 `RELEASE_IMAGE_TAG`，使 compose 实际运行的镜像就是被验证的镜像；每次启动前做 `docker image inspect --format {{.Id}}` + 镜像内 baked commit 双重比对，不符即在任何 `compose stop`/`compose run` 之前中止。

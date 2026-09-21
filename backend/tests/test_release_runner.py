@@ -570,6 +570,12 @@ class BashRunnerDynamicTests(unittest.TestCase):
 
     def _write_sh(self, path: Path, content: str) -> None:
         path.write_text(content.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
+        # The shim must carry the executable bit: on POSIX hosts bash skips a
+        # non-executable PATH entry, silently falls back to the real
+        # ``docker``/``python3`` and the dynamic lanes then assert against the
+        # host instead of the recorded fake command sequence (AUD11-04
+        # cross-platform gap, 2026-09-21).  On Windows the bit is harmless.
+        path.chmod(0o755)
 
     def _project(self, root: Path) -> None:
         # The runner cds to its own parent; lay out the project it expects.
@@ -608,7 +614,7 @@ class BashRunnerDynamicTests(unittest.TestCase):
         env = os.environ.copy()
         # bash expects a POSIX PATH: convert every Windows entry, then
         # prepend the shim directory (fake docker/python3).
-        posix_entries = [_to_bash_path(Path(entry)) for entry in env.get("PATH", "").split(";") if entry]
+        posix_entries = [_to_bash_path(Path(entry)) for entry in env.get("PATH", "").split(os.pathsep) if entry]
         env["PATH"] = ":".join([_to_bash_path(shim)] + posix_entries)
         env["DOCKER_CALL_LOG"] = _to_bash_path(log)
         env["FAKE_BAKED_COMMIT"] = fake_baked_commit
@@ -721,7 +727,7 @@ class BashRunnerDynamicTests(unittest.TestCase):
             log = tmp / "docker_calls.log"
             log.touch()
             env = os.environ.copy()
-            posix_entries = [_to_bash_path(Path(entry)) for entry in env.get("PATH", "").split(";") if entry]
+            posix_entries = [_to_bash_path(Path(entry)) for entry in env.get("PATH", "").split(os.pathsep) if entry]
             env["PATH"] = ":".join([_to_bash_path(shim)] + posix_entries)
             env["DOCKER_CALL_LOG"] = _to_bash_path(log)
             result = subprocess.run(
