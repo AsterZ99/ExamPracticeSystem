@@ -19,6 +19,7 @@
 | 6 | 具名签字 | 验收人签署 | 否 | **人工** |
 
 **产物盘点（2026-09-22 核查）**：发布链的脚本与工具齐备，但证据产物处于**零起点** ——
+（2026-09-21 更新：S3-0 已在 WSL 侧完成并留下可复核记录，见 §7；**S3-1～S3-5 的证据仍为零起点**，§7 的包只能作为 S3-1 起点的候选，一旦代码/脚本再改动必须重新导出。）
 `migration_package/`、`release-reports/`、`backup_*.sql` 与历史 `.tar` 在 WSL 侧和 Windows 旧快照侧
 **都不存在**（均为 gitignore 产物，未随仓库保留）。`Review11AuditReport.md` §9.3 记录的包级演练
 PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 的证据**全部需要重新生成**，
@@ -177,3 +178,36 @@ PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 
 
 1. 线上库当前**数据量**（行数级、备份文件大小）—— 用于预估演练时长与容量基线。
 2. 线上可接受的**维护窗口**（升级需要停写，具体时长以演练实测结果反推）。
+
+## 7. S3-0 实际执行记录（2026-09-21，WSL 侧首跑）
+
+首次在 WSL/Linux 上独立完成出包与包级演练（此前只能走 Windows 侧）。
+
+- **冻结提交**：`f21e2bd892a22f50e18208103469a04051723931`（导出时工作树干净）
+- **出包**：`./scripts/export-images.sh`，17 秒完成。两个 Dockerfile 都把 `ARG RELEASE_BUILD_COMMIT` 放在最后一层，除身份层外全部命中缓存，因此换 HEAD 重建只多花约 1 秒。
+- **包级演练**：先 `docker compose down`（**不带 `-v`**，`exampracticesystem_pgdata` 卷保留），再 `./scripts/verify_release_package.sh` → **PASSED in 13s**。
+
+manifest（`migration_package/manifest.json`，Schema v1）：
+
+| 字段 | 值 |
+|---|---|
+| `schema_version` | `1` |
+| `build_commit` / `frontend_build_commit` | `f21e2bd892a22f50e18208103469a04051723931` |
+| `worktree_dirty` / `production_candidate` / `production_blockers` | `false` / `true` / `[]` |
+| `backend_image` / `backend_image_id` | `exampracticesystem-backend:latest` / `sha256:ad7a5f9e88ffe28d80f86fbdd7c93aa4520e1488507b48ddc55b186314f20d15` |
+| `frontend_image` / `frontend_image_id` | `exampracticesystem-frontend:latest` / `sha256:35082641e2f120013b6b8dc8181a28887a30b91ac0a7adfb9602bb3ee6ae661b` |
+
+| artifact | 大小 | SHA-256（前 16 位） |
+|---|---|---|
+| `postgres-16-alpine.tar` | 116.7 MB | `896b4b0976ae21f1` |
+| `exam-backend.tar` | 89.5 MB | `d78d018a3bd4ac80` |
+| `exam-frontend.tar` | 27.6 MB | `5023d01dd1faec47` |
+| `exam-system-source.tar` | 3.6 MB | `70d8637b8095f7dc` |
+
+合计 226 MB。以上为**信息性记录**，权威来源始终是 `migration_package/manifest.json` 本身（gitignored，不入库）。
+
+- **独立校验**：`python3 scripts/verify_release_manifest.py migration_package/manifest.json` → 退出 0，`artifacts_verified=4`。
+- **演练实际证明**：共享校验器判定 manifest → 移除本机两个应用 tag → `docker load` 两份真实 tar → 两个 image ID 与 baked commit 均与 manifest 一致 → frontend 镜像内 `/usr/share/nginx/html/index.html` 非空（不是空壳 nginx）→ 临时 Compose 项目 `run --pull never` 成功执行 `release_check.py --help`。
+- **恢复**：`docker compose up -d` 后 db `healthy`、backend `/health` 200、frontend 200；两个运行中容器内的 baked commit 均为 `f21e2bd…`，即本包镜像。
+
+> **边界**：本包是提交 `f21e2bd` 的产物。该提交之后仅追加了本段记录（纯文档，未改任何脚本、测试或应用代码）。若代码或脚本再有改动，S3-1 起使用的"最终不可变包"必须**重新导出**，不得沿用本包。
