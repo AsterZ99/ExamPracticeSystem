@@ -395,7 +395,21 @@ AI_TEST_DATABASE_URL="$(bash ../scripts/ai_test_env.sh url)" \
 
 ### 9.4 运维提醒
 
-⚠️ **本分支目前在机器外没有任何备份。** `origin` 的 SSH 公钥尚未注册到 Gitea，
-`git push` 会以 `Permission denied (publickey)` 失败。
-待注册公钥：`ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN+AJRlfmmGV46FHMqlFaIMSX48qRbcXKkdA+Mbq5Erq aster@Beelink`
-（Gitea → 设置 → SSH Keys）。注册后需推送 `main`（`277466c`、`f6b47cd`）与本分支。
+**本分支已推送到 Gitea，机器外已有备份。** 2026-09-23 由 SSH 改回 **HTTPS + 账号密码**：
+
+| 项 | 值 |
+|---|---|
+| `origin` | `https://git.asterz.top:16666/aster/ExamPracticeSystem.git` |
+| 认证 | 账号密码，存于 Windows 凭据管理器，由 GCM（`~/.local/bin/gcm.exe`）提供 |
+| 已推送 | `main` = `f6b47cd`、`feature/ai-foundation` = `6e69df3`（均已用 `ls-remote` 复核） |
+
+曾试过 SSH（`ssh://git@git.asterz.top:2222/…`），因公钥未在 Gitea 注册而放弃；
+如需改回，公钥为 `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN+AJRlfmmGV46FHMqlFaIMSX48qRbcXKkdA+Mbq5Erq aster@Beelink`。
+
+⚠️ GCM 在认证被拒时会执行 `credential reject`，把条目从 Windows 凭据管理器**直接删掉**；
+若哪天 push 突然要求重新输入账号密码，就是这个原因。
+
+⚠️ 曾尝试用 `credential.https://git.asterz.top:16666.helper=store` 给该主机单独挂明文助手，
+**实测不生效**：通用 `credential.helper`（GCM）先被尝试并给出了答案，git 拿到用户名+密码后就停止，
+URL 级 helper 根本没被调用（撤掉通用 helper 后才被调用，说明语法本身有效）。
+故该键已移除，认证统一走 GCM。
