@@ -839,7 +839,7 @@ pnpm run type-check
 | 产品与架构决策 | 已完成 | 确定外部 Agent、系统 Embedding、MCP 暂存建议和人工审核 |
 | 有/无原文能力边界 | 已完成 | 无原文可纠错但禁止事实性修改和解析生成 |
 | 数据模型与接口契约 | 已规划 | 尚未创建迁移、接口或页面 |
-| llama.cpp 与 pgvector | 未施工 | 目标模型已确定，实际维度和硬件基线待实施验证 |
+| llama.cpp 与 pgvector | P0 环境就绪，**功能未施工** | pgvector `0.8.6` 测试环境、`halfvec`/`hnsw` 前置与迁移演练已实测（台账 §3.2～3.6）；llama.cpp 服务地址与**实测**维度待外部提供，故 AC-AI-09 未通过 |
 | MCP 服务 | 未施工 | 计划使用远程 Streamable HTTP 和独立 scoped token |
 | 管理员审核 | 未施工 | 计划独立资料库、MCP 访问和 AI 审核页面 |
 | 自动化及真实 Agent 验收 | 未施工 | 验收项 AC-AI-01～37 已定义 |
@@ -848,12 +848,30 @@ pnpm run type-check
 > 本表状态在对应 AC 通过前不得上调；`main` 发布线保持 R11-S3 冻结、Alembic head 仍为 `030`。
 > P0 的实测台账（做了什么、实测到什么、证据在哪）见 [`AiFoundationProgress.md`](./AiFoundationProgress.md)；
 > 其中「换底座会静默改变文本排序语义」已按 §18 风险 8 建档。
+> 2026-09-23：**P0 完成**（隔离测试库 + 迁移/降级演练 + 测试隔离守卫 + 文件存储临时根 +
+> §14.1 的 4 个配置项）。AC-AI-01 前半句与 AC-AI-03 已闭环，AC-AI-02 因尚无 AI 迁移
+> 仍不可验；另两项遗留（AC-AI-01 后半句、生产 db 底座选型）见台账 §9.1。
 
-当前结论：**仅完成实施规划，不得标记功能已实现，不得在未完成对应 AC 前启用生产开关。**
+当前结论：**仅完成 P0 环境与守卫，业务功能一律未实现；三个功能开关保持 `false`，
+不得在未完成对应 AC 前启用生产开关。**
 
 ---
 
 ## 20. 变更记录
+
+### 2026-09-23
+
+- P0 收工：新增隔离 pgvector 测试库（`docker-compose.ai-test.yml`）与入口守卫
+  （`scripts/ai_test_env.sh`），隔离性由脚本守卫**强制**而非口头约定（AC-AI-03）。
+- 新增迁移/降级演练 `scripts/ai_migration_drill.sh`，判据按 §14.2 定为 a/b/c/d 四条，
+  空库 `030 → 029 → 030` 往返通过（支撑 AC-AI-01 前半句）。
+- 新增测试隔离守卫 `backend/tests/ai/guard.py`、文件存储临时根 `backend/tests/ai/storage.py`
+  及 35 项单测（含全部负路径；真库用例需 `AI_TEST_DATABASE_URL`，默认跳过）。
+- 落地 §14.1 的 4 个配置项（`AI_SOURCE_ENABLED` / `AI_EMBEDDING_ENABLED` / `MCP_ENABLED` /
+  `SOURCE_STORAGE_ROOT`），其余 8 项随使用它们的阶段一起落地；三个开关默认 `false`。
+- §19 表格「llama.cpp 与 pgvector」由「未施工」调整为「P0 环境就绪，功能未施工」，
+  并注明 AC-AI-09 未通过的原因（缺远端服务地址与**实测**维度）。
+- 详细实测记录、门禁基线与 AC 映射见台账 `AiFoundationProgress.md`。
 
 ### 2026-09-22
 

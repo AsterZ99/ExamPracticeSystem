@@ -40,6 +40,14 @@ class Settings(BaseSettings):
     UPLOAD_MAX_UNCOMPRESSED_BYTES: int = Field(50 * 1024 * 1024, ge=1024, le=500 * 1024 * 1024)
     UPLOAD_MAX_ARCHIVE_MEMBERS: int = Field(20_000, ge=10, le=200_000)
     UPLOAD_MAX_ROWS: int = Field(100_000, ge=100, le=1_000_000)
+    # AI 基础建设（P0）。三个功能开关默认关闭：在对应验收项（AC-AI-01～37）全部通过前，
+    # 任何部署都不得把它们置为 true（docs/requirements/AiMcpIntegration.md §14.1、§19）。
+    AI_SOURCE_ENABLED: bool = False
+    AI_EMBEDDING_ENABLED: bool = False
+    MCP_ENABLED: bool = False
+    # 原文与抽取产物的存储根。P1 起使用；测试必须使用临时目录，
+    # 由 backend/tests/ai/guard.py 强制校验（AC-AI-03：测试环境不得触达生产原文目录）。
+    SOURCE_STORAGE_ROOT: str = "/data/source_documents"
 
     class Config:
         env_file = ".env"

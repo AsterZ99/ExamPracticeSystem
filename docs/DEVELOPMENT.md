@@ -5,6 +5,57 @@
 
 ---
 
+## 2026-09-23 AI 基础建设 P0：隔离测试库、迁移演练与文件存储临时根
+
+> 本节属于分支 `feature/ai-foundation`，**不进入发布候选**：`main` 的 R11-S3 冻结项、
+> Alembic head `030`、`STATISTICS_FACT_*` 开关一律未动。授权与边界见
+> `requirements/AiMcpIntegration.md` §1.1，施工台账见 `requirements/AiFoundationProgress.md`。
+
+- **隔离测试库**：新增 `docker-compose.ai-test.yml` —— 独立 compose 项目（`name: epcs-ai-test`）、
+  独立卷 `epcs-ai-test_ai_test_pgdata`、独立容器名 `epcs-ai-test-db`、端口只绑
+  `127.0.0.1:55436`，镜像按摘要固定
+  `pgvector/pgvector:pg16@sha256:ccc6e83d…`。它与生产 compose 零引用关系：误执行 `down -v`
+  也碰不到 `exampracticesystem_pgdata`。
+- **入口脚本** `scripts/ai_test_env.sh`（`up`/`down`/`reset`/`status`/`url`/`psql`）不做"记得别连错"的
+  口头约定，而是校验**渲染后的**配置（`docker compose config`，注释不参与）：项目名与卷名必须精确匹配、
+  不得出现生产标识、端口必须 `host_ip: 127.0.0.1` 且不得为 `0.0.0.0`；删卷前卷名逐字符比对。
+  ⚠️ 校验必须看渲染结果而不是文件原文——第一版守卫 grep 文件原文，被自己注释里的
+  `exampracticesystem_pgdata` 字样误伤而拒绝启动，是一次真实的假阳性。
+- **迁移与降级演练** `scripts/ai_migration_drill.sh`：在隔离库上跑 `reset → create extension vector →
+  upgrade head → 放哨兵数据 → downgrade -1 → upgrade head`。判定口径按 §14.2（回滚靠功能开关，
+  不是"能降回 0"）：**a)** 最新一步 downgrade 可执行；**b)** downgrade 不得删除 extension；
+  **c)** 往返不得破坏无关数据；**d)** 往返后精确回到 head。实测（2026-09-23）：全新空库 upgrade 到
+  `030`、建出 19 张表；`030 → 029 → 030` 往返通过，`vector 0.8.6` 与哨兵数据全程无损
+  → **DRILL PASSED**。
+- **测试环境隔离守卫** `backend/tests/ai/guard.py`（对应 AC-AI-03）：目标数据库必须是**回环主机**+
+  精确库名 `exam_system_ai_test`；命中生产库名、compose 服务名 `db`、局域网地址一律拒绝；
+  存储根不得等于生产根、不得是其父目录、不得是容器内 `/data/...` 路径。守卫是纯字符串/路径判断，
+  不需要数据库就能单测。
+- **文件存储临时根与清理机制** `backend/tests/ai/storage.py`：临时根先过守卫，退出上下文后删除并
+  **断言已删除**（删不掉抛 `StorageRootCleanupError`，不允许静默残留）；测试体抛异常时同样清理。
+- **配置面**（§14.1 要求同步 `.env.example`、Compose 与本文）：新增 `AI_SOURCE_ENABLED`、
+  `AI_EMBEDDING_ENABLED`、`MCP_ENABLED`（默认全 `false`）与 `SOURCE_STORAGE_ROOT`
+  （默认 `/data/source_documents`）。其余 §14.1 项（`SOURCE_MAX_PAGES`、`EMBEDDING_*`、
+  `AI_AUDIT_TTL_DAYS`）随使用它们的阶段一起落地，避免出现没有任何读取者的死配置。
+  `backend` 服务只传这四个变量；**原文卷在 P1 随功能落地**，现在不挂卷，免得建出无人管理的宿主目录。
+- **门禁（WSL，2026-09-23）**：pytest **271 passed / 31 skipped / 97 subtests**；
+  unittest **298 项 OK（29 skipped）**；`ruff check app tests ../scripts` 与 `compileall app` 全绿。
+  相对上一条基线（244 / 23 / 97、263 OK）的全部增量 = 本次新增的 35 项 AI 测试
+  （其中 8 项是需要 `AI_TEST_DATABASE_URL` 才跑的真库用例，未设置时按设计跳过）。
+  设 `AI_TEST_DATABASE_URL="$(bash scripts/ai_test_env.sh url)"` 时这 8 项全部通过。
+  前端零改动，但 L3 门禁要求 L1 通过，故一并重跑留证：`vue-tsc` rc 0、
+  Vitest **89 passed**（5 个测试文件），与上一条基线一致。
+- **生产侧零影响复核（2026-09-23 实测）**：生产三容器全程 Up、`main` 仍在 `f6b47cd`、
+  `exampracticesystem_pgdata` 未被触碰、`docker port exampracticesystem-db-1` 输出为空
+  （生产库根本没向宿主发布端口，测试环境无从直连）。本轮无 AI 迁移，head 仍是 `030`。
+- 原始日志归档在仓库外 `~/acceptance-archive/exam-system/2026-09-23-ai-p0-infra/`
+  （含脚本本身 `capture.sh`）；施工台账与 AC 映射见
+  `requirements/AiFoundationProgress.md` §3.4～3.8。
+- ⚠️ **env 前缀只作用于同一条命令**：写成 `DATABASE_URL=… python -m compileall app && python -m pytest`
+  时，`pytest` 拿不到那几个变量，收集阶段会报 2 个 Settings 校验错误（缺 `DATABASE_URL` 与
+  `SECRET_KEY`，`ADMIN_PASSWORD` 由 `tests/conftest.py` 兜底）。每条命令各自带前缀，
+  或先 `set -a; . .env; set +a`。
+
 ## 2026-09-22 发布车道两处缺陷修复（Q49、Q50）
 
 S3-4 首跑（记录见 `requirements/R11S3AcceptancePlan.md` §8）暴露出发布车道两个**可复现缺陷**，
