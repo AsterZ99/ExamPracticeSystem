@@ -595,7 +595,9 @@ FAKE_DOCKER_SH = """#!/bin/sh
 printf '%s\\n' "$*" >> "$DOCKER_CALL_LOG"
 case "$*" in
   *"--phase database"*) exit "${FAKE_DATABASE_EXIT:-0}" ;;
-  *"--phase service"*) exit "${FAKE_SERVICE_EXIT:-0}" ;;
+  *"--phase service"*)
+    printf 'ENV:RELEASE_REPORTS_DIR=%s\\n' "${RELEASE_REPORTS_DIR-<unset>}" >> "$DOCKER_CALL_LOG"
+    exit "${FAKE_SERVICE_EXIT:-0}" ;;
   *"compose up"*)
     printf 'ENV:BACKEND_BIND_HOST=%s\\n' "${BACKEND_BIND_HOST-<unset>}" >> "$DOCKER_CALL_LOG"
     exit 0 ;;
@@ -754,6 +756,28 @@ class BashRunnerDynamicTests(unittest.TestCase):
     def _assert_no_build(self, calls: list[str]) -> None:
         self.assertFalse([call for call in calls if "compose build" in call],
                          f"the production lane must never build: {calls}")
+
+    def test_runner_hands_compose_an_absolute_reports_dir(self) -> None:
+        # Q49: compose parses a bind source that does not start with "." or
+        # "/" as a *named volume*; the bare default "release-reports" was not
+        # declared in the top-level volumes, so every --phase service/database
+        # run died with "invalid compose project" before the container was even
+        # created.  Whatever the runner exports must therefore be absolute.
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(Path(raw))
+        self.assertEqual(code, 0, calls)
+        env_lines = [call for call in calls if call.startswith("ENV:RELEASE_REPORTS_DIR=")]
+        self.assertTrue(env_lines, f"the runner must export the reports dir: {calls}")
+        for line in env_lines:
+            value = line.split("=", 1)[1]
+            self.assertTrue(
+                value.startswith("/"),
+                f"compose needs an absolute bind source, got {value!r} in {calls}",
+            )
+            self.assertNotEqual(
+                value, "release-reports",
+                "the bare relative name is parsed as a named volume and is refused",
+            )
 
     def test_happy_path_sequence(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

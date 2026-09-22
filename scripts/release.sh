@@ -76,6 +76,15 @@ if [[ -z "$PYTHON_BIN" ]]; then
 fi
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
+
+# Q49：报告目录必须是**绝对路径**。compose 只把以 "." 或 "/" 开头的挂载源当作
+# bind mount，其余一律按具名卷解析；裸相对名（默认值 release-reports）会让 release-check
+# 服务直接报 "refers to undefined volume ...: invalid compose project"，连容器都不创建。
+# PowerShell 孪生版本（release.ps1）用 Join-Path 生成绝对路径，两边在此对齐。
+case "$REPORT_DIR" in
+  /*) ;;
+  *) REPORT_DIR="$PROJECT_ROOT/$REPORT_DIR" ;;
+esac
 mkdir -p "$REPORT_DIR"
 # AUD10-03：compose 的 /reports 卷由该变量驱动，报告目录与 volume 严格一致。
 export RELEASE_REPORTS_DIR="$REPORT_DIR"

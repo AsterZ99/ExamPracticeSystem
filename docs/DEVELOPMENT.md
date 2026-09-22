@@ -5,6 +5,31 @@
 
 ---
 
+## 2026-09-22 发布车道两处缺陷修复（Q49、Q50）
+
+S3-4 首跑（记录见 `requirements/R11S3AcceptancePlan.md` §8）暴露出发布车道两个**可复现缺陷**，
+本次一并修复，**判据一律不放宽**：
+
+- **交给 compose 的报告目录必须是绝对路径。** `release.sh` 默认的裸相对名 `release-reports` 会经
+  `RELEASE_REPORTS_DIR` 传进 compose，而 compose 只把以 `.` 或 `/` 开头的挂载源当作 bind mount，
+  其余按**具名卷**解析 ⇒ release-check 服务直接报 `invalid compose project`，连容器都不创建
+  （`--phase service` 与 `--phase database` 全线不可用）。现已在解析参数后归一化为绝对路径，
+  与 `release.ps1` 的 `Join-Path $ProjectRoot` 对齐；`--report-dir` 传相对路径同样归一化。
+- **探针需要有界启动等待。** `docker compose up -d` 只保证容器**被创建**，应用可能还在做依赖同步与
+  迁移；实测同一镜像冷启动约 13 秒、暖启动 2 秒才绑定端口。现在 `release_check.py` 的
+  `api_reachable` 会对**传输层失败**重试，`--wait-ready-seconds` 默认 60（`0` 关闭，负数拒绝），
+  报告记录 `attempts`。**服务一旦应答就立即按原判据判定**（5xx/404 不重试），等待期间不打开任何入口。
+- 因为探针脚本由两条车道共用，缺陷 ② 的修复**一次生效于 bash 与 PowerShell 两边**；
+  但 `scripts/release_check.py` 会被 `backend/Dockerfile` COPY 进 **backend 镜像**，而 release-check 服务只挂载
+  `/reports`（不挂 `./scripts`）⇒ **修复 ② 必须重新出包并 `docker load` 之后才在容器内生效**
+  （本机实测旧镜像内 `grep READY_WAIT_SECONDS` → `NOT_PRESENT_IN_IMAGE`）。修改发布脚本后，
+  之前的不可变包即失效，不得继续用于取证。两条缺陷在需求池中建档为 **Q49 / Q50**。
+- 门禁（WSL）：pytest 244 passed / 23 skipped / 97 subtests；unittest 263 项 OK（21 skipped）；
+  `ruff check app tests ../scripts` 与 `compileall app` 全绿。
+- ⚠️ **教训**：这两个缺陷在 238 项测试全绿时都没有任何报警——假 docker shim 只记录命令序列，
+  不解析真实 compose 配置（权限位、路径形态、容器就绪时序同样抓不到）。
+  **关键发布路径必须至少真跑一次端到端集成。**
+
 ## 2026-09-22 前端依赖安装在 WSL 侧的约束（pnpm node-linker=hoisted）
 
 - **现象**：在 WSL 的 ext4 工作区（`~/projects/...`）上，pnpm 默认的符号链接式 `node_modules` 会让 `vite` / `vitest` 的依赖解析长时间挂住，安装与启动都推进不下去。

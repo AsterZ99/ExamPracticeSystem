@@ -111,6 +111,7 @@ def _args(**overrides: object) -> argparse.Namespace:
         "base_url": None,
         "build_commit": TEST_COMMIT,
         "report_file": None,
+        "wait_ready_seconds": 0,
     }
     values.update(overrides)
     return argparse.Namespace(**values)
@@ -766,6 +767,111 @@ class ReleaseImagePackagingTests(unittest.TestCase):
 
     def test_image_gate_script_exists(self) -> None:
         self.assertTrue(_script_path("verify_release_image.py").exists())
+
+
+class ReadyWaitTests(unittest.TestCase):
+    """Q50: the service probe must absorb container startup.
+
+    ``docker compose up -d`` returns when the container is *created*, not when the
+    application answers, and the runner starts the loopback-only backend and probes
+    immediately.  Measured on the release host: ~13 s cold (dependency sync runs
+    first) vs ~2 s warm for the same image, which made ``api_reachable`` fail with
+    ``Connection refused`` by pure timing.  The wait is bounded, transport-only,
+    and the verdict is unchanged (a reachable API must still answer 401).
+    """
+
+    @staticmethod
+    def _clock(step: float = 1.0):
+        state = {"now": 0.0}
+
+        def now() -> float:
+            state["now"] += step
+            return state["now"]
+
+        return now
+
+    @staticmethod
+    def _refused(method: str, url: str, **_kwargs: object):
+        raise RELEASE._StepFailure(f"{method} {url} not reachable: connection refused")
+
+    def test_waits_for_a_slow_start_then_accepts_the_401(self) -> None:
+        calls = {"n": 0}
+        slept: list[float] = []
+
+        def slow_request(method: str, url: str, **_kwargs: object):
+            calls["n"] += 1
+            if calls["n"] < 4:
+                raise RELEASE._StepFailure("connection refused")
+            return 401, None
+
+        with mock.patch.object(RELEASE, "_probe_request", side_effect=slow_request):
+            report = RELEASE._step_api_reachable(
+                "http://backend:8000/api/v1",
+                wait_seconds=10,
+                sleep=slept.append,
+                clock=self._clock(),
+            )
+        self.assertEqual(calls["n"], 4, "the step must retry the transport failure")
+        self.assertEqual(slept, [RELEASE.READY_POLL_INTERVAL_SECONDS] * 3)
+        self.assertEqual(report["attempts"], 4)
+        self.assertEqual(report["status"], 401)
+
+    def test_gives_up_bounded_and_reports_the_attempt_count(self) -> None:
+        slept: list[float] = []
+        with mock.patch.object(RELEASE, "_probe_request", side_effect=self._refused):
+            with self.assertRaises(RELEASE._StepFailure) as ctx:
+                RELEASE._step_api_reachable(
+                    "http://backend:8000/api/v1",
+                    wait_seconds=3,
+                    sleep=slept.append,
+                    clock=self._clock(),
+                )
+        self.assertIn("never became reachable", str(ctx.exception))
+        self.assertEqual(ctx.exception.report["wait_seconds"], 3)
+        self.assertGreater(ctx.exception.report["attempts"], 1)
+        self.assertEqual(len(slept), ctx.exception.report["attempts"] - 1,
+                         "the wait must stop as soon as the budget is exhausted")
+
+    def test_zero_budget_keeps_the_single_attempt_behaviour(self) -> None:
+        slept: list[float] = []
+        with mock.patch.object(RELEASE, "_probe_request", side_effect=self._refused):
+            with self.assertRaises(RELEASE._StepFailure) as ctx:
+                RELEASE._step_api_reachable(
+                    "http://backend:8000/api/v1", wait_seconds=0, sleep=slept.append
+                )
+        self.assertEqual(ctx.exception.report["attempts"], 1)
+        self.assertEqual(slept, [])
+
+    def test_an_answering_but_wrong_status_is_never_retried(self) -> None:
+        # A 5xx means the service *answered*: that is a finding about the
+        # release candidate, not a startup delay, and the bounded wait must not
+        # paper over it for a minute.
+        calls = {"n": 0}
+        slept: list[float] = []
+
+        def unhealthy(method: str, url: str, **_kwargs: object):
+            calls["n"] += 1
+            return 503, None
+
+        with mock.patch.object(RELEASE, "_probe_request", side_effect=unhealthy):
+            with self.assertRaises(RELEASE._StepFailure) as ctx:
+                RELEASE._step_api_reachable(
+                    "http://backend:8000/api/v1",
+                    wait_seconds=30,
+                    sleep=slept.append,
+                    clock=self._clock(),
+                )
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(slept, [])
+        self.assertIn("expected 401", str(ctx.exception))
+
+    def test_default_budget_is_a_bound_shared_by_both_lanes(self) -> None:
+        # Neither runner passes --wait-ready-seconds, so the default is what
+        # actually protects the traffic gate: it must be a real budget
+        # (not 0, not unbounded) and the poll interval must be positive.
+        self.assertGreater(RELEASE.READY_WAIT_SECONDS, 0)
+        self.assertLessEqual(RELEASE.READY_WAIT_SECONDS, 300)
+        self.assertGreater(RELEASE.READY_POLL_INTERVAL_SECONDS, 0)
 
 
 if __name__ == "__main__":

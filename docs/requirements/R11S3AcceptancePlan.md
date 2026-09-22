@@ -268,6 +268,10 @@ manifest（`migration_package/manifest.json`，Schema v1）：
 
 ### 8.3 本次发现的三个缺陷（均可复现）
 
+> **2026-09-22 更新：缺陷 1（建档 Q49）、缺陷 2（建档 Q50）已修复，缺陷 3 随文修正。
+> 修复内容、刻意保持的边界与门禁见 §8.5。**
+
+
 1. **`scripts/release.sh` 使 release-check 服务无法启动（阻断级）。**
    `release.sh:41` 默认 `REPORT_DIR="release-reports"`（**裸相对名**），第 81 行把它导出为
    `RELEASE_REPORTS_DIR`；而 `docker-compose.yml:105` 是
@@ -294,3 +298,84 @@ manifest（`migration_package/manifest.json`，Schema v1）：
   `reports/release-service-20260922-205154.json`（探针报告原文）
 - 外部观察点：`C:\Users\aster\AppData\Local\Temp\epcs-s34_win.log`、`epcs-s34_win_B.log`
 - 可复现脚本：`p01_preflight.sh`、`p02_runA_fail.sh`、`p03_runB_probe_fail.sh`、`p04_diagnose_reachability.sh`
+
+### 8.5 缺陷修复记录（2026-09-22）
+
+> **编号说明**：本次两条缺陷由**验收执行方**在 S3-4 首跑中发现，按需求池惯例登记为
+> **Q49 / Q50**（`FutureImprovements.md`）。`AUD11-xx` 是**审计方**编号，且 `AUD11-05` 已被
+> `Review11AuditReport.md` 用于「R10 可保留成果」，**不得复用**——修复代码与测试中的注释、
+> 门禁记录一律引用 Q49/Q50。
+
+#### 修复 1（Q49）：`scripts/release.sh` 报告目录归一化为绝对路径
+
+- **位置**：参数解析之后的 `STAMP` 处（`scripts/release.sh:78` 之后、`mkdir -p` 之前）。
+- **改法**：`case "$REPORT_DIR" in /*) ;; *) REPORT_DIR="$PROJECT_ROOT/$REPORT_DIR" ;; esac`，
+  放在 `mkdir -p "$REPORT_DIR"` 与 `export RELEASE_REPORTS_DIR`（`:88`/`:90`）之前。
+- **边界——改的是"怎么解析"，不是"报告放哪"**：
+  - 默认目录名仍是 `release-reports`；
+  - `docker-compose.yml:105` 的 `${RELEASE_REPORTS_DIR:-./release-reports}` 默认值**未动**；
+  - `--report-dir` 语义**未动**：相对路径仍然可用，只是会被解析到仓库根（与 `.ps1` 的 `Join-Path $ProjectRoot` 一致）。
+
+#### 修复 2（Q50）：探针加有界就绪等待（`scripts/release_check.py`）
+
+- 新增 `READY_WAIT_SECONDS = 60`、`READY_POLL_INTERVAL_SECONDS = 1`。
+- `_step_api_reachable()` 增加 `wait_seconds` / `sleep` / `clock` 注入点：**只在传输层失败时重试**，
+  一旦拿到 HTTP 响应就**立即**判定；预算耗尽后 FAIL-STOP，并在报告里报出尝试次数。
+- 成功报告新增 `attempts`；失败报告含 `attempts` 与 `wait_seconds`。
+- 新增 CLI `--wait-ready-seconds`（默认 60，`0` 关闭等待），负值由 `parser.error` 拒绝。
+- **`release.sh` 没有传这个参数**，靠默认值生效 ⇒ PowerShell 孪生车道**自动**获得同样行为，
+  两条车道在此**没有分叉**（脚本本就是两车道共用的单一实现）。
+
+> 时长标定来源：同一镜像在发布机上冷启动约 **13 秒**（先跑一轮 `uv run` 依赖解析）、
+> 暖启动约 **2 秒**。60 秒相对实测值留了约 4.5 倍余量，同时仍是**有界**的。
+
+#### 刻意没有改的边界（防止以"修缺陷"为名放宽门禁）
+
+1. **判据一字未动**：可达的 API 仍必须回 **401**；`5xx`/`404` 属"已应答但不健康"，
+   **不重试**、立即失败（新增用例 `test_an_answering_but_wrong_status_is_never_retried` 钉住）。
+2. **等待期间不打开任何入口**：等待发生在 5b（回环 backend 起来）之后、5d（开 LAN 入口）之前；
+   5d 仍然**只在探针通过后才执行**，流量门禁的含义不变。
+3. **没有给 `depends_on` 加 healthcheck 等待**：就绪责任放在探针侧，两个平台、两条车道行为一致，
+   且对 `--no-build` 载入的既有镜像同样有效。
+4. **没有做成无限等待**：60s 是上界，超时仍 FAIL-STOP。
+5. **没有改 `release-reports` 目录名**，既有文档与报告路径**全部不变**。
+
+#### 门禁（WSL 侧；跑前已 export `DATABASE_URL` / `SECRET_KEY` / `ADMIN_PASSWORD`）
+
+| 门禁 | 修复前 | 修复后 |
+|---|---|---|
+| `pytest` | 238 passed / 23 skipped / 97 subtests | **244 passed / 23 skipped / 97 subtests** |
+| `unittest discover` | 257 OK（21 skipped） | **263 OK（skipped=21）** |
+| `ruff check app tests ../scripts` | All checks passed! | All checks passed! |
+| `compileall app` | OK | OK |
+
+新增用例（共 6 项，已用 `--collect-only -k` 确认被收集）：
+`backend/tests/test_release_runner.py::RunnerDynamicTests::test_runner_hands_compose_an_absolute_reports_dir`（1 项，Q49）、
+`backend/tests/test_release_check_gates.py::ReadyWaitTests`（5 项，Q50）。
+
+#### ⚠️ 修复生效的前置条件：必须重新出包
+
+`scripts/release_check.py` 被 `backend/Dockerfile:23` **COPY 进 backend 镜像**；release-check 容器执行的是
+**镜像内**的那一份（`docker compose … run --rm --no-build release-check uv run python scripts/release_check.py`），
+而 `release-check` 服务只挂载 `/reports`，**不挂载 `./scripts`**。实测当前已 load 的镜像：
+
+```
+$ docker run --rm --entrypoint sh exampracticesystem-backend:latest \
+    -c "grep -n READY_WAIT_SECONDS /app/scripts/release_check.py || echo NOT_PRESENT_IN_IMAGE"
+NOT_PRESENT_IN_IMAGE
+```
+
+⇒ **修复 1（宿主机脚本）立即生效；修复 2 必须重新导出并 `docker load` 包之后才能在容器内生效。**
+因此 §7 记录的 `f21e2bd` 包**不得**用于 S3-4 成功分支取证，也**不得**作为 S3-1 的最终候选。
+
+#### 缺陷 3
+
+纯文档修正（§3 的命令改为 `bash scripts/release.sh --phase service`），**无代码改动**。
+
+#### 修复后仍需完成
+
+1. **重新导出不可变包**：工作树干净 → `./scripts/export-images.sh` → `docker compose down`（**不带 `-v`**）
+   → `./scripts/verify_release_package.sh`。本机 `.env` 的 `ADMIN_PASSWORD` 已置为 `admin123`
+   并实测登录 `POST /api/v1/users/login` 返回 **200**（探针需要当前有效的管理员密码）。
+2. **在重出的包上跑通 S3-4 成功分支**（`bash scripts/release.sh --phase service`，探针期由宿主机记录
+   LAN 黑窗与恢复），并把记录追加在本节之后。

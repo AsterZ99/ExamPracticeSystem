@@ -3,6 +3,8 @@
 本文档记录局域网考试练习系统的后续优化方向，供后续 AI 或人工开发按单任务拆分实现。
 
 > **当前状态（2026-09-16，唯一入口）**：最新判定以 [`Review11AuditReport.md`](./Review11AuditReport.md) 为准——系统仍**不可发布**，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`，AI 接入冻结。Q45～Q48 已代码侧关闭（R11-S0～S2：生产 runner 禁 build、版本化 manifest 与 backend+frontend 双身份、探针前全流量隔离、PowerShell 动态故障注入）；剩余阻断为 R11-S3 外部验收（最终不可变包在线上 014 备份副本演练、Chromium/Edge/Chrome、混合容量、灰度/回滚与具名签字）。下文历史段落冲突时，以本块和 Review11 为准。
+>
+> **2026-09-22 补记**：S3-0（不可变包生成 + 包级演练）已在 WSL 侧实跑通过（记录见 [`R11S3AcceptancePlan.md`](./R11S3AcceptancePlan.md) §7）；S3-4 首跑暴露发布车道两个可复现缺陷，已代码侧关闭并建档为 **Q49、Q50**（同文档 §8 有完整取证）。因**发布脚本本身被修改**，§7 的包不再代表 S3-1 起的最终候选，**必须重新导出**；S3-1～S3-5 的证据仍为零起点。
 
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
@@ -721,6 +723,48 @@ Q10 中的运行时依赖高危项已完成首轮处置：前端移除无修复�
 - **踩坑记录（非 Linux 独有，但只在 Git Bash 上暴露）**：把项目内的 POSIX 绝对路径传给原生 Python 会被 MSYS 改写成 Windows 形式，校验器收到 `\tmp\...` 报 `manifest not found`。两条新脚本统一改传**项目内相对路径**；Linux 上行为不变。
 - **门禁证据**：新增静态 pin（四条车道都必须委托同一校验器）与动态车道 `BashExportLaneDynamicTests`（假 git/docker/python3 真实执行导出脚本，覆盖干净树成功、脏树提前拒绝且不留半成品、dirty+no-archive 记两个 blocker 并被子校验器拒绝、陈旧 frontend 在 `docker save` 前被拒、`--no-build` 不构建但双镜像都验）。WSL 基线更新为 pytest **238 passed / 23 skipped / 97 subtests**、unittest **257 项 OK（21 skipped）**，`ruff check app tests ../scripts` 与 `compileall app` 全绿。
 - **判定影响**：不改变发布判定，但把 S3-0 从"只能在 Windows 做"变成"WSL/Windows 等价可做"，主开发环境与发布链重新合并。R11-S3 其余五项外部验收仍是唯一剩余阻断。
+
+### Q49: release.sh 把裸相对报告目录交给 Compose，service/database 阶段无法启动（P0，新增，2026-09-22）
+
+**现象**：WSL/Linux 上 `bash scripts/release.sh --phase service` 必然失败——release-check 服务直接报
+`service "release-check" refers to undefined volume release-reports: invalid compose project`，容器根本不被创建；
+`--phase database` 同样不可用，S3-1 与 S3-4 同时被堵死。
+
+**诊断**：`release.sh` 的 `REPORT_DIR` 默认值是**裸相对名** `release-reports`，被导出为 `RELEASE_REPORTS_DIR` 后交给
+`docker-compose.yml` 的 `${RELEASE_REPORTS_DIR:-./release-reports}:/reports`。Compose 只把以 `.` 或 `/` 开头的挂载源
+当作 bind mount，其余一律按**具名卷**解析，而顶层 `volumes:` 里并没有 `release-reports` ⇒ 在配置解析期就失败。
+`release.ps1` 用 `Join-Path $ProjectRoot` 生成绝对路径，因此只有 POSIX 车道踩到，属**双实现漂移**（非误用）。
+当时 238 项测试全绿也抓不到：bash 动态车道用假 docker shim，从不解析真实 compose 配置。
+
+**建议方案**：`release.sh` 在解析参数后把 `REPORT_DIR` 归一化为绝对路径（`--report-dir` 传相对路径同样归一化），
+与 `.ps1` 的 `Join-Path` 对齐；补一条动态 pin，断言 runner 导出的 `RELEASE_REPORTS_DIR` 以 `/` 开头且不等于裸名。
+
+**处置（2026-09-22，代码侧关闭）**：`release.sh` 在 `STAMP` 处插入 `case "$REPORT_DIR" in /*) ;; *) REPORT_DIR="$PROJECT_ROOT/$REPORT_DIR" ;; esac`
+（不改默认目录名，只改解析方式，既有报告路径不变）；`test_release_runner.py` 的假 docker shim 增加 `ENV:RELEASE_REPORTS_DIR=` 记账行，
+新增 `test_runner_hands_compose_an_absolute_reports_dir` 钉住。实跑证据：`bash scripts/release.sh --phase service` 在修复后
+release-check 容器可被正常创建（不再需要 `--report-dir` 临时绕过）。详见 `R11S3AcceptancePlan.md` §8.5。
+
+### Q50: service 探针与 backend 就绪竞争，发布门禁随环境冷热漂移（P1，新增，2026-09-22）
+
+**现象**：`release.sh` 在 `BACKEND_BIND_HOST=127.0.0.1 docker compose up -d --no-build backend` 之后**立即**执行探针，
+`api_reachable` 拿到 `Connection refused` 即 FAIL-STOP，整个 service 阶段被误判为失败并自动下线应用。
+
+**诊断**：`docker compose up -d` 只保证容器**被创建**，不保证应用已绑定端口；`depends_on` 只覆盖 db（`condition: service_healthy`）。
+backend 冷启动先跑一轮 `uv run` 依赖解析（日志含 `Downloading ruff (9.9MiB)`），实测 uvicorn 约 **13 秒**才绑定；
+同机依赖已暖时**仅 2 秒**就绪。同一份不可变包在同一台机器上会因冷热而通过或失败 —— 这是**不稳定的门禁**，
+不是环境问题。（探针本体没问题：回环 backend 就绪后从同一 compose 网络内访问 `http://backend:8000/api/v1/questions` 稳定 401，
+正是期望值；DNS 解析为 `172.19.0.3`。）
+
+**建议方案**：把就绪等待放进**探针**而不是 compose（等待责任不该落在配置里，且对 `--no-build` 的既有镜像同样有效），
+两条车道、两个平台行为必须一致；等待必须**有界**且只对**传输层**失败重试，一旦拿到任何 HTTP 响应就立即按原判据判定。
+
+**处置（2026-09-22，代码侧关闭）**：`scripts/release_check.py` 新增 `READY_WAIT_SECONDS = 60` /
+`READY_POLL_INTERVAL_SECONDS = 1`；`_step_api_reachable()` 增加 `wait_seconds` / `sleep` / `clock` 注入点，
+只在传输层失败时重试，报告新增 `attempts` 与 `wait_seconds`；新增 CLI `--wait-ready-seconds`（默认 60，`0` 关闭，负数 `parser.error` 拒绝）。
+**判据零放宽**：可达的 API 仍必须回 401（`5xx`/`404` 不重试），等待期间**不打开任何入口**（等待发生在 5b 之后、5d 之前）。
+因为探针脚本由 bash 与 PowerShell 两条车道共用，本修复**一次生效于两边**。`test_release_check_gates.py::ReadyWaitTests` 5 项钉住
+（慢启动成功、有界放弃并报尝试次数、`0` 预算退回单次行为、应答但状态码错不重试、默认预算有界）。
+⚠️ 该脚本被 `backend/Dockerfile` 烧进 backend 镜像，**必须重新出包**才会在 release-check 容器内生效。详见 `R11S3AcceptancePlan.md` §8.5。
 
 ### 2026-09-15 第四轮复审施工基线
 

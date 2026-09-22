@@ -103,6 +103,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -137,6 +138,15 @@ DEFAULT_EXPECTED_START_REVISION = "014"
 PROBE_ADMIN_USERNAME = "admin"
 PROBE_TIMEOUT_SECONDS = 10
 PROBE_BODY_LIMIT_BYTES = 65536
+#: Bounded startup wait for the service phase (Q50).  ``docker compose up -d``
+#: returns as soon as the container is created, while the application may still be
+#: resolving dependencies and running migrations before it binds its port - measured
+#: on the release host as ~13 s cold vs ~2 s warm for the same image.  The probe
+#: therefore retries a *transport* failure until this budget is exhausted.  The
+#: acceptance criterion is unchanged (a reachable API must still answer 401) and no
+#: LAN entry is opened while waiting.
+READY_WAIT_SECONDS = 60
+READY_POLL_INTERVAL_SECONDS = 1
 
 #: The read-only list surface must stay bounded: a bank list beyond this is
 #: either a seeding accident or a truncated body and fails the probe instead
@@ -513,15 +523,46 @@ def _step_final_revision(engine: Any) -> dict[str, Any]:
     return {"current_revision": current, "head_revision": head}
 
 
-def _step_api_reachable(base_url: str) -> dict[str, Any]:
-    """The unauthenticated API probe must be answered with 401 (AUD8-02)."""
+def _step_api_reachable(
+    base_url: str,
+    *,
+    wait_seconds: int = READY_WAIT_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """The unauthenticated API probe must be answered with 401 (AUD8-02).
+
+    ``wait_seconds`` absorbs the container-startup race documented on
+    ``READY_WAIT_SECONDS``: only a *transport* failure is retried, and any real
+    answer is judged immediately - an answering-but-unhealthy 5xx is a finding,
+    not a startup delay.  The verdict is unchanged (401, else failure) and
+    nothing is opened while waiting, so the traffic gate keeps its meaning
+    (AUD11-03/Q50).
+    """
 
     url = base_url.rstrip("/") + "/questions"
-    status, _body = _probe_request("GET", url)
+    deadline = clock() + max(0, wait_seconds)
+    attempts = 0
+    last_error = ""
+    while True:
+        attempts += 1
+        try:
+            status, _body = _probe_request("GET", url)
+            break
+        except _StepFailure as exc:
+            last_error = str(exc)
+            if clock() >= deadline:
+                raise _StepFailure(
+                    f"{last_error}; the API never became reachable within "
+                    f"{wait_seconds}s ({attempts} attempt(s) from the release lane)",
+                    {"url": url, "attempts": attempts, "wait_seconds": wait_seconds},
+                ) from exc
+            sleep(READY_POLL_INTERVAL_SECONDS)
     report: dict[str, Any] = {
         "url": url,
         "status": int(status),
         "expected_status": 401,
+        "attempts": attempts,
     }
     if int(status) != 401:
         raise _StepFailure(
@@ -794,7 +835,12 @@ def run_release_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         else:
             token_holder: dict[str, str] = {}
             plan = (
-                ("api_reachable", lambda: _step_api_reachable(args.base_url)),
+                (
+                    "api_reachable",
+                    lambda: _step_api_reachable(
+                        args.base_url, wait_seconds=args.wait_ready_seconds
+                    ),
+                ),
                 ("probe_login", lambda: _step_probe_login(args.base_url)),
                 (
                     "probe_identity",
@@ -918,6 +964,17 @@ def main() -> int:
         help="API base URL for --phase service, e.g. http://backend:8000/api/v1",
     )
     parser.add_argument(
+        "--wait-ready-seconds",
+        type=int,
+        default=READY_WAIT_SECONDS,
+        help=(
+            "bounded wait for the API to start answering before api_reachable "
+            "gives up (default: %(default)s; 0 disables the wait).  This covers "
+            "container startup (dependency sync + migrations), not an unhealthy "
+            "service: a real answer is judged immediately (Q50)"
+        ),
+    )
+    parser.add_argument(
         "--build-commit",
         type=str,
         default=os.environ.get("RELEASE_BUILD_COMMIT"),
@@ -942,6 +999,11 @@ def main() -> int:
         parser.error(
             "--max-unresolved must be >= 0: negative thresholds silently disable the "
             "gate and are refused (AUD8-02)"
+        )
+    if args.wait_ready_seconds < 0:
+        parser.error(
+            "--wait-ready-seconds must be >= 0: a negative budget would silently "
+            "disable the startup wait and is refused (Q50)"
         )
     if not args.expect_revision.strip():
         parser.error("--expect-revision must name the exact start revision")
