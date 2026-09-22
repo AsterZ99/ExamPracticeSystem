@@ -29,6 +29,11 @@ S3-4 首跑（记录见 `requirements/R11S3AcceptancePlan.md` §8）暴露出发
 - ⚠️ **教训**：这两个缺陷在 238 项测试全绿时都没有任何报警——假 docker shim 只记录命令序列，
   不解析真实 compose 配置（权限位、路径形态、容器就绪时序同样抓不到）。
   **关键发布路径必须至少真跑一次端到端集成。**
+- **修复后已实跑验证**：在 `4b49a99` 上重出包（包级演练 `PASSED in 10s`）后执行
+  `bash scripts/release.sh --phase service`，runner 退出码 0、探针 `passed=true`，并走到
+  `opening the LAN entry` 恢复 LAN 入口。探针 `api_reachable` 报 **`attempts: 3`** ——
+  即 Q50 的有界等待在**生产路径**上真的先失败两次、再成功拿到 401（修复前该时序直接 FAIL-STOP）。
+  完整取证（含外部观察点记录的约 17 秒 LAN 黑窗与恢复）见 `requirements/R11S3AcceptancePlan.md` §9。
 
 ## 2026-09-22 前端依赖安装在 WSL 侧的约束（pnpm node-linker=hoisted）
 

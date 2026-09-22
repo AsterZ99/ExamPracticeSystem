@@ -1,6 +1,6 @@
 # R11-S3 外部验收执行计划
 
-最后更新：2026-09-21
+最后更新：2026-09-22
 
 > 本计划只安排 `Review11AuditReport.md` §5 定义的 **R11-S3（唯一剩余阻断）**。
 > 代码侧 R11-S0～S2 已关闭，执行期间不得改变已冻结项：
@@ -20,6 +20,7 @@
 
 **产物盘点（2026-09-22 核查）**：发布链的脚本与工具齐备，但证据产物处于**零起点** ——
 （2026-09-21 更新：S3-0 已在 WSL 侧完成并留下可复核记录，见 §7；**S3-1～S3-5 的证据仍为零起点**，§7 的包只能作为 S3-1 起点的候选，一旦代码/脚本再改动必须重新导出。）
+**（2026-09-22 更新：S3-0 已按此要求在修复提交 `4b49a99` 上重跑 —— 新包 manifest 记 `build_commit=4b49a99…`、`worktree_dirty=false`、`production_candidate=true`、4 artifact 全通过，包级演练 `PASSED in 10s`，见 §9；**S3-4 两个分支（正常切流 + 失败注入）均已取得实测证据，本阶段完成**，见 §8.1 与 §9。仍为零起点的是 S3-1、S3-2、S3-3、S3-5。）**
 `migration_package/`、`release-reports/`、`backup_*.sql` 与历史 `.tar` 在 WSL 侧和 Windows 旧快照侧
 **都不存在**（均为 gitignore 产物，未随仓库保留）。`Review11AuditReport.md` §9.3 记录的包级演练
 PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 的证据**全部需要重新生成**，
@@ -379,3 +380,95 @@ NOT_PRESENT_IN_IMAGE
    并实测登录 `POST /api/v1/users/login` 返回 **200**（探针需要当前有效的管理员密码）。
 2. **在重出的包上跑通 S3-4 成功分支**（`bash scripts/release.sh --phase service`，探针期由宿主机记录
    LAN 黑窗与恢复），并把记录追加在本节之后。
+
+> **上述两项均已于 2026-09-22 完成，记录见 §9。**
+
+## 9. S3-4 成功分支复跑记录（2026-09-22，判定：通过）
+
+**前置**：Q49/Q50 修复已提交（`4b49a99`），并按 §8.5 重新导出不可变包。
+
+- 新包 manifest：`build_commit=4b49a99dc6846b657fa3f7c3717584ba0cc364af`、`worktree_dirty=false`、
+  `production_candidate=true`、4 个 artifact SHA-256 全通过；两个镜像 ID 分别为
+  `sha256:c2de9824…`（backend）与 `sha256:44980e12…`（frontend）。
+- 包级演练：`[pkg-verify] PASSED in 10s: real backend+frontend tars -> load -> identity match -> run --pull never works end to end`
+  （演练前 `docker compose down` **不带 `-v`**，`exampracticesystem_pgdata` 卷保留）。
+- **容器内实测修复已生效**：`docker run --rm --entrypoint sh exampracticesystem-backend:latest -c "grep -n 'READY_WAIT_SECONDS = ' /app/scripts/release_check.py"`
+  → `148:READY_WAIT_SECONDS = 60`（重出包前的旧镜像为 `NOT_PRESENT_IN_IMAGE`，见 §8.5）。
+
+**命令**：`bash scripts/release.sh --phase service`（工作树干净，HEAD `4b49a99`）
+
+**结论**：runner **退出码 0**，探针报告 `passed=true`，日志走到
+`service probe passed - opening the LAN entry...` 并重建 backend（默认绑定）+ 启动 frontend，
+LAN 入口被重新打开。
+
+### 9.1 探针四步全部 ok（报告原文 `release-reports/release-service-20260922-211740.json`）
+
+| 步骤 | 关键结果 | 耗时 |
+|---|---|---|
+| `api_reachable` | `http://backend:8000/api/v1/questions` → **401**（期望值），**`attempts: 3`** | 2.095s |
+| `probe_login` | 管理员登录 **200**，`must_change_password=false` | 0.205s |
+| `probe_identity` | `database=exam_system`、`revision=030`、`actual_build_commit` = `expected_build_commit` = `4b49a99…` | 0.062s |
+| `probe_read_only` | `/users/me` 200 且 admin、`/banks` 200（有界）、`/about/health` healthy；**`write_requests: 0`** | 0.030s |
+
+> ⭐ **`attempts: 3` 是 Q50 修复在生产路径上真正生效的直接证据**：探针前两次遇到传输层失败后重试，
+> 第 3 次拿到 401 并按**原判据**通过。修复前同样的时序会直接 `FAIL-STOP`（对照见 §8.1）。
+
+### 9.2 流量门禁四步顺序 —— 宿主机 `ss` 采样（0.2s，85 个样本，21:17:40–21:17:55）
+
+```
+21:17:40  0.0.0.0:8000 + 0.0.0.0:4074 (+[::]:4074)   <- 基线：LAN 全开
+21:17:42  0.0.0.0:8000                                <- 5a 前端先停
+21:17:43  (none)                                      <- backend 重建空窗
+21:17:44  127.0.0.1:8000                              <- 5b 只绑回环，探针开始
+21:17:52  (none)                                      <- 5d backend 以默认绑定重建
+21:17:53  0.0.0.0:8000
+21:17:55  0.0.0.0:4074 (+[::]:4074)                   <- 前端恢复，LAN 全开
+```
+
+### 9.3 探针期 LAN 不可达 —— 外部观察点（Windows 主机侧 curl，0.5s）
+
+```
+21:17:31..41  8000=200 4074=200      <- 基线
+21:17:42      8000=200 4074=000      <- 5a 前端先黑（4074 先掉）
+21:17:44      8000=000 4074=000      <- 双端口全不可达
+21:17:49      8000=000 4074=000      <- 探针即在此期间执行
+21:17:53      8000=000 4074=200      <- 切流：frontend 先回
+21:18:01      8000=200 4074=200      <- LAN 完全恢复
+```
+
+- 双端口**连续不可达窗口约 17 秒**（21:17:44 → 21:18:01），完整覆盖探针执行期；
+  该窗口内从外部直接访问 API 同样为 `000`。
+- 观察窗口 21:17:31 → 21:19:29（190 个样本，约 2 分钟）：21:18:01 恢复后 8000/4074 持续 `200`、
+  无一例回退，说明切流是**单向收敛**而非抖动。
+- ⚠️ 如实记录一处**非缺陷**的时序细节：`21:17:53` 起 frontend 已可访问而 8000 仍为 `000`。
+  这是 `docker compose up -d backend` 之后 backend 容器仍在做 `uv run` + 迁移、uvicorn 尚未绑定所致
+  （即 Q50 描述的冷启动窗口）。此时探针**早已通过**、身份与只读检查均已完成，因此不违反
+  「探针期不得开放任何入口」的门禁；前端静态资源可用而 API 短暂不可应答属预期行为。
+
+### 9.4 判定
+
+§3 S3-4 的三条判据逐条对照：
+
+1. 探针期 LAN 不可达有实测记录 —— ✔（§9.2 + §9.3，外部观察点独立取证）
+2. 失败分支零残留 —— ✔（§8.1 已取：退出码 1、`stop backend frontend`、db 保持 healthy、
+   无 `--rm` 残留、日志不出现 `opening the LAN entry`）
+3. 切流顺序与 `AGENTS.md`/`DEVELOPMENT.md` 钉住的顺序一致 —— ✔
+   （21:17:42 停前端 → 21:17:44 回环 backend → 探针 → 21:17:52/53/55 恢复默认绑定与前端）
+
+⇒ **S3-4（灰度与回滚，AC-R11-09-g）判定通过。**
+
+### 9.5 证据位置与归档说明
+
+| 证据 | 位置 |
+|---|---|
+| 探针报告（`passed=true` 原文） | `release-reports/release-service-20260922-211740.json` |
+| 包级演练日志 | `/tmp/epcs-s34/drill-4b49a99.log` |
+| 宿主机端口采样 | `/tmp/epcs-s34/s34b_sockets.log` |
+| runner 完整日志 | `/tmp/epcs-s34/s34b_release.log` |
+| 外部观察点日志 | `C:\Users\aster\AppData\Local\Temp\epcs-s34_win_C.log` |
+| 旧包 manifest（对照用） | `/tmp/epcs-s34/manifest-f21e2bd.json` |
+
+> `release-reports/` 与 `migration_package/` 均为 gitignore 产物，不随仓库保留；
+> 上表 `/tmp` 与 `%TEMP%` 路径属**采集现场**，具名签字前应从现场归档到验收材料中。
+> 本节为**纯文档提交**，不改动任何代码/脚本，因此 `4b49a99` 导出的包继续有效
+> （镜像内容只由代码决定，文档提交不影响）。

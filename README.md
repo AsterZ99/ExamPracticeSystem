@@ -85,7 +85,7 @@ docker compose down
 
 > **发布安全更新（Review9/Review10 施工成果，2026-09-16）**：`--phase service` 是**只读生产探针**（未认证 401 → 管理员纯读登录 → release-identity 实例身份绑定 → 语义断言的只读列表），完整 `smoke-api.py` 业务链只能在恢复出的隔离副本上运行。backend 与 release-check 复用同一镜像 tag；`release_check` 两个阶段都在**任何数据库访问之前**核验镜像内烧录的构建 commit（与 `--build-commit` 精确一致，`development`/`unknown`/非 40-hex 一律拒绝）。一键入口 `scripts/release.ps1` / `scripts/release.sh` 保持失败即停。历史施工记录见 [`Review9AuditReport.md`](docs/requirements/Review9AuditReport.md)、[`Review10AuditReport.md`](docs/requirements/Review10AuditReport.md)。
 
-> **发布安全更新（Review11 施工成果，2026-09-16）**：**生产 runner 永不构建镜像**——它只接受迁移包里 manifest 指定的、已 `docker load` 的不可变镜像，并同时核验 image ID（`docker image inspect {{.Id}}`）与镜像内 baked commit，之后全程 `--no-build` / `--pull never`；`-SkipBuild`/`--skip-build` 已移除（旧参数显式报错），开发构建不再属于发布入口。迁移包 `manifest.json` 升级为**版本化 Schema v1**（`schema_version=1`、固定四个 required artifacts、路径安全、`production_candidate=true`、backend 与 frontend 各自的 image 引用 + image ID + build commit、全量 SHA-256），由 Windows runner、Linux runner 与包级演练共用同一校验器；frontend 镜像也烧录 `/usr/share/nginx/html/release_build_commit.txt`。流量门禁升级为**先停 frontend，再以 `BACKEND_BIND_HOST=127.0.0.1` 启动 backend** 做只读探针（宿主/LAN 的 API 端口在验收前不可达），探针通过后才用默认绑定重建 backend 并开放 frontend。只读探针的**真实库零变化证据**由 `scripts/verify_probe_zero_change.sh` 在一次性隔离 PostgreSQL 上产出（自建 network/容器/数据库 → 真实执行 `release_check --phase service` → 前后 `pg_dump` 与全表行数逐字节比对 → 清理）。最新判定见 [`Review11AuditReport.md`](docs/requirements/Review11AuditReport.md)——**系统仍不可发布**，剩余阻断为 R11-S3 外部验收（线上 014 备份副本升级/恢复演练、Chromium/Edge/Chrome、混合容量、灰度/回滚与具名签字）。
+> **发布安全更新（Review11 施工成果，2026-09-16）**：**生产 runner 永不构建镜像**——它只接受迁移包里 manifest 指定的、已 `docker load` 的不可变镜像，并同时核验 image ID（`docker image inspect {{.Id}}`）与镜像内 baked commit，之后全程 `--no-build` / `--pull never`；`-SkipBuild`/`--skip-build` 已移除（旧参数显式报错），开发构建不再属于发布入口。迁移包 `manifest.json` 升级为**版本化 Schema v1**（`schema_version=1`、固定四个 required artifacts、路径安全、`production_candidate=true`、backend 与 frontend 各自的 image 引用 + image ID + build commit、全量 SHA-256），由 Windows runner、Linux runner 与包级演练共用同一校验器；frontend 镜像也烧录 `/usr/share/nginx/html/release_build_commit.txt`。流量门禁升级为**先停 frontend，再以 `BACKEND_BIND_HOST=127.0.0.1` 启动 backend** 做只读探针（宿主/LAN 的 API 端口在验收前不可达），探针通过后才用默认绑定重建 backend 并开放 frontend。只读探针的**真实库零变化证据**由 `scripts/verify_probe_zero_change.sh` 在一次性隔离 PostgreSQL 上产出（自建 network/容器/数据库 → 真实执行 `release_check --phase service` → 前后 `pg_dump` 与全表行数逐字节比对 → 清理）。最新判定见 [`Review11AuditReport.md`](docs/requirements/Review11AuditReport.md)——**系统仍不可发布**，剩余阻断为 R11-S3 外部验收（**灰度/回滚已于 2026-09-22 在重出的不可变包上复跑通过，见 [`R11S3AcceptancePlan.md`](docs/requirements/R11S3AcceptancePlan.md) §9**；剩余为线上 014 备份副本升级/恢复演练、Chromium/Edge/Chrome、混合容量与具名签字）。
 
 以下命令全部在“内网目标机器”的 PowerShell 中执行。示例假设原项目目录为 `C:/ExamPracticeSystem`、迁移包目录为 `C:/migration_package`；如果实际目录不同，只修改前两行路径。
 
@@ -231,6 +231,8 @@ docker compose run --rm --no-deps --pull never release-check uv run python scrip
   --base-url http://backend:8000/api/v1 `
   --report-file $Report
 ~~~
+
+> **探针的就绪等待（Q50，2026-09-22）**：`docker compose up -d` 只保证容器被**创建**，应用可能仍在同步依赖与执行迁移（实测同一镜像冷启动约 13s、暖启动约 2s），紧随其后的探针会拿到 `Connection refused`。因此 `api_reachable` 对**传输层失败**做有界重试：默认 `--wait-ready-seconds 60`（`0` 关闭），报告记录 `attempts`。**判据不变**——可达的 API 仍必须回 **401**；一旦拿到任何 HTTP 响应立即判定，`5xx`/`404` 属"已应答但不健康"**不重试**；等待期间不开放任何入口。
 
 `--build-commit` 必填，取迁移包 manifest.json 的 `build_commit`，且与镜像内烧录值一致（缺失、非 40 位提交或不匹配退出 3）。`docker compose run` 没有 `--no-build` 标志，"禁止现场构建"由 `--pull never`（缺失镜像时直接失败，绝不拉取/构建）保证。退出码语义与数据库阶段相同。**探针通过后才切流**——backend 回到默认绑定，再开放前端（局域网流量入口）：
 
