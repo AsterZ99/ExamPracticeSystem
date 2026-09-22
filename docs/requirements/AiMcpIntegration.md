@@ -820,6 +820,15 @@ pnpm run type-check
 5. **提示注入**：原文可能包含伪指令；最小 MCP scope 和无正式写工具是最终防线。
 6. **长任务中数据变化**：audit run 固定题目上界、资料版本和 base hash，审批时再做冲突检查。
 7. **备份一致性**：数据库和文件卷必须联合备份，不能只备份向量或只备份数据库。
+8. **换数据库镜像会静默改变文本排序语义**（2026-09-22 P0 实测发现）：现有 pgdata 由
+   `postgres:16-alpine`（musl）生成，其 `en_US.utf8` 实际表现为字节序；而
+   `pgvector/pgvector:pg16`（glibc）是真正的 `en_US.utf8` 排序。两个底座自报的
+   `datcollate` 相同，且 musl 侧 `datcollversion = NULL` ⇒ PostgreSQL **不会**报
+   collation 版本不匹配。既有文本 btree 索引按字节序建立，换底座后索引扫描可能给出
+   错误结果（漏行、唯一约束判定漂移），属**静默**失效。优先方案是自建 Alpine 等效镜像
+   保持语义不变；若必须换到 glibc 底座，迁移清单必须包含 `REINDEX DATABASE`、
+   `ALTER DATABASE … REFRESH COLLATION VERSION` 与唯一约束语义复核。实测记录见
+   `AiFoundationProgress.md` §3.3。
 
 ---
 
@@ -837,6 +846,8 @@ pnpm run type-check
 
 > 2026-09-22：P0 已在独立分支 `feature/ai-foundation` 上开工（授权与边界见 §1.1）。
 > 本表状态在对应 AC 通过前不得上调；`main` 发布线保持 R11-S3 冻结、Alembic head 仍为 `030`。
+> P0 的实测台账（做了什么、实测到什么、证据在哪）见 [`AiFoundationProgress.md`](./AiFoundationProgress.md)；
+> 其中「换底座会静默改变文本排序语义」已按 §18 风险 8 建档。
 
 当前结论：**仅完成实施规划，不得标记功能已实现，不得在未完成对应 AC 前启用生产开关。**
 
@@ -850,6 +861,9 @@ pnpm run type-check
   `main` 发布线的 R11-S3 冻结项与 Alembic head `030` 不变。
 - 明确迁移边界：分支上的新 revision 合回 `main` 前必须先完成 R11-S3 外部验收并重新导出发布包。
 - 文档状态由「规划完成，尚未施工」更新为「规划完成；P0 施工中（分支）」。
+- 新增 §18 风险 8：换数据库镜像会静默改变文本排序语义（P0 实测发现，含处置要求）。
+- 新增施工台账 `AiFoundationProgress.md`，§19 指向该文件；P0 已完成「数据目录跨底座接管」
+  与「扩展/维度前置条件」两项实测。
 
 ### 2026-09-15
 
