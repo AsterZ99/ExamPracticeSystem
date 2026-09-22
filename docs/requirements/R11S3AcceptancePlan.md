@@ -125,6 +125,10 @@ PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 
 ## 5. 风险与边界
 
 - **不做**：Firefox/WebKit、完整 GitHub CI、任何 AI 接入相关工作。
+  （2026-09-22 补记：AI 基础建设已在**独立分支 `feature/ai-foundation`** 上开工，
+  `main` 发布线仍然不做任何 AI 相关工作、Alembic head 保持 `030`；授权记录与边界见
+  `AiMcpIntegration.md` §1.1。本发布线的 S3-1～S3-5 演练与取证**必须在 `main` 上进行**，
+  不得切到该分支，也不得把分支上的迁移并回 `main` 后再签字。）
 - **不得**：为通过验收而放宽 `verify_release_manifest.py` 的 Schema 判定、恢复任何 build 路径、
   或在未演练的情况下直接对线上 014 执行迁移。
 - 017/018 迁移不支持安全 downgrade ⇒ 生产回滚**只能**依赖已演练的备份恢复。
