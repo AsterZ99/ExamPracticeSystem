@@ -299,6 +299,7 @@ manifest（`migration_package/manifest.json`，Schema v1）：
   `reports/release-service-20260922-205154.json`（探针报告原文）
 - 外部观察点：`C:\Users\aster\AppData\Local\Temp\epcs-s34_win.log`、`epcs-s34_win_B.log`
 - 可复现脚本：`p01_preflight.sh`、`p02_runA_fail.sh`、`p03_runB_probe_fail.sh`、`p04_diagnose_reachability.sh`
+- **以上现场文件已于 2026-09-22 归档到 `~/acceptance-archive/exam-system/2026-09-22-S3-0-S3-4/`**（见 §9.5）。
 
 ### 8.5 缺陷修复记录（2026-09-22）
 
@@ -468,7 +469,11 @@ LAN 入口被重新打开。
 | 外部观察点日志 | `C:\Users\aster\AppData\Local\Temp\epcs-s34_win_C.log` |
 | 旧包 manifest（对照用） | `/tmp/epcs-s34/manifest-f21e2bd.json` |
 
-> `release-reports/` 与 `migration_package/` 均为 gitignore 产物，不随仓库保留；
-> 上表 `/tmp` 与 `%TEMP%` 路径属**采集现场**，具名签字前应从现场归档到验收材料中。
+> **证据已归档（2026-09-22）**：上述现场文件（连同 §8.4 的首跑证据与全部可复现脚本）已从 `/tmp`
+> 与 `%TEMP%` 抢救到持久目录
+> **`~/acceptance-archive/exam-system/2026-09-22-S3-0-S3-4/`**，内含 `README.md`（逐文件说明、
+> 对应提交、关键结论、签字前仍缺项）与 `repo-state.txt`（归档时刻的 git 与镜像状态快照），
+> 总体积约 144 KB。该目录在仓库之外，不进入版本控制；**权威记录仍是本文件**。
+> `release-reports/` 与 `migration_package/` 均为 gitignore 产物，不随仓库保留。
 > 本节为**纯文档提交**，不改动任何代码/脚本，因此 `4b49a99` 导出的包继续有效
 > （镜像内容只由代码决定，文档提交不影响）。
