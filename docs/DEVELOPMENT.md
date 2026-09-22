@@ -5,6 +5,14 @@
 
 ---
 
+## 2026-09-22 前端依赖安装在 WSL 侧的约束（pnpm node-linker=hoisted）
+
+- **现象**：在 WSL 的 ext4 工作区（`~/projects/...`）上，pnpm 默认的符号链接式 `node_modules` 会让 `vite` / `vitest` 的依赖解析长时间挂住，安装与启动都推进不下去。
+- **处置**：`frontend/.npmrc` 增加 `node-linker=hoisted`（提交 `ba77c4a`），让 pnpm 产出扁平的真实目录树而不是符号链接树，安装、`vue-tsc`、`vitest` 均恢复正常。这是**主开发机（WSL）的依赖安装侧约束**，不影响产物与发布判定：镜像内的前端仍是构建出的静态产物，Docker 构建路径、Compose 与后端全部未改动。
+- **残留目录**：切换时旧目录树会以 `frontend/node_modules_bak/` 的名义留在工作区里，并泄漏到 `git status`。该目录**不是源码**，任何时候都不应提交；`frontend/.gitignore` 已补一条 `node_modules_bak` 规则把它挡在版本控制之外（物理删除与否由开发机自行决定，不影响仓库）。
+- **本次改动范围仅 `.gitignore` 与文档**：没有触碰 `backend/`、`frontend/src/`、发布脚本、Compose 或迁移，因此**不改变发布判定**，S3-0 在 `f21e2bd` 上导出的不可变包继续有效。
+- **证据**：`git ls-files frontend/node_modules_bak` 为空（该目录从未被跟踪）；加入规则后 `git status --porcelain -uall` 不再出现其中任何条目；同一提交内还还原了被本机 uv 源配置改写的 `backend/uv.lock`（812 行本地源污染，不提交）。后端与前端代码零改动，其余门禁沿用 `3861971` 的 WSL/Linux 基线（pytest 238 passed / 23 skipped、unittest 257 项 OK）。
+
 ## 2026-09-21 WSL 侧发布链闭环（POSIX 出包与包级演练）
 
 - 发布链最后两个 **PowerShell-only 环节已补齐 POSIX 孪生实现**：`scripts/export-images.sh`（生成最终不可变包）与 `scripts/verify_release_package.sh`（包级演练）。此前"生成最终不可变包"和"验证包可用"只能在 Windows 侧完成，主开发环境（WSL）与发布链分裂；现在两条环节在 WSL/Linux 上可独立走完。`.ps1` 版本保留，两条车道**共用** `scripts/verify_release_manifest.py`，不存在第二套更宽松的 Schema。两个新脚本在 Git 索引中带可执行位（`100755`），可直接 `./scripts/export-images.sh` 调用；仓库里既有的 `.sh` 多为 `100644`，仍按原文档用 `bash scripts/...` 调用。

@@ -8,6 +8,8 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+# 旧依赖树残留：pnpm 切到 node-linker=hoisted 时人工改名留下的副本，不属于源码
+node_modules_bak
 dist
 dist-ssr
 *.local
