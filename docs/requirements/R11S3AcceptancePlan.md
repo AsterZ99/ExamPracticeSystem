@@ -95,7 +95,8 @@ PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 
 
 本项目为局域网单实例，切流即 runner 的 service 阶段（回环 backend → 探针 → 开 LAN）。
 
-1. 正常切流：`./scripts/release.sh --phase service`，探针期间从**另一台机器**确认
+1. 正常切流：`bash scripts/release.sh --phase service`（⚠️ 该脚本在仓库里是 `100644`，
+   不能 `./` 直调，否则 `Permission denied`），探针期间从**另一台机器**确认
    `http://<目标机>:8000` 不可达（frontend 已停、backend 只绑回环）。
 2. 失败注入：让 service 探针失败，断言自动 `stop backend frontend`，LAN 入口保持关闭且无残留容器。
 
@@ -211,3 +212,85 @@ manifest（`migration_package/manifest.json`，Schema v1）：
 - **恢复**：`docker compose up -d` 后 db `healthy`、backend `/health` 200、frontend 200；两个运行中容器内的 baked commit 均为 `f21e2bd…`，即本包镜像。
 
 > **边界**：本包是提交 `f21e2bd` 的产物。该提交之后仅追加了本段记录（纯文档，未改任何脚本、测试或应用代码）。若代码或脚本再有改动，S3-1 起使用的"最终不可变包"必须**重新导出**，不得沿用本包。
+
+## 8. S3-4 首跑记录（2026-09-22，WSL 侧；**判定：未完成**）
+
+本次想验证「正常切流」，结果被发布车道自身的两个缺陷挡住（§8.3）。
+**失败分支**与**探针期 LAN 不可达**两项证据已取到；成功分支（`5d 开放 LAN`）**尚未取到**，
+因此 S3-4 记未完成，不得据此放行。
+
+### 8.1 已取到的证据
+
+**（a）流量门禁四步顺序与磁盘实况一致**（宿主机 `ss -ltnH` 采样，0.2s 一次）：
+
+| 时间 | 实际监听端口 | 对应阶段 |
+|---|---|---|
+| 20:51:21–56 | `0.0.0.0:8000` + `0.0.0.0:4074` | 切流前（LAN 全开） |
+| 20:51:57 | `0.0.0.0:8000` | **5a** `compose stop frontend` 已生效 |
+| 20:51:59 | 无 | backend 重建的短暂空窗 |
+| 20:52:0x–5x | **`127.0.0.1:8000`** | **5b** `BACKEND_BIND_HOST=127.0.0.1` 生效 |
+| 20:52:5x 起 | 无 | **5c** 失败 → `stop backend frontend` |
+
+**（b）探针期 LAN 不可达——外部观察点实测**（Windows 主机侧 `curl http://192.168.5.5`，0.5s 一次）：
+
+```
+20:51:51 8000=200 4074=200      <- 基线：LAN 全开
+20:51:57 8000=200 4074=000      <- 前端入口先黑（5a）
+20:51:59 8000=000 4074=000      <- 双端口全不可达（探针即在此期间执行）
+   ... 连续 65 秒保持 000 ...
+20:53:04 8000=000 4074=000
+20:53:07 8000=000 4074=200      <- 以下为人工 docker compose up -d 恢复
+20:53:13 8000=200 4074=200
+```
+
+> ⚠️ **观察点说明**：WSL 自身 `curl http://192.168.5.5:8000` 恒为 `000`（本机视角不可用，
+> 与容器端口发布有关），因此该项证据只能取自宿主机或另一台设备。
+> **具名签字前应由第三方设备再补一次记录。**
+
+**（c）失败分支零残留**：日志出现
+`service phase FAILED - taking the application offline (the LAN entry was never opened)`
+→ `stop backend frontend` → `FAIL-STOP at step 'release-check --phase service' (exit code 1)`；
+**退出码 1**；`docker compose ps -a` 显示 backend `Exited (143)`、frontend `Exited (0)`、db 仍 `healthy`；
+8000/4074 均无监听；`--rm` 的 release-check 容器无残留；
+日志中**不出现** `opening the LAN entry`（LAN 入口确实从未打开）。
+
+**（d）包身份前置检查通过**：`0/5 package verified: schema v1, 4 artifacts, backend+frontend identity`，
+两个镜像的 baked commit 均等于 manifest 的 `f21e2bd…`。
+
+**（e）探针本体可用**（诊断实测）：backend 就绪后，从同一 compose 网络内的 release-check 容器
+访问 `http://backend:8000/api/v1/questions` → **401**（正是探针期望值），DNS 解析为 `172.19.0.3`。
+⇒ 探针逻辑与网络本身没问题，Run B 的失败纯属时序（见 §8.3 缺陷 2）。
+
+### 8.2 未完成的部分
+
+`5d 探针通过 → 开放 LAN` 的成功分支**没有证据**，被 §8.3 的缺陷 1、2 阻断；
+此外探针需要当前有效的 admin 密码（本机 `.env` 的 `ADMIN_PASSWORD` 已被更换，登录返回 401）。
+
+### 8.3 本次发现的三个缺陷（均可复现）
+
+1. **`scripts/release.sh` 使 release-check 服务无法启动（阻断级）。**
+   `release.sh:41` 默认 `REPORT_DIR="release-reports"`（**裸相对名**），第 81 行把它导出为
+   `RELEASE_REPORTS_DIR`；而 `docker-compose.yml:105` 是
+   `${RELEASE_REPORTS_DIR:-./release-reports}:/reports`——Compose 只把以 `.` 或 `/` 开头的源当作
+   bind mount，裸名会被解析成**未声明的具名卷**，报
+   `service "release-check" refers to undefined volume release-reports: invalid compose project`。
+   **`scripts/release.ps1` 无此问题**（第 129 行用 `Join-Path $ProjectRoot` 生成绝对路径）。
+   影响：WSL/Linux 上 `--phase service` 与 `--phase database` 都跑不起来，**S3-1 与 S3-4 同时受阻**。
+   **临时绕过**：`bash scripts/release.sh --phase service --report-dir <绝对路径>`（本次即用此法取证）。
+   ⚠️ 现有 238 项测试抓不到它——bash 动态车道用的是**假 docker shim**，从不解析真实 compose 配置。
+2. **探针与 backend 就绪之间存在竞态。** `release.sh` 在
+   `BACKEND_BIND_HOST=127.0.0.1 docker compose up -d --no-build backend` 之后**立即**执行探针，
+   中途没有任何等待（`depends_on` 只覆盖 db）。本次实测：backend 容器启动后先做一轮 `uv run`
+   依赖解析（日志含 `Downloading ruff (9.9MiB)` 等），**uvicorn 到 20:52:05 才绑定**，
+   而探针已在其之前发出请求 → `api_reachable` 拿到 `Connection refused` → FAIL-STOP。
+   同机另一次（依赖已暖）实测**仅 2 秒**就绪 ⇒ 该失败随环境冷热漂移，是**不稳定的门禁**。
+3. **本文件 §3 S3-4 的命令写错**：`./scripts/release.sh` 在本仓库会 `Permission denied`
+   （既有 `.sh` 多为 `100644`，只有新增的 `export-images.sh` / `verify_release_package.sh` 带 `755`）
+   → 已在本节同步改为 `bash scripts/release.sh`。
+
+### 8.4 原始证据位置（未入库，属临时采集）
+
+- WSL 侧：`/tmp/epcs-s34/`（`p02_*`、`p03_*` 日志与端口采样）、
+  `reports/release-service-20260922-205154.json`（探针报告原文）
+- 外部观察点：`C:\Users\aster\AppData\Local\Temp\epcs-s34_win.log`、`epcs-s34_win_B.log`
+- 可复现脚本：`p01_preflight.sh`、`p02_runA_fail.sh`、`p03_runB_probe_fail.sh`、`p04_diagnose_reachability.sh`
