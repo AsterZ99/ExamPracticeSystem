@@ -299,7 +299,7 @@ bash scripts/ai_test_env.sh reset   # 停容器 + 只删测试卷 + 重建（全
 | `docs/requirements/AiFoundationProgress.md` | 新增 | 本台账 |
 | `docs/requirements/AiMcpIntegration.md` | 修改 | §18 风险 8（静默排序语义变化） |
 
-### 7.2 本轮待提交
+### 7.2 P0 基础设施（本轮，提交 `5d4a64b`）
 
 | 文件 | 类型 | 说明 |
 |---|---|---|
