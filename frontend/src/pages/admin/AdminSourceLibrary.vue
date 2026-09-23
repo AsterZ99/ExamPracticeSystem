@@ -1,12 +1,22 @@
 <template>
   <div class="source-library-page">
     <h1>AI 资料库</h1>
-    <p class="page-hint">
+    <p v-if="!featureDisabled" class="page-hint">
       上传 PDF / DOCX 作为题库的外部资料。抽取在后台任务里跑，
       <strong>进度全部来自服务端的真实计数</strong>，页面不做假增长。
     </p>
 
-    <div class="toolbar">
+    <!-- 503 + FEATURE_DISABLED 是发布侧的正常回滚态（§14.2），不是故障：
+         数据都还在，把开关打开就恢复，所以这里给说明而不是报错。 -->
+    <el-alert
+      v-if="featureDisabled"
+      type="warning"
+      :closable="false"
+      title="AI 资料库功能未启用"
+      description="服务端返回 FEATURE_DISABLED（AI_SOURCE_ENABLED=false）。资料、版本与分块数据均未删除，把开关置回 true 即可恢复。"
+    />
+
+    <div v-if="!featureDisabled" class="toolbar">
       <el-upload
         :show-file-list="false"
         :http-request="handleUpload"
@@ -366,6 +376,9 @@ const loading = ref(false)
 const uploading = ref(false)
 const busyDocumentId = ref<number | null>(null)
 const polling = ref(false)
+//: 服务端把整块功能关掉了（503 / FEATURE_DISABLED）。这不是错误态，是发布侧的回滚态，
+//: 所以用它切换成"只显示一条说明"的渲染分支，而不是走报错提示。
+const featureDisabled = ref(false)
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
@@ -456,6 +469,14 @@ function formatBytes(size: number): string {
 
 const formatTime = formatBeijingDateTime
 
+function isFeatureDisabled(error: unknown): boolean {
+  // 只认「503 + 结构化 code」这一对，不靠文案匹配。
+  const response = (error as {
+    response?: { status?: number; data?: { detail?: { code?: string } } }
+  })?.response
+  return response?.status === 503 && response?.data?.detail?.code === 'FEATURE_DISABLED'
+}
+
 async function fetchList(silent = false): Promise<void> {
   if (!silent) loading.value = true
   try {
@@ -468,6 +489,18 @@ async function fetchList(silent = false): Promise<void> {
     })
     documents.value = res.data.items
     total.value = res.data.total
+    featureDisabled.value = false
+  } catch (error) {
+    // 开关被关掉时，列表请求是第一个撞上闸门的调用。就地切成"功能未启用"分支，
+    // 并停掉轮询 —— 否则每 2.5 秒就会再撞一次，日志里刷满同一条 503。
+    if (isFeatureDisabled(error)) {
+      featureDisabled.value = true
+      documents.value = []
+      total.value = 0
+      stopPolling()
+      return
+    }
+    throw error
   } finally {
     if (!silent) loading.value = false
   }

@@ -64,6 +64,10 @@ class _ApiTestCase(unittest.TestCase):
         self.root = self._root_context.__enter__()
         self._patchers = [
             patch.object(settings, "SOURCE_STORAGE_ROOT", str(self.root)),
+            # 整块资料库接口挂在 `AI_SOURCE_ENABLED` 闸门后面（§14.2 的应用回滚口径），
+            # 而开关默认是 false。契约测试要验的是**开关打开后**的行为，
+            # 所以在这里打开；"关着就是 503"单独由 FeatureGateTests 验。
+            patch.object(settings, "AI_SOURCE_ENABLED", True),
         ]
         for patcher in self._patchers:
             patcher.start()
@@ -557,6 +561,52 @@ class RouteRegistrationTests(unittest.TestCase):
                     _depends_on(route.dependant, require_admin),
                     f"{route.path} 没有挂 require_admin 依赖",
                 )
+
+    def test_every_endpoint_is_behind_the_source_switch(self) -> None:
+        """§14.2 的回滚口径要求：关掉 `AI_SOURCE_ENABLED` 就该关掉整块功能面。
+
+        闸门是挂在 **router 级** `dependencies` 上的，会并入每一条路由的依赖树；
+        这里仍然逐条断言 —— 以后有人新增端点时若把闸门绕过去，这一条会红。
+        """
+
+        from app.core.features import require_ai_source_enabled
+        from app.main import app
+
+        expected_paths = {path.removeprefix(self.PREFIX) for path, _ in self.EXPECTED}
+        routes = [route for route in _iter_api_routes(app.routes) if route.path in expected_paths]
+        self.assertEqual(len(routes), len(self.EXPECTED), "路由数量与预期接口清单不一致")
+
+        for route in routes:
+            with self.subTest(path=route.path):
+                self.assertTrue(
+                    _depends_on(route.dependant, require_ai_source_enabled),
+                    f"{route.path} 没有挂 require_ai_source_enabled 闸门",
+                )
+
+
+class FeatureGateTests(_ApiTestCase):
+    """§14.2 的「应用回滚通过关闭三个功能开关完成」必须真的成立。
+
+    P1 之前三个开关只是 `config.py` 里的声明、全树无人读取，「关掉开关」实际上
+    什么也没关掉。这一组用例把闸门钉住：关着就是 503 + `FEATURE_DISABLED`。
+    """
+
+    def test_disabled_flag_blocks_the_feature(self) -> None:
+        from app.core.features import require_ai_source_enabled
+
+        with patch.object(settings, "AI_SOURCE_ENABLED", False):
+            with self.assertRaises(HTTPException) as ctx:
+                require_ai_source_enabled()
+
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertEqual(ctx.exception.detail["code"], "FEATURE_DISABLED")
+        self.assertEqual(ctx.exception.detail["context"]["setting"], "AI_SOURCE_ENABLED")
+
+    def test_enabled_flag_opens_the_gate(self) -> None:
+        from app.core.features import require_ai_source_enabled
+
+        # `_ApiTestCase.setUp` 已把开关置 True；闸门通过时不抛异常也不返回值。
+        self.assertIsNone(require_ai_source_enabled())
 
 
 def _iter_api_routes(routes):

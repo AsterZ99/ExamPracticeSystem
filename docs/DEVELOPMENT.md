@@ -5,10 +5,67 @@
 
 ---
 
+## 2026-09-23 AI 资料库 P1 收口：AC-AI-02 实测与功能开关闸门
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。本节把 AC-AI-02 判通过，
+> 并修掉实测中查出的两处「开关形同虚设」。**分支上的 Alembic head 已从 `031` 前进到 `032`。**
+> 台账见 `requirements/AiFoundationProgress.md` §3.12。
+
+- **新增迁移 `032_ai_enable_pgvector_extension.py`**：`create extension if not exists vector`，
+  **`downgrade()` 有意留空**（§14.2：紧急回滚不删 extension）。
+  为什么单开一个 revision 而不并进 `031`：`031` 已推送，**同版本号配不同内容**会让任何
+  已经跑过旧 `031` 的库在 `alembic_version` 上说谎（版本号一致、扩展的实际状态不同），
+  这类静默发散正是本项目最忌讳的。
+- **为什么扩展必须由迁移来建**：§14.2 的口径是「迁移采用 expand-only：新增表、**扩展**和索引」，
+  而 §16.1 的 AC-AI-02 要求应用能在「保留新增表和 extension」的前提下运行。
+  在此之前 `031` 不建扩展，compose、entrypoint 和任何部署脚本也都不建 ——
+  只有 `ai_p0_pgvector_precheck.sh` 与 `ai_migration_drill.sh` 在**验证流程**里手工建，
+  而那句「预装扩展」恰好把「迁移到底建不建扩展」这个真问题**遮住了**。
+  演练脚本已相应改为「先确认没有扩展、再由迁移建出」，判据 b 由此实测的正是
+  `032` 的空操作降级不会把扩展带走。
+- **⚠️ 新增发布顺序约束**：`032` 要求底座已带 pgvector 制品（§14.2 的
+  `epcs-postgres-pgvector:16-alpine-0.8.6`，**尚未接线到 compose**）。所以「换镜像」与
+  「跑 AI 迁移」必须同批发布，且**先换镜像、后跑迁移**；在此之前 `032` 只应出现在
+  隔离测试库与未来的候选环境上。
+- **功能开关闸门 `app/core/features.py`**：`AI_SOURCE_ENABLED=false` 时资料库整块接口返回
+  **503 + `FEATURE_DISABLED`**（`context.setting` 指明是哪个开关）。
+  闸门挂在 **router 级 `dependencies`** 上，因此是逐请求判定的 —— 测试里改 `settings` 立刻生效，
+  不需要重新导入模块。**为什么不选「按开关决定要不要注册路由」**：路由保持注册可以让
+  OpenAPI 里仍看得到该功能存在（运维能分辨「有但被关了」而不是「这个版本没有」），
+  前端也能拿到结构化 code 做降级。**为什么用 503 而不是 403**：403 说的是「你没有权限」，
+  而这里与调用者身份无关，是服务端把功能面关掉了。
+- **实测到的依赖顺序**：router 级依赖排在路由级之前，所以**未认证**请求也会先撞闸门拿到 503，
+  而不是先被鉴权拒成 401。不泄露任何数据，但反直觉，已写进 `features.py` 的文档串。
+- **前端同步降级** `AdminSourceLibrary.vue`：识别 `503 / FEATURE_DISABLED` 后改为渲染一条
+  「功能未启用」说明并**停掉轮询**（否则每 2.5 秒再撞一次），而不是当报错弹窗。
+- **AC-AI-02 实测脚本 `scripts/ai_switch_off_smoke.sh`**：全新空库上让应用**自己的 lifespan**
+  把迁移跑到 head，三个开关全程 `false`，断言健康检查、管理员登录与强制改密、用户/题库/公告健康
+  全部可用，且五张 AI 表与 `vector` 扩展在运行结束后仍在（判据甲）；再断言关掉开关时 5 条 AI 路径
+  全部 503 + `FEATURE_DISABLED`（判据乙）。脚本自带隔离库身份守卫、临时原文根与生产隔离自检。
+
+**门禁（本轮实测）**
+
+| 车道 | 结果 |
+|---|---|
+| 迁移演练 `ai_migration_drill.sh` | **DRILL PASSED**（head `032`、`vector 0.8.6` 由迁移建出、判据 a/b/c/d 全通过） |
+| AC-AI-02 烟测 `ai_switch_off_smoke.sh` | **SMOKE PASSED**（判据甲、乙均通过） |
+| `pytest`（默认） | **387 passed / 40 skipped / 117 subtests** |
+| `pytest`（注入隔离测试库） | **404 passed / 23 skipped / 125 subtests** |
+| `pytest tests/ai`（含真库） | **160 passed / 28 subtests** |
+| `unittest discover` | **Ran 423 — OK (skipped=21)** |
+| `ruff check app tests ../scripts` / `compileall` | `All checks passed!` / rc 0 |
+| 前端 `type-check` / `test` / `build` | vue-tsc 退出 0 / **89 passed** / 构建成功 |
+
+- **生产影响为零**：未接线 pgvector 镜像到 compose、未动 `exampracticesystem_pgdata`、
+  未改 `main`（仍 `f6b47cd`）、未启用任何 AI 开关。
+
+---
+
 ## 2026-09-23 AI 资料库 P1：抽取、分块、任务队列、REST API 与进度页
 
 > 本节同属分支 `feature/ai-foundation`，**不进入发布候选**：`main` 的 R11-S3 冻结项未动，
-> 但**分支上的 Alembic head 已从 `030` 前进到 `031`**。合回 `main` 前必须先完成 R11-S3
+> 但**分支上的 Alembic head 已从 `030` 前进到 `031`**（次节的 `032` 又把它推到 `032`，
+> 涉及当前 head 的说法**以次节为准**）。合回 `main` 前必须先完成 R11-S3
 > 外部验收并重新导出发布包。施工台账见 `requirements/AiFoundationProgress.md` §3.11。
 
 - **迁移 `031_ai_source_library.py`**：建出 `source_documents` / `source_document_versions` /

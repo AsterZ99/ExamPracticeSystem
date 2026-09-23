@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.features import require_ai_source_enabled
 from app.core.security import require_admin
 from app.models.ai_job import AI_JOB_ACTIVE_STATUSES, AiJob
 from app.models.bank_source_version import BankSourceVersion
@@ -60,7 +61,12 @@ from app.services.upload_limits import (
     upload_http_exception,
 )
 
-router = APIRouter(tags=["source-documents"])
+# 整块接口挂在 `AI_SOURCE_ENABLED` 闸门后面（§14.2：应用回滚靠关开关完成）。
+# 这里是 **router 级** dependencies，会并入每一条路由的依赖树，所以逐端点再写一遍是多余的。
+router = APIRouter(
+    tags=["source-documents"],
+    dependencies=[Depends(require_ai_source_enabled)],
+)
 
 #: 预览摘要长度：够在前端列表里辨认这一块是什么，又不会把正文整段吐出去。
 CHUNK_PREVIEW_CHARS = 120

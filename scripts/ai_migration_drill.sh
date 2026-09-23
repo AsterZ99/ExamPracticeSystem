@@ -60,11 +60,13 @@ echo "  url_host=127.0.0.1  db=$(ddl 'select current_database();')"
 echo "  server=$(ddl 'select version();')"
 echo "  collation_actual=$(ddl "select coalesce(pg_database_collation_actual_version(oid),'NULL') from pg_database where datname = current_database();")"
 
-log "2. 预装扩展（模拟 P1 迁移将要做的 create extension）"
-ddl "create extension if not exists vector;"
-EXT_BEFORE="$(ddl "select extversion from pg_extension where extname = 'vector';" | tr -d '[:space:]')"
-[ -n "$EXT_BEFORE" ] || bad "vector 扩展没装上"
-ok "vector 扩展已就绪，版本 $EXT_BEFORE"
+log "2. 全新库上确认尚无 vector 扩展（扩展的创建者是迁移，不是脚本预装）"
+# P0 时期这里是"脚本手工预装扩展，模拟迁移将来会做的事"。P1 的 032 落地之后，
+# 手工预装会**遮住**真问题：它让"迁移到底建不建扩展"永远测不到。
+# 所以改成先确认没有，再让迁移自己建。
+EXT_BEFORE="$(ddl "select coalesce((select extversion from pg_extension where extname = 'vector'),'NONE');" | tr -d '[:space:]')"
+[ "$EXT_BEFORE" = "NONE" ] || bad "全新空库上竟已存在 vector 扩展（$EXT_BEFORE）；演练前提不成立"
+ok "全新库确认无 vector 扩展，扩展将由迁移建出"
 
 log "3. 全新库从空跑到 head（AC-AI-01 的「完成 upgrade」）"
 HEAD_REV="$(run_alembic heads | grep -E '^[0-9a-f]+ ' | head -1 | cut -d' ' -f1)"
@@ -75,6 +77,9 @@ printf '%s\n' "$UPGRADE_OUT" | tail -5 | sed 's/^/    /'
 AFTER_UPGRADE="$(current_rev)"
 [ "$AFTER_UPGRADE" = "$HEAD_REV" ] || bad "upgrade 后版本是 $AFTER_UPGRADE，期望 $HEAD_REV"
 ok "空库 upgrade head 成功，版本 = $AFTER_UPGRADE"
+EXT_AFTER_UP="$(ddl "select coalesce((select extversion from pg_extension where extname = 'vector'),'NONE');" | tr -d '[:space:]')"
+[ "$EXT_AFTER_UP" != "NONE" ] || bad "upgrade head 之后 vector 扩展仍不存在，说明迁移没有建扩展（§14.2）"
+ok "迁移已建出 vector 扩展，版本 $EXT_AFTER_UP"
 TABLES="$(ddl "select count(*) from information_schema.tables where table_schema = 'public';" | tr -d '[:space:]')"
 ok "public schema 建出 $TABLES 张表"
 
@@ -92,9 +97,11 @@ AFTER_DOWNGRADE="$(current_rev)"
 [ "$AFTER_DOWNGRADE" != "$HEAD_REV" ] || bad "downgrade -1 之后版本仍是 head（$HEAD_REV），降级没生效"
 ok "downgrade -1 成功：$HEAD_REV -> $AFTER_DOWNGRADE"
 
-EXT_AFTER_DOWN="$(ddl "select extversion from pg_extension where extname = 'vector';" | tr -d '[:space:]')"
-[ "$EXT_AFTER_DOWN" = "$EXT_BEFORE" ] || bad "downgrade 之后 vector 扩展变了（$EXT_BEFORE -> $EXT_AFTER_DOWN），违反 §14.2 判据 b"
-ok "判据 b：downgrade 未删除 extension（仍为 $EXT_AFTER_DOWN）"
+EXT_AFTER_DOWN="$(ddl "select coalesce((select extversion from pg_extension where extname = 'vector'),'NONE');" | tr -d '[:space:]')"
+[ "$EXT_AFTER_DOWN" = "$EXT_AFTER_UP" ] || bad "downgrade 之后 vector 扩展变了（$EXT_AFTER_UP -> $EXT_AFTER_DOWN），违反 §14.2 判据 b"
+# 最新一步正是 032 的 downgrade，而 032 的 downgrade 是**有意留空**的（§14.2：回滚不删扩展），
+# 所以这一条实测的就是"空操作 downgrade 不会顺手把扩展带走"。
+ok "判据 b：downgrade 未删除 extension（仍为 $EXT_AFTER_DOWN；032 的 downgrade 是空操作）"
 
 SENT_AFTER_DOWN="$(ddl "select count(*) from $SENTINEL_TABLE;" | tr -d '[:space:]')"
 [ "$SENT_AFTER_DOWN" = "$SENT_BEFORE" ] || bad "downgrade 破坏了无关数据（哨兵 $SENT_BEFORE -> $SENT_AFTER_DOWN），违反判据 c"
@@ -116,7 +123,7 @@ ok "已删除 $SENTINEL_TABLE"
 
 log "演练结论"
 echo "  隔离库       : exam_system_ai_test @127.0.0.1"
-echo "  vector 扩展  : $EXT_BEFORE"
+echo "  vector 扩展  : $EXT_AFTER_UP"
 echo "  head         : $HEAD_REV（空库 upgrade ✓ / downgrade -1 ✓ / 再 upgrade ✓）"
 echo "  public 表数  : $TABLES"
 echo "  判据 a/b/c/d : 全部通过"

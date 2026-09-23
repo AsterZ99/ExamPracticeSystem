@@ -1,8 +1,8 @@
 # AI 基础建设施工进度
 
-> - 文档状态：**P0 已完成**（AC-AI-01 前半句 ✅、AC-AI-03 ✅、AC-AI-02 待 P1）；
->   生产 db 底座**已选型并验证**（§3.10、§5.1）
-> - 施工分支：`feature/ai-foundation`（自 `main@f6b47cd` 切出，当前 HEAD `1e058e0`）
+> - 文档状态：**P0 与 P1 已完成**（AC-AI-01 前半句 ✅、AC-AI-02 ✅、AC-AI-03 ✅、
+>   AC-AI-04～08 ✅）；生产 db 底座**已选型并验证**（§3.10、§5.1）
+> - 施工分支：`feature/ai-foundation`（自 `main@f6b47cd` 切出；本轮之前的提交是 `a515772`）
 > - 施工基线：`AiMcpIntegration.md`（本文件只记录**实际做了什么、实测到什么**）
 > - 最后更新：2026-09-23
 
@@ -351,12 +351,52 @@ builder 在 `postgres:16-alpine` 里编译 pgvector 0.8.6，final 用**同一个
 
 ---
 
+### 3.12 AC-AI-02 收口：关着开关跑一遍，并修掉两处「开关形同虚设」
+
+**做了什么**
+
+1. 新增 `scripts/ai_switch_off_smoke.sh`：在**全新空库**上让应用**自己的 lifespan**
+   把迁移跑到 head，三个开关全程 `false`，然后断言健康检查、管理员登录与强制改密、
+   用户/题库/公告健康等主流程全部可用，且五张 AI 表与 `vector` 扩展在运行结束后仍然存在。
+2. 新增迁移 `032_ai_enable_pgvector_extension.py`：`CREATE EXTENSION IF NOT EXISTS vector`；
+   **`downgrade()` 有意留空**（§14.2：回滚不删 extension）。
+3. 新增 `app/core/features.py`：把 `AI_SOURCE_ENABLED` 接到资料库路由的
+   **router 级 `dependencies`** 上，关掉即整块接口 503 + `FEATURE_DISABLED`。
+4. 前端页面识别 `503 / FEATURE_DISABLED`，切换成一条说明而不是报错弹窗，并停掉轮询
+   （否则每 2.5 秒再撞一次，日志里刷满同一条 503）。
+
+**为什么这轮才发现两处真问题**（都不是测试写法问题，是口径没落地）：
+
+| 问题 | 事实 | 后果 |
+|---|---|---|
+| 扩展**无人负责创建** | `031` 不含 `create extension`；compose、entrypoint、任何部署脚本里也没有；只有 `ai_p0_pgvector_precheck.sh` 与 `ai_migration_drill.sh` 在**验证流程**里手工建 | §14.2 把扩展的创建者**指派给迁移**（「新增表、**扩展**和索引」），而 AC-AI-02 的前提正是扩展在位。此前演练里那句「预装扩展」把这个缺口**遮住了**：手工建过之后，「迁移到底建不建扩展」就永远测不到。P2 的向量列与 hnsw 索引会直接撞上它 |
+| 三个开关**零处读取** | `config.py` 有字段、compose 与 `.env.example` 有口径，但 `backend/app` 全树**没有任何一处读它们**，且 `source_documents.router` 是无条件注册的 | §14.2 说「应用回滚通过关闭三个功能开关完成」，实际关掉开关什么也没关：资料库接口照常可上传、可抽取。AC-AI-02 的**字面**仍成立，但机制是空的 |
+
+**实测到什么**
+
+| 验证项 | 命令 | 结果 |
+|---|---|---|
+| 关开关跑应用 | `bash scripts/ai_switch_off_smoke.sh` | **SMOKE PASSED** —— 空库 `NONE` → `032`，`vector 0.8.6` 由迁移建出，五张表俱在，public 表 0 → 24；登录/改密/用户/题库/公告健康全 200；5 条 AI 路径全部 **503 + `FEATURE_DISABLED`**；`openapi.json` 仍列出 8 条 AI 路径（功能面在、被闸门拦着） |
+| 迁移演练（含 032 的空操作降级） | `bash scripts/ai_migration_drill.sh` | **DRILL PASSED**：head `032`，判据 a/b/c/d 全通过；其中判据 b 实测的正是「032 的空操作 downgrade 没有把扩展带走」 |
+| 契约测试 | `pytest tests/ai/test_source_documents_api.py` | **39 passed**（含新增 `FeatureGateTests`，以及"每条路由都挂了闸门"的逐条断言） |
+
+**测得的一个顺序事实**：router 级 `dependencies` 排在路由级依赖之前，所以**未认证**请求也会
+先撞闸门拿到 503，而不是先被鉴权拒成 401。这**不泄露任何数据**（该功能存在与否在 §19 里是公开的），
+但它是个反直觉的行为，已写进 `features.py` 的文档串，免得下一个人靠猜。
+
+**本轮的生产影响仍然是零。** 未把 pgvector 镜像接线到 compose、未动 `exampracticesystem_pgdata`、
+未改 `main`、未启用任何开关。⚠️ 但 `032` 引入了一条**发布顺序约束**：它要求底座已带 pgvector 制品，
+所以「换镜像」与「跑 AI 迁移」必须同批发布，且**先换镜像、后跑迁移**；在此之前 `032`
+只应出现在隔离测试库与未来的候选环境上。
+
+---
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
 |---|---|---|
-| AC-AI-01 | 隔离 PostgreSQL 16 可启用 pgvector 并完成 upgrade；现有题目和成绩数据不变化 | **前半句 ✅**（§3.5：空库 upgrade 到 `030`，§3.11 起为 `031`）。**后半句未验**：「现有数据不变化」需要真实数据副本 ⇒ 待 S3-1 的线上 014 副本 |
-| AC-AI-02 | 应用关闭 AI 功能开关后可在保留新增表和 extension 的情况下运行 | **已具备可验条件，尚未判通过**：P1 产出了首个 AI 迁移（`031`，五张新表），开关默认全 `false`，且 §3.11 的 `014 → head` 车道已证明这五张表能在生产基线上建出来并保住既有数据。**还缺一步「关着开关跑应用」的实测**，见 §9.1 |
+| AC-AI-01 | 隔离 PostgreSQL 16 可启用 pgvector 并完成 upgrade；现有题目和成绩数据不变化 | **前半句 ✅**（§3.5：空库 upgrade 到 `030`；§3.11 起为 `031`，§3.12 起为 `032`，且扩展自 `032` 起**由迁移建出**）。**后半句未验**：「现有数据不变化」需要真实数据副本 ⇒ 待 S3-1 的线上 014 副本 |
+| AC-AI-02 | 应用关闭 AI 功能开关后可在保留新增表和 extension 的情况下运行 | **✅**（§3.12）：三个开关全 `false` 起应用、由其 lifespan 跑到 head，主流程全部可用，五张新表与 `vector` 扩展保留；并且关掉 `AI_SOURCE_ENABLED` 时资料库整块接口 503 + `FEATURE_DISABLED` —— §14.2 的「应用回滚靠关开关完成」由此**真的成立** |
 | AC-AI-03 | 测试环境无法连接生产数据库或生产原文目录 | **✅**：生产库未发布到宿主、测试库在独立 compose 网络与独立卷内、守卫在连接前就拒绝非回环/非测试库名目标；生产原文目录由 `check_storage_root` 拒绝（含父目录与 `/data/` 容器路径）。**残余**：守卫由脚本入口与测试调用，本仓库无 CI 强制 |
 | AC-AI-04 | 管理员上传合法 PDF/DOCX 后获得 document/version 和 job ID | **✅**：`test_source_documents_api.py::UploadEndpointTests` + 真库冒烟 §3.11 |
 | AC-AI-05 | 超限、伪造 MIME、损坏文件、ZIP 炸弹和无文本资料返回结构化 413/422 | **✅**：五类负路径逐条断言状态码 + `{code,message,context}`，并额外断言**不落任何行**（`_assert_nothing_persisted`）；判定点分工见 §11.1 |
@@ -496,6 +536,23 @@ bash scripts/ai_test_env.sh reset   # 停容器 + 只删测试卷 + 重建（全
 
 ---
 
+### 7.5 AC-AI-02 收口（本轮）
+
+| 文件 | 类型 | 说明 |
+|---|---|---|
+| `backend/alembic/versions/032_ai_enable_pgvector_extension.py` | 新增 | `create extension if not exists vector`；**`downgrade()` 有意留空**（§14.2）；单独开 revision 而不并进 `031`，避免同版本号不同内容让已建库「说谎」 |
+| `backend/app/core/features.py` | 新增 | AI 功能开关的应用层闸门：503 + `FEATURE_DISABLED`，附「为何用依赖层而非不注册路由」「为何 503 而非 403」的取舍说明 |
+| `backend/app/api/v1/source_documents.py` | 修改 | 路由挂上 router 级 `dependencies=[Depends(require_ai_source_enabled)]` |
+| `backend/tests/ai/test_source_documents_api.py` | 修改 | `setUp` 打开 `AI_SOURCE_ENABLED`；新增 `FeatureGateTests`；新增「每条路由都挂了闸门」的逐条断言 |
+| `frontend/src/pages/admin/AdminSourceLibrary.vue` | 修改 | 识别 `503 / FEATURE_DISABLED`，改渲染一条说明并停轮询，不再当报错弹窗 |
+| `scripts/ai_switch_off_smoke.sh` | 新增 | **AC-AI-02 的可重放实测**：空库 + 开关全 `false` 起应用，验主流程、表与扩展保留、闸门拦截 |
+| `scripts/ai_migration_drill.sh` | 修改 | 去掉「手工预装扩展」——它会把「迁移到底建不建扩展」遮住；改为先确认没有、再由迁移建出，并让判据 b 实测 `032` 的空操作降级不删扩展 |
+| `docs/requirements/AiMcpIntegration.md` | 修改 | §14.2 标注扩展的创建者已落到迁移、§16.1 的 AC-AI-02 判通过、§19 状态、§20 变更记录 |
+| `docs/DEVELOPMENT.md` | 修改 | 新增本轮的迁移、闸门、实测口径与发布顺序约束 |
+| `docs/requirements/AiFoundationProgress.md` | 修改 | 新增 §3.12、§7.5，改写 §4 的 AC-AI-01/02 行、§9.1 与 §9.2 |
+
+---
+
 ## 8. 证据位置与复现命令
 
 ### 8.1 复现
@@ -510,6 +567,10 @@ bash scripts/ai_test_env.sh down
 
 # 迁移与降级演练（自带 reset，会自动重建全新空库）
 bash scripts/ai_migration_drill.sh
+
+# AC-AI-02 实测：开关全 false 起应用，验主流程、表/扩展保留、闸门拦截
+# （自带 reset；会占用 127.0.0.1:18080，可用 AI_SMOKE_PORT 覆盖）
+bash scripts/ai_switch_off_smoke.sh
 
 # AI 测试包：默认 27 项通过 / 8 项跳过；注入环境后 35 项全过
 cd backend
@@ -579,7 +640,7 @@ bash scripts/pg_base_image_ab.sh
 | 项 | 前置 / 状态 |
 |---|---|
 | AC-AI-01 后半句「现有题目和成绩数据不变化」 | S3-1 拿到线上 014 备份副本后，在 §3.1 的同一套流程上补证 |
-| AC-AI-02「关开关后仍可运行」 | **前置已满足**（`031` 已建出五张表）；还差在分支的隔离 compose 上"关着开关跑一遍"的实测 |
+| AC-AI-02「关开关后仍可运行」 | **已完成**（§3.12）：`scripts/ai_switch_off_smoke.sh` 通过 —— 开关全 `false` 起应用、主流程可用、表与扩展保留，且关掉 `AI_SOURCE_ENABLED` 时资料库整块接口确实被拦住 |
 | ~~生产 db 底座选型~~ | **已完成**（§3.10、§5.1）：选定「自建 Alpine 等效镜像」并以 A/B 证明排序语义一致 |
 | 等效镜像**接线到 compose** | 属**发布变更**，与 AI 迁移一起、在 R11-S3 之后走；届时需在真实副本上复跑 A/B |
 | S3-1 真实副本上的 A/B 复跑 | 拿到线上 014 副本后跑 `scripts/pg_base_image_ab.sh`（合成数据只能证语义等价） |
@@ -589,14 +650,14 @@ bash scripts/pg_base_image_ab.sh
 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` /
 `ai_jobs` 五张表、安全文件存储、PDF/DOCX 抽取、分块、管理侧 REST API 与真实进度页 ——
 对应 AC-AI-04～08，**均已实现并有自动化测试**（§3.11）。P1 产出了首个 AI 迁移
-（`031`），AC-AI-02 由此具备可验条件。
+（`031`），并由 §3.12 的收入补齐了 `032`（建 `vector` 扩展）与功能开关闸门，
+**AC-AI-02 至此判通过**。
 
 P1 之后仍未做（有明确前置，不是"忘了做"）：
 
 | 项 | 前置 / 说明 |
 |---|---|
-| AC-AI-02 的「关着开关跑应用」实测 | 可在分支的隔离 compose 上做：建 `031` 后把三个开关保持 `false` 跑一遍健康检查与主流程。**本轮未做** |
-| 等效镜像接线到 compose | 属**发布变更**，与 AI 迁移一起、在 R11-S3 之后走 |
+| 等效镜像接线到 compose | 属**发布变更**，与 AI 迁移一起、在 R11-S3 之后走。⚠️ `032` 已把它变成**硬前置**：`032` 需要底座自带 pgvector 制品，换镜像必须与 AI 迁移同批且**先换镜像** |
 | `frontend/e2e/` 的核心业务用例 | 沿用既有缺口（Q27），P1 只补了组件/契约级测试 |
 | `source_access_log` / `mcp_tokens` / `chunk_embeddings` 等表 | 属 P2 及以后 |
 

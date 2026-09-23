@@ -672,7 +672,18 @@ MCP 连接信息只需在 Agent 客户端配置一次。日常提示词：
   验证脚本 `scripts/pg_base_image_ab.sh`，实测记录见台账 §3.10。**尚未接线到 compose。**
 - 发布前在数据库副本验证现有 pgdata 升级启动、`CREATE EXTENSION vector`、迁移、回填和回滚应用兼容性。
 - 迁移采用 expand-only：新增表、扩展和索引，不修改现有题目/成绩表语义。
+  **（2026-09-23 落地）** 扩展的创建者已落到迁移上：`032` 执行
+  `create extension if not exists vector`，其 `downgrade()` **有意留空**。
+  在此之前 `031` 并不建扩展，compose / entrypoint / 任何部署脚本也都没人建 ——
+  只有 `ai_p0_pgvector_precheck.sh` 与 `ai_migration_drill.sh` 在**验证流程**里手工建，
+  而那恰好会把「迁移到底建不建扩展」这个真问题遮住。⚠️ 由此产生一条**发布顺序约束**：
+  `032` 要求底座已带 pgvector 制品，所以「换镜像」与「跑 AI 迁移」必须同批发布，
+  且**先换镜像、后跑迁移**。
 - 应用回滚通过关闭三个功能开关完成；不在紧急回滚中删除 extension、资料或向量表。
+  **（2026-09-23 落地）** `AI_SOURCE_ENABLED` 已接到资料库路由的 router 级依赖
+  （`app/core/features.py`），关掉即整块接口 503 + `FEATURE_DISABLED`，
+  而表、扩展与已存原文一律原样保留。此前三个开关在 `backend/app` 全树**零处被读**，
+  「关掉开关」实际上什么也没关掉。
 
 ### 14.3 文件备份
 
@@ -855,7 +866,7 @@ pnpm run type-check
 |---|---|---|
 | 产品与架构决策 | 已完成 | 确定外部 Agent、系统 Embedding、MCP 暂存建议和人工审核 |
 | 有/无原文能力边界 | 已完成 | 无原文可纠错但禁止事实性修改和解析生成 |
-| 数据模型与接口契约 | **P1 已落地（资料库部分）** | 迁移 `031` 建出 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表；§11.1 的资料库接口与 §11.2 的「AI 资料库」页面已实现；MCP 令牌与 AI 审核接口仍为规划 |
+| 数据模型与接口契约 | **P1 已落地（资料库部分）** | 迁移 `031` 建出 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表；`032` 建出 `vector` 扩展（§14.2 要求迁移负责扩展）。§11.1 的资料库接口与 §11.2 的「AI 资料库」页面已实现；MCP 令牌与 AI 审核接口仍为规划 |
 | llama.cpp 与 pgvector | P0 环境就绪，**功能未施工** | pgvector `0.8.6` 测试环境、`halfvec`/`hnsw` 前置与迁移演练已实测（台账 §3.2～3.6）；llama.cpp 服务地址与**实测**维度待外部提供，故 AC-AI-09 未通过。生产底座已选型为自建等效镜像（§14.2） |
 | 资料库与文本抽取 | **P1 已实现** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的实现与自动化测试均已落地（台账 §3.11） |
 | MCP 服务 | 未施工 | 计划使用远程 Streamable HTTP 和独立 scoped token |
@@ -878,8 +889,19 @@ pnpm run type-check
 > 任务队列、资料库 REST API 与「AI 资料库」页面）。分支上的 Alembic head 已是 `031`，
 > 该迁移**已自动进入** §17 的 `014 → head` 迁移车道，所以 AC-AI-02 由此具备可验条件。
 > 实测与门禁基线见台账 §3.11。**仍未接线到 compose、仍未合并回 `main`。**
+> 2026-09-23 同日：**AC-AI-02 判通过，并修掉两处「开关形同虚设」**（台账 §3.12）。
+> 实测方式：新增 `scripts/ai_switch_off_smoke.sh`，在全新空库上让应用**自己的 lifespan**
+> 跑到 head（三个开关全程 `false`），断言主流程可用、五张表与 `vector` 扩展保留。
+> 过程中查出两个此前被遮住的真问题：**(1)** 扩展其实**无人负责创建** —— `031` 不建，
+> 部署路径上也没人建，只有验证脚本在手工建（那句「预装扩展」把缺口遮住了）；
+> 已补迁移 `032`，并把演练改成"先确认没有、再由迁移建出"。
+> **(2)** 三个开关在 `backend/app` 全树**零处被读**，路由无条件注册 ——
+> §14.2 的「应用回滚靠关开关完成」机制上是空的；已补 `app/core/features.py`
+> 闸门（503 + `FEATURE_DISABLED`），前端同步降级成一条说明。
+> ⚠️ `032` 引入一条**发布顺序约束**：换 pgvector 镜像必须与 AI 迁移同批且**先换镜像**。
 
-当前结论：**P0 与 P1 已完成，P2 及以后的业务功能未实现；三个功能开关保持 `false`，
+当前结论：**P0 与 P1 已完成且 AC-AI-01 前半句、AC-AI-02、AC-AI-03、AC-AI-04～08
+均已通过；P2 及以后的业务功能未实现。三个功能开关保持 `false`，
 不得在未完成对应 AC 前启用生产开关。资料库相关代码只在 `feature/ai-foundation` 分支上。**
 
 ---
@@ -927,6 +949,28 @@ pnpm run type-check
     `unittest discover` 418 OK（21 skipped）、`ruff check app tests ../scripts` 全绿、
     前端 `vue-tsc` 退出 0、`vitest` 89 passed、`vite build` 成功。基线对比见台账 §3.11。
   - **仍未做**：compose 仍引用原 `postgres:16-alpine`（接线属发布变更）；未合并回 `main`。
+- **AC-AI-02 判通过：关着开关跑一遍，并修掉两处「开关形同虚设」**（台账 §3.12）：
+  - 新增 `scripts/ai_switch_off_smoke.sh`：全新空库 + 三个开关全 `false` 起应用，
+    由应用**自己的 lifespan** 跑到 head；断言健康检查、管理员登录与强制改密、
+    用户/题库/公告健康全部可用，且五张 AI 表与 `vector` 扩展在运行结束后仍在。
+    **SMOKE PASSED**。
+  - 新增迁移 `032_ai_enable_pgvector_extension.py`：`create extension if not exists vector`；
+    `downgrade()` **有意留空**（§14.2：回滚不删 extension）。单开 revision 而不并进 `031` ——
+    `031` 已推送，同版本号配不同内容会让已建库的 `alembic_version` 说谎。
+  - 新增 `app/core/features.py`：`AI_SOURCE_ENABLED` 接到资料库路由的 **router 级依赖**，
+    关掉即整块接口 503 + `FEATURE_DISABLED`；前端页面同步降级成一条说明并停掉轮询。
+  - 修掉两个此前被遮住的真问题：**(1) 扩展无人负责创建** —— `031` 不建、compose/entrypoint/部署脚本
+    也都不建，只有验证脚本在手工建，而演练里那句「预装扩展」恰好把「迁移到底建不建扩展」
+    这个真问题遮住了；**(2) 三个开关在 `backend/app` 全树零处被读**，路由又是无条件注册的，
+    于是 §14.2 的「应用回滚靠关开关完成」在机制上是空的。`ai_migration_drill.sh` 相应改为
+    「先确认没有扩展、再由迁移建出」，判据 b 由此实测的正是 `032` 的空操作降级不会删掉扩展。
+  - 门禁：`pytest` **387 passed / 40 skipped**（注入隔离库后 **404 / 23**）、
+    `pytest tests/ai` **160 passed**、`unittest discover` **423 OK（21 skipped）**、
+    `ruff check app tests ../scripts` 全绿、`compileall` rc 0；前端 `vue-tsc` 退出 0、
+    `vitest` **89 passed**、`vite build` 成功。迁移演练 **DRILL PASSED**（head `032`）。
+    （本段数字取代上一段 P1 条目里的旧计数。）
+  - ⚠️ 由此新增一条**发布顺序约束**：`032` 要求底座已带 pgvector 制品，所以「换镜像」必须与
+    AI 迁移同批发布且**先换镜像**。compose 仍未接线、仍未合并回 `main`，生产三个开关保持 `false`。
 
 ### 2026-09-22
 
