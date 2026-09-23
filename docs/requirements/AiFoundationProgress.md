@@ -1,6 +1,7 @@
 # AI 基础建设施工进度
 
-> - 文档状态：**P0 已完成**（AC-AI-01 前半句 ✅、AC-AI-03 ✅、AC-AI-02 待 P1）
+> - 文档状态：**P0 已完成**（AC-AI-01 前半句 ✅、AC-AI-03 ✅、AC-AI-02 待 P1）；
+>   生产 db 底座**已选型并验证**（§3.10、§5.1）
 > - 施工分支：`feature/ai-foundation`（自 `main@f6b47cd` 切出，当前 HEAD `1e058e0`）
 > - 施工基线：`AiMcpIntegration.md`（本文件只记录**实际做了什么、实测到什么**）
 > - 最后更新：2026-09-23
@@ -232,6 +233,61 @@ skipped 31 = 23 + 8，注入后回落到 23。
 
 ---
 
+### 3.10 生产底座选型：自建 Alpine 等效 pgvector 镜像（2026-09-23）
+
+§3.3 的结论是「换到 glibc 底座会**静默**改变文本排序语义」。既然不能换底座，
+就让 pgvector **长在原来的底座上**：`docker/pgvector-pg16-alpine/` 走多阶段构建，
+builder 在 `postgres:16-alpine` 里编译 pgvector 0.8.6，final 用**同一个**镜像、只拷产物。
+
+| 项 | 值 |
+|---|---|
+| 镜像 tag | `epcs-postgres-pgvector:16-alpine-0.8.6` |
+| 镜像 ID | `sha256:4853d463…`（**跨构建恒定**，见下） |
+| 底座 | `postgres@sha256:721873c3…`（与生产 `postgres:16-alpine` 同一摘要） |
+| PostgreSQL | 16.15 on `x86_64-pc-linux-musl` |
+| pgvector | 0.8.6（源码 tarball sha256 `10bf9938…` 固定） |
+| 体积 | **420MB，与底座完全相同**（官方 Debian 版 pgvector 是 621MB） |
+| 编译工具残留 | 无（多阶段，final 里没有 gcc / make / clang） |
+
+底座是 `--with-llvm` 编的，所以 builder 里额外装了 `clang21` + `llvm21-dev`，否则 PGXS
+不产 bitcode、会与官方镜像产生差异；实测 bitcode 已按 PG 约定装到 `lib/postgresql/bitcode/vector/src/`。
+
+**A/B 对照**（`scripts/pg_base_image_ab.sh`，源库全程只读）：取一份 `pg_basebackup`
+一致性副本 → 分别挂给「生产底座镜像」和「候选镜像」两个隔离实例 → 两边建**完全相同**的
+文本数据与 btree 索引 → 逐项比对：
+
+| 对照项 | 生产底座 | 候选镜像 | 源库 |
+|---|---|---|---|
+| `a<B / Z<a / A<a / ä<z / _<a / 1<9` | false/true/true/false/true/true | 同上 | 同上 |
+| `datcollate / datctype` | en_US.utf8 / en_US.utf8 | 同上 | 同上 |
+| `datcollversion / actual` | NULL / NULL | NULL / NULL | NULL / NULL |
+| `ORDER BY t` | `-,1,A,AB,B,Z,_,a,ab,z,Ö,ß,ä` | 完全相同 | — |
+| `t > 'M'` / `t between 'A' and 'z'` | 一致 | 一致 | — |
+| **索引路径 vs 顺序扫描** | 一致 | 一致 | — |
+| public 表数 / `alembic_version` | 20 / `030` | 20 / `030` | `030` |
+
+⇒ **三方排序语义一致**，换底座的风险被**消除**（不是"迁就着用"，是让语义根本没变）。
+其中 `index_vs_seqscan=一致` 最关键 —— 它正是「换底座后文本索引静默漏行」那个风险点。
+同时确认 `vector 0.8.6` 可用、`halfvec` 与 `hnsw` 都在。
+
+**可复现性上有个坑**：BuildKit 默认会额外导出一个 attestation manifest（内含**构建时间戳**），
+而 `docker image inspect .Id` 报的正是 manifest list 摘要 ⇒ 即使所有层都命中缓存、
+文件系统逐字节相同，**每次构建的 `.Id` 都不一样**。实测：两次构建的
+`exporting manifest` 与 `config` 摘要完全一致（`4853d463…` / `4960a7a8…`），
+但 `.Id` 从 `e26e7bd7…` 变成了 `5bd44e48…`。本项目发布链要按「镜像 ID + baked commit」
+双比对，一个会漂的 ID 会直接毁掉可复现性，故构建时加 `--provenance=false`：
+现在 `.Id == 平台 manifest 摘要`，连续两次构建实测恒定为
+`sha256:4853d463fa1fd377527a8de82cb6c441142188e8b474be8da5efc55c2e91bb49`。
+
+⚠️ **本次改变了什么 / 没改变什么**：只新增了一个**未被任何 compose 引用**的镜像。
+`docker-compose.yml`、运行中的 db 容器、`exampracticesystem_pgdata` 全部未动
+（A/B 脚本结尾自检容器列表逐字符一致）。回滚 = `docker image rm` 掉它，别处什么都不用做。
+
+⚠️ **保留项**：A/B 用的是**合成文本数据**（源库是空库），它证明的是「排序/索引语义等价」，
+**不是**「生产数据量下的表现」。S3-1 拿到线上 014 真实副本后，必须在同一脚本上再跑一次。
+
+---
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -242,13 +298,17 @@ skipped 31 = 23 + 8，注入后回落到 23。
 
 ---
 
-## 5. 决策与建议（待确认）
+## 5. 决策与建议
 
-1. **优先「自建 Alpine 等效镜像」而不是直接换官方 Debian 镜像。**
-   理由：§3.3 表明换成 glibc 底座会静默改变全部文本排序语义；而 `postgres:16-alpine`
-   + 编译 pgvector 的等效镜像**保持 musl/字节序语义不变**，迁移风险面接近零，
-   且 §14.2 明确允许「构建等效内部镜像」。**本条尚未决策，属 P1 前的待办。**
-2. 若最终仍选用官方 Debian 版镜像，则迁移清单必须额外包含：
+1. **【2026-09-23 已决策】采用「自建 Alpine 等效镜像」，不换官方 Debian 版。**
+   做法：`postgres:16-alpine`（摘要固定）内编译 pgvector 0.8.6，产物拷进**同一个**干净底座。
+   依据 §3.10 的 A/B 实测 —— 候选镜像与生产底座在排序 / 范围查询 / 唯一约束 /
+   索引 vs 顺序扫描上**逐项一致**，`version()` 报的仍是 `x86_64-pc-linux-musl`，
+   镜像体积也与底座完全相同（420MB；官方 Debian 版是 621MB）。
+   制品：`epcs-postgres-pgvector:16-alpine-0.8.6`，ID `sha256:4853d463…`（跨构建恒定）。
+   ⚠️ **尚未接线到 compose**：把生产的 db 服务切到这个镜像属于**发布变更**，
+   必须与 AI 迁移一起、在 R11-S3 之后走流程，并在 S3-1 的真实副本上复跑一次 A/B。
+2. 若将来仍不得不换到 glibc 底座，迁移清单必须额外包含：
    `REINDEX DATABASE`（重建全部文本索引）、`ALTER DATABASE … REFRESH COLLATION VERSION`
    以及**唯一约束语义复核**，并在 S3-1 的真实副本上逐项留证。
 3. ~~`§3.3` 这条发现应作为独立风险项写回 `AiMcpIntegration.md` §18~~ —— **已落实**
@@ -319,6 +379,21 @@ bash scripts/ai_test_env.sh reset   # 停容器 + 只删测试卷 + 重建（全
 
 ---
 
+### 7.3 生产底座等效镜像（本轮）
+
+| 文件 | 类型 | 说明 |
+|---|---|---|
+| `docker/pgvector-pg16-alpine/Dockerfile` | 新增 | 多阶段：alpine 底座编译 pgvector 0.8.6，产物拷进**同一个**干净底座 |
+| `docker/pgvector-pg16-alpine/build.sh` | 新增 | 取源码 + 校验 sha256 + 构建 + 镜像内自检 + 写构建清单（`--provenance=false` 保证镜像 ID 恒定） |
+| `docker/pgvector-pg16-alpine/.gitignore` | 新增 | 忽略构建时取回的源码包（不入库） |
+| `scripts/pg_base_image_ab.sh` | 新增 | 底座镜像 vs 候选镜像的兼容与排序语义 A/B 对照（源库只读） |
+| `.gitignore` | 修改 | 忽略 `.docker-build/` 构建中间产物 |
+| `docs/DEVELOPMENT.md` | 修改 | 新增「2026-09-23 生产 db 底座选型」一节 |
+| `docs/requirements/AiMcpIntegration.md` | 修改 | §19 状态与 §20 变更记录同步 |
+| `docs/requirements/AiFoundationProgress.md` | 修改 | 新增 §3.10、改写 §5、§9.1 与文件清单 |
+
+---
+
 ## 8. 证据位置与复现命令
 
 ### 8.1 复现
@@ -342,6 +417,18 @@ AI_TEST_DATABASE_URL="$(bash ../scripts/ai_test_env.sh url)" \
   DATABASE_URL=… SECRET_KEY=… ADMIN_PASSWORD=… \
   .venv/bin/python -m pytest tests/ai -q
 ```
+
+生产底座等效镜像：
+
+```bash
+# 构建（首次会下载并校验源码包；之后可离线重复构建）
+bash docker/pgvector-pg16-alpine/build.sh
+
+# 与生产底座做 A/B（源库只读，脚本自带清理与容器列表复原自检）
+bash scripts/pg_base_image_ab.sh
+```
+
+⚠️ 该镜像**尚未被任何 compose 引用**，构建它不会影响运行中的服务。
 
 > ⚠️ 后端门禁前必须 export `DATABASE_URL` / `SECRET_KEY` / `ADMIN_PASSWORD`
 > （见 §3.9），否则 collection 阶段就因 Settings 校验失败而整批报错。
@@ -368,6 +455,17 @@ AI_TEST_DATABASE_URL="$(bash ../scripts/ai_test_env.sh url)" \
 - `prod-untouched.log`（生产侧零影响复核）
 - `ai-test-env-down.log`（收敛测试库，保留卷）
 
+`~/acceptance-archive/exam-system/2026-09-23-pg-base-image/`（生产底座等效镜像，§3.10）
+
+- `build.log`（干净构建；含导出摘要与镜像内自检）
+- `build-firstrun-ldd-falsefail.log`（首跑：我用 `ldd` 做自检导致的**假失败**，留作案底）
+- `ab-compat.log`（`A/B PASSED` 全量输出）
+- `inspect-image.log` / `inspect-image.sh`（镜像内制品布局采集）
+- `pgvector-image-manifest.json`（底座摘要 / 源码 sha256 / 镜像 ID / config 摘要）
+- `gate-pytest.log` / `gate-unittest.log` / `gate-ruff.log` / `gate-compileall.log` /
+  `gate-bash-syntax.log`（本轮门禁复跑：pytest 271/31/97、unittest 298 OK(29 skipped)、
+  ruff 全绿、compileall rc 0、新脚本 `bash -n` 通过）
+
 **仓库内文档为权威口径**；归档日志用于追溯原始输出。
 
 ---
@@ -376,11 +474,13 @@ AI_TEST_DATABASE_URL="$(bash ../scripts/ai_test_env.sh url)" \
 
 ### 9.1 P0 遗留（都有明确前置，不是"忘了做"）
 
-| 项 | 前置 |
+| 项 | 前置 / 状态 |
 |---|---|
 | AC-AI-01 后半句「现有题目和成绩数据不变化」 | S3-1 拿到线上 014 备份副本后，在 §3.1 的同一套流程上补证 |
 | AC-AI-02「关开关后仍可运行」 | P1 首次 AI 迁移产生新增表/extension 之后 |
-| 生产 db 底座选型（§5.1） | 需先决策；若选 Debian 版，必须连带 §5.2 的重建索引清单 |
+| ~~生产 db 底座选型~~ | **已完成**（§3.10、§5.1）：选定「自建 Alpine 等效镜像」并以 A/B 证明排序语义一致 |
+| 等效镜像**接线到 compose** | 属**发布变更**，与 AI 迁移一起、在 R11-S3 之后走；届时需在真实副本上复跑 A/B |
+| S3-1 真实副本上的 A/B 复跑 | 拿到线上 014 副本后跑 `scripts/pg_base_image_ab.sh`（合成数据只能证语义等价） |
 
 ### 9.2 P1（下一阶段）
 

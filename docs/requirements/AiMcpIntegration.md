@@ -653,6 +653,10 @@ MCP 连接信息只需在 Agent 客户端配置一次。日常提示词：
 ### 14.2 PostgreSQL
 
 - PostgreSQL 保持主版本 16，替换为固定版本/摘要的 pgvector 镜像或构建等效内部镜像。
+  **2026-09-23 已选定后者**：`docker/pgvector-pg16-alpine/`，制品
+  `epcs-postgres-pgvector:16-alpine-0.8.6`（ID `sha256:4853d463…`）。理由：换到 Debian(glibc)
+  底座会**静默**改变文本排序语义（§18 风险 8），故只能用与现底座同源的等效镜像。
+  验证脚本 `scripts/pg_base_image_ab.sh`，实测记录见台账 §3.10。**尚未接线到 compose。**
 - 发布前在数据库副本验证现有 pgdata 升级启动、`CREATE EXTENSION vector`、迁移、回填和回滚应用兼容性。
 - 迁移采用 expand-only：新增表、扩展和索引，不修改现有题目/成绩表语义。
 - 应用回滚通过关闭三个功能开关完成；不在紧急回滚中删除 extension、资料或向量表。
@@ -850,7 +854,12 @@ pnpm run type-check
 > 其中「换底座会静默改变文本排序语义」已按 §18 风险 8 建档。
 > 2026-09-23：**P0 完成**（隔离测试库 + 迁移/降级演练 + 测试隔离守卫 + 文件存储临时根 +
 > §14.1 的 4 个配置项）。AC-AI-01 前半句与 AC-AI-03 已闭环，AC-AI-02 因尚无 AI 迁移
-> 仍不可验；另两项遗留（AC-AI-01 后半句、生产 db 底座选型）见台账 §9.1。
+> 仍不可验；遗留见台账 §9.1。
+> 2026-09-23 同日：**生产 db 底座已选型并验证** —— 采用「自建 Alpine 等效镜像」
+> （`docker/pgvector-pg16-alpine/`，制品 `epcs-postgres-pgvector:16-alpine-0.8.6`，
+> ID `sha256:4853d463…`），因为换到官方 Debian 版会**静默**改变文本排序语义（§18 风险 8）。
+> A/B 实测三方语义逐项一致，见台账 §3.10。**尚未接线到 compose** —— 那属发布变更，
+> 须与 AI 迁移一起、在 R11-S3 之后走。
 
 当前结论：**仅完成 P0 环境与守卫，业务功能一律未实现；三个功能开关保持 `false`，
 不得在未完成对应 AC 前启用生产开关。**
@@ -871,6 +880,11 @@ pnpm run type-check
   `SOURCE_STORAGE_ROOT`），其余 8 项随使用它们的阶段一起落地；三个开关默认 `false`。
 - §19 表格「llama.cpp 与 pgvector」由「未施工」调整为「P0 环境就绪，功能未施工」，
   并注明 AC-AI-09 未通过的原因（缺远端服务地址与**实测**维度）。
+- **§14.2 的「构建等效内部镜像」已落地**：新增 `docker/pgvector-pg16-alpine/`（多阶段构建，
+  底座摘要与 pgvector 源码 sha256 均固定，`--provenance=false` 保证镜像 ID 恒定）
+  与 `scripts/pg_base_image_ab.sh`（生产底座 vs 候选镜像的 A/B 对照，源库只读）。
+  实测 **A/B PASSED**、三方排序语义逐项一致。**该镜像尚未被任何 compose 引用** ——
+  接线属发布变更，须与 AI 迁移一起走。
 - 详细实测记录、门禁基线与 AC 映射见台账 `AiFoundationProgress.md`。
 
 ### 2026-09-22

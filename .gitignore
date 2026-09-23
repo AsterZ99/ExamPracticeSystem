@@ -54,3 +54,6 @@ frontend/playwright-report/
 # OS
 .DS_Store
 Thumbs.db
+
+# Docker 构建中间产物（本地，不入库）
+.docker-build/

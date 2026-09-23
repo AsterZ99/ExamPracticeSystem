@@ -56,6 +56,41 @@
   `SECRET_KEY`，`ADMIN_PASSWORD` 由 `tests/conftest.py` 兜底）。每条命令各自带前缀，
   或先 `set -a; . .env; set +a`。
 
+## 2026-09-23 生产 db 底座选型：自建 Alpine 等效 pgvector 镜像
+
+> 属于分支 `feature/ai-foundation`。**该镜像尚未被任何 compose 引用** —— 把生产 db 服务切过去
+> 是发布变更，要与 AI 迁移一起、在 R11-S3 之后走。台账见
+> `requirements/AiFoundationProgress.md` §3.10 / §5.1。
+
+- **为什么自建而不直接用 `pgvector/pgvector:pg16`**：那个官方镜像基于 Debian(glibc)。
+  实测同一批比较表达式在两边**结果全相反**（musl 的 `en_US.utf8` 实际表现为字节序），
+  而 musl 侧 `datcollversion=NULL` 使 PostgreSQL **不报** collation 版本不匹配 ——
+  既有文本 btree 索引会**静默漏行**。所以不能换底座，只能让 pgvector 长在原底座上。
+- **构建**：`bash docker/pgvector-pg16-alpine/build.sh`。多阶段 —— builder 在
+  `postgres:16-alpine` 里编译 pgvector 0.8.6，final 用**同一个**镜像只拷产物，
+  镜像里不留 gcc/make/clang。底座固定为 `@sha256:721873c3…`（可变 tag 漂移会直接构建失败），
+  源码包 sha256 固定为 `10bf9938…`。底座是 `--with-llvm` 编的，故 builder 额外装
+  `clang21` + `llvm21-dev`，否则 PGXS 不产 bitcode、会与官方镜像产生差异。
+- **制品**：`epcs-postgres-pgvector:16-alpine-0.8.6`，体积 **420MB（与底座完全相同）**，
+  PostgreSQL 16.15 on `x86_64-pc-linux-musl`。
+- ⚠️ **镜像 ID 会漂的坑**：BuildKit 默认额外导出 attestation manifest（含**构建时间戳**），
+  而 `docker image inspect .Id` 报的是 manifest list 摘要 ⇒ 即使层全部命中缓存、文件系统
+  逐字节相同，`.Id` 每次都不一样（实测 `e26e7bd7…` → `5bd44e48…`，而 `exporting manifest`
+  与 `config` 摘要两次都是 `4853d463…` / `4960a7a8…`）。
+  本项目发布链要按「镜像 ID + baked commit」双比对，故构建一律加 `--provenance=false`；
+  现在 `.Id == 平台 manifest 摘要`，连续两次构建恒为
+  `sha256:4853d463fa1fd377527a8de82cb6c441142188e8b474be8da5efc55c2e91bb49`。
+- **验证**：`bash scripts/pg_base_image_ab.sh` —— 从运行中的 db 在线取一份 `pg_basebackup`
+  一致性副本（**源库全程只读、不停机**），分别挂给「生产底座镜像」与候选镜像两个隔离实例，
+  两边建**相同**的文本数据与 btree 索引，比对排序 / 范围查询 / 唯一约束 /
+  **索引路径 vs 顺序扫描** / `alembic_version` / collation 字段，并与源库三方对照。
+  实测 **A/B PASSED、逐项一致**。脚本末尾自带容器列表复原自检（逐字符比对）与全量清理。
+- ⚠️ **不要用 `ldd` 去验证 PG 扩展能不能加载**：扩展模块引用 `palloc` / `errstart` /
+  `table_open` 这类**只存在于 `postgres` 可执行文件里**的服务端符号，任何动态加载器单独
+  加载它都会报一屏 `symbol not found` —— 那是**预期行为**，不是缺陷。首版 Dockerfile 就是
+  拿 `ldd` 当"自检"，导致构建在一个完全正常的产物上失败。能不能用只能在运行时
+  （`create extension vector`）证明。
+
 ## 2026-09-22 发布车道两处缺陷修复（Q49、Q50）
 
 S3-4 首跑（记录见 `requirements/R11S3AcceptancePlan.md` §8）暴露出发布车道两个**可复现缺陷**，
