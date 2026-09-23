@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.models.ai_job import coerce_warnings
 
 
 class SourceDocumentVersionOut(BaseModel):
@@ -40,11 +42,19 @@ class AiJobOut(BaseModel):
     locked_by: str | None
     error_code: str | None
     error_message: str | None
+    #: 任务体报告的非致命提示（Q53/AUD-AI-03）。NULL 与 `[]` 对外是同一件事：
+    #: 历史行与不产生警告的任务体都是 NULL。
+    warnings: list[str] = Field(default_factory=list)
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
 
     model_config = {"from_attributes": True}
+
+    @field_validator("warnings", mode="before")
+    @classmethod
+    def _normalize_warnings(cls, value: Any) -> list[str]:
+        return coerce_warnings(value)
 
 
 class BankSourceVersionOut(BaseModel):
@@ -86,10 +96,17 @@ class SourceDocumentUploadResult(BaseModel):
 
 
 class SourceVersionProcessResult(BaseModel):
+    """`POST …/process` 与 `…/reindex` 的响应。
+
+    这里**没有** `warnings`（Q53/AUD-AI-03）：warnings 是抽取期的产物，
+    而这两个端点只做廉价探针、不抽正文。它们改从任务行读（`AiJobOut.warnings`）。
+    `probed_page_or_block_count` 是探针**实际数到**的页/块数 ——
+    不是抽取完成后的统计，所以字段名刻意不叫 `page_or_block_count`。
+    """
+
     version: SourceDocumentVersionOut
     job: AiJobOut
-    #: 抽取期发现但不致命的情况（例如扫描页），供前端提示。
-    warnings: list[str] = Field(default_factory=list)
+    probed_page_or_block_count: int
 
 
 class SourceDocumentListOut(BaseModel):

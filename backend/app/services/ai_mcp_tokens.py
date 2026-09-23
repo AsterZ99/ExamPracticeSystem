@@ -9,6 +9,11 @@
 - **审计写入绝不携带业务内容。** `record_audit()` 的入参只有调用者、工具名、
   资源 ID、状态、耗时与返回条数（AC-AI-19）。调用方想记 query 全文也记不了
   —— 这是把「审计不能变成第二份原文库」做成接口形状，而不是靠自觉。
+- **没通过校验的调用者没有名字**（Q56/AUD-AI-06）。鉴权失败时审计里只写
+  `ANONYMOUS_TOKEN_PREFIX`：请求里的 Bearer 可能是**任意人可控字符串**，
+  把它截前 12 个字符存进审计表，等于让未认证的调用者往库里写内容，
+  而且撤销/过期令牌的真实前缀也会就此留痕。只有**校验通过**之后，
+  才允许记录库里那一行已知的 `token_prefix`。
 """
 
 from __future__ import annotations
@@ -30,7 +35,11 @@ from app.models.mcp_token import (
     hash_token,
 )
 
+#: 鉴权失败时写进审计的调用者标识。**固定串**，不含请求里的任何字节。
+ANONYMOUS_TOKEN_PREFIX = "(anonymous)"
+
 __all__ = [
+    "ANONYMOUS_TOKEN_PREFIX",
     "MCP_SCOPES",
     "TokenAuthError",
     "create_token",
@@ -136,7 +145,13 @@ def record_audit(
     result_count: int = 0,
     resource_id: str | None = None,
 ) -> None:
-    """写一条调用审计。参数形状就是 AC-AI-19 的白名单 —— 想多记也塞不进来。"""
+    """写一条调用审计。参数形状就是 AC-AI-19 的白名单 —— 想多记也塞不进来。
+
+    `token_prefix` 只有两个合法来源（Q56/AUD-AI-06）：**校验通过之后**
+    从库里的令牌行读到的 `token.token_prefix`，或鉴权失败时的
+    `ANONYMOUS_TOKEN_PREFIX`。**不要**传请求头里那个 Bearer 的片段 ——
+    那可能完全是调用者自己编的，等于让他往审计表里写内容。
+    """
 
     if status not in ("ok", "denied", "error", "disabled"):
         raise ValueError(f"未知审计状态：{status!r}")

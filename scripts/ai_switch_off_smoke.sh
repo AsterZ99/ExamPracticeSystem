@@ -247,6 +247,16 @@ ok "生产数据卷 exampracticesystem_pgdata：$PROD_VOL"
 STORAGE_FILES="$(find "$STORAGE_ROOT" -type f 2>/dev/null | wc -l | tr -d '[:space:]')"
 ok "临时原文根下的文件数：$STORAGE_FILES（应为 0，本脚本只跑读取路径）"
 
+log "9. 生产 compose：原件目录挂在独立持久化卷上（Q51/AUD-AI-01）"
+# 与三个开关无关，但同属「启用资料库之前必须成立」的前提，所以放在同一条冒烟里跑。
+# 断言的对象是 `docker compose config` 的**生效配置**，不是文件原文。
+if bash "$PROJECT_ROOT/scripts/ai_compose_assert.sh"; then
+  ok "生效配置：原件目录有持久化挂载，且与数据库卷分开"
+else
+  bad "生效配置里原件目录没有独立持久化卷；启用资料库前必须修掉（Q51）"
+fi
+COMPOSE_ASSERT="通过"
+
 log "结论"
 cat <<SUMMARY
   应用           : 三个开关全 false 下正常启动并提供服务
@@ -257,6 +267,7 @@ cat <<SUMMARY
   原文存储根     : $STORAGE_ROOT（临时目录，非生产路径）
   判据（甲）     : 通过
   判据（乙）     : 通过 —— 开关关闭时 5 条 AI 路径全部 503 + FEATURE_DISABLED
+  原件卷断言     : $COMPOSE_ASSERT（Q51：生效配置里的挂载存在且与数据库卷分开）
   AI 路径观测    :$AI_PROBE_STATUS
   openapi AI 路径: $OPENAPI_AI_COUNT 条（仍列出，功能面在、被闸门拦着）
 SUMMARY

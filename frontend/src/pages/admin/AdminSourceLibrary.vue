@@ -180,6 +180,13 @@
           </div>
         </div>
 
+        <div v-if="jobWarnings.length" class="hint-box">
+          <h4>处理提示</h4>
+          <div v-for="(warning, index) in jobWarnings" :key="index" class="failure-line">
+            {{ warning }}
+          </div>
+        </div>
+
         <h3>题库绑定</h3>
         <el-empty v-if="detail.bindings.length === 0" description="尚未绑定到任何题库" :image-size="60" />
         <el-table v-else :data="detail.bindings" border size="small">
@@ -281,6 +288,8 @@ interface AiJob {
   max_retries: number
   error_code: string | null
   error_message: string | null
+  /** 任务体报告的非致命提示（Q53）：抽取期发现的扫描页、表格数量，以及索引未排队的原因。 */
+  warnings: string[]
   created_at: string
   started_at: string | null
   finished_at: string | null
@@ -331,7 +340,8 @@ interface UploadResult {
 interface ProcessResult {
   version: SourceVersion
   job: AiJob
-  warnings: string[]
+  /** 廉价探针数到的页/块数；正文抽取尚未发生，warnings 在 job 上。 */
+  probed_page_or_block_count: number
 }
 
 interface BankRow {
@@ -405,6 +415,9 @@ const hasActiveJob = computed(() =>
 
 const failedVersions = computed(() => detail.value?.versions.filter((v) => v.error_code) ?? [])
 
+/** 当前版本最近一条任务上的非致命提示（Q53：抽取期信息现在落在任务行上）。 */
+const jobWarnings = computed(() => detail.value?.latest_job?.warnings ?? [])
+
 function statusLabel(status: string): string {
   return STATUS_LABELS[status] || status
 }
@@ -430,6 +443,9 @@ function jobPercent(job: AiJob): number {
 }
 
 function jobLabel(job: AiJob): string {
+  // 提示条数后缀：任务的 warnings 是"跑完了但有话要说"（扫描页、索引未排队…），
+  // 它们不改变状态，所以只做标记，正文在详情面板的「处理提示」里。
+  const hint = job.warnings?.length ? `（${job.warnings.length} 条提示）` : ''
   switch (job.status) {
     case 'queued':
       return '排队中'
@@ -438,11 +454,11 @@ function jobLabel(job: AiJob): string {
         ? `${job.completed_units}/${job.total_units} 块`
         : '准备中（尚未确定分块数）'
     case 'succeeded':
-      return `已完成 ${job.total_units} 块`
+      return `已完成 ${job.total_units} 块${hint}`
     case 'partial_failed':
-      return `${job.failed_units}/${job.total_units} 块失败`
+      return `${job.failed_units}/${job.total_units} 块失败${hint}`
     case 'failed':
-      return `失败：${job.error_message || job.error_code || '未知原因'}`
+      return `失败：${job.error_message || job.error_code || '未知原因'}${hint}`
     case 'cancelled':
       return '已取消'
     default:
@@ -606,11 +622,11 @@ async function reindex(row: SourceDocument): Promise<void> {
   busyDocumentId.value = row.id
   try {
     const res = await http.post<ProcessResult>(`/source-document-versions/${version.id}/reindex`)
-    const warnings = res.data.warnings ?? []
-    if (warnings.length > 0) {
-      ElMessage.warning(warnings[0])
-    }
-    ElMessage.success('已重新排入抽取队列')
+    // 请求内只做了廉价探针（Q53），所以这里能报的只有"容器里有多少页/块"；
+    // 抽取期的 warnings 要等任务跑完，从任务行读。
+    ElMessage.success(
+      `已重新排入抽取队列（探针数到 ${res.data.probed_page_or_block_count} 页/块）`,
+    )
     await refresh()
   } catch (error) {
     notifyUploadError(error, '重建失败')
@@ -718,6 +734,9 @@ onUnmounted(stopPolling)
 .detail-body h3 { margin: 20px 0 8px; font-size: 15px; }
 .failure-box { margin-top: 12px; padding: 10px 12px; border-radius: 4px; background: var(--el-color-danger-light-9); }
 .failure-box h4 { margin: 0 0 6px; font-size: 13px; color: var(--el-color-danger); }
+/* 处理提示：非致命，所以用警告色而不是危险色，别让人误以为任务失败了。 */
+.hint-box { margin-top: 12px; padding: 10px 12px; border-radius: 4px; background: var(--el-color-warning-light-9); }
+.hint-box h4 { margin: 0 0 6px; font-size: 13px; color: var(--el-color-warning); }
 .failure-line { font-size: 13px; margin-bottom: 4px; }
 .failure-line code { margin: 0 6px; }
 </style>

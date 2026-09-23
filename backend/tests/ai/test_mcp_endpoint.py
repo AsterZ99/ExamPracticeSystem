@@ -85,7 +85,40 @@ class HandleRequestTests(unittest.TestCase):
             self.assertEqual(payload["error"]["data"]["reason"], "MALFORMED")
             event = db.query(McpAuditEvent).one()
             self.assertEqual(event.status, "denied")
-            self.assertEqual(event.token_prefix, "(none)")
+            self.assertEqual(
+                event.token_prefix, ai_mcp_tokens.ANONYMOUS_TOKEN_PREFIX
+            )
+
+    def test_rejected_caller_identity_is_anonymous_never_echoed(self) -> None:
+        """Q56/AUD-AI-06：鉴权失败**不**把请求里的 Bearer 片段写进审计。
+
+        两种坏情况都要挡住：未知令牌（调用者自编的字符串，写进去等于让他往
+        审计表里写内容）与撤销令牌（那是真实令牌的前缀）。
+        """
+
+        with sqlite_session() as db:
+            fake = "mcp_" + "F" * 43
+            self._denied(db, fake, rpc("tools/list"))
+            revoked_plaintext = self._make_token(db)
+            row = ai_mcp_tokens.authenticate(db, revoked_plaintext)
+            ai_mcp_tokens.revoke_token(db, row.id)
+            self._denied(db, revoked_plaintext, rpc("tools/list"))
+
+            events = db.query(McpAuditEvent).order_by(McpAuditEvent.id).all()
+            self.assertEqual(len(events), 2)
+            for event in events:
+                self.assertEqual(
+                    event.token_prefix, ai_mcp_tokens.ANONYMOUS_TOKEN_PREFIX
+                )
+            dumped = json.dumps(
+                [
+                    {"prefix": e.token_prefix, "tool": e.tool, "resource": e.resource_id}
+                    for e in events
+                ]
+            )
+            self.assertNotIn("FFFF", dumped, "不能留调用者自编的片段")
+            self.assertNotIn(revoked_plaintext[:12], dumped, "不能留真实令牌前缀")
+            self.assertNotIn(fake[:12], dumped)
 
     def test_unknown_token_is_401(self) -> None:
         with sqlite_session() as db:
@@ -174,6 +207,32 @@ class HandleRequestTests(unittest.TestCase):
             event = db.query(McpAuditEvent).one()
             self.assertEqual(event.status, "denied")
             self.assertEqual(event.tool, "delete_question")
+
+    def test_arguments_of_the_wrong_shape_are_audited_too(self) -> None:
+        """Q56/AUD-AI-06：入参形状错误也要留痕，否则它是审计盲区。"""
+
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            response = mcp_module._handle_request(
+                db, token,
+                rpc("tools/call", name="resolve_bank", arguments="不是对象"),
+            )
+            self.assertEqual(payload_of(response)["error"]["code"], -32602)
+            event = db.query(McpAuditEvent).one()
+            self.assertEqual(event.status, "denied")
+            self.assertEqual(event.tool, "resolve_bank")
+            self.assertEqual(event.token_prefix[:4], "mcp_", "已认证调用者记录库内 prefix")
+
+    def test_unknown_method_is_audited(self) -> None:
+        """已认证调用者请求未实现的方法：同样是一条被拒的调用。"""
+
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            response = mcp_module._handle_request(db, token, rpc("resources/read"))
+            self.assertEqual(payload_of(response)["error"]["code"], -32601)
+            event = db.query(McpAuditEvent).one()
+            self.assertEqual(event.status, "denied")
+            self.assertEqual(event.tool, "resources/read")
 
     def test_wrong_scope_token_gets_structured_scope_error(self) -> None:
         with sqlite_session() as db:

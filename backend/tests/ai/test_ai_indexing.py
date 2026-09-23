@@ -13,7 +13,9 @@ import unittest
 from unittest.mock import patch
 
 from app.core.config import settings
+from app.models.bank_source_version import BankSourceVersion
 from app.models.embedding import EMBEDDING_DIMENSION, ChunkEmbedding, EmbeddingProfile
+from app.models.question_bank import QuestionBank
 from app.models.source_chunk import SourceChunk
 from app.models.source_document import SourceDocument, SourceDocumentVersion
 from app.services import ai_embedding, ai_indexing
@@ -28,6 +30,8 @@ from .fixtures import sqlite_session
 
 VERSION_ID = 11
 CHUNK_IDS = (101, 102, 103)
+COVERAGE_BANK_ID = 1
+INCOMPLETE = "EMBEDDING_PROFILE_INCOMPLETE"
 
 
 def seed(db: Session, *, status: str = "ready") -> None:
@@ -45,6 +49,49 @@ def seed(db: Session, *, status: str = "ready") -> None:
                 id=chunk_id, source_version_id=VERSION_ID, ordinal=ordinal,
                 content=f"第 {ordinal + 1} 题 牛顿第二定律的相关内容。",
                 content_hash=f"c{chunk_id}", locator={"page": ordinal + 1}, char_count=20,
+            )
+        )
+    db.commit()
+
+
+def bind(db: Session, version_id: int = VERSION_ID) -> None:
+    """把版本绑到一个题库上 —— "可检索"的前置条件。
+
+    `ai_search.retrievable_version_ids()` 的口径是「已启用绑定 + 抽取完成」，
+    所以 Q57 的覆盖核验**只看绑过的版本**。没绑的版本索引没建齐也不影响启用
+    （否则第一批资料上传之后 profile 永远启用不了）。
+    """
+
+    if db.get(QuestionBank, COVERAGE_BANK_ID) is None:
+        db.add(
+            QuestionBank(
+                id=COVERAGE_BANK_ID, name="覆盖核验测试题库", sort_order=0, is_default=False
+            )
+        )
+    db.add(
+        BankSourceVersion(
+            bank_id=COVERAGE_BANK_ID, source_version_id=version_id, is_active=True, priority=0
+        )
+    )
+    db.commit()
+
+
+def embed_all(db: Session, profile: EmbeddingProfile, *, text_hash_value: str | None = None) -> None:
+    """给版本 11 的每条 chunk 建一行向量；`text_hash_value` 可造"哈希过期"的情形。"""
+
+    for chunk in db.query(SourceChunk).filter(SourceChunk.source_version_id == VERSION_ID).all():
+        db.add(
+            ChunkEmbedding(
+                chunk_id=chunk.id,
+                profile_id=profile.id,
+                text_hash=(
+                    text_hash_value
+                    if text_hash_value is not None
+                    else ai_indexing.text_hash(
+                        ai_indexing.render_template(profile.document_template, chunk.content)
+                    )
+                ),
+                embedding=[0.0] * EMBEDDING_DIMENSION,
             )
         )
     db.commit()
@@ -144,6 +191,168 @@ class ProfileTests(unittest.TestCase):
             ai_indexing.activate_profile(db, profile.id)
             again = ai_indexing.activate_profile(db, profile.id)
             self.assertTrue(again.is_active)
+
+
+class ProfileCoverageTests(unittest.TestCase):
+    """Q57/AUD-AI-07：启用前必须核验覆盖度，不完整的 profile 一律拒绝启用。
+
+    这一条要拦的故障**不会报错**：缺向量的版本在检索时静默少行，
+    调用方看到的是一个"正常的"结果集。所以把关点只能放在启用这个唯一入口上。
+    """
+
+    def test_uncovered_retrievable_version_blocks_activation(self) -> None:
+        with sqlite_session() as db:
+            seed(db)
+            bind(db)
+            profile = ai_indexing.create_profile(db, model_name="m", model_fingerprint="f")
+
+            with self.assertRaises(UploadValidationError) as ctx:
+                ai_indexing.activate_profile(db, profile.id)
+            self.assertEqual(ctx.exception.code, INCOMPLETE)
+            self.assertEqual(ctx.exception.context["retrievable_version_count"], 1)
+            self.assertEqual(ctx.exception.context["incomplete_version_ids"], [VERSION_ID])
+            self.assertEqual(ctx.exception.context["missing_chunks"], len(CHUNK_IDS))
+            self.assertFalse(
+                db.get(EmbeddingProfile, profile.id).is_active,
+                "被拒的启用不能留下一个 active profile",
+            )
+
+    def test_partial_coverage_is_refused_too(self) -> None:
+        """只索引了一部分 chunk 同样拒绝 —— "有任何一条向量"不是覆盖完整。"""
+
+        with sqlite_session() as db:
+            seed(db)
+            bind(db)
+            profile = ai_indexing.create_profile(db, model_name="m", model_fingerprint="f")
+            first = db.get(SourceChunk, CHUNK_IDS[0])
+            db.add(
+                ChunkEmbedding(
+                    chunk_id=first.id,
+                    profile_id=profile.id,
+                    text_hash=ai_indexing.text_hash(first.content),
+                    embedding=[0.0] * EMBEDDING_DIMENSION,
+                )
+            )
+            db.commit()
+
+            coverage = ai_indexing.profile_coverage(db, profile)
+            self.assertFalse(coverage.complete)
+            self.assertEqual(coverage.total_chunks, len(CHUNK_IDS))
+            self.assertEqual(coverage.missing_chunks, len(CHUNK_IDS) - 1)
+            self.assertEqual(coverage.outdated_chunks, 0)
+            self.assertEqual(coverage.incomplete_version_ids, (VERSION_ID,))
+
+            with self.assertRaises(UploadValidationError) as ctx:
+                ai_indexing.activate_profile(db, profile.id)
+            self.assertEqual(ctx.exception.context["missing_chunks"], len(CHUNK_IDS) - 1)
+
+    def test_outdated_text_hash_blocks_activation(self) -> None:
+        """有向量但 `text_hash` 与当前模板不一致 = 模板改过、向量还是旧语义。
+
+        这是唯一能探到"模板改了却沿用旧向量"的地方：检索会照常返回结果，只是全错。
+        """
+
+        with sqlite_session() as db:
+            seed(db)
+            bind(db)
+            profile = ai_indexing.create_profile(db, model_name="m", model_fingerprint="f")
+            embed_all(db, profile, text_hash_value="陈旧的哈希")
+
+            coverage = ai_indexing.profile_coverage(db, profile)
+            self.assertFalse(coverage.complete)
+            self.assertEqual(coverage.missing_chunks, 0)
+            self.assertEqual(coverage.outdated_chunks, len(CHUNK_IDS))
+
+            with self.assertRaises(UploadValidationError) as ctx:
+                ai_indexing.activate_profile(db, profile.id)
+            self.assertEqual(ctx.exception.code, INCOMPLETE)
+            self.assertEqual(ctx.exception.context["outdated_chunks"], len(CHUNK_IDS))
+
+    def test_a_template_change_makes_the_old_vectors_outdated(self) -> None:
+        """模板改了却没重建 ⇒ 旧向量当场"过期"（§5.5 要求改模板必须新建 profile 并全量重建）。
+
+        向量行本身没有任何标记能说明它是用哪个模板算出来的，唯一能比的就是
+        `text_hash`（模板渲染后的文本哈希）。所以这里是**改 profile 行上的模板**
+        而不重建，模拟有人"顺手改个措辞"——检索不会报错，只会全错。
+        """
+
+        with sqlite_session() as db:
+            seed(db)
+            bind(db)
+            profile = ai_indexing.create_profile(
+                db, model_name="m", model_fingerprint="f", document_template="{text}"
+            )
+            embed_all(db, profile)
+            self.assertTrue(
+                ai_indexing.profile_coverage(db, profile).complete, "索引刚建好时是完整的"
+            )
+
+            profile.document_template = "标题：{text}"
+            db.commit()
+
+            coverage = ai_indexing.profile_coverage(db, profile)
+            self.assertFalse(coverage.complete)
+            self.assertEqual(coverage.missing_chunks, 0, "向量行都在，只是语义过期了")
+            self.assertEqual(coverage.outdated_chunks, len(CHUNK_IDS))
+            self.assertEqual(coverage.incomplete_version_ids, (VERSION_ID,))
+
+    def test_rebuild_then_activate_is_the_working_order(self) -> None:
+        """§5.5 的正确顺序：先 `rebuild_profile()` 再 `activate_profile()`。"""
+
+        with sqlite_session() as db:
+            seed(db)
+            bind(db)
+            profile = ai_indexing.create_profile(db, model_name="m", model_fingerprint="f")
+            embedder, _ = counting_embedder()
+
+            with self.assertRaises(UploadValidationError):
+                ai_indexing.activate_profile(db, profile.id)
+
+            outcome = ai_indexing.rebuild_profile(db, profile, embedder=embedder)
+            self.assertEqual(outcome.embedded, len(CHUNK_IDS))
+            coverage = ai_indexing.profile_coverage(db, profile)
+            self.assertTrue(coverage.complete)
+            self.assertEqual(coverage.shortfall, 0)
+            self.assertTrue(ai_indexing.activate_profile(db, profile.id).is_active)
+
+    def test_versions_that_are_not_retrievable_do_not_block_activation(self) -> None:
+        """没绑定、或还没 ready 的版本不参与核验，否则第一次启用永远过不去。"""
+
+        with sqlite_session() as db:
+            seed(db)  # 版本 11 是 ready，但没有任何题库绑定它
+            profile = ai_indexing.create_profile(db, model_name="m", model_fingerprint="f")
+            coverage = ai_indexing.profile_coverage(db, profile)
+            self.assertTrue(coverage.complete)
+            self.assertEqual(coverage.version_ids, ())
+            self.assertTrue(ai_indexing.activate_profile(db, profile.id).is_active)
+
+    def test_a_version_without_chunks_is_not_covered(self) -> None:
+        """抽不出正文的版本算不完整："一条 chunk 都没有"≠"每条都覆盖了"。"""
+
+        with sqlite_session() as db:
+            seed(db)
+            bind(db)
+            db.query(SourceChunk).filter(SourceChunk.source_version_id == VERSION_ID).delete()
+            db.commit()
+            profile = ai_indexing.create_profile(db, model_name="m", model_fingerprint="f")
+            embed_all(db, profile)
+            coverage = ai_indexing.profile_coverage(db, profile)
+            self.assertFalse(coverage.complete)
+            self.assertEqual(coverage.total_chunks, 0)
+            self.assertEqual(coverage.incomplete_version_ids, (VERSION_ID,))
+
+    def test_deactivated_binding_drops_out_of_the_check(self) -> None:
+        """解除绑定的版本不再影响启用 —— 覆盖核验跟着"可检索范围"走。"""
+
+        with sqlite_session() as db:
+            seed(db)
+            bind(db)
+            profile = ai_indexing.create_profile(db, model_name="m", model_fingerprint="f")
+            binding = db.query(BankSourceVersion).one()
+            binding.is_active = False
+            db.commit()
+            self.assertTrue(ai_indexing.profile_coverage(db, profile).complete)
+            self.assertTrue(ai_indexing.activate_profile(db, profile.id).is_active)
 
 
 class IndexingTests(unittest.TestCase):

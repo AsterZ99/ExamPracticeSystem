@@ -5,6 +5,10 @@
 > **当前状态（2026-09-16，唯一入口）**：最新判定以 [`Review11AuditReport.md`](./Review11AuditReport.md) 为准——系统仍**不可发布**，继续保持 `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`，AI 接入冻结。Q45～Q48 已代码侧关闭（R11-S0～S2：生产 runner 禁 build、版本化 manifest 与 backend+frontend 双身份、探针前全流量隔离、PowerShell 动态故障注入）；剩余阻断为 R11-S3 外部验收（最终不可变包在线上 014 备份副本演练、Chromium/Edge/Chrome、混合容量、灰度/回滚与具名签字）。下文历史段落冲突时，以本块和 Review11 为准。
 >
 > **2026-09-22 补记**：S3-0（不可变包生成 + 包级演练）已在 WSL 侧实跑通过（记录见 [`R11S3AcceptancePlan.md`](./R11S3AcceptancePlan.md) §7）；S3-4 首跑暴露发布车道两个可复现缺陷，已代码侧关闭并建档为 **Q49、Q50**（同文档 §8 有完整取证）。因**发布脚本本身被修改**，§7 的包不再代表 S3-1 起的最终候选，**必须重新导出**。**该要求已执行**：在修复提交 `4b49a99` 上重出包（manifest `worktree_dirty=false`、`production_candidate=true`、4 artifact 全通过；包级演练 `PASSED in 10s`），并在新包上跑通 **S3-4 成功分支** —— runner 退出码 0、探针 `passed=true`、`api_reachable` 报 **`attempts: 3`**（Q50 修复在生产路径生效的直接证据）⇒ **S3-4 判定通过（AC-R11-09-g）**，记录见同文档 §9。仍为零起点的是 **S3-1、S3-2、S3-3、S3-5**。
+>
+> **2026-09-23 补记（AI 基础建设静态审计与整改）**：对 `feature/ai-foundation`（HEAD `ab8bddb`）做了一次**静态**审计，结论是**不具备生产启用条件**，形成 8 项问题 **Q51～Q58**（报告见 [`AiFoundationAuditReport.md`](./AiFoundationAuditReport.md)；`AUD-AI-01～08` 是审计方编号，与本池的 `Q51～Q58` 一一对应）。**这 8 项已全部在代码侧关闭**（证据见 [`AiFoundationProgress.md`](./AiFoundationProgress.md) §3.16 与各条目的「状态」段）：原件独立具名卷并断言**渲染后**配置、真实 worker 消费者与心跳续期、正文抽取移出 HTTP 请求（warnings 落迁移 `035`）、跨资料去重边界、MCP 读取与检索共用同一可用范围、鉴权失败匿名化审计、profile 启用前的覆盖核验、版本号行锁与唯一冲突翻译。分支 Alembic head 由 `034` 前进到 **`035`**；默认车道 pytest **566 passed / 79 skipped / 148 subtests**、unittest **641 OK (77 skipped)**、ruff + compileall 全绿、前端 vue-tsc + Vitest 89 + `vite build` 全绿，`DRILL PASSED`（含 `035 ↔ 034` 往返）与 `SMOKE PASSED` 均在新 head 上复跑。
+>
+> ⚠️ **审计报告里仍未关闭的部分不在本轮范围**：经 Nginx + 内部 CA 的 HTTPS 暴露（部署侧）、真实 Embedding 服务实测（AC-AI-09 因此**不判通过**）、容量基线（AC-AI-14）、P4 审计运行工具（AC-AI-20），以及把 `epcs-postgres-pgvector:16-alpine-0.8.6` 接线到 compose（属发布变更，须与 AI 迁移同批、在 R11-S3 之后）。生产三个 AI 开关继续保持 `false`。
 
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
@@ -212,6 +216,151 @@
 上传统一采用分块读取、MIME/ZIP 元数据、解压大小/条目和行数上限；直连后端及 Nginx 代理对超过 10 MiB 返回结构化 413，伪造 MIME/损坏 XLSX 返回 422，ZIP 炸弹和超行 CSV 在解析前拒绝。并发上传内存峰值建议在生产副本复测。
 
 ## 新增待解决问题
+
+### 2026-09-23 AI 接入 P1～P3 只读复审发现
+
+本组问题由对 `feature/ai-foundation` 最近几轮实现的静态审计发现。当前三个 AI 开关默认关闭，且该分支尚非发布候选；以下问题应在启用或合并前处理。此处未运行测试，判断依据为代码与 Compose 配置。
+
+### Q51: AI 原件存储目录未挂载持久化卷（P1）
+
+**现象**：生产 `docker-compose.yml` 将 `SOURCE_STORAGE_ROOT` 设为 `/data/source_documents`，但 `backend` 没有该路径的 bind mount 或 named volume；顶层仅声明 PostgreSQL 的 `pgdata` 卷。应用写入容器文件系统的 PDF/DOCX 原件会随容器替换或重建丢失，而数据库仍保留版本、chunk 与 storage key。
+
+**诊断**：这与 `AiMcpIntegration.md` §6.1「原件保存在独立 Docker named volume」不符。开关关闭时不会影响现有业务，但启用资料库后会造成不可恢复的原件缺失，并使后续重处理失败。
+
+**建议方案**：为原件单独声明并挂载持久化卷，补充备份/恢复说明；在 Compose 配置验收中断言该挂载存在且不与数据库卷混用。
+**状态（2026-09-23）：已关闭（代码侧）。** 顶层新增独立具名卷 `source_documents`；
+`backend` 与新的 `worker` 服务都把该卷挂到 `SOURCE_STORAGE_ROOT` 所指的**同一个路径**，
+且挂载目标与配置项由**同一个变量**插值，配置与挂载不可能各自漂移。
+新增 `scripts/ai_compose_assert.sh`，断言的是 `docker compose config --profile ai-worker`
+的**渲染结果**（不是文件原文）：每个声明了 `SOURCE_STORAGE_ROOT` 的服务都有该路径的挂载、
+挂载类型合法、具名卷已在顶层声明、**不与 db 的卷重叠**、存在 `app.ai_worker` 消费者。
+已接进 `scripts/ai_switch_off_smoke.sh` 的收尾判据。
+反向自测三例（删掉挂载 / 复用 `pgdata` / 挂载点与 `SOURCE_STORAGE_ROOT` 不一致）均能让断言失败。
+⚠️ 注意 `docker compose config` **不渲染 profile 门控的服务**：守卫必须带 `--profile`，
+否则第 1、5 条判断会静默变成空操作。
+
+### Q52: AI 任务没有运行消费者，抽取也未衔接向量索引（P1）
+
+**现象**：资料 API 会创建 `queued` 任务；仓库中 `run_worker()` 目前只有定义和测试调用，没有应用 lifespan、命令入口或 Compose worker 服务调用它。P2 的 `process_index()` 也没有生产调用方；抽取任务结束即将版本设为 `ready`，没有接着排入向量索引任务。
+
+**诊断**：按当前仓库运行配置，任务不会自动离开 `queued`，资料无法处理完成；即使单独运行抽取 handler，也不会生成 `chunk_embeddings`，因此语义/混合检索缺少可用向量。另 `claim_next()` 会在心跳超过 300 秒时回收任务，但抽取/索引 handler 执行中没有心跳更新，长任务可能被另一 worker 重复领取。
+
+**建议方案**：增加明确的 worker 命令或独立 Compose 服务，按 `job_type` 分派 handler；抽取成功后排入索引任务，并在长批次中更新心跳/真实进度。补一条从上传到 `ready`、向量可检索的运行链路验收。
+**状态（2026-09-23）：已关闭（代码侧）。** 新增 `backend/app/ai_worker.py`：按 `job_type`
+分派 `extract` / `index` / `reindex`，抽取成功后按功能开关与 active profile 决定是否排索引任务
+（在途任务去重），并提供 `drain_queue()`（一次性）与 `run_forever()`（常驻，SIGTERM/SIGINT 只置标志、
+不打断在跑的任务）。Compose 新增 `worker` 服务挂在 `ai-worker` profile 下，与 backend 同镜像、
+同六个 `EMBEDDING_*`、同原件卷。心跳由 `ai_jobs.supervise_heartbeat()` 用**独立会话**的守护线程
+每 30 秒更新一次（`HEARTBEAT_STALE_SECONDS=300`，10× 余量），任务不再因为"跑得久"被回收重做。
+新增 `tests/ai/test_ai_worker.py`：全链路到 `ready` + 每个 chunk 都有向量、
+开关关闭/无 profile/在途去重三种"不排索引"、心跳保持、warnings 落库、入口点 `--once`。
+⚠️ `patch.object(ai_worker, "SessionLocal", …)` 能生效的前提是 `session_factory` 默认为
+`None`、在**调用时**才回落 —— 写成默认参数会在定义时求值，测试就换不掉它。
+
+### Q53: 处理接口在 HTTP 请求内完整抽取后又重复执行（P2）
+
+**现象**：`POST .../process` 与 `.../reindex` 在创建任务前调用完整 `extract_source()`，worker 执行时又读取并完整抽取同一文件。
+
+**诊断**：最多 2000 页的解析工作被同步放在 API 请求内，可能占住请求线程；随后后台任务重复做相同解析。该路径与 §5.6「长任务」及 §6 对正文抽取应进入后台任务的约束不一致。
+
+**建议方案**：请求内只保留大小、容器和页数等有界廉价探针；正文抽取、无文本判定和 warnings 由 worker 完成并写入任务/版本结果，前端通过真实状态读取。
+**状态（2026-09-23）：已关闭（代码侧）。** `POST .../process` 与 `.../reindex` 现在只跑
+`probe_source_structure()`（开容器 + 数页的廉价探针），正文抽取一行都不做；
+响应字段由 `warnings` 改为 `probed_page_or_block_count`，名字就是"探针数"而不是"抽取结果"。
+warnings 有了真正的落点：迁移 **`035`** 给 `ai_jobs` 加 JSON 列 `warnings`，
+链路是 `JobOutcome.warnings` → `finish()` → `AiJobOut.warnings` → 前端「AI 资料库」的提示面板
+（`jobLabel()` 也会带上"（N 条提示）"）。用 JSON 列而不是分隔符拼接的 Text：警告里可能出现分隔符。
+"无文本资料"的判定移到 worker，落到版本 `status='failed'` + `error_code=SOURCE_TEXT_NOT_FOUND`。
+
+### Q54: 跨逻辑资料的同哈希去重会返回不属于新资料的版本（P1）
+
+**现象**：新建资料接口先提交 `SourceDocument`，随后按全库 SHA-256 查重。若相同文件已属于另一逻辑资料，接口会返回新建但没有 current version 的 document，同时把另一资料的 version 放进响应；新 document 成为孤儿。现有去重测试只覆盖同一 document 内重复上传。
+
+**诊断**：`SourceDocumentVersion.document_id` 只允许该版本归属一份逻辑资料，因此「全库共用一个版本行」与 API 的 document/version 关系不兼容。数据库也不会把新逻辑资料关联到被复用版本。
+
+**建议方案**：明确去重范围。可以将版本去重限制在同一 document；若要跨资料复用原件，应单独抽象共享 blob 存储记录，同时为每份逻辑资料创建自己的版本元数据行。避免在创建新 document 后直接返回别的 document 的版本。
+**状态（2026-09-23）：已关闭（代码侧）。** 去重边界收紧到**一份逻辑资料**：
+新建资料接口在**创建 `SourceDocument` 之前**调用 `assert_content_unowned()`，命中即拒绝，
+所以不会再留下没有 `current_version_id` 的孤儿资料；给既有资料加版本时，
+`add_document_version()` 按 `document_id` 判定复用，跨资料一律结构化拒绝
+（`SOURCE_CONTENT_ALREADY_EXISTS`，context 里带上 `existing_document_id` / `existing_version_id` /
+`requested_document_id`，让管理员知道这份内容已经属于谁，而不是反复重试）。
+全库查哈希的 `find_version_by_sha256()` 保留下来，但只用于**归属判定与冲突归因**，
+不再参与"能不能复用"。真要与跨资料共享原件，需要独立抽象共享 blob 记录（每份资料仍各有版本行），
+那属数据模型变更，不在本轮范围。
+
+### Q55: MCP 可读取已停用或未就绪资料的 chunk（P1）
+
+**现象**：`read_source_chunks` 仅按 `bank_id` 查询所有绑定版本 ID，再按 chunk ID 返回全文，没有检查绑定的 `is_active` 或版本 `status == ready`。把绑定停用后，已知 chunk ID 仍能经 MCP 读出正文。
+
+**诊断**：关键词/向量检索使用 active 且 ready 的范围，但按 ID 读取绕过了这层可用性策略。管理员停用资料不能立即阻止 Agent 读取它；失败或处理中但留有旧 chunk 的版本也可能继续暴露。
+
+**建议方案**：读取范围与检索一致，必须同时满足当前 bank binding active、版本 ready；P4 接入 run snapshot 后再与快照版本取交集。越界、停用和未就绪版本继续统一返回无内容的 `out_of_scope`。
+**状态（2026-09-23）：已关闭（代码侧）。** `read_source_chunks()` 不再自己拼 SQL 过滤绑定，
+改为直接取 `ai_search.bank_source_state()` 的 `retrievable_version_ids` —— 读取与检索
+**共用同一个可用范围函数**，两处口径不可能再各自漂移（这正是本问题的根因）。
+它刻意**不传 `profile_id`**：按 ID 读的是原文，不需要向量，所以换过 profile 没重建（`stale`）
+不影响读取，但 `is_active` 与 `ready` 必须满足。
+新增 4 项用例：停用绑定、未就绪各状态（`extracting`/`indexing` → `SOURCE_PROCESSING`、
+`failed` → `SOURCE_FAILED`、`stale` → `SOURCE_STALE`）、不可用载荷与 `bank_source_state()` 逐字段一致、
+以及 ready 绑定仍能正常读取的回归守卫。
+
+### Q56: MCP 拒绝审计写入调用者提交的令牌前缀且部分工具调用漏审计（P1）
+
+**现象**：Bearer 校验失败时，`/mcp` 把请求中的前 12 个字符写入 `mcp_audit_events.token_prefix`；对撤销/过期令牌这会保存真实令牌前缀，对任意未知令牌则保存攻击者可控内容。另 `tools/call` 的 `arguments` 类型错误分支在返回前没有写审计事件。
+
+**诊断**：这与 P3 文档中「鉴权失败的审计不回显令牌任何部分」的口径冲突；审计记录也不再是已验证调用者的可靠标识。无效入参调用缺审计会形成操作审计盲区。
+
+**建议方案**：失败鉴权一律用固定匿名标记，不保存 bearer 的任何子串；仅成功鉴权后记录数据库内已知 token prefix。将工具调用的参数校验失败也写入 `denied`/ `error` 审计，并覆盖未知、撤销、过期和畸形参数路径。
+**状态（2026-09-23）：已关闭（代码侧）。** 鉴权失败不再写 bearer 的任何子串，
+一律写固定匿名标记 `ai_mcp_tokens.ANONYMOUS_TOKEN_PREFIX`（`(anonymous)`）：
+未通过校验的调用者**没有名字**，把调用者可控内容写进审计字段会让审计记录失去可信度。
+`tools/call` 的 `arguments` 类型错误与未知方法两条拒答路径也各补一条 `denied` 审计。
+新增用例：未知 43 字符令牌与已撤销的真实令牌都**不得**在审计快照里出现任何片段；
+`arguments` 形状错误返回 `-32602` 且带真实 `mcp_` 前缀；未知方法返回 `-32601` 且记 `denied`。
+
+### Q57: 激活不完整 Embedding profile 后仍可能报告资料 ready（P1）
+
+**现象**：`activate_profile()` 只检查 profile 是否存在，没有验证该 profile 是否完成重建；`bank_source_state()` 只要所有 ready 版本中存在任意一条向量，就把全部 ready 版本判为可检索。
+
+**诊断**：空 profile 可被直接激活；部分索引 profile 也会被报告为 `source_status=ready`。语义检索实际只能召回有向量的 chunk，遗漏被静默包装成完整结果，违反 §5.5「全量重建并验收后再原子切换」。
+
+**建议方案**：激活前核验目标 profile 对每个可检索版本的全部当前 chunk 都有向量且 `text_hash` 与当前模板文本一致；覆盖不完整时拒绝激活。资料状态按版本/块核验完整覆盖，不能用单条向量的存在性代表全部资料 ready。
+**状态（2026-09-23）：已关闭（代码侧）。** 两处都改了，粒度是**逐版本 → 每一条 chunk**：
+
+- `bank_source_state()` 用 `_versions_missing_vectors()`（一条带索引的 GROUP BY）逐版本比对
+  "当前 chunk 数 == 该 profile 下有向量行的 chunk 数"；不完整的版本**不进可检索集合**，
+  因此既不会被检索到，也不会被按 ID 直读取走（两处共用本函数）。有完整覆盖的版本仍然是可检索的，
+  整体状态报 `stale` 并给出"只使用覆盖完整的 N 份"。**空版本不算覆盖完整** ——
+  "一条 chunk 都没有"不等于"每条都覆盖了"。
+- `activate_profile()` 增加启用闸门：逐条比 `text_hash` 与**当前模板渲染出来的文本**
+  （改了模板却沿用旧向量，检索照常返回结果、只是语义全错，这是唯一能探到它的地方），
+  不完整即 `EMBEDDING_PROFILE_INCOMPLETE` 拒绝启用。于是 §5.5 的正确顺序
+  `create_profile()` → `rebuild_profile()` → `activate_profile()` 被机制强制住。
+  首次启用前没有可检索版本时判为"完整"（空集上的覆盖核验没有意义），不会把第一次启用锁死。
+  ⚠️ 一处**刻意的不对称**：热路径只比条数（AC-AI-14 要求 P95 < 500ms），
+  哈希新鲜度放在启用这个**冷路径**上把关，两者的分工写在两处函数文档串里。
+
+### Q58: 同一逻辑资料并发上传不同版本可能分配相同版本号（P2）
+
+**现象**：版本号通过 `MAX(version_number) + 1` 计算，随后依靠 `(document_id, version_number)` 唯一约束兜底；并发管理员同时为同一资料上传不同文件时可能都读到同一最大值。
+
+**诊断**：先落盘后插入版本行，竞争失败的一方会收到数据库异常，且可能留下无元数据引用的原件。当前代码没有对 document 行加锁或对唯一冲突做受控重试。
+
+**建议方案**：在 PostgreSQL 事务内锁定对应 document 行后分配版本号，或采用可原子更新的版本计数器；对并发冲突提供确定的重试/结构化响应，并清理失败登记遗留的临时对象。
+**状态（2026-09-23）：已关闭（代码侧）。** 取号前先 `SELECT … FOR UPDATE` 锁住对应的
+`source_documents` 行（`lock_document_row()`，只在 PostgreSQL 上发语句；SQLite 由单写者语义兜住），
+第二个上传等第一个提交后再读 `MAX(version_number)`，自然拿到 +1。
+登记阶段包了 `IntegrityError → _translate_integrity_error()`：内容是同一份 → `SOURCE_CONTENT_ALREADY_EXISTS`，
+否则 → `SOURCE_VERSION_CONFLICT`（都是带码的结构化错误，可由上层映射成 4xx，不再是 500）。
+**冲突时不删除内容寻址的文件** —— 赢家正引用着同一个文件（`persist_source_payload` 是幂等的），
+删了会把赢家的原件一起弄丢。新增真库车道 `tests/ai/test_source_documents_live.py`：
+5 轮并发上传不同内容必须拿到 `{1,2}`；摘掉行锁并让两个事务读到同一个 MAX，
+验证兜底网把它翻译成带码冲突且只留一行；跨资料同内容在真库上被拒；同资料同内容仍幂等复用。
+⚠️ 该文件用**记账式清理**（记录本用例创建的 document id），不能用"id 下界"——
+原件是内容寻址的，漏删一行会让下一次跑到同一份内容时撞上"这份内容已经属于另一份资料"，
+失败信息看着像 Q54 坏了。
+
 
 ### 2026-09-15 第四轮 S3～S5 施工后的问题状态（历史记录，已被第五轮纠偏）
 

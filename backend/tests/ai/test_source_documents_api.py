@@ -213,6 +213,42 @@ class UploadEndpointTests(_ApiTestCase):
         self.assertEqual(payload["context"]["actual_pages"], 2)
         self._assert_nothing_persisted()
 
+    def test_the_same_content_in_another_document_is_rejected_not_reused(self) -> None:
+        """Q54/AUD-AI-04：内容归属的边界是「一份逻辑资料」，不是「整个库」。
+
+        旧实现按**全库**查哈希再复用，于是"新建另一份资料 + 上传同一份内容"会返回
+        **别的资料**的版本行，同时还留下一个没有 `current_version_id` 的孤儿资料 ——
+        响应的 document 与 version 归属自相矛盾。现在必须在建资料**之前**就拒绝。
+        """
+
+        first = self._upload("讲义.pdf", PDF_TWO_PAGES)
+
+        payload = self._expect_http(
+            422,
+            "SOURCE_CONTENT_ALREADY_EXISTS",
+            self._upload,
+            "同名不同份.pdf",
+            PDF_TWO_PAGES,
+            title="另一份资料",
+        )
+        # 错误里必须说清"它已经属于谁"，否则管理员只会反复重试同一份文件。
+        self.assertEqual(payload["context"]["existing_document_id"], first.document.id)
+        self.assertEqual(payload["context"]["existing_version_id"], first.version.id)
+        self.assertEqual(payload["context"]["sha256"], first.version.sha256)
+        self.assertIsNone(
+            payload["context"]["requested_document_id"],
+            "新建资料时还没有目标资料可归属",
+        )
+
+        # 关键断言：库里仍然只有**那一份**资料 —— 没有孤儿资料、没有多余版本、没有多余任务。
+        self.assertEqual(self._counts(), (1, 1, 1, 0), "被拒的跨资料上传不该留下任何新行")
+        documents = self.db.query(SourceDocument).all()
+        self.assertEqual([doc.id for doc in documents], [first.document.id])
+        self.assertEqual([doc.title for doc in documents], [first.document.title])
+        self.assertIsNotNone(
+            documents[0].current_version_id, "唯一那份资料仍必须指向自己的当前版本"
+        )
+
 
 class VersionEndpointTests(_ApiTestCase):
     def test_new_content_creates_the_next_version_and_keeps_the_old_one(self) -> None:
@@ -286,15 +322,68 @@ class VersionEndpointTests(_ApiTestCase):
             admin=ADMIN,
         )
 
+    def test_borrowing_another_documents_content_is_rejected(self) -> None:
+        """Q54/AUD-AI-04：「给 B 加个版本」不能借用 A 已经占用的内容。
+
+        复用分支必须按 `document_id` 判定：同一资料内才复用，跨资料一律结构化拒绝，
+        且拒绝后目标资料保持原状（版本数不变、current version 没被换掉）。
+        """
+
+        first = self._upload("讲义.pdf", PDF_TWO_PAGES)
+        other = self._upload("另一份.pdf", build_pdf([["Beta page. " * 4]]))
+        self.assertNotEqual(first.version.id, other.version.id)
+
+        payload = self._expect_http(
+            422,
+            "SOURCE_CONTENT_ALREADY_EXISTS",
+            api.upload_source_document_version,
+            document_id=other.document.id,
+            file=make_upload("讲义副本.pdf", PDF_TWO_PAGES),
+            db=self.db,
+            admin=ADMIN,
+        )
+        self.assertEqual(payload["context"]["existing_document_id"], first.document.id)
+        self.assertEqual(payload["context"]["existing_version_id"], first.version.id)
+        self.assertEqual(
+            payload["context"]["requested_document_id"],
+            other.document.id,
+            "给既有资料加版本时，目标资料是已知的",
+        )
+
+        self.assertEqual(
+            int(
+                self.db.query(func.count(SourceDocumentVersion.id))
+                .filter(SourceDocumentVersion.document_id == other.document.id)
+                .scalar()
+                or 0
+            ),
+            1,
+            "被拒的上传不该给目标资料添出版本",
+        )
+        self.assertEqual(
+            self.db.get(SourceDocument, other.document.id).current_version_id,
+            other.version.id,
+        )
+
 
 class ProcessEndpointTests(_ApiTestCase):
-    def test_process_queues_an_extract_job_after_a_full_preflight(self) -> None:
+    def test_process_queues_an_extract_job_after_a_cheap_probe(self) -> None:
+        """Q53/AUD-AI-03：请求内只做廉价探针，正文抽取一行都不做。"""
+
         uploaded = self._upload("讲义.pdf", PDF_TWO_PAGES)
         result = api.process_source_version(
             version_id=uploaded.version.id, db=self.db, admin=ADMIN
         )
         self.assertEqual(result.job.job_type, "extract")
         self.assertEqual(result.version.id, uploaded.version.id)
+        self.assertEqual(
+            result.probed_page_or_block_count, 2, "探针应当数出 2 页（廉价，代价与文件同阶）"
+        )
+        self.assertEqual(
+            int(self.db.query(func.count(SourceChunk.id)).scalar() or 0),
+            0,
+            "请求内不得产出任何分块 —— 抽取是 worker 的事",
+        )
 
     def test_reindex_queues_a_reindex_job(self) -> None:
         uploaded = self._upload("讲义.pdf", PDF_TWO_PAGES)
@@ -302,25 +391,38 @@ class ProcessEndpointTests(_ApiTestCase):
             version_id=uploaded.version.id, db=self.db, admin=ADMIN
         )
         self.assertEqual(result.job.job_type, "reindex")
+        self.assertEqual(result.probed_page_or_block_count, 2)
+        self.assertEqual(
+            int(self.db.query(func.count(SourceChunk.id)).scalar() or 0),
+            0,
+            "重建也只在请求内探针，抽取交给 worker",
+        )
 
-    def test_material_without_text_is_rejected_and_not_queued(self) -> None:
-        """扫描件（无文本）在上传期探针放行，但完整预检必须拦住它。"""
+    def test_material_without_text_is_decided_by_the_worker(self) -> None:
+        """扫描件（无文本）在请求内探针放行，判定落在任务上（Q53）。
+
+        旧行为是请求内完整预检 → 422；那等于把一次完整解析放进 HTTP 请求。
+        现在它必须变成**版本与任务上的结构化失败**，而且能重试、能在管理端看到。
+        """
 
         uploaded = self._upload("扫描件.pdf", PDF_NO_TEXT)
-        before = int(self.db.query(func.count(AiJob.id)).scalar() or 0)
-        self._expect_http(
-            422,
-            "SOURCE_TEXT_NOT_FOUND",
-            api.process_source_version,
-            version_id=uploaded.version.id,
-            db=self.db,
-            admin=ADMIN,
+        # 请求本身成功：探针只看容器结构，不看正文里有没有字。
+        result = api.process_source_version(
+            version_id=uploaded.version.id, db=self.db, admin=ADMIN
         )
-        self.assertEqual(
-            int(self.db.query(func.count(AiJob.id)).scalar() or 0),
-            before,
-            "预检失败不该排进队列",
-        )
+        self.assertEqual(result.job.job_type, "extract")
+
+        job = claim_next(self.db, worker_id="test-worker")
+        self.assertIsNotNone(job)
+        finished = execute_claimed(self.db, job, sources.process_extract)
+
+        version = self.db.get(SourceDocumentVersion, uploaded.version.id)
+        self.assertEqual(version.status, "failed")
+        self.assertEqual(version.error_code, "SOURCE_TEXT_NOT_FOUND")
+        self.assertEqual(finished.error_code, "SOURCE_TEXT_NOT_FOUND")
+        # `finish()` 会先把失败任务重新排队（重试额度未用尽），所以状态是 queued。
+        self.assertEqual(finished.status, "queued")
+        self.assertEqual(finished.retry_count, 1)
 
     def test_processing_a_missing_version_is_a_404(self) -> None:
         self._expect_http(

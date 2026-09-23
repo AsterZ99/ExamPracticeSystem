@@ -9,12 +9,19 @@
    记成结构化错误后按重试次数决定「重新排队」还是「终态 failed」。
 3. **进度是真实计数** —— `total_units` / `completed_units` / `failed_units` 由任务自己写，
    前端直接读；这里不提供任何"看起来在动"的假进度。
+4. **长任务期间心跳不断**（Q52/AUD-AI-02）—— `supervise_heartbeat()` 在任务体执行期间
+   定期刷新 `heartbeat_at`，否则超过 `HEARTBEAT_STALE_SECONDS` 的合法长任务会被
+   第二个 worker 当成"掉线的残局"重新领走，同一份工作被做两遍。
 
 本模块**不含业务知识**：任务体由调用方以 handler 形式注入。
 """
 
 from __future__ import annotations
 
+import logging
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Callable
@@ -23,11 +30,18 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.core.time import now_utc
-from app.models.ai_job import AiJob
+from app.models.ai_job import AiJob, coerce_warnings
 from app.services.upload_limits import UploadValidationError
+
+logger = logging.getLogger(__name__)
 
 #: 心跳超过这个时长仍停在 `running` 的任务，视为 worker 已经掉线，允许被重新领取。
 HEARTBEAT_STALE_SECONDS = 300
+
+#: 长任务执行期间刷心跳的间隔（Q52/AUD-AI-02）。
+#: 必须远小于 `HEARTBEAT_STALE_SECONDS`，否则"还活着的任务"会被自己人回收 ——
+#: 300 / 30 = 10 倍余量，够容忍几次数据库抖动。
+HEARTBEAT_INTERVAL_SECONDS = 30.0
 
 #: 默认重试上限。
 DEFAULT_MAX_RETRIES = 3
@@ -128,6 +142,57 @@ def heartbeat(db: Session, job: AiJob, *, now: datetime | None = None) -> None:
     db.commit()
 
 
+@contextmanager
+def supervise_heartbeat(
+    job_id: int,
+    *,
+    session_factory: Callable[[], Session],
+    interval: float = HEARTBEAT_INTERVAL_SECONDS,
+) -> Iterator[None]:
+    """任务体执行期间在**另一个会话**里定期刷心跳（Q52/AUD-AI-02）。
+
+    为什么要单独的会话：任务体的会话在长批次里可能长时间处于"开着事务"的状态，
+    心跳的 UPDATE 走同一个会话要么被卷入它的事务，要么在它回滚时一起消失。
+    用独立会话刷心跳，语义就是"另一个连接看到这条任务还在动"——正是
+    `claim_next()` 判断"原 worker 是否掉线"时看到的那个视角。
+
+    `session_factory` 由调用方注入（worker 传 `SessionLocal`），本模块因此
+    仍然不依赖全局会话状态，测试可以塞一个自己的工厂。
+
+    心跳失败**绝不**让任务本身失败：它只是运维信号，出错就记一条 warning 继续。
+    """
+
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.wait(interval):
+            session: Session | None = None
+            try:
+                session = session_factory()
+                job = session.get(AiJob, job_id)
+                # 任务已经不在这条 worker 手里（跑完、被撤销、被回收）：停手。
+                if job is None or job.status != "running":
+                    return
+                job.heartbeat_at = now_utc()
+                session.commit()
+            except Exception:  # noqa: BLE001 - 心跳是运维信号，不能影响任务本身
+                logger.warning("AI 任务 %s 的心跳刷新失败", job_id, exc_info=True)
+                if session is not None:
+                    session.rollback()
+            finally:
+                if session is not None:
+                    session.close()
+
+    thread = threading.Thread(target=beat, name=f"ai-job-heartbeat-{job_id}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        # 等它把当前这一轮做完；超时也不阻塞任务收尾（线程是 daemon）。
+        thread.join(timeout=min(interval, 5.0))
+
+
 def record_progress(
     db: Session,
     job: AiJob,
@@ -159,6 +224,9 @@ def finish(
     job.failed_units = outcome.failed_units
     job.error_code = outcome.error_code
     job.error_message = outcome.error_message
+    # 警告落账（Q53/AUD-AI-03）：正文抽取挪进后台之后，这些提示没有别的落点。
+    # 只在这里写，不参与状态推导 —— 有警告不等于失败。
+    job.warnings = coerce_warnings(outcome.warnings) or None
 
     status = outcome.status
     if status == "failed" and job.retry_count < job.max_retries:
@@ -187,16 +255,32 @@ def cancel(db: Session, job: AiJob) -> AiJob:
     return job
 
 
-def execute_claimed(db: Session, job: AiJob, handler: JobHandler) -> AiJob:
+def execute_claimed(
+    db: Session,
+    job: AiJob,
+    handler: JobHandler,
+    *,
+    session_factory: Callable[[], Session] | None = None,
+    heartbeat_interval: float = HEARTBEAT_INTERVAL_SECONDS,
+) -> AiJob:
     """跑一条已领取的任务，并把它的失败**限制在它自己身上**。
 
     这里刻意吞掉异常：一条任务炸了不该让整个 worker 轮次停下来，
     这正是 AC-AI-08「单任务失败不终止其他任务」的实现点。
+
+    `session_factory` 给了就在任务体执行期间**持续刷心跳**（Q52/AUD-AI-02）；
+    不给就不刷（单元测试直接调这个函数时不必起线程）。
     """
 
     job_id = job.id
     try:
-        outcome = handler(db, job)
+        if session_factory is None:
+            outcome = handler(db, job)
+        else:
+            with supervise_heartbeat(
+                job_id, session_factory=session_factory, interval=heartbeat_interval
+            ):
+                outcome = handler(db, job)
     except UploadValidationError as exc:
         # 业务校验类失败：错误码直接透传，便于前端按码提示。
         db.rollback()
@@ -233,10 +317,14 @@ def run_worker(
     *,
     worker_id: str,
     max_jobs: int | None = None,
+    session_factory: Callable[[], Session] | None = None,
+    heartbeat_interval: float = HEARTBEAT_INTERVAL_SECONDS,
 ) -> int:
     """把当前可领取的任务全部跑完（或跑到 `max_jobs`），返回处理条数。
 
     注意：即使某条任务失败，循环也会继续 —— 失败只体现在那条任务自己的状态上。
+    `handler` 可以是**单个任务体**，也可以是一个按 `job_type` 分发的可调用对象
+    （生产入口 `app.ai_worker` 走后者），本函数不需要知道区别。
     """
 
     handled = 0
@@ -244,6 +332,12 @@ def run_worker(
         job = claim_next(db, worker_id=worker_id)
         if job is None:
             break
-        execute_claimed(db, job, handler)
+        execute_claimed(
+            db,
+            job,
+            handler,
+            session_factory=session_factory,
+            heartbeat_interval=heartbeat_interval,
+        )
         handled += 1
     return handled

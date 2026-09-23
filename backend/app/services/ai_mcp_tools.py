@@ -24,7 +24,6 @@ from dataclasses import dataclass
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
-from app.models.bank_source_version import BankSourceVersion
 from app.models.question import Question
 from app.models.question_bank import QuestionBank
 from app.models.source_chunk import SourceChunk
@@ -212,13 +211,19 @@ def search_bank_sources_tool(
 def read_source_chunks(
     db: Session, *, bank_id: object, chunk_ids: object
 ) -> dict[str, object]:
-    """按 ID 读原文块。三条硬边界（AC-AI-18）：
+    """按 ID 读原文块。四条硬边界（AC-AI-18）：
 
     1. 一次最多 20 条（§10.2）；
-    2. chunk 必须属于**该题库绑定**的资料版本 —— 越界的 ID 不报 500，
-       而是逐条报告 ``out_of_scope``，其余合法的照常返回；
-    3. 没有"按页码/路径随便读"的入口 —— 页码范围参数留给 P4 的 run 快照，
+    2. 可读范围与**检索完全相同**（Q55/AUD-AI-05）：当前题库绑定且
+       `is_active=true`、版本 `ready`。停用一份资料必须立刻阻止 Agent 读它 ——
+       否则"停用"只是让检索看不见，而按 ID 直读仍能把正文取走；
+    3. 越界（不属于该题库）、已停用、未就绪、不存在的 ID **对外是同一种结果**：
+       逐条报 ``out_of_scope``，不给任何探测他人 chunk_id 的信号；
+    4. 没有"按页码/路径随便读"的入口 —— 页码范围参数留给 P4 的 run 快照，
        现在加了也只是把越界检查做两遍。
+
+    判定直接复用 `ai_search.bank_source_state()`：读取与检索共用同一个可用范围
+    函数，两处口径不会再各自漂移（这正是 Q55 的根因）。
     """
 
     if not isinstance(chunk_ids, (list, tuple)) or not chunk_ids:
@@ -239,19 +244,16 @@ def read_source_chunks(
     if bank is None:
         raise ToolInputError("BANK_NOT_FOUND", f"题库不存在：{bank_id}")
 
-    bound_version_ids = tuple(
-        db.scalars(
-            select(BankSourceVersion.source_version_id).where(
-                BankSourceVersion.bank_id == bank_key
-            )
-        )
-    )
+    #: 注意不传 profile_id：按 ID 读取的是**原文**，不需要向量。
+    #: 所以 stale（换过 profile 没重建）不影响这里，但 active/ready 必须满足。
+    state = ai_search.bank_source_state(db, bank_key)
+    bound_version_ids = state.retrievable_version_ids
     if not bound_version_ids:
         return {
             "unavailable": {
                 "code": ai_search.BANK_SOURCE_NOT_CONFIGURED,
-                "message": "该题库未绑定任何资料版本",
-                "status": ai_search.SOURCE_NONE,
+                "message": state.message,
+                "status": state.status,
                 "context": {"bank_id": bank_key},
             },
             "chunks": [],

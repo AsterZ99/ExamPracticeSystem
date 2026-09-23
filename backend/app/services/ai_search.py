@@ -33,9 +33,14 @@ P2 里检索**没有 REST 接口** —— §11.1 的端点清单里没有它，�
 
 **一处刻意的不对称，别当成 bug**：`keyword` 模式完全不看 Embedding profile
 （它本来就不需要向量），所以 profile 没建好、向量被清空都不影响它；
-`hybrid` / `semantic` 则会因为「有 active profile 但版本下一条向量都没有」
+`hybrid` / `semantic` 则会因为「有 active profile 但某份资料的向量覆盖不完整」
 （§8.1 的 `stale`）抛 `SourceUnavailable`。让默认模式在 `stale` 时继续返回关键词结果，
 调用方就分不清手里的是语义结果还是降级结果。要纯文本结果就**显式**用 `keyword`。
+
+**覆盖判定的粒度是「版本 → 每一条 chunk」**（Q57/AUD-AI-07）：`ready_source_count`
+数的是**完整覆盖**的版本数，不是"有向量就算"的版本数。一个题库绑了三份资料、
+其中一份缺向量时，`stale` 但那份缺的**不会**被检索到 —— 缺行的检索结果比明确的
+不可用更危险，因为调用方看不出少了一半证据。
 """
 
 from __future__ import annotations
@@ -45,7 +50,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import Float, case, literal, or_, select, text
+from sqlalchemy import Float, case, func, literal, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.models.bank_source_version import BankSourceVersion
@@ -254,14 +259,47 @@ def active_profile(db: Session) -> EmbeddingProfile | None:
     )
 
 
+def retrievable_version_ids(db: Session) -> tuple[int, ...]:
+    """全库「可检索版本」：**已被启用绑定 且 抽取完成**（§8.1 的口径）。
+
+    单独提出来是因为"什么算可检索"有两个消费者：本题库的检索范围
+    （`bank_source_state`）与 profile 启用前的覆盖核验
+    （`ai_indexing.profile_coverage`，Q57/AUD-AI-07）。放一处，两处口径不会各漂各的。
+    """
+
+    rows = (
+        db.query(SourceDocumentVersion.id)
+        .join(
+            BankSourceVersion,
+            BankSourceVersion.source_version_id == SourceDocumentVersion.id,
+        )
+        .filter(
+            BankSourceVersion.is_active.is_(True),
+            SourceDocumentVersion.status == "ready",
+        )
+        .distinct()
+        .order_by(SourceDocumentVersion.id)
+        .all()
+    )
+    return tuple(int(row[0]) for row in rows)
+
+
 def bank_source_state(
     db: Session, bank_id: int, *, profile_id: int | None = None
 ) -> BankSourceState:
     """判定题库的资料状态（§8.1）。
 
     `profile_id` 给出时，语义腿的可用性也纳入判定：一个版本虽然抽取完成（`ready`），
-    但在当前 profile 下一条向量都没有，那就是 `stale`（换过 profile 没重建）。
-    不给 `profile_id`（纯关键词检索）时不做这层判断 —— 原文确实可用。
+    但在当前 profile 下的向量**覆盖不完整**，那就不算可检索（Q57/AUD-AI-07）。
+
+    这里的判据是**逐版本、逐块**的：一个版本的每一条当前 chunk 都要有该 profile 的
+    向量行，条数不齐就不算覆盖 —— 三条 chunk 只索引了一条，检索会静默缺行，
+    状态却报 `ready`，这正是 Q57 修掉的假象。不完整的版本不进 `retrievable`，
+    因此它既不会出现在检索范围里，也不会被"按 ID 直读"取走（两处共用本函数）。
+    给出 `profile_id` 但一个版本都不完整时，`retrievable` 为空 → 状态 `stale`。
+
+    不给 `profile_id`（纯关键词检索、以及按 ID 读原文）时不做这层判断 ——
+    那两条路径本来就不需要向量。
     """
 
     bindings = (
@@ -297,10 +335,24 @@ def bank_source_state(
     )
     stale = sorted(by_status.get("stale", []))
 
-    if ready and profile_id is not None and not _has_embeddings(db, ready, profile_id):
-        retrievable: list[int] = []
-        status = SOURCE_STALE
-        message = "已绑定资料，但当前 Embedding profile 下没有向量，等待重建后再做原文解析。"
+    if ready and profile_id is not None:
+        short = _versions_missing_vectors(db, ready, profile_id)
+        retrievable: list[int] = [version_id for version_id in ready if version_id not in short]
+        if not short:
+            status = SOURCE_READY
+            message = "该题库已绑定可检索的原文资料。"
+        else:
+            status = SOURCE_STALE
+            if retrievable:
+                message = (
+                    f"有 {len(short)} 份资料的向量覆盖不完整，"
+                    f"本次只使用覆盖完整的 {len(retrievable)} 份；等待重建后再完整检索。"
+                )
+            else:
+                message = (
+                    f"已绑定资料，但当前 Embedding profile 下没有完整的向量覆盖"
+                    f"（{len(short)} 份资料待重建），暂时不能生成原文解析。"
+                )
     elif ready:
         retrievable = ready
         status = SOURCE_READY
@@ -330,17 +382,42 @@ def bank_source_state(
     )
 
 
-def _has_embeddings(db: Session, version_ids: Sequence[int], profile_id: int) -> bool:
-    return (
-        db.query(ChunkEmbedding.id)
-        .join(SourceChunk, SourceChunk.id == ChunkEmbedding.chunk_id)
-        .filter(
-            ChunkEmbedding.profile_id == profile_id,
-            SourceChunk.source_version_id.in_(list(version_ids)),
+def _versions_missing_vectors(
+    db: Session, version_ids: Sequence[int], profile_id: int
+) -> dict[int, int]:
+    """版本 ID -> 缺向量的 chunk 数；**只返回覆盖不完整的版本**（Q57/AUD-AI-07）。
+
+    判据是 `该版本当前 chunk 数 == 该 profile 下有向量行的 chunk 数`，一条带索引的
+    GROUP BY 就算完。**空版本不算覆盖完整**（值 0）："一条 chunk 都没有"不能当成
+    "每条都覆盖了"，否则一份抽取出空正文的资料会被报成可检索。
+
+    只比条数、不比 `text_hash`：这里在检索热路径上（AC-AI-14 要求 P95 < 500ms），
+    而哈希比对要在 Python 里对每条 chunk 重渲染模板。哈希的新鲜度由**冷路径**
+    `ai_indexing.activate_profile()` 把关 —— 模板改动本来就要求新建 profile 并全量重建。
+    """
+
+    rows = db.execute(
+        select(
+            SourceChunk.source_version_id,
+            func.count(SourceChunk.id),
+            func.count(ChunkEmbedding.id),
         )
-        .first()
-        is not None
-    )
+        .outerjoin(
+            ChunkEmbedding,
+            (ChunkEmbedding.chunk_id == SourceChunk.id)
+            & (ChunkEmbedding.profile_id == profile_id),
+        )
+        .where(SourceChunk.source_version_id.in_(list(version_ids)))
+        .group_by(SourceChunk.source_version_id)
+    ).all()
+
+    counted = {int(version_id): (int(total), int(have)) for version_id, total, have in rows}
+    missing: dict[int, int] = {}
+    for version_id in version_ids:
+        total, have = counted.get(int(version_id), (0, 0))
+        if total == 0 or have < total:
+            missing[int(version_id)] = total - have
+    return missing
 
 
 def resolve_scope(

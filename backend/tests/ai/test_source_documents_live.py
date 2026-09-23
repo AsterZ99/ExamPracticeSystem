@@ -1,0 +1,372 @@
+"""Q54 / Q58：版本登记的**归属边界**与**版本号分配**在真 PostgreSQL 上的语义。
+
+为什么这些用例不能放 SQLite 车道跑：
+
+- `SELECT … FOR UPDATE` 是 PostgreSQL 的行锁语义，SQLite 会**静默忽略**
+  `with_for_update()`。在没有行锁的库上跑"两个并发上传拿到不同版本号"，
+  测出来的"通过"毫无意义（Q58 的缺陷正是在这种"看起来通过了"的环境里藏住的）。
+- `uq_source_document_versions_number` 真的被触发、`IntegrityError` 真的抛出来，
+  才能在真库上验到 `_translate_integrity_error()` 把冲突翻成了带码的结构化错误 ——
+  SQLite 车道上那一行代码永远走不到。
+
+**清理必须精确**：原件是**内容寻址**的（`sha256` 唯一），同一个字节序列在整个库里
+只能有一个版本行。所以本文件不能用"id 下界"这种粗粒度清理 —— 漏掉一行，
+下次跑到同一份内容时就会撞上"这份内容已经属于另一份资料"，
+失败信息看着像 Q54 的功能坏了，其实是测试自己没扫干净。
+这里改为记账：每个用例创建的资料 id 都记下来，退出时按 id 精确删除。
+
+默认**跳过**；设置 `AI_TEST_DATABASE_URL`（`bash scripts/ai_test_env.sh url` 的输出）
+后才执行。目标库的身份由 `tests/ai/guard.py` 在建立连接前校验（AC-AI-03）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import threading
+import unittest
+
+from sqlalchemy import NullPool, create_engine, text
+from sqlalchemy.orm import Session
+
+from app.models.source_document import SourceDocument
+from app.services import source_documents as sources
+from app.services.upload_limits import UploadValidationError
+
+from .fixtures import build_pdf
+from .guard import AI_TEST_DATABASE_URL_ENV, require_ai_test_target
+from .storage import temporary_storage_root
+
+SKIP_REASON = (
+    f"设置 {AI_TEST_DATABASE_URL_ENV}（bash scripts/ai_test_env.sh url 的输出）后才会跑真库用例"
+)
+
+#: 并发轮数。单轮的竞态是概率性的，多跑几轮让"没加锁"这件事稳定地暴露出来。
+CONCURRENT_ROUNDS = 5
+
+#: 版本号冲突后的两种合法归宿：内容是同一份（被别人先占了）或不是（纯版本号撞车）。
+CONFLICT_CODES = ("SOURCE_CONTENT_ALREADY_EXISTS", "SOURCE_VERSION_CONFLICT")
+
+
+def sha256_hex(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+@unittest.skipUnless(os.getenv(AI_TEST_DATABASE_URL_ENV), SKIP_REASON)
+class _LiveBase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        require_ai_test_target()
+        # NullPool：每个 Session 独占一条连接，才能造出真正的"两个并发上传"。
+        cls.engine = create_engine(os.environ[AI_TEST_DATABASE_URL_ENV], poolclass=NullPool)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.engine.dispose()
+
+    def setUp(self) -> None:
+        self._root_context = temporary_storage_root()
+        self.root = self._root_context.__enter__()
+        self.document_ids: list[int] = []
+        self.addCleanup(self._clean)
+
+    def _clean(self) -> None:
+        """按记账的资料 id 精确删除；顺序反了会被 `current_version_id` 的外键拦下。"""
+
+        if self.document_ids:
+            params = {"ids": self.document_ids}
+            with self.engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "UPDATE source_documents SET current_version_id = NULL "
+                        "WHERE id = ANY(:ids)"
+                    ),
+                    params,
+                )
+                connection.execute(
+                    text("DELETE FROM source_document_versions WHERE document_id = ANY(:ids)"),
+                    params,
+                )
+                connection.execute(
+                    text("DELETE FROM source_documents WHERE id = ANY(:ids)"), params
+                )
+        self._root_context.__exit__(None, None, None)
+
+    # ------------------------------------------------------------------ helpers
+    def new_document(self, title: str = "并发上传测试资料") -> int:
+        with Session(self.engine) as db:
+            document_id = int(sources.create_document(db, title=title).id)
+        self.document_ids.append(document_id)
+        return document_id
+
+    @staticmethod
+    def pdf(marker: str) -> bytes:
+        """手工 PDF 用 WinAnsiEncoding，只能放 ASCII（见 `fixtures.build_pdf`）。"""
+
+        return build_pdf([[f"{marker} " * 6]])
+
+    def upload(self, document_id: int, marker: str) -> int:
+        """上传一份内容，返回它的版本号。"""
+
+        with Session(self.engine) as db:
+            document = db.get(SourceDocument, document_id)
+            assert document is not None
+            ingest = sources.add_document_version(
+                db,
+                document,
+                filename=f"{marker}.pdf",
+                raw=self.pdf(marker),
+                declared_content_type="application/pdf",
+                storage_root=str(self.root),
+            )
+            # 会话关掉之前把要断言的值取出来，别依赖 detached 实例的懒加载。
+            return int(ingest.version.version_number)
+
+    def run_concurrently(self, targets: list) -> list[object]:
+        """跑若干线程，返回每个线程的结果；抛出的异常也作为结果返回，供调用方断言。"""
+
+        outcomes: list[object | None] = [None] * len(targets)
+        guard = threading.Lock()
+
+        def wrap(index: int, target) -> None:
+            try:
+                value: object = target()
+            except Exception as exc:  # noqa: BLE001 - 异常本身就是要断言的结果
+                value = exc
+            with guard:
+                outcomes[index] = value
+
+        threads = [
+            threading.Thread(target=wrap, args=(index, target))
+            for index, target in enumerate(targets)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        for thread in threads:
+            self.assertFalse(thread.is_alive(), "并发线程没有在 30 秒内结束（可能卡在行锁上）")
+        assert all(value is not None for value in outcomes)
+        return [value for value in outcomes if value is not None]
+
+    def version_numbers(self, document_id: int) -> list[int]:
+        with self.engine.begin() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT version_number FROM source_document_versions "
+                    "WHERE document_id = :document_id ORDER BY version_number"
+                ),
+                {"document_id": document_id},
+            ).all()
+        return [int(row[0]) for row in rows]
+
+
+class VersionNumberConcurrencyTests(_LiveBase):
+    """Q58/AUD-AI-08：并发上传同一份资料必须拿到 1、2，而不是两个 1 撞唯一约束。"""
+
+    def test_concurrent_uploads_allocate_distinct_version_numbers(self) -> None:
+        for round_index in range(CONCURRENT_ROUNDS):
+            with self.subTest(round=round_index):
+                document_id = self.new_document(f"并发上传测试资料 {round_index}")
+                barrier = threading.Barrier(2)
+
+                def upload(offset: int, *, _round: int = round_index, _doc: int = document_id):
+                    barrier.wait(timeout=10)  # 两个事务尽量同时进入取号逻辑
+                    return self.upload(_doc, f"round {_round} writer {offset}")
+
+                results = self.run_concurrently([lambda: upload(0), lambda: upload(1)])
+                failures = [item for item in results if isinstance(item, Exception)]
+                self.assertEqual(
+                    failures,
+                    [],
+                    f"第 {round_index} 轮出现了冲突：{[str(item) for item in failures]}",
+                )
+                self.assertEqual(
+                    sorted(int(item) for item in results),
+                    [1, 2],
+                    "行锁生效时两个上传应当依次拿到 1 与 2（Q58/AUD-AI-08）",
+                )
+                self.assertEqual(self.version_numbers(document_id), [1, 2])
+
+    def test_the_newer_version_becomes_current(self) -> None:
+        """版本号是"按资料"从 1 开始的小整数，`current_version_id` 指向最新的那个。"""
+
+        document_id = self.new_document()
+        self.assertEqual(self.upload(document_id, "first"), 1)
+        self.assertEqual(self.upload(document_id, "second"), 2)
+
+        with self.engine.begin() as connection:
+            current = connection.execute(
+                text("SELECT current_version_id FROM source_documents WHERE id = :id"),
+                {"id": document_id},
+            ).scalar_one()
+            newest = connection.execute(
+                text(
+                    "SELECT id FROM source_document_versions "
+                    "WHERE document_id = :id AND version_number = 2"
+                ),
+                {"id": document_id},
+            ).scalar_one()
+        self.assertEqual(int(current), int(newest))
+
+
+class ConflictTranslationTests(_LiveBase):
+    """Q58 的兜底网：真实撞上唯一约束时，必须是带码的错误，而不是一个 500。"""
+
+    def test_a_number_collision_is_translated_when_the_row_lock_is_bypassed(self) -> None:
+        """把行锁摘掉并让两个事务读到同一个 `MAX(version_number)`，把竞态钉成确定场景。
+
+        这一条验的是**锁失效之后**的行为：唯一约束必须把后到的那个打成带码的结构化错误
+        （`SOURCE_VERSION_CONFLICT`），而不是让原始 `IntegrityError` 冒到接口层变成 500。
+        行锁本身由 `VersionNumberConcurrencyTests` 验 —— 两条各管一半。
+        """
+
+        document_id = self.new_document()
+        barrier = threading.Barrier(2)
+        original_number = sources.next_version_number
+        original_lock = sources.lock_document_row
+
+        def synchronized_number(db: Session, document_id_: int) -> int:
+            number = original_number(db, document_id_)
+            # 两个事务都已经读到同一个 MAX 之后才放行 —— 竞态的窗口被撑成确定性的。
+            barrier.wait(timeout=10)
+            return number
+
+        def upload(marker: str) -> int:
+            return self.upload(document_id, marker)
+
+        sources.next_version_number = synchronized_number  # type: ignore[assignment]
+        sources.lock_document_row = lambda _db, _document_id: None  # type: ignore[assignment]
+        try:
+            results = self.run_concurrently([lambda: upload("alpha"), lambda: upload("beta")])
+        finally:
+            sources.next_version_number = original_number  # type: ignore[assignment]
+            sources.lock_document_row = original_lock  # type: ignore[assignment]
+
+        successes = [item for item in results if not isinstance(item, Exception)]
+        failures = [item for item in results if isinstance(item, Exception)]
+        self.assertEqual(len(successes), 1, f"应当恰好一个成功，实际：{results}")
+        self.assertEqual(
+            len(self.version_numbers(document_id)),
+            1,
+            "冲突的那个事务必须整个回滚，不能在库里留下第二行",
+        )
+        self.assertEqual(len(failures), 1, f"另一个必须抛出可断言的异常：{results}")
+        conflict = failures[0]
+        self.assertIsInstance(conflict, UploadValidationError)
+        self.assertIn(
+            conflict.code,  # type: ignore[attr-defined]
+            CONFLICT_CODES,
+            f"必须是带码的结构化错误，实际：{conflict!r}",
+        )
+
+    def test_the_same_content_from_another_document_is_refused(self) -> None:
+        """Q54/AUD-AI-04：内容归属是"一份逻辑资料"，跨资料不借用版本行。
+
+        真库上跑这一条才有意义：`uq_source_document_versions_storage_key` 与
+        `document_id` 联立正是"一份内容只有一个版本行"的落地点。
+        """
+
+        first_document = self.new_document("原始资料")
+        other_document = self.new_document("另一份资料")
+        shared = self.pdf("shared content")
+
+        with Session(self.engine) as db:
+            document = db.get(SourceDocument, first_document)
+            assert document is not None
+            sources.add_document_version(
+                db,
+                document,
+                filename="shared.pdf",
+                raw=shared,
+                declared_content_type="application/pdf",
+                storage_root=str(self.root),
+            )
+
+        with Session(self.engine) as db:
+            other = db.get(SourceDocument, other_document)
+            assert other is not None
+            with self.assertRaises(UploadValidationError) as ctx:
+                sources.add_document_version(
+                    db,
+                    other,
+                    filename="shared.pdf",
+                    raw=shared,
+                    declared_content_type="application/pdf",
+                    storage_root=str(self.root),
+                )
+        self.assertEqual(ctx.exception.code, "SOURCE_CONTENT_ALREADY_EXISTS")
+        self.assertEqual(ctx.exception.context["existing_document_id"], first_document)
+        self.assertEqual(ctx.exception.context["requested_document_id"], other_document)
+
+        self.assertEqual(self.version_numbers(other_document), [], "被拒的上传不落版本行")
+        with self.engine.begin() as connection:
+            owners = connection.execute(
+                text("SELECT count(*) FROM source_document_versions WHERE sha256 = :sha"),
+                {"sha": sha256_hex(shared)},
+            ).scalar_one()
+        self.assertEqual(int(owners), 1, "同一份内容在库里只能有一个版本行")
+
+    def test_the_same_content_in_the_same_document_is_reused(self) -> None:
+        """同一资料内重复上传仍然是幂等复用（Q54 只收紧了**跨**资料的边界）。"""
+
+        document_id = self.new_document()
+        raw = self.pdf("reuse me")
+        with Session(self.engine) as db:
+            document = db.get(SourceDocument, document_id)
+            assert document is not None
+            first = sources.add_document_version(
+                db, document, filename="a.pdf", raw=raw,
+                declared_content_type="application/pdf", storage_root=str(self.root),
+            )
+            again = sources.add_document_version(
+                db, document, filename="b.pdf", raw=raw,
+                declared_content_type="application/pdf", storage_root=str(self.root),
+            )
+            self.assertFalse(first.reused)
+            self.assertTrue(again.reused, "同资料同内容应当复用既有版本行")
+            self.assertEqual(again.version.id, first.version.id)
+
+        self.assertEqual(self.version_numbers(document_id), [1])
+
+
+class SchemaAndCleanupTests(_LiveBase):
+    """Q58 依赖的两个约束必须在真库上存在；本文件的清理必须真的清干净。"""
+
+    def test_version_number_and_storage_key_uniqueness_exist(self) -> None:
+        with self.engine.begin() as connection:
+            names = {
+                str(row[0])
+                for row in connection.execute(
+                    text(
+                        "SELECT conname FROM pg_constraint "
+                        "WHERE conrelid = 'source_document_versions'::regclass"
+                    )
+                ).all()
+            }
+        self.assertIn("uq_source_document_versions_number", names)
+        self.assertIn("uq_source_document_versions_storage_key", names)
+
+    def test_cleanup_removes_everything_the_case_created(self) -> None:
+        """清理不彻底会让下一次跑到同一份内容时撞上"已属于另一份资料"——必须当场验。"""
+
+        document_id = self.new_document("清理验证资料")
+        self.upload(document_id, "cleanup probe")
+        self.assertEqual(self.version_numbers(document_id), [1])
+
+        self._clean()
+        self.document_ids = []  # 已经手动清过，别让 addCleanup 再删一次
+        with self.engine.begin() as connection:
+            documents = connection.execute(
+                text("SELECT count(*) FROM source_documents WHERE id = :id"),
+                {"id": document_id},
+            ).scalar_one()
+            versions = connection.execute(
+                text("SELECT count(*) FROM source_document_versions WHERE document_id = :id"),
+                {"id": document_id},
+            ).scalar_one()
+        self.assertEqual((int(documents), int(versions)), (0, 0))
+
+
+if __name__ == "__main__":  # pragma: no cover - manual invocation
+    unittest.main()

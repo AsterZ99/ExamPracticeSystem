@@ -11,6 +11,7 @@
 """
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     CheckConstraint,
     Column,
@@ -50,6 +51,22 @@ AI_JOB_ACTIVE_STATUSES = tuple(
 _TYPES_IN = ", ".join(f"'{value}'" for value in AI_JOB_TYPES)
 _STATUSES_IN = ", ".join(f"'{value}'" for value in AI_JOB_STATUSES)
 
+#: 单条警告的入库长度上限。警告是给人看的提示，不是日志通道。
+MAX_WARNING_CHARS = 500
+
+
+def coerce_warnings(value: object) -> list[str]:
+    """把 `warnings` 列的读值规整成 `list[str]`。
+
+    三件事：NULL 与 `[]` 等价（列可空，历史行/不产生警告的任务体都是 NULL）；
+    非列表的意外值不抛错也不外泄（只当没有警告）；每条都截断，避免
+    "某条警告把整个响应撑大"。写入侧仍然由任务体自己给规整的列表。
+    """
+
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(item)[:MAX_WARNING_CHARS] for item in value]
+
 
 class AiJob(Base):
     __tablename__ = "ai_jobs"
@@ -77,6 +94,10 @@ class AiJob(Base):
     heartbeat_at = Column(DateTime(timezone=True), nullable=True)
     error_code = Column(String(100), nullable=True)
     error_message = Column(Text, nullable=True)
+    #: 任务体报告的非致命提示（Q53/AUD-AI-03）。与 error_* 严格分开：
+    #: 有警告不改变任务状态，`failed` 也未必是警告引起的。
+    #: Python 侧默认空列表，历史行读回 NULL 时由 `coerce_warnings()` 兜平。
+    warnings = Column(JSON, nullable=True, default=list)
     created_by = Column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

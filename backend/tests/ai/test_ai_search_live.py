@@ -322,7 +322,8 @@ class RealSemanticSearchTests(RealVectorBase):
     def test_semantic_never_leaves_the_bank(self) -> None:
         with Session(self.engine) as db:
             # 90201 的向量与查询完全一致，但它属于 BANK_B，绝不能出现在 BANK_A 的结果里。
-            self.seed(db, vectors={90101: 5, 90201: 0})
+            # 90011 的三条 chunk 都给向量：Q57 之后版本必须**完整覆盖**才算可检索。
+            self.seed(db, vectors={90101: 5, 90102: 1, 90103: 2, 90201: 0})
             outcome = ai_search.search_bank_sources(
                 db, bank_id=BANK_A, query="随便什么", mode="semantic",
                 query_vector=self.QUERY_VECTOR,
@@ -333,7 +334,8 @@ class RealSemanticSearchTests(RealVectorBase):
 
     def test_snapshot_intersection_holds_on_the_vector_leg_too(self) -> None:
         with Session(self.engine) as db:
-            profile = self.seed(db, vectors={90101: 0, 90102: 1})
+            # 90011 必须被完整覆盖（三条 chunk 都要有向量），否则它进不了检索范围（Q57）。
+            profile = self.seed(db, vectors={90101: 0, 90102: 1, 90103: 2})
             db.add(
                 SourceDocumentVersion(
                     id=90012, document_id=90001, version_number=2, original_filename="b.pdf",
@@ -395,6 +397,7 @@ class RealSemanticSearchTests(RealVectorBase):
 
     def test_keyword_mode_also_stays_inside_the_bank_on_real_data(self) -> None:
         with Session(self.engine) as db:
+            # 只补一条向量是有意的：keyword 模式不碰向量，覆盖不完整也照样能检索（Q57）。
             self.seed(db, vectors={90101: 0})
             outcome = ai_search.search_bank_sources(
                 db, bank_id=BANK_A, query="牛顿第二定律", mode="keyword"
@@ -404,17 +407,71 @@ class RealSemanticSearchTests(RealVectorBase):
                 "90201 里也有同样的词，但它属于另一个题库",
             )
 
-    def test_hybrid_degrades_when_the_version_has_no_vectors(self) -> None:
-        """有 profile 但只在部分版本上有向量时，缺向量的版本不参与语义腿。"""
+    def test_partly_indexed_version_is_refused_instead_of_silently_short(self) -> None:
+        """Q57/AUD-AI-07：三条 chunk 只索引了一条 ⇒ 语义腿报 `stale`，不是"结果少一点"。
+
+        旧实现把这种版本当成可用，于是检索返回的是一个**看起来正常**的结果集，
+        只是少了三分之二的证据 —— 调用方没有任何办法察觉。
+        """
 
         with Session(self.engine) as db:
             self.seed(db, vectors={90101: 0})  # 90102/90103 没有向量
-            outcome = ai_search.search_bank_sources(
-                db, bank_id=BANK_A, query="电场", mode="hybrid", query_vector=self.QUERY_VECTOR
+
+            # 关键词模式本来就与向量无关，照常工作。
+            keyword = ai_search.search_bank_sources(
+                db, bank_id=BANK_A, query="电场", mode="keyword"
             )
-            self.assertFalse(outcome.degraded)
-            # 关键词腿仍应返回 90102（它的正文里有"电场"）。
-            self.assertIn(90102, [hit.chunk_id for hit in outcome.results])
+            self.assertIn(90102, [hit.chunk_id for hit in keyword.results])
+
+            with self.assertRaises(ai_search.SourceUnavailable) as ctx:
+                ai_search.search_bank_sources(
+                    db, bank_id=BANK_A, query="电场", mode="hybrid",
+                    query_vector=self.QUERY_VECTOR,
+                )
+            self.assertEqual(ctx.exception.status, ai_search.SOURCE_STALE)
+            self.assertEqual(
+                ctx.exception.context["source_status"], ai_search.SOURCE_STALE
+            )
+
+    def test_one_complete_version_stays_retrievable_next_to_an_incomplete_one(self) -> None:
+        """覆盖判定是**逐版本**的：BANK_A 再绑一个完整覆盖的版本，它仍然可检索。"""
+
+        with Session(self.engine) as db:
+            self.seed(db, vectors={90101: 0})  # 90011 覆盖不完整
+            # 90002 上已经有版本 90022（version_number=1），所以这里必须是 2 ——
+            # `uq_source_document_versions_number` 是 (document_id, version_number)。
+            db.add(
+                SourceDocumentVersion(
+                    id=90013, document_id=90002, version_number=2, original_filename="c.pdf",
+                    storage_key="k90013", sha256="h90013", mime_type="application/pdf",
+                    byte_size=1, status="ready",
+                )
+            )
+            db.flush()
+            db.add(
+                BankSourceVersion(bank_id=BANK_A, source_version_id=90013, is_active=True, priority=1)
+            )
+            db.add(
+                SourceChunk(
+                    id=90301, source_version_id=90013, ordinal=0, content="完整覆盖的资料",
+                    content_hash="c90301", locator={"page": 1}, char_count=7,
+                )
+            )
+            db.flush()
+            profile = ai_search.active_profile(db)
+            db.add(
+                ChunkEmbedding(
+                    chunk_id=90301, profile_id=profile.id, text_hash="t90301",
+                    embedding=unit_vector(0),
+                )
+            )
+            db.commit()
+
+            scope = ai_search.resolve_scope(db, bank_id=BANK_A, profile_id=profile.id)
+            self.assertEqual(scope.source_version_ids, (90013,), "只保留覆盖完整的那份")
+            state = ai_search.bank_source_state(db, BANK_A, profile_id=profile.id)
+            self.assertEqual(state.status, ai_search.SOURCE_STALE, "整体仍标 stale")
+            self.assertEqual(state.unavailable_version_ids, (90011,))
 
     def test_planner_can_use_the_hnsw_index(self) -> None:
         """索引必须真的可用：强制不走顺序扫描时应当选中它。"""
@@ -437,7 +494,8 @@ class RealSemanticSearchTests(RealVectorBase):
 
     def test_embedding_ms_and_search_ms_are_recorded(self) -> None:
         with Session(self.engine) as db:
-            self.seed(db, vectors={90101: 0})
+            # hybrid 会算范围，所以 90011 必须完整覆盖（Q57）。
+            self.seed(db, vectors={90101: 0, 90102: 1, 90103: 2})
             outcome = ai_search.search_bank_sources(
                 db, bank_id=BANK_A, query="牛顿", mode="hybrid",
                 # 注入一个会记时的替身，验的是"两段时间分开上报"这件事本身。

@@ -20,10 +20,14 @@
 **鉴权顺序**：`MCP_ENABLED` 闸门（503，router 级依赖）→ Bearer 校验
 （401）→ 协议处理。闸门在最前，与资料库闸门的实测顺序一致。
 
-**审计**（AC-AI-19）：每次 `tools/call` 与每次鉴权失败都写
+**审计**（AC-AI-19、Q56/AUD-AI-06）：每次 `tools/call` 都写
 `mcp_audit_events`，字段只有调用者/工具/资源/状态/耗时/条数 ——
 query 全文、chunk 正文、令牌明文**进不了**这个表（`record_audit`
-的参数形状就是白名单）。
+的参数形状就是白名单）。**被拒的调用同样留痕**，否则"试过但没成"会在审计里
+完全消失：鉴权失败、未知工具、`arguments` 形状错误、未知方法各写一条
+`denied`。其中只有**鉴权失败**一条特殊 —— 它不写请求里 Bearer 的任何片段
+（那可能是调用者自编的、也可能是撤销令牌的真实前缀），只写固定的
+`ANONYMOUS_TOKEN_PREFIX`。
 """
 
 from __future__ import annotations
@@ -225,10 +229,12 @@ def _handle_request(db: Session, bearer: str | None, body: dict[str, Any]) -> Re
     try:
         token = ai_mcp_tokens.authenticate(db, bearer)
     except TokenAuthError as exc:
-        presented_prefix = (bearer or "")[: ai_mcp_tokens.PREFIX_DISPLAY_CHARS]
+        # Q56/AUD-AI-06：**不**把请求里的 Bearer 片段写进审计。
+        # 那个字符串可能完全是调用者编的（未认证的人可以往审计表里写内容），
+        # 对撤销/过期令牌还会把真实前缀留痕。没通过校验就没有名字。
         ai_mcp_tokens.record_audit(
             db,
-            token_prefix=presented_prefix or "(none)",
+            token_prefix=ai_mcp_tokens.ANONYMOUS_TOKEN_PREFIX,
             token_id=None,
             tool=str(method)[:50],
             status="denied",
@@ -275,6 +281,18 @@ def _handle_request(db: Session, bearer: str | None, body: dict[str, Any]) -> Re
                 _error(request_id, _JSONRPC_METHOD_NOT_FOUND, f"未知工具：{name}")
             )
         if not isinstance(arguments, dict):
+            # Q56/AUD-AI-06：入参形状错误也要留审计 —— 否则"调用过但参数不对"
+            # 这类尝试会在审计里完全消失，形成一个操作盲区。
+            ai_mcp_tokens.record_audit(
+                db,
+                token_prefix=token.token_prefix,
+                token_id=token.id,
+                tool=str(name)[:50],
+                status="denied",
+                duration_ms=0,
+                result_count=0,
+                resource_id=None,
+            )
             return _json_response(
                 _error(request_id, _JSONRPC_INVALID_PARAMS, "arguments 必须是对象")
             )
@@ -300,6 +318,17 @@ def _handle_request(db: Session, bearer: str | None, body: dict[str, Any]) -> Re
             _result(request_id, _tool_text_result(payload)),
         )
 
+    # 未实现的方法：已认证调用者的越界尝试，同样要留审计（Q56/AUD-AI-06）。
+    ai_mcp_tokens.record_audit(
+        db,
+        token_prefix=token.token_prefix,
+        token_id=token.id,
+        tool=str(method)[:50],
+        status="denied",
+        duration_ms=0,
+        result_count=0,
+        resource_id=None,
+    )
     return _json_response(
         _error(request_id, _JSONRPC_METHOD_NOT_FOUND, f"未知方法：{method}")
     )

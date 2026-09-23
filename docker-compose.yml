@@ -60,8 +60,8 @@ services:
       UPLOAD_MAX_ARCHIVE_MEMBERS: ${UPLOAD_MAX_ARCHIVE_MEMBERS:-20000}
       UPLOAD_MAX_ROWS: ${UPLOAD_MAX_ROWS:-100000}
       # AI 基础建设（P0）：三个开关默认 false，AC-AI-01～37 全部通过前不得置 true。
-      # SOURCE_STORAGE_ROOT 指向容器内路径；原文卷在 P1 随功能一起落地，
-      # 在此之前没有任何代码会读写它，故这里先不挂卷（避免建出无人管理的宿主目录）。
+      # SOURCE_STORAGE_ROOT 指向容器内路径，与下面 volumes 的挂载目标用**同一个变量**插值，
+      # 于是"配置的存储根"与"实际挂载点"不可能分叉（Q51/AUD-AI-01）。
       AI_SOURCE_ENABLED: ${AI_SOURCE_ENABLED:-false}
       AI_EMBEDDING_ENABLED: ${AI_EMBEDDING_ENABLED:-false}
       MCP_ENABLED: ${MCP_ENABLED:-false}
@@ -76,6 +76,14 @@ services:
       EMBEDDING_MAX_CONCURRENT: ${EMBEDDING_MAX_CONCURRENT:-1}
       EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-60}
       TZ: Asia/Shanghai
+    volumes:
+      # Q51/AUD-AI-01：原件必须落在**独立具名卷**上（§6.1），否则容器替换或重建后
+      # 原件随容器可写层一起消失，而数据库里的版本/chunk/存储键都还在 —— 之后
+      # 重新处理、重建索引或读取原件会全部失败，且不可恢复。
+      # 目标路径直接取 SOURCE_STORAGE_ROOT，与上面 environment 同源，二者不会分叉。
+      # 该卷与 pgdata 严格分开：原件是不可再生资产，备份与恢复策略和数据库不同
+      # （见 docs/DEVELOPMENT.md「原文卷备份与恢复」）。
+      - source_documents:${SOURCE_STORAGE_ROOT:-/data/source_documents}
     ports:
       # AUD11-03：探针阶段 runner 用 BACKEND_BIND_HOST=127.0.0.1 启动，
       # 使 API 在 service 验收通过前不对局域网开放；验收后才用默认 0.0.0.0 重建。
@@ -98,6 +106,42 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+
+  # AI 长任务的消费者（Q52/AUD-AI-02）。**没有它，资料任务永远停在 queued**：
+  # 抽取与索引都在 `ai_jobs` 里排队，而领取队列的只有这个进程。
+  #
+  # 用 profile 隔离：默认 `docker compose up -d` 不会起它 —— 存量实例上 AI 开关
+  # 默认关闭，多一个空转容器只是噪音；启用资料库时显式
+  # `docker compose --profile ai-worker up -d worker`。
+  # 与 backend 共用同一镜像（AUD9-02 的单镜像发布口径），只换入口命令。
+  worker:
+    image: exampracticesystem-backend:${RELEASE_IMAGE_TAG:-latest}
+    profiles:
+      - ai-worker
+    logging: *default-logging
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env}
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set in .env}
+      AI_SOURCE_ENABLED: ${AI_SOURCE_ENABLED:-false}
+      AI_EMBEDDING_ENABLED: ${AI_EMBEDDING_ENABLED:-false}
+      MCP_ENABLED: ${MCP_ENABLED:-false}
+      SOURCE_STORAGE_ROOT: ${SOURCE_STORAGE_ROOT:-/data/source_documents}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-Qwen3-Embedding-4B-f16.gguf}
+      EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-2560}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-8}
+      EMBEDDING_MAX_CONCURRENT: ${EMBEDDING_MAX_CONCURRENT:-1}
+      EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-60}
+      TZ: Asia/Shanghai
+    volumes:
+      # 与 backend **同一份**原件卷，且必须是同一挂载点：worker 要读原件去抽取。
+      - source_documents:${SOURCE_STORAGE_ROOT:-/data/source_documents}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    command: ["uv", "run", "python", "-m", "app.ai_worker"]
 
   # 一次性发布编排容器（AUD8-01/R8-S0）：不随 `up -d` 启动，仅通过
   # `docker compose run --rm release-check <命令>` 运行 release_check 的
@@ -127,3 +171,7 @@ services:
 
 volumes:
   pgdata:
+  # Q51/AUD-AI-01：AI 原文卷。**必须与 pgdata 分开**：数据库可以 pg_dump/物理备份
+  # 并重放，原件不能 —— 它只在卷里存在一份。备份/恢复口径见
+  # docs/DEVELOPMENT.md「原文卷备份与恢复」。
+  source_documents:

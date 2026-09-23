@@ -247,6 +247,66 @@ class ReadChunksTests(unittest.TestCase):
                 out["unavailable"]["code"], ai_search.BANK_SOURCE_NOT_CONFIGURED
             )
 
+    # ---- Q55/AUD-AI-05：按 ID 读取必须遵循与检索相同的可用范围 ----
+
+    def test_deactivated_binding_blocks_chunk_reads(self) -> None:
+        """停用一份资料必须**立刻**阻止 Agent 读它，而不能只是让检索看不见。"""
+
+        with sqlite_session() as db:
+            seed(db)
+            binding = (
+                db.query(BankSourceVersion)
+                .filter(
+                    BankSourceVersion.bank_id == BANK_A,
+                    BankSourceVersion.source_version_id == 11,
+                )
+                .one()
+            )
+            binding.is_active = False
+            db.commit()
+
+            out = ai_mcp_tools.read_source_chunks(db, bank_id=BANK_A, chunk_ids=[101])
+            self.assertEqual(out["chunks"], [], "停用后不该再读得到正文")
+            self.assertEqual(out["out_of_scope_chunk_ids"], [])
+            self.assertEqual(out["unavailable"]["status"], ai_search.SOURCE_NONE)
+
+    def test_not_ready_version_blocks_chunk_reads(self) -> None:
+        """处理中/失败的版本即使**还留着旧 chunk**，也不能被读出去。"""
+
+        cases = (
+            ("extracting", ai_search.SOURCE_PROCESSING),
+            ("indexing", ai_search.SOURCE_PROCESSING),
+            ("failed", ai_search.SOURCE_FAILED),
+            ("stale", ai_search.SOURCE_STALE),
+        )
+        for status, expected in cases:
+            with self.subTest(status=status), sqlite_session() as db:
+                seed(db, status_a=status)
+                out = ai_mcp_tools.read_source_chunks(
+                    db, bank_id=BANK_A, chunk_ids=[101, 102]
+                )
+                self.assertEqual(out["chunks"], [])
+                self.assertEqual(out["unavailable"]["status"], expected)
+
+    def test_unavailable_payload_comes_from_the_shared_state_function(self) -> None:
+        """越界/不可用的判定与检索共用 `bank_source_state()` —— 两处口径不会各漂各的。"""
+
+        with sqlite_session() as db:
+            seed(db, status_a="extracting")
+            state = ai_search.bank_source_state(db, BANK_A)
+            out = ai_mcp_tools.read_source_chunks(db, bank_id=BANK_A, chunk_ids=[101])
+            self.assertEqual(out["unavailable"]["status"], state.status)
+            self.assertEqual(out["unavailable"]["message"], state.message)
+
+    def test_ready_binding_still_reads_normally(self) -> None:
+        """收紧边界不能顺手把正常读取也关掉（回归保护）。"""
+
+        with sqlite_session() as db:
+            seed(db)
+            out = ai_mcp_tools.read_source_chunks(db, bank_id=BANK_A, chunk_ids=[101])
+            self.assertEqual([c["chunk_id"] for c in out["chunks"]], [101])
+            self.assertNotIn("unavailable", out)
+
     def test_empty_chunk_ids_rejected(self) -> None:
         with sqlite_session() as db:
             seed(db)

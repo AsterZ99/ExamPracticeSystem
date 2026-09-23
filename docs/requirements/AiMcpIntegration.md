@@ -223,6 +223,18 @@
 - 模型文件、提示模板或维度变化时创建新 profile 并全量重建；完成后原子切换 active profile。
 - 旧 profile 至少保留到新索引验收完成，应用回滚不删除旧向量。
 
+> **落地（2026-09-23，Q57）**：`create_profile()` 一律建**未启用**（连 `is_active` 参数都不提供，
+> 让"新建即激活"这件事无法被表达）；`rebuild_profile()` **不碰版本状态**（否则老 profile 在新索引
+> 验收之前就不可用了）；`activate_profile()` 是唯一的切换入口，且**启用前核验覆盖度**：
+> 目标 profile 必须对每个可检索版本的**全部**当前 chunk 都有向量，且 `text_hash` 与
+> **当前模板渲染出来的文本**一致，否则抛 `EMBEDDING_PROFILE_INCOMPLETE` 拒绝启用。
+> 于是 §5.5 的顺序被机制强制住：**`create_profile()` → `rebuild_profile()` → `activate_profile()`**。
+> 覆盖判定的两档精度是刻意的：检索热路径只比向量**条数**（一条带索引的 GROUP BY），
+> `text_hash` 新鲜度只在启用这个冷路径上比 —— 详见 `ai_indexing.profile_coverage()` 与
+> `ai_search._versions_missing_vectors()` 的文档串。**资料状态也按同一粒度判定**：
+> `source_status=ready` 要求该题库绑定的**每一份** ready 资料的**每一条** chunk 都有向量，
+> "存在任意一条向量"不构成可检索。
+
 ### 5.6 `ai_jobs`
 
 用于 `extract/index/reindex` 长任务，至少包含：任务类型、目标 ID、状态、总单元数、已完成数、失败数、重试次数、领取者、心跳、开始/结束时间和结构化错误。
@@ -231,6 +243,20 @@
 - worker 使用 `FOR UPDATE SKIP LOCKED` 逐条领取。
 - 每条任务独立事务；单条失败不得终止整个 worker 轮次。
 - 前端只展示服务端真实进度，不使用定时假增长。
+
+> **落地（2026-09-23，Q52/Q53）**：消费者是 `backend/app/ai_worker.py`
+> （`python -m app.ai_worker`，`--once` / `--max-jobs` / `--poll-interval` / `--worker-id`），
+> Compose 里是 `worker` 服务（`ai-worker` profile，与 backend 同镜像、同配置、同原件卷）。
+> `JobDispatcher` 按 `job_type` 分派 `extract` / `index` / `reindex`；**抽取成功后自动排索引任务**，
+> 但受三条闸门约束：`AI_EMBEDDING_ENABLED` 为真、存在 active profile、且该版本没有在途索引任务
+> （不满足时把原因写进警告而不是硬排一条注定失败的任务）。
+> **心跳**：`supervise_heartbeat()` 用**独立会话**的守护线程每 30 秒续期
+> （`HEARTBEAT_STALE_SECONDS=300` 留 10× 余量），长任务不会再被当残局回收重做；
+> 用独立会话是必须的 —— 任务自己的会话可能长时间持着事务。
+> **结构化错误旁边多了一列 `warnings`**（迁移 `035`，JSON）：提示与错误分开，
+> 一条"未排索引"的说明不该把任务打成 failed。前端在任务卡片上渲染
+> "（N 条提示）"。**正文抽取一律不在 HTTP 请求里做**：`…/process` 与 `…/reindex`
+> 只跑廉价探针，响应里给的是 `probed_page_or_block_count`（探针数，不是抽取结果）。
 
 ### 5.7 `ai_audit_runs`
 
@@ -288,6 +314,16 @@
 - 存储键由服务端按 SHA-256 生成，不使用用户文件名拼接磁盘路径。
 - 原件保存在独立 Docker named volume，数据库不保存大二进制。
 
+> **落地（2026-09-23，Q51）**：卷名 `source_documents`，**与 `pgdata` 分开**；
+> `backend` 与 `worker` 都挂到 `${SOURCE_STORAGE_ROOT:-/data/source_documents}`
+> —— 挂载目标与配置项由**同一个变量**插值，所以两者不可能各自漂移。
+> `scripts/ai_compose_assert.sh` 把这条要求变成可执行断言，读的是
+> `docker compose --profile ai-worker config --format json` 的**渲染结果**（不是文件原文）。
+> ⚠️ 备份/恢复必须**成对**做：只恢复数据库会留下指向不存在原件的 `storage_key`，
+> 只恢复原件则库里没有版本行。原件键是内容寻址的（只增不改），增量备份安全。
+> ⚠️ `docker compose config` **不渲染 profile 门控的服务**：守卫不加 `--profile`
+> 会让"worker 也挂了原件卷"这条判断静默失效。
+
 ### 6.2 抽取规则
 
 - PDF 按页抽取并保留页码；不跨 PDF 页合并 chunk。
@@ -302,6 +338,21 @@
 - 超长段落按句子边界继续拆分；仍超长时才按字符边界拆分。
 - 每个 chunk 保留原始顺序、locator 和内容哈希。
 - 文档更新时仅对文本哈希变化的 chunk 重新生成向量。
+
+> **落地（2026-09-23，Q54/Q57/Q58）**：`chunk_embeddings.text_hash` 是
+> **模板渲染之后**的文本哈希（`render_template(profile.document_template, chunk.content)` →
+> `text_hash()`），它同时承担两件事：判断"这个 chunk 要不要重算"（§6.3 的增量重算），
+> 以及 profile 启用时核验"向量是不是当前模板算出来的"。
+> 因此**改 `document_template` 等于改向量语义**，必须新建 profile 并全量重建
+> （老 profile 的存量向量不会自动重算，启用核验会当场发现）。
+> **内容归属的边界是"一份逻辑资料"**：`uq_source_document_versions_storage_key` 与
+> `document_id` 联立意味着"一份内容 ↔ 一个版本行 ↔ 一份资料"，跨资料复用同一份原件在数据模型上
+> 没有落脚点，故跨资料同哈希一律结构化拒绝（`SOURCE_CONTENT_ALREADY_EXISTS`，
+> 在创建资料**之前**拒绝，不留孤儿资料）；同一资料内重复上传仍是幂等复用（`reused=True`）。
+> **版本号并发**：取号前 `SELECT … FOR UPDATE` 锁 `source_documents` 行
+> （`lock_document_row()`，只在 PostgreSQL 上发语句），真撞唯一约束时翻成带码冲突
+> （`SOURCE_VERSION_CONFLICT` / `SOURCE_CONTENT_ALREADY_EXISTS`）而不是 500，
+> 且**不删内容寻址的文件** —— 赢家正引用着同一个文件。
 
 ---
 
@@ -929,6 +980,10 @@ AC-AI-02～08 通过；AC-AI-15～19 有自动化测试；AC-AI-09～13 代码�
 三个功能开关保持 `false`，
 不得在未完成对应 AC 前启用生产开关。AI 相关代码只在 `feature/ai-foundation` 分支上。**
 
+> 2026-09-23 静态审计补充：P1～P3 虽已有代码与自动化测试记录，仍发现运行/数据边界问题
+> Q51～Q58；整改顺序及本轮未复验范围见 [AiFoundationAuditReport.md](AiFoundationAuditReport.md)。
+> 在持久化卷、任务消费者、检索读取边界与审计问题关闭前，不视为生产运行闭环。
+
 ---
 
 ## 20. 变更记录
@@ -1048,6 +1103,34 @@ AC-AI-02～08 通过；AC-AI-15～19 有自动化测试；AC-AI-09～13 代码�
     vitest **89 passed**、build 成功。
   - **仍未做**：审计运行工具（P4）；经 Nginx + 内部 CA 的 HTTPS 暴露属部署侧，
     compose 未接线；未合并回 `main`。
+
+- 2026-09-23 静态审计形成 [AiFoundationAuditReport.md](AiFoundationAuditReport.md)，发现 Q51～Q58；详细现象、诊断和建议方案登记于 FutureImprovements.md。本轮未重新运行测试或连接业务数据库。
+
+#### 2026-09-23 审计整改（Q51～Q58 全部代码侧关闭，head `034` → `035`）
+
+- **§6.1 原件持久化**：新增独立具名卷 `source_documents`，`backend` 与新的 `worker` 服务
+  挂到同一个 `${SOURCE_STORAGE_ROOT}`；新增 `scripts/ai_compose_assert.sh` 断言
+  **渲染后**的生效配置，并接进 `ai_switch_off_smoke.sh` 的收尾判据（Q51）。
+- **§5.6 真实消费者**：新增 `backend/app/ai_worker.py` 与 Compose `worker` 服务
+  （`ai-worker` profile），按 `job_type` 分派、抽取成功后按三条闸门排索引任务；
+  `supervise_heartbeat()` 用独立会话每 30 秒续心跳（Q52）。
+- **§5.6 与 §6.2 的耗时归属**：`…/process` 与 `…/reindex` 只跑廉价探针，
+  响应字段改为 `probed_page_or_block_count`；warnings 落到迁移 **`035`** 的 `ai_jobs.warnings`
+  （JSON），管理端新增提示面板（Q53）。
+- **§6.3 内容归属**：跨资料同内容在**创建资料之前**即拒绝（`SOURCE_CONTENT_ALREADY_EXISTS`），
+  同一资料内仍幂等复用；版本号取号前 `SELECT … FOR UPDATE` 锁 document 行，
+  唯一冲突翻成带码错误且不删内容寻址文件（Q54、Q58）。
+- **§7 读取边界与审计**：`read_source_chunks` 改为与检索共用 `bank_source_state()`；
+  鉴权失败一律写固定匿名标记，参数形状错误与未知方法补 `denied` 审计（Q55、Q56）。
+- **§5.5 覆盖核验**：`activate_profile()` 启用前核验"每条 chunk 都有向量 +
+  `text_hash` 与当前模板一致"，`bank_source_state()` 改为逐版本/逐块判定（Q57）。
+- 门禁基线：pytest 默认 **566 / 79 skipped / 148 subtests**、注入隔离库 **378 / 83**、
+  unittest **Ran 641 — OK (skipped=77)**、ruff + compileall 全绿、前端 vue-tsc + Vitest 89 + build 全绿；
+  `ai_migration_drill.sh`（head `035`）与 `ai_switch_off_smoke.sh` 均通过。
+  逐条判据与实测记录见台账 §3.16，原始输出归档于
+  `~/acceptance-archive/exam-system/2026-09-23-ai-audit-fix/`。
+- **仍未关闭**：内部 HTTPS、真实 Embedding 实测（AC-AI-09 不判通过）、容量基线（AC-AI-14）、
+  P4 审计运行工具（AC-AI-20）、pgvector 等效镜像接线 compose。生产三个开关保持 `false`。
 
 ### 2026-09-22
 

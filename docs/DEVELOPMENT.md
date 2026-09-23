@@ -5,6 +5,102 @@
 
 ---
 
+## 2026-09-23 AI 审计整改：持久化、worker、边界与覆盖核验（Q51～Q58）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **分支上的 Alembic head 已从 `034` 前进到 `035`**（新增 `ai_jobs.warnings`）。
+> `main` 仍是 `f6b47cd`、head 仍 `030`，R11-S3 冻结项未动。
+> 本轮起点是一次**静态**审计（[`requirements/AiFoundationAuditReport.md`](./requirements/AiFoundationAuditReport.md)），
+> 结论是"不具备生产启用条件"；8 项发现（`AUD-AI-01～08` ↔ 需求池 Q51～Q58）已在代码侧全部关闭。
+> 施工台账与逐条判据见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.16。
+
+**运行形态新增了第二个进程：worker。**
+
+- **`backend/app/ai_worker.py`**：`python -m app.ai_worker` 是任务消费者入口。
+  `JobDispatcher` 按 `job_type` 分派 `extract` / `index` / `reindex`；抽取成功后**按功能开关与
+  active profile** 决定是否排索引任务（并做在途去重，同一份工作不排两次）。
+  `--once` 跑完队列即退出（CI/演练用），`--max-jobs`、`--poll-interval`、`--worker-id` 可调。
+  `run_forever()` 的 SIGTERM/SIGINT **只置停止标志，不打断在跑的任务** ——
+  被打断的任务会被心跳超时回收，等于白跑一遍。
+- **Compose 新增 `worker` 服务**，挂在 `ai-worker` profile 下（`docker compose --profile ai-worker up -d`），
+  与 backend 同镜像、同六个 `EMBEDDING_*`、同三个开关、**挂同一个原件卷**，
+  `depends_on: db(service_healthy)`、`restart: unless-stopped`。
+  只跑 backend 不带 profile 时，队列会一直停在 `queued` —— 这是刻意的：资料库与 worker 可以分开上。
+- **心跳**：`ai_jobs.supervise_heartbeat()` 起一个**独立会话**的守护线程，每 30 秒把
+  `heartbeat_at` 推到当前时间（`HEARTBEAT_STALE_SECONDS=300`，10× 余量）。
+  独立会话是必须的：任务自己的会话可能长时间持着事务，用它去写心跳会把锁时间拉长。
+
+**原件持久化（Q51）与备份/恢复。**
+
+- 顶层新增独立具名卷 `source_documents`；`backend` 与 `worker` 都挂到
+  `${SOURCE_STORAGE_ROOT:-/data/source_documents}`。**挂载目标与配置项由同一个变量插值**，
+  所以"配置改了、挂载忘了改"这种漂移在结构上不可能发生。
+- **备份/恢复要成对做**：`pgdata` 与 `source_documents` 必须同一批次备份/恢复。
+  只恢复数据库会留下指向不存在原件的 `storage_key`，重处理与按页追溯都会失败；
+  只恢复原件则库里没有版本行，等于文件被遗弃。原件的键是内容寻址的
+  （`sha256/<前2位>/<64位>.<ext>`），所以**只增不改**，增量备份是安全的。
+- **`scripts/ai_compose_assert.sh`** 把这个要求变成可执行断言：它读的是
+  `docker compose --profile ai-worker config --format json` 的**渲染结果**（不是文件原文），
+  逐条检查"每个声明了 `SOURCE_STORAGE_ROOT` 的服务都有该路径的挂载、挂载类型合法、
+  具名卷已在顶层声明、**不与 db 的 `pgdata` 重叠**、存在 `app.ai_worker` 消费者"。
+  已接进 `scripts/ai_switch_off_smoke.sh` 的收尾判据。
+  ⚠️ **`docker compose config` 不渲染 profile 门控的服务**：不加 `--profile` 时
+  worker 根本不在渲染结果里，那两条判断会静默变成空操作 —— 守卫的渲染口径必须与部署口径一致。
+
+**任务提示与真实进度（Q53）。**
+
+- `POST …/process` 与 `…/reindex` 现在**只做廉价探针**（`probe_source_structure()`：开容器 + 数页），
+  正文抽取一行都不在 HTTP 请求里做。响应字段由 `warnings` 改成 `probed_page_or_block_count` ——
+  名字就是"探针数"，不要把它当抽取结果读。
+- 抽取期的提示（含"该项由 worker 完成"这类说明）落到迁移 **`035`** 新增的
+  `ai_jobs.warnings`（JSON 列，`MAX_WARNING_CHARS=500` 截断，`MAX_WARNINGS=20` 上限）。
+  用 JSON 而不是分隔符拼接的 Text：提示里可能出现任何分隔符。
+  管理端「AI 资料库」页在失败框下方渲染这些提示，任务标题上带"（N 条提示）"。
+
+**四条边界口径（Q54/Q55/Q56/Q57），评审会问。**
+
+- **去重边界是"一份逻辑资料"，不是"整个库"**：新建资料接口在**创建 `SourceDocument` 之前**
+  调用 `assert_content_unowned()`，命中即拒绝（`SOURCE_CONTENT_ALREADY_EXISTS`，
+  context 里带 `existing_document_id`），因此不会留下没有 current version 的孤儿资料；
+  给既有资料加版本时按 `document_id` 判定复用，跨资料一律拒绝。
+- **按 ID 读原文与检索共用同一个可用范围函数**（`ai_search.bank_source_state()`）：
+  停用绑定、未就绪版本一律读不到。读取**不传 `profile_id`** —— 读的是原文，不需要向量，
+  所以"换过 profile 没重建"不影响按 ID 读。
+- **鉴权失败不写 bearer 的任何子串**，一律写固定匿名标记 `(anonymous)`；
+  `arguments` 形状错误与未知方法也各记一条 `denied` 审计。
+- **profile 启用前核验覆盖度**：目标 profile 必须对每个可检索版本的**全部**当前 chunk
+  都有向量，且 `text_hash` 与当前模板渲染出来的文本一致，否则
+  `EMBEDDING_PROFILE_INCOMPLETE` 拒绝启用。于是 §5.5 的顺序被机制强制住：
+  `create_profile()` → **`rebuild_profile()`** → `activate_profile()`。
+  检索热路径只比向量**条数**（一条带索引的 GROUP BY，AC-AI-14 要求 P95 < 500ms），
+  `text_hash` 的新鲜度放在启用这个**冷路径**上把关 —— 这处不对称写在两处函数文档串里。
+- **版本号并发（Q58）**：取号前 `SELECT … FOR UPDATE` 锁住对应 `source_documents` 行
+  （`lock_document_row()`，只在 PostgreSQL 上发语句），并发上传依次拿到 1、2；
+  真撞上唯一约束时翻成带码的 `SOURCE_VERSION_CONFLICT` / `SOURCE_CONTENT_ALREADY_EXISTS`，
+  不再是 500，且**不删内容寻址的文件**（赢家正引用着同一个文件）。
+
+**门禁（本轮实测，原始输出归档于 `~/acceptance-archive/exam-system/2026-09-23-ai-audit-fix/`）**
+
+| 车道 | 结果 |
+|---|---|
+| `pytest`（默认） | **566 passed / 79 skipped / 148 subtests** |
+| `pytest`（注入隔离测试库） | **378 passed / 83 subtests** |
+| `pytest tests/ai`（含 39 项真库） | 全绿 |
+| `unittest discover` | **Ran 641 — OK (skipped=77)** |
+| `ruff check app tests ../scripts` / `compileall` | `All checks passed!` / rc 0 |
+| 前端 `type-check` / `test` / `build` | vue-tsc 退出 0 / **89 passed** / 构建成功 |
+| `ai_migration_drill.sh` | **DRILL PASSED**（head `035`、`035 ↔ 034` 往返、判据 a/b/c/d 全过、public 表 28） |
+| `ai_switch_off_smoke.sh` | **SMOKE PASSED**（判据甲/乙 + 本轮新增的原件卷断言） |
+| `ai_compose_assert.sh` | **COMPOSE ASSERT PASSED** |
+
+- **生产影响为零**：未接线 pgvector 镜像到 compose、未动 `exampracticesystem_pgdata`、
+  未改 `main`、未启用任何 AI 开关；实测全部发生在隔离测试库与一次性临时目录。
+- ⚠️ **真库车道的清理必须记账式**：原件内容寻址，漏删一行会让下一次跑到同一份内容时
+  撞上 `SOURCE_CONTENT_ALREADY_EXISTS` —— 失败信息指向 Q54，实际是测试没扫干净。
+  写新真库用例时照 `tests/ai/test_source_documents_live.py` 的做法记 document id 精确删除。
+
+---
+
 ## 2026-09-23 AI 接入 P3：MCP 令牌、`/mcp` 只读端点与审计
 
 > 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。**分支上的 Alembic head 已从 `033`

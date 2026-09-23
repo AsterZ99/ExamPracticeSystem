@@ -10,13 +10,23 @@
 - 两者联立意味着"一份内容只对应一个版本行"。因此重复上传同一份文件**不会**
   产生新的 `version_number`，而是把既有版本行原样返回（`reused=True`），
   由调用方决定怎么展示。上传**不同**文件才会新增版本，旧版本行及其历史引用保持不变。
+
+**去重的边界是「一份逻辑资料」而不是「整个库」**（Q54/AUD-AI-04）。库里
+`uq_source_document_versions_storage_key` 与 `document_id` 联立已经把
+"一份内容 ↔ 一个版本行 ↔ 一份资料"钉死了，所以跨资料复用同一份原件在数据模型上
+根本没有落脚点。旧实现按**全库**查哈希再复用，于是"上传到新资料"会返回一个
+没有 current version 的新资料 + 别的资料的版本行 —— 归属自相矛盾，还会留下孤儿资料。
+现在的处理是：同一资料内 → 复用；跨资料 → 结构化拒绝，并告出它已经属于谁。
+真正要跨资料共享原件，需要独立抽象共享 blob 记录（每份逻辑资料仍各有自己的版本行），
+那是数据模型变更，不在本次修复范围内。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import func
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -48,7 +58,12 @@ class VersionIngest:
 
 
 def find_version_by_sha256(db: Session, sha256_hex: str) -> SourceDocumentVersion | None:
-    """按内容哈希查已存在的版本 —— AC-AI-07「同哈希不重复保存」的入口。"""
+    """按内容哈希查已存在的版本 —— AC-AI-07「同哈希不重复保存」的入口。
+
+    **这是全库查询**：它的用途是回答"这份内容属于谁"（Q54 的归属判定与
+    唯一冲突后的归因），不是"能不能复用"。能不能复用由
+    `add_document_version` 按 `document_id` 判断。
+    """
 
     return (
         db.query(SourceDocumentVersion)
@@ -58,6 +73,39 @@ def find_version_by_sha256(db: Session, sha256_hex: str) -> SourceDocumentVersio
     )
 
 
+def content_already_exists_error(
+    existing: SourceDocumentVersion, *, requested_document_id: int | None
+) -> UploadValidationError:
+    """内容已属于某份逻辑资料时的结构化错误（Q54/AUD-AI-04）。
+
+    把"它已经属于谁"一并告诉调用方 —— 否则管理员只会看到"上传失败"，
+    然后反复重试同一份文件。
+    """
+
+    return UploadValidationError(
+        "SOURCE_CONTENT_ALREADY_EXISTS",
+        "这份文件的内容已经属于另一份资料；同一份内容在库里只能有一个资料版本",
+        context={
+            "sha256": existing.sha256,
+            "existing_document_id": int(existing.document_id),
+            "existing_version_id": int(existing.id),
+            "requested_document_id": requested_document_id,
+        },
+    )
+
+
+def assert_content_unowned(db: Session, sha256_hex: str) -> None:
+    """新建**资料**前的归属检查：这份内容不能已经属于任何资料（Q54）。
+
+    必须在上传接口创建 `SourceDocument` **之前**调用：先建后查会留下一个
+    没有 current version 的孤儿资料行。
+    """
+
+    existing = find_version_by_sha256(db, sha256_hex)
+    if existing is not None:
+        raise content_already_exists_error(existing, requested_document_id=None)
+
+
 def next_version_number(db: Session, document_id: int) -> int:
     current = (
         db.query(func.max(SourceDocumentVersion.version_number))
@@ -65,6 +113,48 @@ def next_version_number(db: Session, document_id: int) -> int:
         .scalar()
     )
     return (current or 0) + 1
+
+
+def lock_document_row(db: Session, document_id: int) -> None:
+    """锁住 document 行，串行化同一份资料的版本号分配（Q58/AUD-AI-08）。
+
+    为什么锁 document 而不是用全局序列：版本号是**按资料**从 1 开始的小整数
+    （前端展示成 `v1`/`v2`），不是全局唯一标识。`SELECT … FOR UPDATE` 让第二个
+    上传等第一个提交之后再读 `MAX(version_number)`，于是自然拿到 +1，而不是
+    两个事务读到同一个最大值、靠唯一约束把后到的那个打成 500。
+
+    必须在**取号之前**拿锁。SQLite 车道没有行锁语义（`FOR UPDATE` 被忽略），
+    那里由 SQLite 自身的单写者串行化兜住。
+    """
+
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    db.execute(
+        select(SourceDocument.id)
+        .where(SourceDocument.id == document_id)
+        .with_for_update()
+    )
+
+
+def _translate_integrity_error(
+    db: Session, *, sha256_hex: str, document_id: int
+) -> UploadValidationError:
+    """把登记的数据库唯一冲突翻译成带码的结构化错误，而不是让 500 冒到接口层。
+
+    两台并发上传同一份内容时，后提交的那个会撞 `uq_..._storage_key`；
+    此时文件已经落盘（内容寻址、幂等），而**赢家正引用着同一个文件** ——
+    所以这里**不做删除**。在没有并发的情况下，跨资料重复内容已在
+    `add_document_version` 里被提前拒绝，落不到这条路径上。
+    """
+
+    owner = find_version_by_sha256(db, sha256_hex)
+    if owner is not None:
+        return content_already_exists_error(owner, requested_document_id=document_id)
+    return UploadValidationError(
+        "SOURCE_VERSION_CONFLICT",
+        "登记资料版本时发生并发冲突，请重试",
+        context={"document_id": document_id},
+    )
 
 
 def create_document(
@@ -101,11 +191,19 @@ def add_document_version(
 
     existing = find_version_by_sha256(db, payload.sha256)
     if existing is not None:
+        if existing.document_id != document.id:
+            # 跨资料同内容：不用、也不借别人的版本行（Q54/AUD-AI-04）。
+            raise content_already_exists_error(
+                existing, requested_document_id=document.id
+            )
         # 内容一模一样：文件不重写、向量不重算，直接把已有版本还回去。
         return VersionIngest(version=existing, reused=True)
 
     root = storage_root or settings.SOURCE_STORAGE_ROOT
     persist_source_payload(payload, root=root)
+
+    # 取号前先锁 document 行（Q58/AUD-AI-08），否则并发上传会读到同一个 MAX。
+    lock_document_row(db, document.id)
 
     version = SourceDocumentVersion(
         document_id=document.id,
@@ -118,11 +216,17 @@ def add_document_version(
         status="uploaded",
         created_by=created_by,
     )
-    db.add(version)
-    db.flush()
-    # 新上传的版本自动成为当前版本；旧版本行保持不动（不覆盖、可回溯）。
-    document.current_version_id = version.id
-    db.commit()
+    try:
+        db.add(version)
+        db.flush()
+        # 新上传的版本自动成为当前版本；旧版本行保持不动（不覆盖、可回溯）。
+        document.current_version_id = version.id
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise _translate_integrity_error(
+            db, sha256_hex=payload.sha256, document_id=document.id
+        ) from exc
     db.refresh(version)
     return VersionIngest(version=version, reused=False)
 

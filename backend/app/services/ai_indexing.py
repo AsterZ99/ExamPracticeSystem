@@ -3,7 +3,7 @@
 分工：`ai_embedding` 负责"怎么跟模型说话"，这里负责"什么时候可以说、写完存哪里、
 什么时候换 profile"。
 
-**四条硬约束，都在这个模块里落实：**
+**五条硬约束，都在这个模块里落实：**
 
 1. **探针通过才允许写索引**（AC-AI-09）。写任何向量之前先跑一次维度探针，
    探针失败就一个字节都不写 —— 而不是先写一半再发现维度不对。
@@ -20,6 +20,13 @@
 原子切换写在 `activate_profile()` 里：清旧、设新、同一个事务。
 部分唯一索引 `uq_embedding_profiles_single_active` 会拒绝"先设后清"的顺序，
 这是**故意的** —— 顺序写错应当当场撞约束，而不是出现两个 active profile。
+
+**第五条约束：启用前先核验覆盖度**（Q57/AUD-AI-07）。目标 profile 必须对
+每个可检索版本的**全部当前 chunk** 都有向量、且 `text_hash` 与当前模板一致，
+否则 `activate_profile()` 拒绝启用（`EMBEDDING_PROFILE_INCOMPLETE`）。
+"只覆盖了一部分"是不会有报错的：检索照常返回，只是少了一半证据、语义还是旧的 ——
+这类静默故障只能在启用这个唯一入口上拦住。因此 `rebuild_profile()` 只负责写，
+`activate_profile()` 只负责把关，两件事不揉在一起。
 """
 
 from __future__ import annotations
@@ -28,7 +35,7 @@ import hashlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.models.embedding import (
@@ -40,7 +47,7 @@ from app.models.embedding import (
 )
 from app.models.source_chunk import SourceChunk
 from app.models.source_document import SourceDocumentVersion
-from app.services import ai_embedding
+from app.services import ai_embedding, ai_search
 from app.services.ai_embedding import EmbeddingConfig, EmbeddingError
 from app.services.ai_jobs import JobOutcome
 from app.services.upload_limits import UploadValidationError
@@ -60,6 +67,9 @@ DEFAULT_PROVIDER = "llama.cpp"
 
 #: 失败信息入库前的截断长度（只存说明，不存原文）。
 MAX_ERROR_MESSAGE_CHARS = 500
+
+#: 覆盖核验的错误信息里最多列出几个受影响的版本 ID（只影响信息长度，不影响判定）。
+MAX_REPORTED_COVERAGE_VERSIONS = 20
 
 #: 注入式 embedder 的签名：文本进，(向量, 耗时毫秒) 出。
 Embedder = Callable[[str], tuple[list[float], float]]
@@ -148,11 +158,104 @@ def create_profile(
     return profile
 
 
+@dataclass(frozen=True)
+class ProfileCoverage:
+    """一个 profile 对**全部可检索版本**的覆盖情况（Q57/AUD-AI-07）。
+
+    `complete` 的判据是"没有不完整的版本"，而不是计数为零 —— 一份可检索版本
+    如果连 chunk 都没有，它同样算不完整：抽不出正文不等于"都覆盖了"。
+    """
+
+    profile_id: int
+    version_ids: tuple[int, ...]
+    total_chunks: int
+    missing_chunks: int
+    outdated_chunks: int
+    incomplete_version_ids: tuple[int, ...]
+
+    @property
+    def complete(self) -> bool:
+        return not self.incomplete_version_ids
+
+    @property
+    def shortfall(self) -> int:
+        return self.missing_chunks + self.outdated_chunks
+
+
+def profile_coverage(db: Session, profile: EmbeddingProfile) -> ProfileCoverage:
+    """核验 profile 对每个可检索版本的**全部当前 chunk** 都有新鲜向量。
+
+    「可检索版本」的口径来自 `ai_search.retrievable_version_ids()`（已启用绑定 +
+    抽取完成）—— 与检索实际会碰到的集合一致。没有可检索版本时返回"完整"：
+    空集上的覆盖核验没有意义，也不该拦住第一次启用。
+
+    两条判据，缺一不可：
+
+    - **每一条 chunk 都有向量行**。三条里只索引了一条，检索就静默少三分之二证据；
+    - **`text_hash` 与当前模板渲染出来的文本一致**。改了 `document_template`
+      却沿用旧向量，检索照常返回结果，只是语义全错 —— 这是唯一能探到它的地方。
+
+    这里比检索热路径上的判定更严：那边只比向量**条数**（一条带索引的 GROUP BY，
+    热路径上必须便宜），这边还要在 Python 里逐条重渲染模板。启用是管理员的
+    **一次性动作**，而它恰恰是"旧语义向量被当成新语义用"的唯一入口，值得多花这一遍。
+    """
+
+    version_ids = ai_search.retrievable_version_ids(db)
+    if not version_ids:
+        return ProfileCoverage(profile.id, (), 0, 0, 0, ())
+
+    rows = db.execute(
+        select(
+            SourceChunk.source_version_id,
+            SourceChunk.content,
+            ChunkEmbedding.text_hash,
+        )
+        .outerjoin(
+            ChunkEmbedding,
+            (ChunkEmbedding.chunk_id == SourceChunk.id)
+            & (ChunkEmbedding.profile_id == profile.id),
+        )
+        .where(SourceChunk.source_version_id.in_(list(version_ids)))
+    ).all()
+
+    missing = outdated = 0
+    seen: set[int] = set()
+    bad_versions: set[int] = set()
+    for version_id, content, stored_hash in rows:
+        version_id = int(version_id)
+        seen.add(version_id)
+        if stored_hash is None:
+            missing += 1
+            bad_versions.add(version_id)
+        elif stored_hash != text_hash(render_template(profile.document_template, content)):
+            outdated += 1
+            bad_versions.add(version_id)
+
+    # 一条 chunk 都没有的可检索版本同样是缺口（见 `complete` 的说明）。
+    bad_versions.update(version_id for version_id in version_ids if version_id not in seen)
+    return ProfileCoverage(
+        profile_id=profile.id,
+        version_ids=version_ids,
+        total_chunks=len(rows),
+        missing_chunks=missing,
+        outdated_chunks=outdated,
+        incomplete_version_ids=tuple(sorted(bad_versions)),
+    )
+
+
 def activate_profile(db: Session, profile_id: int) -> EmbeddingProfile:
     """把一个 profile 切成当前启用（§5.5「完成后原子切换 active profile」）。
 
     两条语句、一个事务：**先清后设**。反过来的话第二条语句会先撞上
     `uq_embedding_profiles_single_active`。老 profile 的行与它的向量都不动。
+
+    **启用前先核验覆盖度**（Q57/AUD-AI-07）：目标 profile 必须对每个可检索版本的
+    全部当前 chunk 都有新鲜向量，否则拒绝启用。缺向量时启用不会报错，只会让检索
+    静默缺行 —— 那正是最难发现的一类故障。第一次启用前会覆盖不全，
+    所以正确的顺序是 `create_profile()` → `rebuild_profile()` → `activate_profile()`
+    （§5.5 的"重建、验收、再切换"本来就要求这个顺序）。
+
+    已经是 active 的 profile 直接返回，不重复核验。
     """
 
     profile = db.get(EmbeddingProfile, profile_id)
@@ -163,6 +266,23 @@ def activate_profile(db: Session, profile_id: int) -> EmbeddingProfile:
             context={"profile_id": profile_id},
         )
     if not profile.is_active:
+        coverage = profile_coverage(db, profile)
+        if not coverage.complete:
+            raise UploadValidationError(
+                "EMBEDDING_PROFILE_INCOMPLETE",
+                "目标 profile 尚未覆盖全部可检索资料的向量，启用会让检索静默缺行；"
+                "请先 rebuild_profile() 重建再切换",
+                context={
+                    "profile_id": profile_id,
+                    "retrievable_version_count": len(coverage.version_ids),
+                    "incomplete_version_count": len(coverage.incomplete_version_ids),
+                    "missing_chunks": coverage.missing_chunks,
+                    "outdated_chunks": coverage.outdated_chunks,
+                    "incomplete_version_ids": list(coverage.incomplete_version_ids)[
+                        :MAX_REPORTED_COVERAGE_VERSIONS
+                    ],
+                },
+            )
         db.execute(
             update(EmbeddingProfile)
             .where(EmbeddingProfile.is_active.is_(True))
@@ -388,11 +508,21 @@ def rebuild_profile(
 # --------------------------------------------------------------------------- 任务体
 
 
-def process_index(db: Session, job) -> JobOutcome:
+def process_index(
+    db: Session,
+    job,
+    *,
+    config: EmbeddingConfig | None = None,
+    embedder: Embedder | None = None,
+) -> JobOutcome:
     """`index` 任务体：维护版本状态，并把异常转成带码的结构化失败。
 
     它用的必然是当前 active profile —— 换 profile 的重建不走队列，走
     `rebuild_profile()` + `activate_profile()`（§5.5 的验收后切换）。
+
+    `config` / `embedder` 是给测试与 worker 注入用的：不给就走真实服务
+    （`ai_embedding`），给了就用注入的实现 —— 于是"worker 把 `index` 任务
+    跑通"这件事可以在没有 llama.cpp 的环境里被验证。
     """
 
     version = db.get(SourceDocumentVersion, job.target_id)
@@ -422,7 +552,9 @@ def process_index(db: Session, job) -> JobOutcome:
     db.commit()
 
     try:
-        outcome = index_version(db, version.id, profile=profile)
+        outcome = index_version(
+            db, version.id, profile=profile, config=config, embedder=embedder
+        )
     except (EmbeddingError, UploadValidationError, ValueError) as exc:
         code = getattr(exc, "code", "EMBEDDING_INVALID_CONFIG")
         _mark_failed(db, version.id, code, str(exc))

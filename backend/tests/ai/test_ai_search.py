@@ -230,7 +230,33 @@ class BankSourceStateTests(unittest.TestCase):
             state = ai_search.bank_source_state(db, BANK_A, profile_id=profile.id)
             self.assertEqual(state.status, ai_search.SOURCE_STALE)
 
-    def test_vectors_present_means_ready(self) -> None:
+    def test_full_coverage_means_ready(self) -> None:
+        """Q57/AUD-AI-07：版本的**每一条** chunk 都有向量，才算可检索。"""
+
+        with sqlite_session() as db:
+            seed(db)
+            profile = make_profile(db)
+            for offset, chunk_id in enumerate((101, 102, 103)):
+                db.add(
+                    ChunkEmbedding(
+                        id=1000 + offset, chunk_id=chunk_id, profile_id=profile.id,
+                        text_hash="t", embedding=[0.5] * 2560,
+                    )
+                )
+            db.commit()
+            state = ai_search.bank_source_state(db, BANK_A, profile_id=profile.id)
+            self.assertEqual(state.status, ai_search.SOURCE_READY)
+            self.assertEqual(state.ready_source_count, 1)
+            self.assertEqual(state.retrievable_version_ids, (11,))
+
+    def test_partial_coverage_is_stale_and_narrows_the_scope(self) -> None:
+        """Q57/AUD-AI-07：三条 chunk 只索引了一条 ⇒ 不能用"有任何一条向量"代表 ready。
+
+        旧实现问的是"这批版本里有没有**任何**一条向量"，于是这种版本被报成 `ready`，
+        而检索会静默少三分之二的证据。现在它进不了可检索集合，状态是 `stale`（等待重建），
+        并且**明确指出**缺覆盖 —— 而不是给一个看起来正常的空结果。
+        """
+
         with sqlite_session() as db:
             seed(db)
             profile = make_profile(db)
@@ -241,9 +267,70 @@ class BankSourceStateTests(unittest.TestCase):
                 )
             )
             db.commit()
+
             state = ai_search.bank_source_state(db, BANK_A, profile_id=profile.id)
-            self.assertEqual(state.status, ai_search.SOURCE_READY)
-            self.assertEqual(state.ready_source_count, 1)
+            self.assertEqual(state.status, ai_search.SOURCE_STALE)
+            self.assertEqual(state.retrievable_version_ids, ())
+            self.assertEqual(state.unavailable_version_ids, (11,))
+            self.assertEqual(state.ready_source_count, 0)
+            self.assertIn("没有完整的向量覆盖", state.message)
+
+            with self.assertRaises(ai_search.SourceUnavailable) as ctx:
+                ai_search.resolve_scope(db, bank_id=BANK_A, profile_id=profile.id)
+            self.assertEqual(ctx.exception.status, ai_search.SOURCE_STALE)
+
+    def test_a_fully_covered_version_survives_a_partly_covered_neighbour(self) -> None:
+        """一份资料缺向量时只排除那一份，不是整库瘫掉 —— 覆盖判定是**逐版本**的。"""
+
+        with sqlite_session() as db:
+            seed(db)
+            profile = make_profile(db)
+            db.add(
+                SourceDocumentVersion(
+                    id=33, document_id=1, version_number=2, original_filename="c.pdf",
+                    storage_key="k33", sha256="h33", mime_type="application/pdf",
+                    byte_size=1, status="ready",
+                )
+            )
+            db.flush()
+            db.add(
+                SourceChunk(
+                    id=104, source_version_id=33, ordinal=0, content="另一份资料",
+                    content_hash="c104", locator={"page": 1}, char_count=5,
+                )
+            )
+            db.flush()
+            db.add(
+                BankSourceVersion(bank_id=BANK_A, source_version_id=33, is_active=True, priority=1)
+            )
+            # 版本 11 的三条 chunk 全有向量；版本 33 一条都没有。
+            for offset, chunk_id in enumerate((101, 102, 103)):
+                db.add(
+                    ChunkEmbedding(
+                        id=2000 + offset, chunk_id=chunk_id, profile_id=profile.id,
+                        text_hash="t", embedding=[0.5] * 2560,
+                    )
+                )
+            db.commit()
+
+            state = ai_search.bank_source_state(db, BANK_A, profile_id=profile.id)
+            self.assertEqual(state.status, ai_search.SOURCE_STALE, "有一个版本不完整，整体就是 stale")
+            self.assertEqual(state.retrievable_version_ids, (11,), "只保留覆盖完整的那一份")
+            self.assertEqual(state.unavailable_version_ids, (33,))
+            scope = ai_search.resolve_scope(db, bank_id=BANK_A, profile_id=profile.id)
+            self.assertEqual(scope.source_version_ids, (11,), "缺向量的版本不进检索范围")
+
+    def test_a_version_without_chunks_is_not_covered(self) -> None:
+        """空版本不算覆盖完整："抽不出正文"不等于"每条 chunk 都覆盖了"。"""
+
+        with sqlite_session() as db:
+            seed(db)
+            profile = make_profile(db)
+            db.query(SourceChunk).filter(SourceChunk.source_version_id == 11).delete()
+            db.commit()
+            state = ai_search.bank_source_state(db, BANK_A, profile_id=profile.id)
+            self.assertEqual(state.status, ai_search.SOURCE_STALE)
+            self.assertEqual(state.retrievable_version_ids, ())
 
 
 class KeywordSearchTests(unittest.TestCase):
@@ -362,13 +449,15 @@ class DegradationTests(unittest.TestCase):
         with sqlite_session() as db:
             seed(db)
             profile = make_profile(db)
-            # 必须先有向量，否则版本是 stale，检索在算范围时就会止步（见下一个用例）。
-            db.add(
-                ChunkEmbedding(
-                    id=1, chunk_id=101, profile_id=profile.id, text_hash="t",
-                    embedding=[0.5] * 2560,
+            # 必须先有**完整**向量覆盖，否则版本是 stale，检索在算范围时就会止步（见下一个用例）。
+            # 只补 101 是 Q57 之前的口径；现在版本 11 有三条 chunk，缺一条就不可检索。
+            for offset, chunk_id in enumerate((101, 102, 103)):
+                db.add(
+                    ChunkEmbedding(
+                        id=1000 + offset, chunk_id=chunk_id, profile_id=profile.id,
+                        text_hash="t", embedding=[0.5] * 2560,
+                    )
                 )
-            )
             db.commit()
 
             def broken(_query: str):

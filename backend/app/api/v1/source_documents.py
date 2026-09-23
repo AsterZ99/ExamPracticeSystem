@@ -9,11 +9,14 @@
 | 失败类型 | 判定点 | 结果 |
 |---|---|---|
 | 超限（字节）、伪造 MIME、ZIP 炸弹、非受支持类型 | 上传 | 413 / 422，**不落任何行** |
-| 损坏文件、PDF 页数超限 | 上传（廉价结构探针） | 413 / 422，**不落任何行** |
-| 无文本资料（扫描件等） | 抽取任务 / `POST …/process` 的完整预检 | 422 |
+| 损坏文件、PDF 页数超限 | 上传 + `POST …/process`（廉价结构探针） | 413 / 422，**不落任何行** |
+| 无文本资料（扫描件等） | 抽取任务（worker） | 版本与任务均落 `SOURCE_TEXT_NOT_FOUND` |
 
-正文抽取是耗时的那一半，必须留在带真实进度的任务里，不能塞进 HTTP 请求；
-所以上传期只做"打开容器、数页"级别的探针。
+**正文抽取一次也不在 HTTP 请求里做**（Q53/AUD-AI-03）。上传期与
+`POST …/process` 都只跑"打开容器、数页/块"级别的**廉价**探针（代价与文件大小同阶），
+最多 2000 页的文本解析留在带真实进度的任务里 —— 否则请求线程被占住，
+后台又要把同一份文件再解析一遍。抽取期产生的 warnings 写在**任务行**上
+（`ai_jobs.warnings`，Q53 的配套迁移 035），由 `GET /ai-jobs/{id}` 与资料详情读。
 """
 
 from __future__ import annotations
@@ -46,7 +49,7 @@ from app.schemas.source_document import (
 )
 from app.services import source_documents as sources
 from app.services.ai_jobs import enqueue
-from app.services.source_extract import extract_source, probe_source_structure
+from app.services.source_extract import probe_source_structure
 from app.services.source_storage import (
     SourceLimits,
     SourcePayload,
@@ -224,7 +227,11 @@ def upload_source_document(
     """上传一份新资料，返回 document / version / job（AC-AI-04）。"""
 
     try:
-        raw, _payload = _prepare_upload(file)
+        raw, payload = _prepare_upload(file)
+        # Q54/AUD-AI-04：内容已属于别的资料时，**在创建 document 之前**拒绝。
+        # 反过来（先建 document 再查重）会留下一个没有 current version 的孤儿资料，
+        # 而响应里返回的却是别人的版本 —— document/version 归属自相矛盾。
+        sources.assert_content_unowned(db, payload.sha256)
     except UploadValidationError as exc:
         raise upload_http_exception(exc) from exc
 
@@ -326,12 +333,22 @@ def _preflight_and_queue(
     *,
     job_type: str,
 ) -> SourceVersionProcessResult:
-    """完整预检（含"无文本"判定）通过后，把抽取任务排进队列。"""
+    """**廉价**预检通过后，把抽取任务排进队列（Q53/AUD-AI-03）。
+
+    这里刻意只做 `probe_source_structure`：打开容器 + 数页/块，代价与文件大小同阶，
+    足以立刻给出 413/422（拼坏、页数超限）。**不**做正文抽取 ——
+    那是最多 2000 页的解析，塞进请求线程会把一次 API 调用变成分钟级阻塞，
+    而 worker 紧接着还要再解析同一份文件（重复计算）。
+    「无文本资料」同样由 worker 判定：它必须落成版本与任务上的
+    `SOURCE_TEXT_NOT_FOUND`，而不是一个只在这一刻存在过的 422。
+    """
 
     try:
         raw = read_source_bytes(version.storage_key, root=settings.SOURCE_STORAGE_ROOT)
         extension = version.storage_key.rsplit(".", 1)[-1]
-        result = extract_source(raw, extension, max_pages=settings.SOURCE_MAX_PAGES)
+        page_or_block_count = probe_source_structure(
+            raw, extension, max_pages=settings.SOURCE_MAX_PAGES
+        )
     except UploadValidationError as exc:
         raise upload_http_exception(exc) from exc
     except SourceStorageError as exc:
@@ -341,7 +358,7 @@ def _preflight_and_queue(
     return SourceVersionProcessResult(
         version=SourceDocumentVersionOut.model_validate(version),
         job=AiJobOut.model_validate(job),
-        warnings=list(result.warnings),
+        probed_page_or_block_count=page_or_block_count,
     )
 
 
