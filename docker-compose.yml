@@ -66,6 +66,15 @@ services:
       AI_EMBEDDING_ENABLED: ${AI_EMBEDDING_ENABLED:-false}
       MCP_ENABLED: ${MCP_ENABLED:-false}
       SOURCE_STORAGE_ROOT: ${SOURCE_STORAGE_ROOT:-/data/source_documents}
+      # Embedding 服务（P2，§7.3）。EMBEDDING_BASE_URL 默认空 -> 调用即返回
+      # EMBEDDING_NOT_CONFIGURED，绝不悄悄回落本机；要真正跑起来必须显式指向
+      # 宿主机/内网的 llama.cpp server（容器内用 host.docker.internal 或服务名）。
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-Qwen3-Embedding-4B-f16.gguf}
+      EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-2560}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-8}
+      EMBEDDING_MAX_CONCURRENT: ${EMBEDDING_MAX_CONCURRENT:-1}
+      EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-60}
       TZ: Asia/Shanghai
     ports:
       # AUD11-03：探针阶段 runner 用 BACKEND_BIND_HOST=127.0.0.1 启动，

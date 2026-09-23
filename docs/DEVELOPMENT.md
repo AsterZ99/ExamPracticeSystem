@@ -5,6 +5,62 @@
 
 ---
 
+## 2026-09-23 AI 检索 P2：embedding 表、服务层与混合检索
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。**分支上的 Alembic head 已从 `032`
+> 前进到 `033`。** 台账见 `requirements/AiFoundationProgress.md` §3.13。
+
+- **迁移 `033_ai_embedding_tables.py`**：§5.5 的 `embedding_profiles`（部分唯一索引
+  `uq_embedding_profiles_single_active`，`postgresql_where=is_active`，保证至多一个 active）
+  与 `chunk_embeddings`（`halfvec(2560)`，FK 级联删除，`(chunk_id, profile_id)` 唯一）。
+  HNSW 索引用**原生 SQL** 建（`op.create_index` 表达不了 `USING hnsw (列 opclass) WITH (...)`），
+  opclass 绑定余弦。**为什么必须是 halfvec**：实测 `vector(2560)` 建不出 HNSW
+  （`column cannot have more than 2000 dimensions for hnsw index`），`halfvec(2560)` 可以 ——
+  §5.5 选 `halfvec` 不是偏好而是硬约束；半精度往返误差实测 `1.208e-04`。
+- **三个新服务**（互不依赖 HTTP 框架，测试可整层替换）：
+  - `ai_embedding.py` —— llama.cpp（OpenAI 兼容）客户端，stdlib `urllib`（延续仓库零新依赖选择）。
+    错误全部编码化（`EMBEDDING_DISABLED / NOT_CONFIGURED / DIMENSION_MISMATCH / TIMEOUT /
+    UNREACHABLE / HTTP_ERROR / INVALID_RESPONSE / COUNT_MISMATCH / NON_FINITE`），
+    重试只给可重试错误（5xx/429/网络类），4xx 立即抛 —— 配置错误不能靠重试掩盖。
+    `EMBEDDING_BASE_URL` **刻意无默认值**：未配置时 `require_available()` 直接
+    `EMBEDDING_NOT_CONFIGURED`，而不是"看起来能用"。
+  - `ai_search.py` —— keyword / semantic / hybrid（RRF k=60）。范围限定是**交集**：
+    题库绑定版本 ∩ 审计快照版本，只交不并；默认 8 条、上限 20、有界摘录 ≤320 字、
+    绝不返回整份文档（§7）；`degraded` 必带原因码；`embedding_ms` 与 `search_ms` 分开上报。
+    **降级不对称是设计决定**：keyword 容忍 stale（关键词本就不依赖向量）、hybrid 降级带原因、
+    semantic 直接抛 `SourceUnavailable` —— 语义腿永不静默变成关键词腿。
+  - `ai_indexing.py` —— profile 生命周期与向量写入。`create_profile` **没有 `is_active` 参数**
+    （让"同时两个 active"无法被表达，而不是靠报错解释）；`activate_profile` 先清后设、
+    单事务；索引**先探针后写**、按批提交 —— 崩溃保留已完成批次，但版本只在全部成功后
+    `ready`（AC-AI-10 的"无半成品 ready"落在机制上）；`rebuild_profile` **不动版本状态**，
+    旧 profile 继续服务到新索引验完再原子切换（§5.5 回滚语义）。
+- **§14.1 六个 `EMBEDDING_*` 配置项**完成三处同步（`config.py` / `.env.example` /
+  `docker-compose.yml` / 本文件）。`AI_EMBEDDING_ENABLED` 的读取点在服务层闸门，不在路由。
+- **坑与修复**（细节见台账 §3.13）：无 relationship 的两表同批 flush 在真库上必撞外键
+  （版本行先 `flush()`）；`.op("<=>")` 必须传 `return_type=Float()`，否则标量距离被列类型
+  反序列化；`ai_jobs` 只认 `UploadValidationError`，服务层须先把维度错误翻译成编码错误。
+
+**门禁（本轮实测）**
+
+| 车道 | 结果 |
+|---|---|
+| 迁移演练 `ai_migration_drill.sh` | **DRILL PASSED**（head `033`、public 表 24 → 26、判据 a/b/c/d 全过） |
+| `pytest`（默认） | **470 passed / 59 skipped / 123 subtests** |
+| `pytest`（注入 `AI_TEST_DATABASE_URL`） | **506 passed / 23 skipped / 140 subtests**（19 项真库用例全绿） |
+| `pytest tests/ai/test_ai_search_live.py`（真库单跑） | **19 passed / 9 subtests** |
+| `unittest discover` | **Ran 525 — OK (skipped=57)** |
+| `ruff check app tests ../scripts` / `compileall` | `All checks passed!` / rc 0 |
+| 前端 `type-check` / `test` / `build` | vue-tsc 退出 0 / **89 passed** / 构建成功 |
+
+- **⚠️ AC 口径**：AC-AI-09～13 代码侧与自动化测试就绪，但 **AC-AI-09 不可判通过** ——
+  llama.cpp 的 base URL 与**实测**维度仍缺（`AiMcpIntegration.md` §19、台账 §9.3），
+  探针从未对过真实服务；**AC-AI-14**（10,000 资料 / ≥100,000 chunks、P95 < 500ms）
+  容量基线未执行。
+- **生产影响为零**：未接线 pgvector 镜像到 compose、未动 `exampracticesystem_pgdata`、
+  未改 `main`（仍 `f6b47cd`）、未启用任何 AI 开关。
+
+---
+
 ## 2026-09-23 AI 资料库 P1 收口：AC-AI-02 实测与功能开关闸门
 
 > 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。本节把 AC-AI-02 判通过，

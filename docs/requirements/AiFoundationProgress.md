@@ -1,8 +1,9 @@
 # AI 基础建设施工进度
 
 > - 文档状态：**P0 与 P1 已完成**（AC-AI-01 前半句 ✅、AC-AI-02 ✅、AC-AI-03 ✅、
->   AC-AI-04～08 ✅）；生产 db 底座**已选型并验证**（§3.10、§5.1）
-> - 施工分支：`feature/ai-foundation`（自 `main@f6b47cd` 切出；本轮之前的提交是 `a515772`）
+>   AC-AI-04～08 ✅）；**P2 服务层已实现**（§3.13；AC-AI-09～13 代码侧就绪，
+>   其中 09 卡外部输入、14 卡容量基线，未判通过）；生产 db 底座**已选型并验证**（§3.10、§5.1）
+> - 施工分支：`feature/ai-foundation`（自 `main@f6b47cd` 切出；本轮之前的提交是 `f0c5dd2`）
 > - 施工基线：`AiMcpIntegration.md`（本文件只记录**实际做了什么、实测到什么**）
 > - 最后更新：2026-09-23
 
@@ -389,6 +390,53 @@ builder 在 `postgres:16-alpine` 里编译 pgvector 0.8.6，final 用**同一个
 所以「换镜像」与「跑 AI 迁移」必须同批发布，且**先换镜像、后跑迁移**；在此之前 `032`
 只应出现在隔离测试库与未来的候选环境上。
 
+### 3.13 P2 实现：embedding 表、服务层与混合检索（2026-09-23）
+
+**做了什么**：迁移 `033` 建出 §5.5 的 `embedding_profiles` 与 `chunk_embeddings`
+（`halfvec(2560)` + 余弦 HNSW）；模型层 `app/models/embedding.py`；服务层
+`ai_embedding.py`（llama.cpp 客户端，stdlib `urllib`，无新依赖）、`ai_search.py`
+（keyword / semantic / hybrid + RRF + 快照交集 + degraded 语义）、`ai_indexing.py`
+（profile 生命周期、向量写入、重建与原子切换）；§14.1 的六个 `EMBEDDING_*` 配置项
+完成三处同步。
+
+**关键实测（为何必须是 halfvec）**：`vector(2560)` **建不出 HNSW**
+（`column cannot have more than 2000 dimensions for hnsw index`）；`vector(2000)` 可以；
+`halfvec(2560)` + `halfvec_cosine_ops` 可以。§5.5 选 `halfvec` 不是偏好，是硬约束。
+半精度往返实测最大误差 `1.208e-04`（`0.333333 → 0.33325195`）。
+
+**实测到什么**
+
+| 验证项 | 命令 / 方式 | 结果 |
+|---|---|---|
+| 迁移 033 真库演练 | `bash scripts/ai_migration_drill.sh` | **DRILL PASSED**：head `033`，public 表 24 → 26，判据 a/b/c/d 全过；`033 → 032 → 033` 往返干净，downgrade 不动 `vector` 扩展 |
+| halfvec 往返与索引 | 隔离库探针（归档 `migration-033-live.log`、`orm-halfvec-roundtrip.log`） | 2560 维写入/读回往返成功；错长度被拒；第二个 active profile 被部分唯一索引拒绝；`enable_seqscan=off` 下 planner 选中 `ix_chunk_embeddings_hnsw` |
+| embedding 客户端 | `pytest tests/ai/test_ai_embedding.py` | **26 passed** —— 真 `ThreadingHTTPServer` 假服务：成功/500/400/坏 JSON/缺 data/数量不符/非有限值/维度不符/半开连接；重试只给可重试错误，4xx 不重试；并发上限被服务端观测 |
+| 检索服务（SQLite 车道） | `pytest tests/ai/test_ai_search.py` | **36 passed + 6 subtests** —— 词项化、like 转义、摘录、RRF、快照交集、降级不对称（keyword 容忍 stale，hybrid/semantic 抛错）、`embedding_ms`/`search_ms` 分开记 |
+| 索引服务（SQLite 车道） | `pytest tests/ai/test_ai_indexing.py` | **21 passed** —— 先探针后写、探针失败零写入、幂等、批量中断后续跑、重建不动版本状态 |
+| 检索 + schema（真库车道） | 隔离库 reset → head → `pytest tests/ai/test_ai_search_live.py`（`AI_TEST_DATABASE_URL` 注入） | **19 passed + 9 subtests** —— `udt_name=halfvec`、HNSW indexdef、余弦排序（单位向量解析可验）、跨库隔离、快照交集作用于向量腿、hybrid 融合、降级、planner 走 HNSW、round-trip + 原子切换 |
+| 全量 pytest | 默认 / 注入 | **470 passed / 59 skipped / 123 subtests**；注入 `AI_TEST_DATABASE_URL` 后 **506 passed / 23 skipped / 140 subtests**（59 个 skip 里的 19 项 live 用例全部转绿） |
+| unittest | `unittest discover` | **Ran 525 — OK (skipped=57)** |
+| ruff / compileall | `ruff check app tests ../scripts`、`compileall app tests` | 全绿（修掉一处未使用导入后） |
+| 前端 | `vue-tsc -b --noEmit` / `vitest run` / `vite build` | rc 0 / **89 passed** / 构建成功（前端零改动，L3 要求 L1 一并过） |
+
+**施工中踩到的三个坑（已修，留痕防再踩）**：
+
+1. `BankSourceVersion` 与它引用的 `SourceDocumentVersion` 之间**没有 ORM relationship**，
+   同一批 flush 单元OfWork 排不出拓扑序，真库上必然撞
+   `fk_bank_source_versions_source_version_id` —— 版本行必须先 `flush()` 再绑题库；
+   `SourceChunk` 对版本行同理。SQLite 车道测不出这个（外键默认关），
+   **只有真库车道能暴露它**。
+2. `.op("<=>")` 不传 `return_type=Float()` 时，SQLAlchemy 会拿列类型（`HalfVector`）
+   去反序列化标量距离，炸出一个莫名其妙的 `TypeError`；模型层现在会报**人话**错误。
+3. `ai_jobs` 只认 `UploadValidationError` 一种编码错误，其余一律变 `AI_JOB_UNEXPECTED`
+   —— 服务层先把 `EmbeddingDimensionError` 翻译成 `EMBEDDING_DIMENSION_MISMATCH`
+   再抛，否则维度不符会被吞成"意外错误"。
+
+**AC-AI-09～14 的判定口径（⚠️ 不得上调）**：服务层实现与自动化测试均已就绪，
+但 **AC-AI-09 不可判通过** —— llama.cpp 服务的 base URL 与**实测**维度仍缺（§9.3），
+探针从未对过真实服务；**AC-AI-14** 的容量基线（10,000 资料 / ≥100,000 chunks、
+P95 < 500ms）也未执行。在拿到外部输入并实测之前，§19 表格不得把这两项标成通过。
+
 ---
 
 ## 4. AC 映射
@@ -403,6 +451,12 @@ builder 在 `postgres:16-alpine` 里编译 pgvector 0.8.6，final 用**同一个
 | AC-AI-06 | PDF 页码、DOCX 段落/表格 locator 可从 chunk 追溯到原件 | **✅**：PDF 每页一块且**不跨页合并**；DOCX locator 含表格号与行列；`ChunkEndpointTests` 与 `test_source_extract.py` 双向覆盖 |
 | AC-AI-07 | 同哈希文件不重复保存；新版本不覆盖旧版本及历史引用 | **✅**：同哈希返回既有版本（`reused=True`）且只 1 行版本；新版本前进 `current_version_id` 而旧版本行与其 chunk 保持不变。⚠️ 实现口径见 `source_documents.py` 模块文档：`storage_key` 唯一 + 「同哈希不重复保存」联立 ⇒ 一份内容只对应一个版本行 |
 | AC-AI-08 | 两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务 | **✅**：真库用例 `test_ai_jobs_live.py` —— 两线程 Barrier 竞争只领取一次、`SKIP LOCKED` 直接验证（另起事务锁行后领取返回 `None` 而非阻塞）、事务被搞成 aborted 后仍能收尾并继续处理下一条 |
+| AC-AI-09 | llama.cpp 维度探针通过后才允许写索引，维度不符明确失败 | **实现与测试就绪，不可判通过**：探针、先探后写、`EMBEDDING_DIMENSION_MISMATCH` 均有自动化测试（§3.13），但真实服务的 base URL 与**实测**维度仍缺（§9.3），探针从未对过真服务 |
+| AC-AI-10 | 模型超时、断开、非法数值和数量不符均可重试且不产生半成品 ready 状态 | **自动化测试全绿**：`test_ai_embedding.py` 逐项断言重试语义（超时/半开连接/非有限值/数量不符可重试，4xx 不重试）；`test_ai_indexing.py` 断言中断后版本停在非 ready 且已完成批次保留；真服务重放待外部输入 |
+| AC-AI-11 | keyword、semantic、hybrid 均只能返回题库绑定版本 | **测试绿（含真库车道）**：`test_ai_search_live.py` 实测 90201 绝不进 BANK_A、快照交集同样作用于向量腿；MCP 侧的调用口径属 P3/P4 |
+| AC-AI-12 | Embedding 不可用时 keyword 可用并返回 `degraded=true` | **测试绿**：hybrid 降级带原因码；semantic 明确抛错、不静默变 keyword（不对称性已文档化并断言）；生产开关仍 `false` |
+| AC-AI-13 | 更换 profile 可重建并原子切换，旧索引在验收前保留 | **测试绿（含真库）**：`activate_profile` 先清后设 + 部分唯一索引兜底；切换后旧 profile 的向量行实测仍在（SQLite 与真库双车道断言） |
+| AC-AI-14 | 10,000 资料 / ≥100,000 chunks 上数据库检索 P95 < 500ms 并记录端到端延迟 | **未执行**：索引与检索机制就绪（§3.13），容量数据集与基线测量未做 —— 需要批量灌数工具与代表性数据 |
 
 ---
 
@@ -553,6 +607,21 @@ bash scripts/ai_test_env.sh reset   # 停容器 + 只删测试卷 + 重建（全
 
 ---
 
+### 7.6 P2 embedding 与检索（本轮）
+
+| 文件 | 性质 |
+|---|---|
+| `backend/alembic/versions/033_ai_embedding_tables.py` | 新增：`embedding_profiles` / `chunk_embeddings` + HNSW（原生 SQL）+ 部分唯一索引 |
+| `backend/app/models/embedding.py` | 新增：`HalfVector` 类型、`EmbeddingProfile` / `ChunkEmbedding`、向量字面量守卫（公开函数供服务层预校验） |
+| `backend/app/models/__init__.py` | 修改：注册两个新模型 |
+| `backend/app/services/ai_embedding.py` | 新增：llama.cpp（OpenAI 兼容）客户端 + 可用性闸门 + 重试分型 |
+| `backend/app/services/ai_search.py` | 新增：keyword / semantic / hybrid、RRF、快照交集、降级与计时 |
+| `backend/app/services/ai_indexing.py` | 新增：profile 创建/激活、向量写入（按批提交）、重建、`process_index` |
+| `backend/app/core/config.py` | 修改：§14.1 六个 `EMBEDDING_*` 配置项 |
+| `.env.example` / `docker-compose.yml` | 修改：同批六项（三处同步的另外两处，第三处为 `docs/DEVELOPMENT.md`） |
+| `backend/tests/ai/test_ai_embedding.py` / `test_ai_search.py` / `test_ai_indexing.py` / `test_ai_search_live.py` | 新增：26 + 36 + 21 项（SQLite/契约）与 19 项真库用例 |
+| `docs/DEVELOPMENT.md`、`requirements/AiMcpIntegration.md`、本台账 | 修改：文档同步 |
+
 ## 8. 证据位置与复现命令
 
 ### 8.1 复现
@@ -665,6 +734,9 @@ P1 之后仍未做（有明确前置，不是"忘了做"）：
 
 - 远端 llama.cpp embedding 服务的 **base URL** 与**实测维度**（AC-AI-09 / §18 风险 3）。
   维度不是"标称 2560"就算数，必须有探针实测结果才能允许写索引。
+  P2 服务层（§3.13）已把"探针不过就不写索引"做成机制，拿到地址后接上即可验。
+- **AC-AI-14 的容量基线**：10,000 资料 / ≥100,000 chunks 的代表性数据集与
+  数据库检索 P95 < 500ms 的实测（机制已就绪，数据集与测量未执行）。
 
 ### 9.4 运维提醒
 

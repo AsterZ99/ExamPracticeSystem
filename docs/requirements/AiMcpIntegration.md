@@ -663,6 +663,11 @@ MCP 连接信息只需在 Agent 客户端配置一次。日常提示词：
 
 配置必须同步 `.env.example`、Compose 和 `docs/DEVELOPMENT.md`，不得只改代码默认值。
 
+> 2026-09-23 落地（P2）：六个 `EMBEDDING_*` 项已落到 `config.py` / `.env.example` /
+> Compose / `docs/DEVELOPMENT.md`，三处同步完成。`EMBEDDING_BASE_URL` **刻意无默认值** ——
+> 未配置时服务层返回 `EMBEDDING_NOT_CONFIGURED`，而不是用一个连不上的"默认地址"假装可用；
+> `EMBEDDING_DIMENSION` 必须与列维度一致（`halfvec(2560)`），不符在闸门处即被拒。
+
 ### 14.2 PostgreSQL
 
 - PostgreSQL 保持主版本 16，替换为固定版本/摘要的 pgvector 镜像或构建等效内部镜像。
@@ -867,7 +872,7 @@ pnpm run type-check
 | 产品与架构决策 | 已完成 | 确定外部 Agent、系统 Embedding、MCP 暂存建议和人工审核 |
 | 有/无原文能力边界 | 已完成 | 无原文可纠错但禁止事实性修改和解析生成 |
 | 数据模型与接口契约 | **P1 已落地（资料库部分）** | 迁移 `031` 建出 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表；`032` 建出 `vector` 扩展（§14.2 要求迁移负责扩展）。§11.1 的资料库接口与 §11.2 的「AI 资料库」页面已实现；MCP 令牌与 AI 审核接口仍为规划 |
-| llama.cpp 与 pgvector | P0 环境就绪，**功能未施工** | pgvector `0.8.6` 测试环境、`halfvec`/`hnsw` 前置与迁移演练已实测（台账 §3.2～3.6）；llama.cpp 服务地址与**实测**维度待外部提供，故 AC-AI-09 未通过。生产底座已选型为自建等效镜像（§14.2） |
+| llama.cpp 与 pgvector | **P2 服务层已实现，等外部服务实测** | 迁移 `033` 建出 `embedding_profiles` / `chunk_embeddings`（`halfvec(2560)` + 余弦 HNSW；实测 `vector(2560)` 建不出 HNSW，`halfvec` 是硬约束）。embedding 客户端、维度探针、keyword/semantic/hybrid 检索、重建与原子切换均已实现并有自动化测试（台账 §3.13）。AC-AI-09～13 代码侧就绪；**AC-AI-09 未判通过**（缺 base URL 与**实测**维度），AC-AI-14 容量基线未执行 |
 | 资料库与文本抽取 | **P1 已实现** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的实现与自动化测试均已落地（台账 §3.11） |
 | MCP 服务 | 未施工 | 计划使用远程 Streamable HTTP 和独立 scoped token |
 | 管理员审核 | 资料库页面已实现，审核/MCP 页面未施工 | 计划独立资料库、MCP 访问和 AI 审核页面 |
@@ -899,10 +904,16 @@ pnpm run type-check
 > §14.2 的「应用回滚靠关开关完成」机制上是空的；已补 `app/core/features.py`
 > 闸门（503 + `FEATURE_DISABLED`），前端同步降级成一条说明。
 > ⚠️ `032` 引入一条**发布顺序约束**：换 pgvector 镜像必须与 AI 迁移同批且**先换镜像**。
+> 2026-09-23 同日：**P2 服务层完成**（迁移 `033`、`halfvec` 模型层、embedding 客户端、
+> keyword/semantic/hybrid 检索与索引服务；台账 §3.13）。AC-AI-09～13 实现与自动化测试
+> 就绪，但 **AC-AI-09 不可判通过** —— llama.cpp base URL 与**实测**维度仍缺（§9.3）；
+> AC-AI-14 容量基线未执行。分支上的 Alembic head 已是 `033`；
+> **仍未接线到 compose、仍未合并回 `main`。**
 
-当前结论：**P0 与 P1 已完成且 AC-AI-01 前半句、AC-AI-02、AC-AI-03、AC-AI-04～08
-均已通过；P2 及以后的业务功能未实现。三个功能开关保持 `false`，
-不得在未完成对应 AC 前启用生产开关。资料库相关代码只在 `feature/ai-foundation` 分支上。**
+当前结论：**P0 与 P1 已完成，P2 服务层已实现**（AC-AI-01 前半句、AC-AI-02、AC-AI-03、
+AC-AI-04～08 均已通过；AC-AI-09～13 代码侧就绪，其中 09 卡外部输入、14 卡容量基线，
+**不得提前判通过**）。三个功能开关保持 `false`，
+不得在未完成对应 AC 前启用生产开关。AI 相关代码只在 `feature/ai-foundation` 分支上。**
 
 ---
 
@@ -971,6 +982,31 @@ pnpm run type-check
     （本段数字取代上一段 P1 条目里的旧计数。）
   - ⚠️ 由此新增一条**发布顺序约束**：`032` 要求底座已带 pgvector 制品，所以「换镜像」必须与
     AI 迁移同批发布且**先换镜像**。compose 仍未接线、仍未合并回 `main`，生产三个开关保持 `false`。
+- **P2 服务层完成（embedding 与混合检索，台账 §3.13）**：
+  - 迁移 `033_ai_embedding_tables.py`：`embedding_profiles`（部分唯一索引保证至多一个 active）
+    与 `chunk_embeddings`（`halfvec(2560)` + `halfvec_cosine_ops` HNSW，`m=16/ef_construction=64`）。
+    **实测 `vector(2560)` 建不出 HNSW**（`column cannot have more than 2000 dimensions`），
+    §5.5 选 `halfvec` 是硬约束；半精度往返误差实测 `1.208e-04`。HNSW 索引以原生 SQL 建立
+    （声明式 API 表达不了 `USING hnsw (列 opclass)`）。
+  - `app/services/ai_embedding.py`：OpenAI 兼容客户端（stdlib `urllib`，无新依赖），
+    维度探针、批量嵌入、可重试/不可重试错误分型（九个 `EMBEDDING_*` 编码）；
+    `EMBEDDING_BASE_URL` 无默认值 —— 未配置返回 `EMBEDDING_NOT_CONFIGURED` 而不是假装可用。
+  - `app/services/ai_search.py`：keyword / semantic / hybrid（RRF k=60），查询限定 bank ID 与
+    快照版本**交集**（只交不并）、默认 8 / 上限 20、有界摘录、`degraded` 带原因码、
+    `embedding_ms` / `search_ms` 分开记录。降级不对称已文档化并断言：keyword 容忍 stale，
+    hybrid 降级，semantic 抛 `SourceUnavailable` —— 语义腿永不静默变成关键词腿。
+  - `app/services/ai_indexing.py`：profile 创建/原子激活（先清后设 + 部分唯一索引兜底）、
+    先探针后写、按批提交（崩溃保留已完成批次，版本只在全部成功后 `ready`）、
+    重建不动版本状态（旧 profile 继续服务，新索引验完再原子切换 —— §5.5 回滚语义落在机制上）。
+  - §14.1 六个 `EMBEDDING_*` 配置项落地三处同步（`config.py` / `.env.example` /
+    Compose / `docs/DEVELOPMENT.md`）。
+  - 门禁：迁移演练 **DRILL PASSED**（head `033`、public 表 24 → 26、判据 a/b/c/d 全过）；
+    `pytest` **470 passed / 59 skipped**（注入隔离库后 **506 passed / 23 skipped**，
+    19 项真库用例全绿）；`unittest discover` **525 OK（57 skipped）**；
+    ruff / compileall 全绿；前端 `vue-tsc` 退出 0、`vitest` **89 passed**、build 成功。
+  - **仍未做 / 不可判通过**：llama.cpp base URL 与**实测**维度（AC-AI-09）、
+    容量基线（AC-AI-14，10,000 资料 / ≥100,000 chunks、P95 < 500ms）；
+    compose 接线与合并 `main` 的约束不变。
 
 ### 2026-09-22
 
