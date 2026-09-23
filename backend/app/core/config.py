@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     # 原文与抽取产物的存储根。P1 起使用；测试必须使用临时目录，
     # 由 backend/tests/ai/guard.py 强制校验（AC-AI-03：测试环境不得触达生产原文目录）。
     SOURCE_STORAGE_ROOT: str = "/data/source_documents"
+    # 单份 PDF 的最大页数；抽取期超过即结构化失败，不写半成品（§6.1）。
+    SOURCE_MAX_PAGES: int = Field(2000, ge=1, le=50_000)
 
     class Config:
         env_file = ".env"

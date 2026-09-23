@@ -1,0 +1,317 @@
+"""P1：AI 任务队列在**真 PostgreSQL** 上的并发语义（`AiMcpIntegration.md` §5.6；AC-AI-08）。
+
+为什么这些用例不能放 SQLite 车道跑：
+
+- `SELECT … FOR UPDATE SKIP LOCKED` 是 PostgreSQL 的行锁语义，SQLite 会**静默忽略**
+  `with_for_update()`；在没有行锁的库上跑"两个 worker 只领一次"，测出来的
+  "通过"毫无意义。
+- `heartbeat_at` 是 `TIMESTAMPTZ`。SQLite 把 aware datetime 存成不带时区的字符串，
+  「`now - 300s` 与心跳比较」这种判断只有在真库上才验得到时区是否对齐。
+
+默认**跳过**；设置 `AI_TEST_DATABASE_URL`（`bash scripts/ai_test_env.sh url` 的输出）
+后才执行。目标库的身份由 `tests/ai/guard.py` 在建立连接前校验（AC-AI-03）。
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import unittest
+from datetime import timedelta
+from pathlib import Path
+
+from sqlalchemy import NullPool, create_engine, text
+from sqlalchemy.orm import Session
+
+from app.core.time import now_utc
+from app.models.ai_job import AiJob
+from app.services.ai_jobs import (
+    HEARTBEAT_STALE_SECONDS,
+    UNEXPECTED_ERROR_CODE,
+    JobOutcome,
+    claim_next,
+    enqueue,
+    execute_claimed,
+    finish,
+)
+from app.services.upload_limits import UploadValidationError
+
+from .guard import AI_TEST_DATABASE_URL_ENV, require_ai_test_target
+
+SKIP_REASON = (
+    f"设置 {AI_TEST_DATABASE_URL_ENV}（bash scripts/ai_test_env.sh url 的输出）后才会跑真库用例"
+)
+
+#: 一旦 SKIP LOCKED 失效，被测查询会阻塞在行锁上；给语句加超时，
+#: 让它**失败**而不是把测试进程挂死。
+_STATEMENT_TIMEOUT_MS = 3000
+
+#: 迁移 031 建出的五张表（§5）。模型改了但迁移没跟上时，这条会先红。
+_AI_TABLES = (
+    "source_documents",
+    "source_document_versions",
+    "bank_source_versions",
+    "source_chunks",
+    "ai_jobs",
+)
+
+#: 031 里几处"容易被漏掉"的完整性约束：循环外键、复合唯一、状态枚举。
+_AI_CONSTRAINTS = (
+    "fk_source_documents_current_version_id",
+    "uq_source_document_versions_number",
+    "ck_source_document_versions_status",
+)
+
+
+@unittest.skipUnless(os.getenv(AI_TEST_DATABASE_URL_ENV), SKIP_REASON)
+class AiJobQueueLiveTests(unittest.TestCase):
+    """真库上的领取互斥、心跳回收与失败隔离。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.target = require_ai_test_target()
+        cls.url = os.environ[AI_TEST_DATABASE_URL_ENV]
+        # NullPool：每个 Session 独占一条连接，才能造出真正的"两个 worker"。
+        cls.engine = create_engine(cls.url, poolclass=NullPool)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.engine.dispose()
+
+    def setUp(self) -> None:
+        # 队列语义依赖"只有我这两条任务"，先清空队列再开跑。
+        with self.engine.begin() as connection:
+            connection.execute(text("DELETE FROM ai_jobs"))
+
+    # ------------------------------------------------------------------ helpers
+    def _enqueue(self, *, target_id: int, max_retries: int = 0) -> int:
+        with Session(self.engine) as db:
+            return enqueue(
+                db, job_type="extract", target_id=target_id, max_retries=max_retries
+            ).id
+
+    def _status_of(self, job_id: int) -> str:
+        with self.engine.begin() as connection:
+            return str(
+                connection.execute(
+                    text("SELECT status FROM ai_jobs WHERE id = :id"), {"id": job_id}
+                ).scalar_one()
+            )
+
+    # ------------------------------------------------------------------ 领取互斥
+    def test_concurrent_claim_hands_the_job_to_exactly_one_worker(self) -> None:
+        """AC-AI-08 的核心：两个 worker 同时来领，同一条任务只能落到一个人手里。"""
+
+        job_id = self._enqueue(target_id=101)
+        barrier = threading.Barrier(2)
+        claimed: dict[str, int | None] = {}
+        errors: list[BaseException] = []
+
+        def worker(name: str) -> None:
+            try:
+                with Session(self.engine) as db:
+                    # 让两边的 SELECT 尽量同时发出，真正去撞同一行。
+                    barrier.wait(timeout=15)
+                    job = claim_next(db, worker_id=name)
+                    claimed[name] = None if job is None else job.id
+            except BaseException as exc:  # noqa: BLE001 - 测试线程里的异常要带回主线程
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(f"racer-{i}",)) for i in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        self.assertEqual(errors, [], f"worker 线程抛异常：{errors}")
+        winners = [job_id_ for job_id_ in claimed.values() if job_id_ is not None]
+        self.assertEqual(len(claimed), 2, f"两个 worker 都应返回结果：{claimed}")
+        self.assertEqual(
+            winners,
+            [job_id],
+            f"同一条任务必须且只能被领取一次，实际领取记录：{claimed}",
+        )
+
+    def test_claim_skips_a_row_locked_by_another_transaction(self) -> None:
+        """直接验证 SKIP LOCKED 本身：行被别的事务锁住时应当**跳过**而不是等锁。"""
+
+        self._enqueue(target_id=102)
+
+        with self.engine.connect() as holder:
+            holder.execute(
+                text(
+                    "SELECT id FROM ai_jobs WHERE status = 'queued' "
+                    "ORDER BY created_at, id LIMIT 1 FOR UPDATE"
+                )
+            )
+            # 此刻该行仍被 holder 锁着（未提交）。若 SKIP LOCKED 缺失，
+            # 下面这句会阻塞到 statement_timeout 才报错，测试失败而非假通过。
+            with Session(self.engine) as other:
+                other.execute(text(f"SET statement_timeout = {_STATEMENT_TIMEOUT_MS}"))
+                self.assertIsNone(
+                    claim_next(other, worker_id="blocked"),
+                    "被别的事务锁住的行应当被跳过，而不是被重复领取",
+                )
+            holder.rollback()
+
+        # holder 放弃锁之后，同一行必须重新可领 —— 证明刚才返回 None 是"跳过"而非"丢失"。
+        with Session(self.engine) as db:
+            reclaimed = claim_next(db, worker_id="after-release")
+        self.assertIsNotNone(reclaimed, "锁释放后任务应当重新可领")
+
+    # ------------------------------------------------------------------ 心跳回收
+    def test_stale_heartbeat_is_reclaimed_across_connections(self) -> None:
+        """心跳过期的 `running` 任务允许被别的 worker 接管（原 worker 掉线）。"""
+
+        self._enqueue(target_id=103)
+        with Session(self.engine) as first:
+            claimed = claim_next(first, worker_id="worker-a")
+            self.assertIsNotNone(claimed)
+
+        later = now_utc() + timedelta(seconds=HEARTBEAT_STALE_SECONDS + 30)
+        with Session(self.engine) as second:
+            self.assertIsNone(
+                claim_next(second, worker_id="worker-b"),
+                "心跳还新鲜时不该被抢走",
+            )
+            taken = claim_next(second, worker_id="worker-b", now=later)
+            self.assertIsNotNone(taken, "心跳过期后应当被重新领取")
+            self.assertEqual(taken.locked_by, "worker-b")
+
+    def test_heartbeat_comparison_survives_the_timezone_round_trip(self) -> None:
+        """TIMESTAMPTZ 往返之后，心跳仍必须是**带时区**的、可比较的值。"""
+
+        job_id = self._enqueue(target_id=104)
+        with Session(self.engine) as db:
+            claimed = claim_next(db, worker_id="worker-a")
+            self.assertIsNotNone(claimed)
+            # 重新从库里读一次，确认经过 PostgreSQL 往返后时区信息没丢。
+        with Session(self.engine) as db:
+            stored = db.get(AiJob, job_id)
+            self.assertIsNotNone(stored.heartbeat_at)
+            self.assertIsNotNone(
+                stored.heartbeat_at.tzinfo,
+                "从 TIMESTAMPTZ 读回的心跳丢了时区，过期判断会静默失效",
+            )
+            self.assertLess(stored.heartbeat_at, now_utc())
+
+    # ------------------------------------------------------------------ 失败隔离
+    def test_one_failed_job_does_not_block_the_next_on_real_transactions(self) -> None:
+        """被隔离的异常必须回滚到干净的会话，后续任务照常跑完（AC-AI-08）。"""
+
+        bad_id = self._enqueue(target_id=105)
+        good_id = self._enqueue(target_id=106)
+
+        def dirty_then_raise(db: Session, _job: AiJob) -> JobOutcome:
+            # 模拟任务体执行了半截、把事务搞成 aborted 状态之后才抛异常：
+            # PostgreSQL 会拒绝后续任何语句，只有真正的 ROLLBACK 才救得回来。
+            try:
+                db.execute(text("SELECT * FROM table_that_does_not_exist"))
+            except Exception:  # noqa: BLE001 - 故意制造 aborted transaction
+                pass
+            raise UploadValidationError("SOURCE_EXTRACT_FAILED", "抽取失败")
+
+        with Session(self.engine) as db:
+            bad = claim_next(db, worker_id="worker-a")
+            self.assertEqual(bad.id, bad_id)
+            failed = execute_claimed(db, bad, dirty_then_raise)
+            self.assertEqual(failed.status, "failed")
+            self.assertEqual(failed.error_code, "SOURCE_EXTRACT_FAILED")
+            self.assertEqual(failed.retry_count, 0, "max_retries=0 应当直接落终态")
+
+        # 上一条失败之后，队列必须还能继续工作。
+        with Session(self.engine) as db:
+            good = claim_next(db, worker_id="worker-a")
+            self.assertIsNotNone(good, "一条任务失败后队列不该卡死")
+            self.assertEqual(good.id, good_id)
+            done = finish(db, good, JobOutcome(2, 2))
+            self.assertEqual(done.status, "succeeded")
+
+        self.assertEqual(self._status_of(bad_id), "failed")
+        self.assertEqual(self._status_of(good_id), "succeeded")
+
+    def test_unexpected_error_from_the_handler_is_isolated_too(self) -> None:
+        """非业务异常（谁也预料不到的 bug）同样只影响它自己那条任务。"""
+
+        bad_id = self._enqueue(target_id=107)
+        good_id = self._enqueue(target_id=108)
+
+        def explode(_db: Session, job: AiJob) -> JobOutcome:
+            if job.target_id == 107:
+                raise RuntimeError("unexpected edge case")
+            return JobOutcome(1, 1)
+
+        with Session(self.engine) as db:
+            bad = claim_next(db, worker_id="worker-a")
+            self.assertEqual(execute_claimed(db, bad, explode).error_code, UNEXPECTED_ERROR_CODE)
+
+        with Session(self.engine) as db:
+            good = claim_next(db, worker_id="worker-a")
+            self.assertEqual(good.id, good_id)
+            self.assertEqual(execute_claimed(db, good, explode).status, "succeeded")
+
+        self.assertEqual(self._status_of(bad_id), "failed")
+        self.assertEqual(self._status_of(good_id), "succeeded")
+
+
+@unittest.skipUnless(os.getenv(AI_TEST_DATABASE_URL_ENV), SKIP_REASON)
+class AiSourceLibrarySchemaLiveTests(unittest.TestCase):
+    """迁移 031 的产物在真库上确实存在（模型与迁移漂移时的第一道红灯）。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        require_ai_test_target()
+        cls.engine = create_engine(os.environ[AI_TEST_DATABASE_URL_ENV], poolclass=NullPool)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.engine.dispose()
+
+    def _scalar(self, sql: str, **params: object) -> object:
+        with self.engine.begin() as connection:
+            return connection.execute(text(sql), params).scalar_one()
+
+    def test_migration_031_tables_exist(self) -> None:
+        for table in _AI_TABLES:
+            with self.subTest(table=table):
+                self.assertEqual(
+                    int(
+                        self._scalar(
+                            "select count(*) from information_schema.tables "
+                            "where table_schema = 'public' and table_name = :name",
+                            name=table,
+                        )
+                    ),
+                    1,
+                    f"迁移 031 应建出表 {table}",
+                )
+
+    def test_migration_031_constraints_exist(self) -> None:
+        for constraint in _AI_CONSTRAINTS:
+            with self.subTest(constraint=constraint):
+                self.assertEqual(
+                    int(
+                        self._scalar(
+                            "select count(*) from pg_constraint where conname = :name",
+                            name=constraint,
+                        )
+                    ),
+                    1,
+                    f"迁移 031 应建出约束 {constraint}",
+                )
+
+    def test_database_is_at_the_migration_head(self) -> None:
+        """测试库必须停在 head，否则上面的表断言可能在验一个过期结构。"""
+
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        backend_root = Path(__file__).parents[2]
+        config = Config(str(backend_root / "alembic.ini"))
+        config.set_main_option("script_location", str(backend_root / "alembic"))
+        head = ScriptDirectory.from_config(config).get_current_head()
+        self.assertEqual(str(self._scalar("select version_num from alembic_version")), head)
+
+
+if __name__ == "__main__":  # pragma: no cover - manual invocation
+    unittest.main()

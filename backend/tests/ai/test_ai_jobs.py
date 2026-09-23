@@ -1,0 +1,203 @@
+"""P1：AI 任务队列语义（`AiMcpIntegration.md` §5.6；AC-AI-08）。
+
+这里验证的是**状态机与失败隔离**，不依赖 PostgreSQL；
+真正的并发领取（`FOR UPDATE SKIP LOCKED`）在 `test_ai_jobs_live.py` 里对真库跑。
+"""
+
+from __future__ import annotations
+
+import unittest
+from datetime import timedelta
+
+from app.core.time import now_utc
+from app.models.ai_job import AiJob
+from app.services.ai_jobs import (
+    HEARTBEAT_STALE_SECONDS,
+    UNEXPECTED_ERROR_CODE,
+    JobOutcome,
+    cancel,
+    claim_next,
+    enqueue,
+    execute_claimed,
+    finish,
+    run_worker,
+)
+from app.services.upload_limits import UploadValidationError
+from tests.ai.fixtures import sqlite_session
+
+
+class JobOutcomeTests(unittest.TestCase):
+    def test_success_when_every_unit_completed(self) -> None:
+        self.assertEqual(JobOutcome(3, 3).status, "succeeded")
+
+    def test_partial_failure_when_some_units_failed(self) -> None:
+        self.assertEqual(JobOutcome(3, 2, failed_units=1).status, "partial_failed")
+
+    def test_failed_when_nothing_completed(self) -> None:
+        self.assertEqual(JobOutcome(3, 0, failed_units=3).status, "failed")
+
+    def test_failed_when_error_code_present(self) -> None:
+        self.assertEqual(JobOutcome(0, 0, error_code="X").status, "failed")
+
+
+class JobQueueTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._context = sqlite_session()
+        self.db = self._context.__enter__()
+
+    def tearDown(self) -> None:
+        self._context.__exit__(None, None, None)
+
+    def _enqueue(self, **kwargs) -> AiJob:
+        params = {"job_type": "extract", "target_id": 7, "max_retries": 0}
+        params.update(kwargs)
+        return enqueue(self.db, **params)
+
+    def test_enqueue_starts_queued(self) -> None:
+        job = self._enqueue()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.total_units, 0)
+        self.assertEqual(job.retry_count, 0)
+        self.assertIsNone(job.locked_by)
+
+    def test_claim_returns_none_on_empty_queue(self) -> None:
+        self.assertIsNone(claim_next(self.db, worker_id="w1"))
+
+    def test_claim_marks_running_and_stamps_lease(self) -> None:
+        job = self._enqueue()
+        claimed = claim_next(self.db, worker_id="w1")
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed.id, job.id)
+        self.assertEqual(claimed.status, "running")
+        self.assertEqual(claimed.locked_by, "w1")
+        self.assertIsNotNone(claimed.locked_at)
+        self.assertIsNotNone(claimed.heartbeat_at)
+        self.assertIsNotNone(claimed.started_at)
+
+    def test_claim_skips_a_freshly_running_job(self) -> None:
+        self._enqueue()
+        first = claim_next(self.db, worker_id="w1")
+        self.assertIsNotNone(first)
+        self.assertIsNone(claim_next(self.db, worker_id="w2"), "不应重复领取同一条任务")
+
+    def test_claim_reclaims_a_job_whose_heartbeat_expired(self) -> None:
+        self._enqueue()
+        claim_next(self.db, worker_id="w1")
+        # 把"现在"推到心跳过期之后，模拟原 worker 掉线。
+        later = now_utc() + timedelta(seconds=HEARTBEAT_STALE_SECONDS + 30)
+        reclaimed = claim_next(self.db, worker_id="w2", now=later)
+        self.assertIsNotNone(reclaimed)
+        self.assertEqual(reclaimed.locked_by, "w2")
+
+    def test_finish_success_is_terminal(self) -> None:
+        job = self._enqueue(max_retries=3)
+        claim_next(self.db, worker_id="w1")
+        done = finish(self.db, job, JobOutcome(4, 4))
+        self.assertEqual(done.status, "succeeded")
+        self.assertEqual(done.completed_units, 4)
+        self.assertIsNotNone(done.finished_at)
+        self.assertEqual(done.retry_count, 0)
+
+    def test_finish_failure_requeues_while_budget_remains(self) -> None:
+        job = self._enqueue(max_retries=2)
+        claim_next(self.db, worker_id="w1")
+        requeued = finish(self.db, job, JobOutcome(0, 0, error_code="BOOM"))
+        self.assertEqual(requeued.status, "queued")
+        self.assertEqual(requeued.retry_count, 1)
+        self.assertIsNone(requeued.locked_by)
+        self.assertIsNone(requeued.finished_at)
+        self.assertEqual(requeued.error_code, "BOOM")
+
+    def test_finish_failure_is_terminal_once_budget_is_spent(self) -> None:
+        job = self._enqueue(max_retries=1)
+        claim_next(self.db, worker_id="w1")
+        finish(self.db, job, JobOutcome(0, 0, error_code="BOOM"))
+        self.assertEqual(job.status, "queued")
+        claim_next(self.db, worker_id="w2")
+        final = finish(self.db, job, JobOutcome(0, 0, error_code="BOOM"))
+        self.assertEqual(final.status, "failed")
+        self.assertEqual(final.retry_count, 1)
+        self.assertIsNotNone(final.finished_at)
+
+    def test_partial_failure_is_terminal(self) -> None:
+        job = self._enqueue(max_retries=5)
+        claim_next(self.db, worker_id="w1")
+        done = finish(self.db, job, JobOutcome(3, 2, failed_units=1))
+        self.assertEqual(done.status, "partial_failed")
+        self.assertEqual(done.retry_count, 0, "部分失败不自动重试，避免重复计算已完成单元")
+
+    def test_cancel_only_affects_queued_jobs(self) -> None:
+        job = self._enqueue()
+        cancelled = cancel(self.db, job)
+        self.assertEqual(cancelled.status, "cancelled")
+        self.assertIsNotNone(cancelled.finished_at)
+
+        running = self._enqueue()
+        claim_next(self.db, worker_id="w1")
+        self.assertEqual(cancel(self.db, running).status, "running")
+
+
+class FailureIsolationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._context = sqlite_session()
+        self.db = self._context.__enter__()
+
+    def tearDown(self) -> None:
+        self._context.__exit__(None, None, None)
+
+    def test_business_error_is_recorded_with_its_code(self) -> None:
+        job = enqueue(self.db, job_type="extract", target_id=1, max_retries=0)
+
+        def handler(_db, _job):
+            raise UploadValidationError("SOURCE_TEXT_NOT_FOUND", "没有文本")
+
+        claim_next(self.db, worker_id="w1")
+        finished = execute_claimed(self.db, job, handler)
+        self.assertEqual(finished.status, "failed")
+        self.assertEqual(finished.error_code, "SOURCE_TEXT_NOT_FOUND")
+
+    def test_unexpected_error_is_marked_as_such(self) -> None:
+        job = enqueue(self.db, job_type="extract", target_id=1, max_retries=0)
+
+        def handler(_db, _job):
+            raise RuntimeError("edge case nobody predicted")
+
+        claim_next(self.db, worker_id="w1")
+        finished = execute_claimed(self.db, job, handler)
+        self.assertEqual(finished.status, "failed")
+        self.assertEqual(finished.error_code, UNEXPECTED_ERROR_CODE)
+        self.assertIn("edge case nobody predicted", finished.error_message)
+
+    def test_one_failure_does_not_stop_the_round(self) -> None:
+        bad = enqueue(self.db, job_type="extract", target_id=1, max_retries=0)
+        good = enqueue(self.db, job_type="extract", target_id=2, max_retries=0)
+
+        def handler(_db, job):
+            if job.target_id == 1:
+                raise UploadValidationError("SOURCE_EXTRACT_FAILED", "坏了")
+            return JobOutcome(2, 2)
+
+        handled = run_worker(self.db, handler, worker_id="w1")
+        self.assertEqual(handled, 2)
+        self.assertEqual(bad.status, "failed")
+        self.assertEqual(good.status, "succeeded")
+
+    def test_worker_stops_at_max_jobs(self) -> None:
+        for target in range(1, 4):
+            enqueue(self.db, job_type="extract", target_id=target, max_retries=0)
+
+        def handler(_db, _job):
+            return JobOutcome(1, 1)
+
+        self.assertEqual(run_worker(self.db, handler, worker_id="w1", max_jobs=2), 2)
+        self.assertEqual(self.db.query(AiJob).filter(AiJob.status == "queued").count(), 1)
+
+    def test_worker_returns_zero_on_empty_queue(self) -> None:
+        def handler(_db, _job):  # pragma: no cover - 不应被调用
+            raise AssertionError("空队列不该调用 handler")
+
+        self.assertEqual(run_worker(self.db, handler, worker_id="w1"), 0)
+
+
+if __name__ == "__main__":  # pragma: no cover - manual invocation
+    unittest.main()

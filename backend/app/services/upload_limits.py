@@ -24,10 +24,17 @@ class UploadValidationError(ValueError):
         self.context = context or {}
 
 
+#: 需要映射成 413 的"超限"错误码。原文抽取期发现的超限（页数、抽取文本总长）
+#: 与上传期的字节超限属于同一类客户端错误，共用同一个 413 口径。
+_TOO_LARGE_CODES = frozenset(
+    {"UPLOAD_TOO_LARGE", "SOURCE_PAGE_LIMIT_EXCEEDED", "SOURCE_TEXT_TOO_LARGE"}
+)
+
+
 def upload_http_exception(error: UploadValidationError) -> HTTPException:
     status_code = (
         status.HTTP_413_CONTENT_TOO_LARGE
-        if error.code == "UPLOAD_TOO_LARGE"
+        if error.code in _TOO_LARGE_CODES
         else status.HTTP_422_UNPROCESSABLE_CONTENT
     )
     return HTTPException(

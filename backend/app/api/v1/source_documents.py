@@ -1,0 +1,483 @@
+"""资料管理 REST API（`AiMcpIntegration.md` §11.1 的 P1 子集）。
+
+全部接口**仅管理员可用**，错误统一为 `{detail:{code,message,context}}`：
+校验类错误复用 `upload_limits.upload_http_exception`（413/422 口径与题目导入一致），
+存储类错误走 `source_storage.source_storage_http_exception`。
+
+上传期与处理期的校验分工（AC-AI-05 的映射依赖这一点）：
+
+| 失败类型 | 判定点 | 结果 |
+|---|---|---|
+| 超限（字节）、伪造 MIME、ZIP 炸弹、非受支持类型 | 上传 | 413 / 422，**不落任何行** |
+| 损坏文件、PDF 页数超限 | 上传（廉价结构探针） | 413 / 422，**不落任何行** |
+| 无文本资料（扫描件等） | 抽取任务 / `POST …/process` 的完整预检 | 422 |
+
+正文抽取是耗时的那一半，必须留在带真实进度的任务里，不能塞进 HTTP 请求；
+所以上传期只做"打开容器、数页"级别的探针。
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.database import get_db
+from app.core.security import require_admin
+from app.models.ai_job import AI_JOB_ACTIVE_STATUSES, AiJob
+from app.models.bank_source_version import BankSourceVersion
+from app.models.question_bank import QuestionBank
+from app.models.source_chunk import SourceChunk
+from app.models.source_document import SourceDocument, SourceDocumentVersion
+from app.models.user import User
+from app.schemas.source_document import (
+    AiJobOut,
+    BankSourceVersionOut,
+    BankSourceVersionsUpdate,
+    SourceChunkOut,
+    SourceDocumentDetail,
+    SourceDocumentListOut,
+    SourceDocumentOut,
+    SourceDocumentUploadResult,
+    SourceDocumentVersionOut,
+    SourceVersionProcessResult,
+)
+from app.services import source_documents as sources
+from app.services.ai_jobs import enqueue
+from app.services.source_extract import extract_source, probe_source_structure
+from app.services.source_storage import (
+    SourceLimits,
+    SourcePayload,
+    SourceStorageError,
+    prepare_source_payload,
+    read_source_bytes,
+    source_storage_http_exception,
+)
+from app.services.upload_limits import (
+    UploadValidationError,
+    read_limited,
+    upload_http_exception,
+)
+
+router = APIRouter(tags=["source-documents"])
+
+#: 预览摘要长度：够在前端列表里辨认这一块是什么，又不会把正文整段吐出去。
+CHUNK_PREVIEW_CHARS = 120
+
+
+def _error(status_code: int, code: str, message: str, context: dict | None = None) -> HTTPException:
+    return HTTPException(
+        status_code=status_code,
+        detail={"code": code, "message": message, "context": context or {}},
+    )
+
+
+def _read_upload(file: UploadFile) -> bytes:
+    """读取上传字节并按上限截断；超限直接抛结构化 413。"""
+
+    return read_limited(file.file, settings.UPLOAD_MAX_BYTES)
+
+
+def _prepare_upload(file: UploadFile) -> tuple[bytes, SourcePayload]:
+    """上传期全部校验：三重类型校验 + 压缩包炸弹防护 + 廉价结构探针。
+
+    这一步在**写任何数据库行之前**完成，所以被拒的上传不会留下半个版本行。
+    """
+
+    limits = SourceLimits.from_settings()
+    raw = _read_upload(file)
+    payload = prepare_source_payload(file.filename, file.content_type, raw, limits=limits)
+    probe_source_structure(raw, payload.extension, max_pages=limits.max_pages)
+    return raw, payload
+
+
+def _require_document(db: Session, document_id: int) -> SourceDocument:
+    document = db.get(SourceDocument, document_id)
+    if document is None:
+        raise _error(status.HTTP_404_NOT_FOUND, "SOURCE_DOCUMENT_NOT_FOUND", "资料不存在")
+    return document
+
+
+def _require_version(db: Session, version_id: int) -> SourceDocumentVersion:
+    version = db.get(SourceDocumentVersion, version_id)
+    if version is None:
+        raise _error(status.HTTP_404_NOT_FOUND, "SOURCE_VERSION_NOT_FOUND", "资料版本不存在")
+    return version
+
+
+def _latest_job(db: Session, version_id: int) -> AiJob | None:
+    return (
+        db.query(AiJob)
+        .filter(AiJob.target_id == version_id)
+        .order_by(AiJob.id.desc())
+        .first()
+    )
+
+
+def _active_job(db: Session, version_id: int) -> AiJob | None:
+    """该版本上还没跑完的任务。
+
+    存在的意义：同哈希内容重复上传时会命中去重、直接复用既有版本行（AC-AI-07），
+    如果此时那条版本的抽取任务还在队列里，再排一条就是**同一份工作的两份重复**。
+    """
+
+    return (
+        db.query(AiJob)
+        .filter(AiJob.target_id == version_id, AiJob.status.in_(AI_JOB_ACTIVE_STATUSES))
+        .order_by(AiJob.id.desc())
+        .first()
+    )
+
+
+def _document_out(db: Session, document: SourceDocument) -> SourceDocumentOut:
+    version = (
+        db.get(SourceDocumentVersion, document.current_version_id)
+        if document.current_version_id
+        else None
+    )
+    version_count = (
+        db.query(func.count(SourceDocumentVersion.id))
+        .filter(SourceDocumentVersion.document_id == document.id)
+        .scalar()
+        or 0
+    )
+    job = _latest_job(db, version.id) if version is not None else None
+
+    payload = SourceDocumentOut.model_validate(document)
+    payload.current_version = (
+        SourceDocumentVersionOut.model_validate(version) if version is not None else None
+    )
+    payload.version_count = int(version_count)
+    payload.latest_job = AiJobOut.model_validate(job) if job is not None else None
+    return payload
+
+
+def _fallback_title(filename: str | None) -> str:
+    stem = (filename or "").rsplit("/", 1)[-1].rsplit(".", 1)[0].strip()
+    return (stem or "未命名资料")[:255]
+
+
+def _ingest(
+    db: Session,
+    document: SourceDocument,
+    file: UploadFile,
+    raw: bytes,
+    admin: User,
+) -> SourceDocumentUploadResult:
+    """落盘登记并排抽取任务。
+
+    注意 `add_document_version` 会再次执行上传期校验（它是纯函数，代价只是一次
+    SHA-256），这是刻意的：服务层不该假设调用方已经校验过。
+    """
+
+    try:
+        ingest = sources.add_document_version(
+            db,
+            document,
+            filename=file.filename,
+            raw=raw,
+            declared_content_type=file.content_type,
+            created_by=admin.id,
+        )
+    except UploadValidationError as exc:
+        raise upload_http_exception(exc) from exc
+    except SourceStorageError as exc:
+        raise source_storage_http_exception(exc) from exc
+
+    version = ingest.version
+    job_out: AiJobOut | None = None
+    # 命中内容去重且已经处理好的版本不需要重跑；否则确保有一条抽取任务在途
+    # —— 已经有在途任务就复用它，不再排第二条（同一份工作不重复做）。
+    if not ingest.reused or version.status != "ready":
+        job = _active_job(db, version.id) or enqueue(
+            db, job_type="extract", target_id=version.id, created_by=admin.id
+        )
+        job_out = AiJobOut.model_validate(job)
+
+    return SourceDocumentUploadResult(
+        document=_document_out(db, document),
+        version=SourceDocumentVersionOut.model_validate(version),
+        reused=ingest.reused,
+        job=job_out,
+    )
+
+
+@router.post(
+    "/source-documents",
+    response_model=SourceDocumentUploadResult,
+    status_code=status.HTTP_201_CREATED,
+)
+def upload_source_document(
+    file: UploadFile = File(...),
+    title: str | None = Form(None, max_length=255),
+    description: str | None = Form(None),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """上传一份新资料，返回 document / version / job（AC-AI-04）。"""
+
+    try:
+        raw, _payload = _prepare_upload(file)
+    except UploadValidationError as exc:
+        raise upload_http_exception(exc) from exc
+
+    document = sources.create_document(
+        db,
+        title=(title or "").strip() or _fallback_title(file.filename),
+        description=(description or "").strip() or None,
+        created_by=admin.id,
+    )
+    return _ingest(db, document, file, raw, admin)
+
+
+@router.get("/source-documents", response_model=SourceDocumentListOut)
+def list_source_documents(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    version_status: str | None = Query(None, description="按当前版本状态筛选"),
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    """分页列出资料，可按当前版本状态筛选（§11.1）。"""
+
+    query = db.query(SourceDocument)
+    if version_status:
+        query = query.join(
+            SourceDocumentVersion,
+            SourceDocument.current_version_id == SourceDocumentVersion.id,
+        ).filter(SourceDocumentVersion.status == version_status)
+    total = int(query.count())
+    rows = (
+        query.order_by(SourceDocument.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    return SourceDocumentListOut(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_document_out(db, row) for row in rows],
+    )
+
+
+@router.get("/source-documents/{document_id}", response_model=SourceDocumentDetail)
+def get_source_document(
+    document_id: int,
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    """资料详情：全部版本、题库绑定与当前版本的最新任务。"""
+
+    document = _require_document(db, document_id)
+    versions = (
+        db.query(SourceDocumentVersion)
+        .filter(SourceDocumentVersion.document_id == document.id)
+        .order_by(SourceDocumentVersion.version_number.desc())
+        .all()
+    )
+    version_ids = [version.id for version in versions]
+    bindings = (
+        db.query(BankSourceVersion)
+        .filter(BankSourceVersion.source_version_id.in_(version_ids))
+        .all()
+        if version_ids
+        else []
+    )
+
+    detail = SourceDocumentDetail(**_document_out(db, document).model_dump())
+    detail.versions = [SourceDocumentVersionOut.model_validate(v) for v in versions]
+    detail.bindings = [BankSourceVersionOut.model_validate(b) for b in bindings]
+    return detail
+
+
+@router.post(
+    "/source-documents/{document_id}/versions",
+    response_model=SourceDocumentUploadResult,
+    status_code=status.HTTP_201_CREATED,
+)
+def upload_source_document_version(
+    document_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """上传新版本；旧版本行与其历史引用保持不变（AC-AI-07）。"""
+
+    document = _require_document(db, document_id)
+    try:
+        raw, _payload = _prepare_upload(file)
+    except UploadValidationError as exc:
+        raise upload_http_exception(exc) from exc
+    return _ingest(db, document, file, raw, admin)
+
+
+def _preflight_and_queue(
+    db: Session,
+    version: SourceDocumentVersion,
+    admin: User,
+    *,
+    job_type: str,
+) -> SourceVersionProcessResult:
+    """完整预检（含"无文本"判定）通过后，把抽取任务排进队列。"""
+
+    try:
+        raw = read_source_bytes(version.storage_key, root=settings.SOURCE_STORAGE_ROOT)
+        extension = version.storage_key.rsplit(".", 1)[-1]
+        result = extract_source(raw, extension, max_pages=settings.SOURCE_MAX_PAGES)
+    except UploadValidationError as exc:
+        raise upload_http_exception(exc) from exc
+    except SourceStorageError as exc:
+        raise source_storage_http_exception(exc) from exc
+
+    job = enqueue(db, job_type=job_type, target_id=version.id, created_by=admin.id)
+    return SourceVersionProcessResult(
+        version=SourceDocumentVersionOut.model_validate(version),
+        job=AiJobOut.model_validate(job),
+        warnings=list(result.warnings),
+    )
+
+
+@router.post(
+    "/source-document-versions/{version_id}/process",
+    response_model=SourceVersionProcessResult,
+)
+def process_source_version(
+    version_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """启动抽取与分块。预检失败直接返回结构化 413/422，不进队列。"""
+
+    version = _require_version(db, version_id)
+    return _preflight_and_queue(db, version, admin, job_type="extract")
+
+
+@router.post(
+    "/source-document-versions/{version_id}/reindex",
+    response_model=SourceVersionProcessResult,
+)
+def reindex_source_version(
+    version_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """重建该版本的抽取产物。
+
+    P1 还没有向量，所以"重建"就是重跑抽取与分块；P2 接入 embedding 后，
+    这里会扩展成"按 active profile 重建向量"（§5.5）。
+    """
+
+    version = _require_version(db, version_id)
+    return _preflight_and_queue(db, version, admin, job_type="reindex")
+
+
+@router.get(
+    "/source-document-versions/{version_id}/chunks", response_model=list[SourceChunkOut]
+)
+def list_source_chunks(
+    version_id: int,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    """读取某个版本的文本块，用于核对 locator 能回溯到原件（AC-AI-06）。"""
+
+    _require_version(db, version_id)
+    rows = (
+        db.query(SourceChunk)
+        .filter(SourceChunk.source_version_id == version_id)
+        .order_by(SourceChunk.ordinal)
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return [
+        SourceChunkOut(
+            id=row.id,
+            ordinal=row.ordinal,
+            char_count=row.char_count,
+            content_hash=row.content_hash,
+            locator=row.locator,
+            preview=row.content[:CHUNK_PREVIEW_CHARS],
+        )
+        for row in rows
+    ]
+
+
+@router.get("/ai-jobs/{job_id}", response_model=AiJobOut)
+def get_ai_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    """读取任务真实进度（§5.6：前端不做假增长）。"""
+
+    job = db.get(AiJob, job_id)
+    if job is None:
+        raise _error(status.HTTP_404_NOT_FOUND, "AI_JOB_NOT_FOUND", "任务不存在")
+    return AiJobOut.model_validate(job)
+
+
+@router.get("/banks/{bank_id}/source-versions", response_model=list[BankSourceVersionOut])
+def list_bank_source_versions(
+    bank_id: int,
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    """读取题库当前的资料绑定。
+
+    必须有这个读接口：`PUT` 是**整体替换**语义，前端要改一个绑定就得先知道
+    其余绑定是什么，否则一次写入会顺手把别的资料解绑（§5.3）。
+    """
+
+    if db.get(QuestionBank, bank_id) is None:
+        raise _error(status.HTTP_404_NOT_FOUND, "BANK_NOT_FOUND", "题库不存在")
+
+    rows = (
+        db.query(BankSourceVersion)
+        .filter(BankSourceVersion.bank_id == bank_id)
+        .order_by(BankSourceVersion.priority, BankSourceVersion.source_version_id)
+        .all()
+    )
+    return [BankSourceVersionOut.model_validate(row) for row in rows]
+
+
+@router.put("/banks/{bank_id}/source-versions", response_model=list[BankSourceVersionOut])
+def update_bank_source_versions(
+    bank_id: int,
+    body: BankSourceVersionsUpdate,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """整体替换题库的资料绑定（§5.3）。提交的是最终状态，不是增量。"""
+
+    if db.get(QuestionBank, bank_id) is None:
+        raise _error(status.HTTP_404_NOT_FOUND, "BANK_NOT_FOUND", "题库不存在")
+
+    entries = [
+        (entry.source_version_id, entry.is_active, entry.priority) for entry in body.entries
+    ]
+    version_ids = [source_version_id for source_version_id, _, _ in entries]
+    if version_ids:
+        found = {
+            row.id
+            for row in db.query(SourceDocumentVersion.id)
+            .filter(SourceDocumentVersion.id.in_(version_ids))
+            .all()
+        }
+        missing = sorted(set(version_ids) - found)
+        if missing:
+            raise _error(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "SOURCE_VERSION_NOT_FOUND",
+                "绑定的资料版本不存在",
+                {"source_version_ids": missing},
+            )
+
+    rows = sources.bind_bank_sources(
+        db, bank_id=bank_id, entries=entries, created_by=admin.id
+    )
+    return [BankSourceVersionOut.model_validate(row) for row in rows]

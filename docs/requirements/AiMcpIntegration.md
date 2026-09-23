@@ -537,14 +537,20 @@ OpenAI 官方 MCP 文档建议限制可用工具、为敏感操作保留审批�
 
 所有接口为管理员权限，错误使用 `{detail:{code,message,context}}`：
 
-- `POST /api/v1/source-documents`：上传资料并返回 document/version。
-- `GET /api/v1/source-documents`：分页、状态筛选。
-- `GET /api/v1/source-documents/{id}`：版本、绑定和任务状态。
-- `POST /api/v1/source-documents/{id}/versions`：上传新版本。
-- `POST /api/v1/source-document-versions/{id}/process`：启动抽取及索引。
+- `POST /api/v1/source-documents`：上传资料并返回 document/version。**（P1 已实现）**
+- `GET /api/v1/source-documents`：分页、状态筛选。**（P1 已实现）**
+- `GET /api/v1/source-documents/{id}`：版本、绑定和任务状态。**（P1 已实现）**
+- `POST /api/v1/source-documents/{id}/versions`：上传新版本。**（P1 已实现）**
+- `POST /api/v1/source-document-versions/{id}/process`：启动抽取及索引。**（P1 已实现抽取）**
 - `POST /api/v1/source-document-versions/{id}/reindex`：使用 active profile 重建。
-- `GET /api/v1/ai-jobs/{id}`：真实进度。
-- `PUT /api/v1/banks/{bank_id}/source-versions`：保存题库资料绑定。
+  **（P1 只重跑抽取；P2 接入 embedding 后扩展为按 profile 重建向量）**
+- `GET /api/v1/source-document-versions/{id}/chunks`：读取文本块与 locator。
+  **（P1 补充实现，供 AC-AI-06 核对"块 → 原件位置"可回溯）**
+- `GET /api/v1/ai-jobs/{id}`：真实进度。**（P1 已实现）**
+- `PUT /api/v1/banks/{bank_id}/source-versions`：保存题库资料绑定。**（P1 已实现）**
+- `GET /api/v1/banks/{bank_id}/source-versions`：读取题库当前绑定。
+  **（P1 补充实现 —— `PUT` 是整体替换语义，没有这个读接口前端就只能盲写，
+  一次保存会顺手解绑该题库的其他资料）**
 - `POST /api/v1/mcp-tokens`：创建令牌并仅返回一次明文。
 - `GET /api/v1/mcp-tokens`、`DELETE /api/v1/mcp-tokens/{id}`：查看和撤销。
 - `GET /api/v1/ai-review/batches`：审核批次分页。
@@ -553,11 +559,18 @@ OpenAI 官方 MCP 文档建议限制可用工具、为敏感操作保留审批�
 - `POST /api/v1/ai-review/items/{id}/reject`：驳回并记录意见。
 - `POST /api/v1/ai-review/items/bulk-accept`：一次最多 100 项，逐项返回结果。
 
+**上传期与处理期的校验分工**（AC-AI-05 的判定点，P1 实现口径）：超限字节、伪造 MIME、
+ZIP 炸弹、非受支持类型、损坏文件、PDF 页数超限都在**上传期**判定并返回 413/422，
+且**不落任何数据库行**；「无文本资料」（扫描件）由抽取任务或
+`POST …/process` 的完整预检判定，因为正文抽取是耗时的那部分，必须留在带真实进度的任务里。
+
 ### 11.2 管理页面
 
 新增独立页面，避免继续扩大现有 `Questions.vue`：
 
-- **AI 资料库**：上传、版本、处理进度、失败重试、题库绑定和索引状态。
+- **AI 资料库**：上传、版本、处理进度、失败重试、题库绑定和索引状态。**（P1 已实现：
+  `frontend/src/pages/admin/AdminSourceLibrary.vue`，路由 `/admin/source-library`；
+  进度百分比只由服务端真实计数计算，分母为 0 时显示"准备中"而不是编一个进度）**
 - **AI 审核**：按题库、批次、kind、风险和状态筛选；字段 diff、原文引用、单项编辑/接受/驳回和安全批量接受。
 - **MCP 访问**：创建、复制一次、查看最后使用和撤销令牌。
 
@@ -842,10 +855,11 @@ pnpm run type-check
 |---|---|---|
 | 产品与架构决策 | 已完成 | 确定外部 Agent、系统 Embedding、MCP 暂存建议和人工审核 |
 | 有/无原文能力边界 | 已完成 | 无原文可纠错但禁止事实性修改和解析生成 |
-| 数据模型与接口契约 | 已规划 | 尚未创建迁移、接口或页面 |
-| llama.cpp 与 pgvector | P0 环境就绪，**功能未施工** | pgvector `0.8.6` 测试环境、`halfvec`/`hnsw` 前置与迁移演练已实测（台账 §3.2～3.6）；llama.cpp 服务地址与**实测**维度待外部提供，故 AC-AI-09 未通过 |
+| 数据模型与接口契约 | **P1 已落地（资料库部分）** | 迁移 `031` 建出 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表；§11.1 的资料库接口与 §11.2 的「AI 资料库」页面已实现；MCP 令牌与 AI 审核接口仍为规划 |
+| llama.cpp 与 pgvector | P0 环境就绪，**功能未施工** | pgvector `0.8.6` 测试环境、`halfvec`/`hnsw` 前置与迁移演练已实测（台账 §3.2～3.6）；llama.cpp 服务地址与**实测**维度待外部提供，故 AC-AI-09 未通过。生产底座已选型为自建等效镜像（§14.2） |
+| 资料库与文本抽取 | **P1 已实现** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的实现与自动化测试均已落地（台账 §3.11） |
 | MCP 服务 | 未施工 | 计划使用远程 Streamable HTTP 和独立 scoped token |
-| 管理员审核 | 未施工 | 计划独立资料库、MCP 访问和 AI 审核页面 |
+| 管理员审核 | 资料库页面已实现，审核/MCP 页面未施工 | 计划独立资料库、MCP 访问和 AI 审核页面 |
 | 自动化及真实 Agent 验收 | 未施工 | 验收项 AC-AI-01～37 已定义 |
 
 > 2026-09-22：P0 已在独立分支 `feature/ai-foundation` 上开工（授权与边界见 §1.1）。
@@ -860,9 +874,13 @@ pnpm run type-check
 > ID `sha256:4853d463…`），因为换到官方 Debian 版会**静默**改变文本排序语义（§18 风险 8）。
 > A/B 实测三方语义逐项一致，见台账 §3.10。**尚未接线到 compose** —— 那属发布变更，
 > 须与 AI 迁移一起、在 R11-S3 之后走。
+> 2026-09-23 同日：**P1 完成**（迁移 `031`、安全文件存储、PDF/DOCX 抽取与分块、
+> 任务队列、资料库 REST API 与「AI 资料库」页面）。分支上的 Alembic head 已是 `031`，
+> 该迁移**已自动进入** §17 的 `014 → head` 迁移车道，所以 AC-AI-02 由此具备可验条件。
+> 实测与门禁基线见台账 §3.11。**仍未接线到 compose、仍未合并回 `main`。**
 
-当前结论：**仅完成 P0 环境与守卫，业务功能一律未实现；三个功能开关保持 `false`，
-不得在未完成对应 AC 前启用生产开关。**
+当前结论：**P0 与 P1 已完成，P2 及以后的业务功能未实现；三个功能开关保持 `false`，
+不得在未完成对应 AC 前启用生产开关。资料库相关代码只在 `feature/ai-foundation` 分支上。**
 
 ---
 
@@ -886,6 +904,29 @@ pnpm run type-check
   实测 **A/B PASSED**、三方排序语义逐项一致。**该镜像尚未被任何 compose 引用** ——
   接线属发布变更，须与 AI 迁移一起走。
 - 详细实测记录、门禁基线与 AC 映射见台账 `AiFoundationProgress.md`。
+- **P1 完成**（提交见台账 §7.4）：
+  - 迁移 `031_ai_source_library.py` 建出 §5 的五张表（含 `source_documents.current_version_id`
+    的循环外键，用 `use_alter` 延后创建）。既有迁移演练 `ai_migration_drill.sh` 通过：
+    head `031`、公有表 19 → 24、`031 → 030 → 031` 往返干净。
+  - 新增 `app/services/source_storage.py`：**内容寻址**存储键（`sha256/<前2位>/<64位>.<ext>`）、
+    扩展名/声明 MIME/魔数与容器结构**三重校验**、DOCX 的 OOXML 成员校验（换个扩展名的 ZIP 不算 DOCX）、
+    解析前的 ZIP 炸弹元数据检查、原子写入 + 损坏自愈。
+  - 新增 `app/services/source_extract.py`：PDF 按页抽取（locator 为页码，**不跨页合并**）、
+    DOCX 按标题/段落/表格单元格抽取（locator 含表格号与行列）、按 §6.3 分块（目标 1000 字、
+    重叠 150 字、标题强制开新块），并用**归一化内容哈希**保证重跑时未变化的 chunk 保留原 ID。
+  - 新增 `app/services/ai_jobs.py`：`SELECT … FOR UPDATE SKIP LOCKED` 领取、心跳过期回收、
+    每条任务独立事务、`JobOutcome.status` 由计数**推导**（避免自相矛盾的状态）、进度只写真实计数。
+  - 新增 `app/api/v1/source_documents.py`（§11.1 资料库子集，含新增的
+    `GET /banks/{id}/source-versions` 与 `GET /source-document-versions/{id}/chunks`）与
+    `app/schemas/source_document.py`；错误统一 `{detail:{code,message,context}}`。
+  - 新增前端「AI 资料库」页面 `AdminSourceLibrary.vue`（路由 `/admin/source-library`）：
+    上传、版本历史、失败原因与重试、服务端真实进度、分块 locator 查看、题库绑定。
+  - 依赖新增 `pypdf==6.19.0`（BSD-3-Clause，纯 Python）；`uv.lock` 已同步，
+    并在 `UV_DEFAULT_INDEX=https://pypi.org/simple/` 下核对过"只有 pypdf 变"。
+  - 门禁：`pytest` 382 passed / 40 skipped（注入隔离库后 399 passed / 23 skipped）、
+    `unittest discover` 418 OK（21 skipped）、`ruff check app tests ../scripts` 全绿、
+    前端 `vue-tsc` 退出 0、`vitest` 89 passed、`vite build` 成功。基线对比见台账 §3.11。
+  - **仍未做**：compose 仍引用原 `postgres:16-alpine`（接线属发布变更）；未合并回 `main`。
 
 ### 2026-09-22
 

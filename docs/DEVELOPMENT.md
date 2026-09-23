@@ -5,6 +5,69 @@
 
 ---
 
+## 2026-09-23 AI 资料库 P1：抽取、分块、任务队列、REST API 与进度页
+
+> 本节同属分支 `feature/ai-foundation`，**不进入发布候选**：`main` 的 R11-S3 冻结项未动，
+> 但**分支上的 Alembic head 已从 `030` 前进到 `031`**。合回 `main` 前必须先完成 R11-S3
+> 外部验收并重新导出发布包。施工台账见 `requirements/AiFoundationProgress.md` §3.11。
+
+- **迁移 `031_ai_source_library.py`**：建出 `source_documents` / `source_document_versions` /
+  `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表。
+  `source_documents.current_version_id` 与版本表互为外键，用 `use_alter=True` **延后**建约束；
+  `downgrade()` 与 `upgrade()` 完全对称。演练结果：head `031`、公有表 19 → **24**、
+  `031 → 030 → 031` 往返干净。该迁移**自动进入**既有 `014 → head` 迁移车道，
+  实测 4 项全通过（`INTEGRATION_DATABASE_URL` 指向隔离测试库即可，车道自建一次性数据库）。
+- **上传期 vs 处理期的校验分工**（AC-AI-05 的判定点）：超限字节、伪造 MIME、ZIP 炸弹、
+  非受支持类型、损坏文件、PDF 页数超限都在**上传期**判定并返回结构化 413/422，
+  且**不落任何数据库行**；「无文本资料」（扫描件）由抽取任务或 `POST …/process` 的完整预检判定。
+  正文抽取是耗时的那部分，必须留在带真实进度的任务里，所以上传期只做"开容器、数页"级别的廉价探针。
+- **文件安全存储** `app/services/source_storage.py`：内容寻址键
+  `sha256/<前2位>/<64位>.<ext>`（用户文件名永不进磁盘路径）、扩展名/声明 MIME/魔数与容器结构
+  **三重校验**、DOCX 的 OOXML 成员校验（**换个扩展名的普通 ZIP 不是 DOCX**）、
+  交给解析库之前的 ZIP 炸弹元数据检查、`os.replace` 原子写入 + 旧文件损坏时自愈。
+- **抽取与分块** `app/services/source_extract.py`：PDF **按页**抽取（locator 是页码，
+  **不跨页合并**，所以每页是独立的合并上下文）；DOCX 按标题/段落/**表格单元格**抽取
+  （locator 含表格号与行列）。分块按 §6.3：目标 1000 字、重叠 150 字、标题强制开新块；
+  重跑时用**归一化内容哈希**（NFKC + 空白折叠）判断，未变化的 chunk **保留原行与 ID**。
+- **任务队列** `app/services/ai_jobs.py`：`SELECT … FOR UPDATE SKIP LOCKED` 领取，
+  心跳超过 `HEARTBEAT_STALE_SECONDS=300` 的 `running` 任务可被重新领取；
+  每条任务独立事务，异常只影响它自己；`JobOutcome.status` 由计数**推导**
+  （`error_code or completed==0` → `failed`；`failed_units>0` → `partial_failed`；否则 `succeeded`），
+  避免出现"状态说成功、计数说失败"的自相矛盾。
+- **REST API** `app/api/v1/source_documents.py`（10 个端点，全部仅管理员）。
+  除 `AiMcpIntegration.md` §11.1 既定项外，补了两个**必要**的读接口：
+  `GET /source-document-versions/{id}/chunks`（核对"块 → 原件位置"可回溯）与
+  `GET /banks/{bank_id}/source-versions`（`PUT` 是整体替换语义，没有它就只能在盲写，
+  一次保存会顺手解绑该题库的其他资料）。
+- **前端「AI 资料库」** `frontend/src/pages/admin/AdminSourceLibrary.vue`
+  （路由 `/admin/source-library`，后台菜单「AI 资料库」）：上传、版本历史、失败原因与重试、
+  服务端真实进度、分块 locator 查看、题库绑定。**进度百分比只由服务端真实计数计算**，
+  `total_units` 还是 0 时显示"准备中（尚未确定分块数）"，绝不编一个数字出来；
+  轮询仅在确有在途任务时启动，并随全部落定自动停止。
+- **依赖**：新增 `pypdf==6.19.0`（BSD-3-Clause、纯 Python、无强制传递依赖）。
+  `uv.lock` 必须在 `UV_DEFAULT_INDEX=https://pypi.org/simple/` 下更新 —— 本机
+  `~/.config/uv/uv.toml` 配了阿里云源，直接 `uv lock` 会把 registry 全改写成镜像地址。
+  即使如此 uv 仍会把 `https://pypi.org/simple` 归一化成带尾斜杠的写法（66 行噪声），
+  属正常，已按名字/版本逐个核对过"只有 pypdf 变"。
+- **门禁（WSL，2026-09-23）**：`compileall` rc 0；pytest 默认车道 **384 passed / 40 skipped /
+  107 subtests**，注入隔离测试库 **401 passed / 23 skipped / 115 subtests**，
+  `tests/ai` **157 passed**；unittest **Ran 420 — OK (21 skipped)**；
+  `ruff check app tests ../scripts` 全绿；前端 `vue-tsc` rc 0、Vitest **89 passed**、`vite build` 成功。
+- ⚠️ **写 sqlite 车道测试时要知道的两件事**：
+  1. **SQLite 只对 `INTEGER PRIMARY KEY` 自增**（rowid 别名）。§5 规定这批表是 `bigint PK`，
+     所以模型不能改成普通 `Integer`。仓库里现成的 sqlite 用例**全部显式传 id**，没踩到这个问题，
+     但服务层（`enqueue` 等）不传 id ⇒ 需要测试侧垫片
+     `backend/tests/ai/sqlite_compat.py`（只改 SQLite 方言的渲染，PostgreSQL 侧仍是 `BIGINT`）。
+  2. **`zipfile.BadZipFile` 直接继承 `Exception`，不是 `OSError`。**
+     `except (…, OSError)` 捕不到它 —— 损坏的 DOCX 会让 500 冒到接口层，
+     而不是结构化的 `SOURCE_EXTRACT_FAILED`。这是一个真实修掉的 bug。
+- ⚠️ **`INTEGRATION_DATABASE_URL` 不要拿来指业务库**（`Review4ConstructionPlan.md`）。
+  `tests/test_postgres_concurrency.py` 用的是**应用侧 `DATABASE_URL`**（经 `SessionLocal`），
+  `INTEGRATION_DATABASE_URL` 只是"允许跑集成车道"的开关。两者都指向同一个**已迁移、库名带专用标识**
+  的隔离库才行；把 `DATABASE_URL` 留成 compose 形态（`…@db:5432/exam_system`）时会连接失败。
+- 施工台账见 `requirements/AiFoundationProgress.md` §3.11；同步更新的还有
+  `requirements/AiMcpIntegration.md` §11.1／§11.2／§19／§20 与 `.env.example`（新增 `SOURCE_MAX_PAGES`）。
+
 ## 2026-09-23 AI 基础建设 P0：隔离测试库、迁移演练与文件存储临时根
 
 > 本节属于分支 `feature/ai-foundation`，**不进入发布候选**：`main` 的 R11-S3 冻结项、

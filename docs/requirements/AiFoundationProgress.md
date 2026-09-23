@@ -286,15 +286,83 @@ builder 在 `postgres:16-alpine` 里编译 pgvector 0.8.6，final 用**同一个
 ⚠️ **保留项**：A/B 用的是**合成文本数据**（源库是空库），它证明的是「排序/索引语义等价」，
 **不是**「生产数据量下的表现」。S3-1 拿到线上 014 真实副本后，必须在同一脚本上再跑一次。
 
+### 3.11 P1 实现与实测（2026-09-23）
+
+**做了什么**（`feature/ai-foundation` 分支）：
+
+| 层 | 交付物 |
+|---|---|
+| 迁移 | `alembic/versions/031_ai_source_library.py` —— §5 的五张表；`source_documents.current_version_id` 与版本表互为外键，用 `use_alter=True` 延后建约束 |
+| 模型 | `app/models/source_document.py`（含 `SourceDocumentVersion`）、`bank_source_version.py`、`source_chunk.py`、`ai_job.py` |
+| 存储 | `app/services/source_storage.py` —— 内容寻址键、三重校验、OOXML 成员校验、ZIP 炸弹检查、原子写入与自愈 |
+| 抽取 | `app/services/source_extract.py` —— PDF 按页、DOCX 按标题/段落/表格单元格，§6.3 分块与归一化内容哈希 |
+| 队列 | `app/services/ai_jobs.py` —— `SKIP LOCKED` 领取、心跳回收、独立事务、状态由计数推导 |
+| 领域 | `app/services/source_documents.py` —— 版本登记/去重/分块落库/绑定/抽取任务体 |
+| 接口 | `app/api/v1/source_documents.py`（10 个端点）、`app/schemas/source_document.py` |
+| 前端 | `frontend/src/pages/admin/AdminSourceLibrary.vue` + 路由 `/admin/source-library` + 后台菜单项 |
+| 依赖 | `pypdf==6.19.0`（BSD-3-Clause，纯 Python，无强制传递依赖） |
+
+**实测到什么**：
+
+| 验证项 | 命令 | 结果 |
+|---|---|---|
+| 迁移演练 | `bash scripts/ai_migration_drill.sh` | **DRILL PASSED**：head `031`、公有表 19 → **24**、`031 → 030 → 031` 往返干净、判据 a/b/c/d 全通过、哨兵数据与 extension 未受影响 |
+| 生产基线升级车道 | `INTEGRATION_DATABASE_URL=… pytest tests/test_postgres_migration_lanes.py` | **4 passed** —— `014 → head` 与 `023 → head` 两条车道（**含 031**）保住全部行数、分数与快照字段，重复关联车道仍按既有语义中止后可恢复 |
+| 端到端冒烟（真库） | `/tmp/smoke_pipeline.py` | 覆盖 AC-AI-04/06/07/08：上传→登记→排队→抽取→分块；同哈希第二次上传 `reused=True` 且只 1 行版本；PDF 每页一块、无跨页合并；重跑保留 chunk ID；新版本不覆盖旧版本；**两线程 Barrier 竞争下同一条任务只被领取一次**（`[('racer-1', None), ('racer-0', 3)]`）；坏任务与好任务互不影响 |
+| 门禁（默认车道） | `pytest -q` | **384 passed / 40 skipped / 107 subtests** |
+| 门禁（注入隔离测试库） | `AI_TEST_DATABASE_URL=… pytest -q` | **401 passed / 23 skipped / 115 subtests** |
+| 门禁（AI 车道，含真库） | `AI_TEST_DATABASE_URL=… pytest tests/ai -q` | **157 passed / 18 subtests** |
+| 门禁（unittest） | `python -m unittest discover -s tests -t .` | **Ran 420 — OK (skipped=21)** |
+| 门禁（静态） | `ruff check app tests ../scripts` / `compileall` | `All checks passed!` / rc 0 |
+| 前端门禁 | `npm run type-check` / `npm test` / `npm run build` | vue-tsc 退出 0 / **89 passed** / 构建成功 |
+
+**P0 基线对比**（同一台机器、同一 `.venv`）：
+
+| 指标 | P0 基线 | P1 之后 | 差值来源 |
+|---|---|---|---|
+| pytest 默认车道 | 271 passed / 31 skipped / 97 subtests | **384 / 40 / 107** | 新增 `tests/ai` 五个文件；跳过的 9 项是真库用例与集成车道 |
+| pytest 注入隔离库 | 279 passed / 23 skipped / 97 subtests | **401 / 23 / 115** | 同上 |
+| unittest | 298 OK (29 skipped) | **420 OK (21 skipped)** | 新增用例；跳过数下降是因为守卫用例不再需要额外前置 |
+| ruff / 前端 | 全绿 | 全绿 | — |
+
+**本轮踩到并修掉的两个真问题**（都不是测试写法问题，是代码/口径问题）：
+
+1. **`extract_docx` 会漏掉最常见的损坏形态。** python-docx 对损坏容器抛
+   `zipfile.BadZipFile`，而它**直接继承 `Exception`，不是 `OSError`**；原先的
+   `except (PackageNotFoundError, ValueError, KeyError, OSError, AttributeError)` 捕不到它，
+   结果是 500 冒到接口层而不是结构化的 `SOURCE_EXTRACT_FAILED`。已显式加入捕获。
+2. **SQLite 车道对 `bigint PK` 无法自增。** SQLite 只对 `INTEGER PRIMARY KEY` 自增
+   （rowid 别名）；§5 规定的是 `bigint PK`，所以模型不能改。仓库里之所以没踩到，
+   是因为 `answer_facts` 的 sqlite 用例**全部显式传 id**，而它的生产写入方
+   （`app/services/answer_facts.py`）根本没有 sqlite 用例 —— 是块空白而非约定。
+   处置：新增测试侧垫片 `tests/ai/sqlite_compat.py`，只把 SQLite 方言的 `BigInteger`
+   渲染成 `INTEGER`（PostgreSQL 侧仍 `BIGINT`，生产模型零改动）。
+
+**顺带做出的两处小改进**（都在 P1 自己的代码里）：
+
+- 同哈希内容重复上传时，若该版本上已有在途任务，**复用它而不是再排一条**
+  （新增 `AI_JOB_ACTIVE_STATUSES` 与 `_active_job`）—— 否则同一份工作会被排两次。
+- 新增 `GET /banks/{bank_id}/source-versions`：`PUT` 是整体替换语义，
+  没有这个读接口，前端保存绑定时会顺手解绑该题库的其他资料。
+
+**本轮的生产影响：零。** 未改运行中的 db 镜像、未动 `exampracticesystem_pgdata`、
+未改 `main` 发布线、未启用任何 AI 开关；`031` 只存在于分支上。
+回滚 = `git revert` 本分支提交，不触及数据（`031` 的 `downgrade()` 具备完整对称性）。
+
 ---
 
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
 |---|---|---|
-| AC-AI-01 | 隔离 PostgreSQL 16 可启用 pgvector 并完成 upgrade；现有题目和成绩数据不变化 | **前半句 ✅**（§3.5：空库 upgrade 到 `030`）。**后半句未验**：「现有数据不变化」需要真实数据副本 ⇒ 待 S3-1 的线上 014 副本 |
-| AC-AI-02 | 应用关闭 AI 功能开关后可在保留新增表和 extension 的情况下运行 | **未验**：三个开关与四个配置项已就位（默认全 `false`），但**还没有新增表/extension 可保留**，需要 P1 首次 AI 迁移后才能验 |
+| AC-AI-01 | 隔离 PostgreSQL 16 可启用 pgvector 并完成 upgrade；现有题目和成绩数据不变化 | **前半句 ✅**（§3.5：空库 upgrade 到 `030`，§3.11 起为 `031`）。**后半句未验**：「现有数据不变化」需要真实数据副本 ⇒ 待 S3-1 的线上 014 副本 |
+| AC-AI-02 | 应用关闭 AI 功能开关后可在保留新增表和 extension 的情况下运行 | **已具备可验条件，尚未判通过**：P1 产出了首个 AI 迁移（`031`，五张新表），开关默认全 `false`，且 §3.11 的 `014 → head` 车道已证明这五张表能在生产基线上建出来并保住既有数据。**还缺一步「关着开关跑应用」的实测**，见 §9.1 |
 | AC-AI-03 | 测试环境无法连接生产数据库或生产原文目录 | **✅**：生产库未发布到宿主、测试库在独立 compose 网络与独立卷内、守卫在连接前就拒绝非回环/非测试库名目标；生产原文目录由 `check_storage_root` 拒绝（含父目录与 `/data/` 容器路径）。**残余**：守卫由脚本入口与测试调用，本仓库无 CI 强制 |
+| AC-AI-04 | 管理员上传合法 PDF/DOCX 后获得 document/version 和 job ID | **✅**：`test_source_documents_api.py::UploadEndpointTests` + 真库冒烟 §3.11 |
+| AC-AI-05 | 超限、伪造 MIME、损坏文件、ZIP 炸弹和无文本资料返回结构化 413/422 | **✅**：五类负路径逐条断言状态码 + `{code,message,context}`，并额外断言**不落任何行**（`_assert_nothing_persisted`）；判定点分工见 §11.1 |
+| AC-AI-06 | PDF 页码、DOCX 段落/表格 locator 可从 chunk 追溯到原件 | **✅**：PDF 每页一块且**不跨页合并**；DOCX locator 含表格号与行列；`ChunkEndpointTests` 与 `test_source_extract.py` 双向覆盖 |
+| AC-AI-07 | 同哈希文件不重复保存；新版本不覆盖旧版本及历史引用 | **✅**：同哈希返回既有版本（`reused=True`）且只 1 行版本；新版本前进 `current_version_id` 而旧版本行与其 chunk 保持不变。⚠️ 实现口径见 `source_documents.py` 模块文档：`storage_key` 唯一 + 「同哈希不重复保存」联立 ⇒ 一份内容只对应一个版本行 |
+| AC-AI-08 | 两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务 | **✅**：真库用例 `test_ai_jobs_live.py` —— 两线程 Barrier 竞争只领取一次、`SKIP LOCKED` 直接验证（另起事务锁行后领取返回 `None` 而非阻塞）、事务被搞成 aborted 后仍能收尾并继续处理下一条 |
 
 ---
 
@@ -392,6 +460,40 @@ bash scripts/ai_test_env.sh reset   # 停容器 + 只删测试卷 + 重建（全
 | `docs/requirements/AiMcpIntegration.md` | 修改 | §19 状态与 §20 变更记录同步 |
 | `docs/requirements/AiFoundationProgress.md` | 修改 | 新增 §3.10、改写 §5、§9.1 与文件清单 |
 
+### 7.4 P1 资料库与文本抽取（本轮）
+
+| 文件 | 类型 | 说明 |
+|---|---|---|
+| `backend/alembic/versions/031_ai_source_library.py` | 新增 | §5 五张表；循环外键用 `use_alter` 延后建；`downgrade()` 完全对称 |
+| `backend/app/models/source_document.py` | 新增 | `SourceDocument` + `SourceDocumentVersion`，含状态枚举的 `CheckConstraint` |
+| `backend/app/models/source_chunk.py` | 新增 | 文本块；`locator` 用 `JSONB().with_variant(JSON(), "sqlite")` 以便 sqlite 车道建表 |
+| `backend/app/models/ai_job.py` | 新增 | 任务队列表；`AI_JOB_ACTIVE_STATUSES` 由状态/终态两组常量推导 |
+| `backend/app/models/bank_source_version.py` | 新增 | 题库↔资料版本绑定（复合主键） |
+| `backend/app/models/__init__.py` | 修改 | 注册五张新表 |
+| `backend/app/services/source_storage.py` | 新增 | 内容寻址、三重校验、OOXML 成员校验、ZIP 炸弹检查、原子写入与自愈 |
+| `backend/app/services/source_extract.py` | 新增 | PDF/DOCX 抽取（带 locator）、结构探针、§6.3 分块、归一化内容哈希 |
+| `backend/app/services/ai_jobs.py` | 新增 | `SKIP LOCKED` 领取、心跳回收、独立事务、`JobOutcome` 状态由计数推导 |
+| `backend/app/services/source_documents.py` | 新增 | 版本登记与去重、chunk 落库（保留未变化行的 ID）、绑定、`extract` 任务体 |
+| `backend/app/services/upload_limits.py` | 修改 | 抽取期超限码并入 413 口径（`_TOO_LARGE_CODES`） |
+| `backend/app/schemas/source_document.py` | 新增 | §11.1 的响应模型 |
+| `backend/app/api/v1/source_documents.py` | 新增 | 10 个端点（§11.1 资料库子集 + 两个补充的读接口） |
+| `backend/app/api/v1/__init__.py` | 修改 | 注册路由 |
+| `backend/app/core/config.py` | 修改 | 新增 `SOURCE_MAX_PAGES` |
+| `backend/pyproject.toml` / `uv.lock` | 修改 | 新增 `pypdf==6.19.0` |
+| `backend/tests/ai/fixtures.py` | 新增 | 手写最小 PDF/DOCX 构造器、`UploadFile` 构造器、内存库会话 |
+| `backend/tests/ai/sqlite_compat.py` | 新增 | 只把 SQLite 方言的 `BigInteger` 渲染成 `INTEGER`，使 `bigint PK` 在 sqlite 车道可自增 |
+| `backend/tests/ai/test_source_storage.py` | 新增 | 三重校验负路径、路径安全、落盘语义 |
+| `backend/tests/ai/test_source_extract.py` | 新增 | 抽取、探针、分块、文本归一化 |
+| `backend/tests/ai/test_ai_jobs.py` | 新增 | 队列状态机与失败隔离（不依赖 PostgreSQL） |
+| `backend/tests/ai/test_ai_jobs_live.py` | 新增 | **真库**用例：并发领取、`SKIP LOCKED`、心跳回收、时区往返、失败隔离、迁移产物存在性 |
+| `backend/tests/ai/test_source_documents_api.py` | 新增 | REST 契约：正路径、五类负路径、绑定整体替换语义、路由与"仅管理员"约束 |
+| `frontend/src/pages/admin/AdminSourceLibrary.vue` | 新增 | 「AI 资料库」页面：上传/版本/回退/真实进度/分块 locator/题库绑定 |
+| `frontend/src/router/index.ts` | 修改 | 新增 `/admin/source-library`（`requiresAdmin`） |
+| `frontend/src/App.vue` | 修改 | 后台菜单新增「AI 资料库」 |
+| `.env.example` | 修改 | 新增 `SOURCE_MAX_PAGES` |
+| `docs/requirements/AiMcpIntegration.md` | 修改 | §11.1 标注 P1 已实现项与校验分工、§11.2 标注页面已实现、§19 状态、§20 变更记录 |
+| `docs/requirements/AiFoundationProgress.md` | 修改 | 新增 §3.11、§7.4，改写 §4 AC 映射与 §9.2 |
+
 ---
 
 ## 8. 证据位置与复现命令
@@ -477,16 +579,26 @@ bash scripts/pg_base_image_ab.sh
 | 项 | 前置 / 状态 |
 |---|---|
 | AC-AI-01 后半句「现有题目和成绩数据不变化」 | S3-1 拿到线上 014 备份副本后，在 §3.1 的同一套流程上补证 |
-| AC-AI-02「关开关后仍可运行」 | P1 首次 AI 迁移产生新增表/extension 之后 |
+| AC-AI-02「关开关后仍可运行」 | **前置已满足**（`031` 已建出五张表）；还差在分支的隔离 compose 上"关着开关跑一遍"的实测 |
 | ~~生产 db 底座选型~~ | **已完成**（§3.10、§5.1）：选定「自建 Alpine 等效镜像」并以 A/B 证明排序语义一致 |
 | 等效镜像**接线到 compose** | 属**发布变更**，与 AI 迁移一起、在 R11-S3 之后走；届时需在真实副本上复跑 A/B |
 | S3-1 真实副本上的 A/B 复跑 | 拿到线上 014 副本后跑 `scripts/pg_base_image_ab.sh`（合成数据只能证语义等价） |
 
-### 9.2 P1（下一阶段）
+### 9.2 P1（已完成）
 
 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` /
 `ai_jobs` 五张表、安全文件存储、PDF/DOCX 抽取、分块、管理侧 REST API 与真实进度页 ——
-对应 AC-AI-04～08。**P1 会产出首个 AI 迁移，AC-AI-02 由此具备可验条件。**
+对应 AC-AI-04～08，**均已实现并有自动化测试**（§3.11）。P1 产出了首个 AI 迁移
+（`031`），AC-AI-02 由此具备可验条件。
+
+P1 之后仍未做（有明确前置，不是"忘了做"）：
+
+| 项 | 前置 / 说明 |
+|---|---|
+| AC-AI-02 的「关着开关跑应用」实测 | 可在分支的隔离 compose 上做：建 `031` 后把三个开关保持 `false` 跑一遍健康检查与主流程。**本轮未做** |
+| 等效镜像接线到 compose | 属**发布变更**，与 AI 迁移一起、在 R11-S3 之后走 |
+| `frontend/e2e/` 的核心业务用例 | 沿用既有缺口（Q27），P1 只补了组件/契约级测试 |
+| `source_access_log` / `mcp_tokens` / `chunk_embeddings` 等表 | 属 P2 及以后 |
 
 ### 9.3 需要外部输入
 

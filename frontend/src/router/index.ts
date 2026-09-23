@@ -67,6 +67,12 @@ const router = createRouter({
       component: () => import('../pages/admin/AdminAnnouncements.vue'),
       meta: { requiresAuth: true, requiresAdmin: true, title: '系统公告' },
     },
+    {
+      path: '/admin/source-library',
+      name: 'AdminSourceLibrary',
+      component: () => import('../pages/admin/AdminSourceLibrary.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true, title: 'AI 资料库' },
+    },
     { path: '/analysis', name: 'Analysis', component: () => import('../pages/admin/Analysis.vue'), meta: { requiresAuth: true, title: '学情分析' } },
     { path: '/changelog', name: 'Changelog', component: () => import('../pages/Changelog.vue'), meta: { requiresAuth: true, title: '更新日志' } },
     { path: '/feedback', name: 'Feedback', component: () => import('../pages/Feedback.vue'), meta: { requiresAuth: true, title: '需求与反馈' } },
