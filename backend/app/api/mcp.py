@@ -1,0 +1,373 @@
+"""MCP 只读端点：`POST /mcp`（`AiMcpIntegration.md` §10.1/§10.2 的 P3 子集）。
+
+**为什么手写 JSON-RPC 而不是引官方 `mcp` SDK**：
+
+- §10.1 只要求「标准远程 Streamable HTTP + 挂到 FastAPI + 业务下沉 service」，
+  P3 的工具面只有四个只读工具、无服务端推送（无 SSE 需求）、无会话状态 ——
+  这恰好是 Streamable HTTP 里「无状态 JSON 应答」这一档最薄的切片。
+- 仓库一贯零新增依赖（P2 的 embedding 客户端为此用 stdlib urllib）；
+  官方 SDK 会带进它自己的传输栈与快速演进的版本面，换来的能力（SSE、
+  会话、OAuth）在局域网第一阶段的边界里一样都用不上。
+- 工具白名单（AC-AI-17）靠一张 schema 表 + 一个 dict 分发就能逐条测试；
+  SDK 反而把「到底暴露了什么」藏进注册器里。
+
+协议覆盖面（P3 所需的最小集）：`initialize` / `notifications/initialized` /
+`ping` / `tools/list` / `tools/call`，JSON-RPC 2.0，响应一律
+``application/json``（Streamable HTTP 允许 JSON 或 SSE 二选一，无状态服务器
+不维护 `Mcp-Session-Id`）。协议层错误走 JSON-RPC error；工具业务错误走
+``isError=true`` 的正常 result（MCP 约定）。
+
+**鉴权顺序**：`MCP_ENABLED` 闸门（503，router 级依赖）→ Bearer 校验
+（401）→ 协议处理。闸门在最前，与资料库闸门的实测顺序一致。
+
+**审计**（AC-AI-19）：每次 `tools/call` 与每次鉴权失败都写
+`mcp_audit_events`，字段只有调用者/工具/资源/状态/耗时/条数 ——
+query 全文、chunk 正文、令牌明文**进不了**这个表（`record_audit`
+的参数形状就是白名单）。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, Request, Response, status
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+
+from app.core.database import get_db
+from app.core.features import require_mcp_enabled
+from app.models.mcp_token import McpAccessToken
+from app.services import ai_mcp_tokens, ai_mcp_tools, ai_search
+from app.services.ai_mcp_tokens import TokenAuthError
+
+router = APIRouter(tags=["mcp"])
+
+#: 本服务器实现的 MCP 协议版本（Streamable HTTP 世代）。initialize 时回给客户端。
+PROTOCOL_VERSION = "2025-06-18"
+
+SERVER_INFO = {"name": "exam-practice-system", "version": "p3-read-only"}
+
+_JSONRPC_PARSE_ERROR = -32700
+_JSONRPC_INVALID_REQUEST = -32600
+_JSONRPC_METHOD_NOT_FOUND = -32601
+_JSONRPC_INVALID_PARAMS = -32602
+
+_JSON = "application/json"
+
+
+# --------------------------------------------------------------------- 工具 schema
+
+
+def _tool_schema(
+    name: str, description: str, properties: dict[str, Any], required: list[str]
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        },
+    }
+
+
+#: tools/list 的返回。白名单即边界（AC-AI-17）：这四样之外没有工具，
+#: 也不存在"隐藏工具" —— 列表就是全部能力面。
+TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
+    _tool_schema(
+        "resolve_bank",
+        "按 ID 或名称解析题库；重名返回 ambiguous，由用户选择。",
+        {"name_or_id": {"type": "string", "description": "题库 ID 或精确名称"}},
+        ["name_or_id"],
+    ),
+    _tool_schema(
+        "get_bank_ai_context",
+        "题库 AI 上下文：资料状态（五态）、能力矩阵与说明。",
+        {"bank_id": {"type": "integer"}},
+        ["bank_id"],
+    ),
+    _tool_schema(
+        "search_bank_sources",
+        "在题库绑定的资料里检索，返回带 locator 的原文摘录。"
+        "无可用资料时返回结构化 unavailable 状态，而不是空结果。",
+        {
+            "bank_id": {"type": "integer"},
+            "query": {"type": "string"},
+            "mode": {
+                "type": "string",
+                "enum": list(ai_search.MODES),
+                "default": "hybrid",
+            },
+            "top_k": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
+        },
+        ["bank_id", "query"],
+    ),
+    _tool_schema(
+        "read_source_chunks",
+        "按 ID 读取题库绑定资料内的原文块（含 locator），一次最多 20 条。",
+        {
+            "bank_id": {"type": "integer"},
+            "chunk_ids": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "maxItems": 20,
+            },
+        },
+        ["bank_id", "chunk_ids"],
+    ),
+)
+
+
+def _tool_resource_id(name: str, args: dict[str, Any]) -> str | None:
+    bank_id = args.get("bank_id") or args.get("name_or_id")
+    return str(bank_id) if bank_id is not None else None
+
+
+def _count_results(name: str, payload: dict[str, Any]) -> int:
+    if name == "search_bank_sources":
+        return len(payload.get("results") or [])
+    if name == "read_source_chunks":
+        return len(payload.get("chunks") or [])
+    if name == "resolve_bank":
+        return len(payload.get("banks") or [])
+    return 0
+
+
+def _call_tool(
+    db: Session, token: McpAccessToken, name: str, args: dict[str, Any]
+) -> dict[str, Any]:
+    """分发到 service 层。**scope 检查在这里**：P3 全部工具需要 `sources:read`，
+    将来 P4 的 `questions:read` / `proposals:write` 工具各自带自己的 scope，
+    一把钥匙混用多个用途会被这里拦住（AC-AI-15 的 scope 维度）。"""
+
+    if token.scope != "sources:read":
+        return {
+            "isError": True,
+            "payload": {
+                "error": {
+                    "code": "SCOPE_NOT_ALLOWED",
+                    "message": f"令牌 scope 为 {token.scope!r}，"
+                    "该工具需要 'sources:read'",
+                }
+            },
+        }
+    try:
+        if name == "resolve_bank":
+            payload = ai_mcp_tools.resolve_bank(db, args.get("name_or_id"))
+        elif name == "get_bank_ai_context":
+            payload = ai_mcp_tools.get_bank_ai_context(db, args.get("bank_id"))
+        elif name == "search_bank_sources":
+            payload = ai_mcp_tools.search_bank_sources_tool(
+                db,
+                bank_id=args.get("bank_id"),
+                query=args.get("query"),
+                mode=args.get("mode"),
+                top_k=args.get("top_k"),
+            )
+        elif name == "read_source_chunks":
+            payload = ai_mcp_tools.read_source_chunks(
+                db, bank_id=args.get("bank_id"), chunk_ids=args.get("chunk_ids")
+            )
+        else:  # 分发表与白名单脱节时的保险丝，正常到不了
+            payload = {"error": {"code": "UNKNOWN_TOOL", "message": name}}
+    except ai_mcp_tools.ToolInputError as exc:
+        payload = {"error": exc.as_dict()}
+    return {"isError": "error" in payload, "payload": payload}
+
+
+def _result(request_id: Any, result: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def _error(
+    request_id: Any, code: int, message: str, data: Any = None
+) -> dict[str, Any]:
+    err: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": request_id, "error": err}
+
+
+def _json_response(payload: dict[str, Any], status_code: int = 200) -> Response:
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False),
+        status_code=status_code,
+        media_type=_JSON,
+    )
+
+
+def _tool_text_result(payload: dict[str, Any]) -> dict[str, Any]:
+    """MCP 约定：工具执行结果包在 content 里；structuredContent 给
+    能读结构化数据的客户端。isError 表示"工具跑了但业务上失败"。"""
+
+    return {
+        "content": [
+            {"type": "text", "text": json.dumps(payload, ensure_ascii=False)}
+        ],
+        "structuredContent": payload,
+        "isError": bool(payload.get("isError")),
+    }
+
+
+# --------------------------------------------------------------------- 核心分发
+
+
+def _handle_request(db: Session, bearer: str | None, body: dict[str, Any]) -> Response:
+    """鉴权 + 协议分发（同步，跑在线程池里）。"""
+
+    method = body.get("method")
+    request_id = body.get("id")
+
+    # ---- 鉴权（在协议处理之前；失败也留审计，但不回显令牌的任何部分） ----
+    try:
+        token = ai_mcp_tokens.authenticate(db, bearer)
+    except TokenAuthError as exc:
+        presented_prefix = (bearer or "")[: ai_mcp_tokens.PREFIX_DISPLAY_CHARS]
+        ai_mcp_tokens.record_audit(
+            db,
+            token_prefix=presented_prefix or "(none)",
+            token_id=None,
+            tool=str(method)[:50],
+            status="denied",
+            duration_ms=0,
+            result_count=0,
+            resource_id=None,
+        )
+        return _json_response(
+            _error(request_id, -32001, exc.message, {"reason": exc.reason}),
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    if method == "initialize":
+        return _json_response(
+            _result(
+                request_id,
+                {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": SERVER_INFO,
+                },
+            )
+        )
+    if method == "ping":
+        return _json_response(_result(request_id, {}))
+    if method == "tools/list":
+        return _json_response(_result(request_id, {"tools": list(TOOL_DEFINITIONS)}))
+    if method == "tools/call":
+        params = body.get("params") or {}
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if name not in ai_mcp_tools.TOOL_NAMES:
+            ai_mcp_tokens.record_audit(
+                db,
+                token_prefix=token.token_prefix,
+                token_id=token.id,
+                tool=str(name)[:50],
+                status="denied",
+                duration_ms=0,
+                resource_id=None,
+            )
+            # 未知工具是协议层错误（-32601），不是工具执行失败。
+            return _json_response(
+                _error(request_id, _JSONRPC_METHOD_NOT_FOUND, f"未知工具：{name}")
+            )
+        if not isinstance(arguments, dict):
+            return _json_response(
+                _error(request_id, _JSONRPC_INVALID_PARAMS, "arguments 必须是对象")
+            )
+        started = time.perf_counter()
+        outcome = _call_tool(db, token, str(name), arguments)
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        payload: dict[str, Any] = outcome["payload"]
+        if outcome["isError"]:
+            # 业务失败（含 scope 拒绝）以 MCP 约定的 isError=true 正常返回。
+            payload = {**payload, "isError": True}
+        ai_mcp_tokens.record_audit(
+            db,
+            token_prefix=token.token_prefix,
+            token_id=token.id,
+            tool=str(name),
+            status="error" if outcome["isError"] else "ok",
+            duration_ms=duration_ms,
+            result_count=_count_results(str(name), payload),
+            resource_id=_tool_resource_id(str(name), arguments),
+        )
+        ai_mcp_tokens.touch_last_used(db, token)
+        return _json_response(
+            _result(request_id, _tool_text_result(payload)),
+        )
+
+    return _json_response(
+        _error(request_id, _JSONRPC_METHOD_NOT_FOUND, f"未知方法：{method}")
+    )
+
+
+# --------------------------------------------------------------------- 端点本体
+
+_PARSE_ERROR = "parse_error"
+_NOTIFICATION = "notification"
+_INVALID = "invalid"
+_REQUEST = "request"
+
+
+def _classify_body(raw: bytes) -> tuple[str, dict[str, Any] | None]:
+    """协议入口的**纯函数**分类：解析错误 / 通知 / 非法请求 / 正常请求。
+
+    提炼出来是为了让分类逻辑可以脱离 HTTP 层直接单测 —— 通知判定、
+    jsonrpc 版本检查这些分支在 HTTP 之外就能逐条钉住。
+    """
+
+    try:
+        body: Any = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return _PARSE_ERROR, None
+    if not isinstance(body, dict):
+        return _INVALID, None
+    if body.get("id") is None or str(body.get("method") or "").startswith(
+        "notifications/"
+    ):
+        # 通知（或无 id 的调用）无需应答。
+        return _NOTIFICATION, body
+    if body.get("jsonrpc") != "2.0" or not body.get("method"):
+        return _INVALID, body
+    return _REQUEST, body
+
+
+@router.post("/mcp", dependencies=[Depends(require_mcp_enabled)])
+async def mcp_endpoint(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Streamable HTTP 入口（无状态）。协议覆盖面见模块 docstring。"""
+
+    kind, body = _classify_body(await request.body())
+    if kind == _PARSE_ERROR:
+        return _json_response(
+            _error(None, _JSONRPC_PARSE_ERROR, "请求体不是合法 JSON"),
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    if kind == _NOTIFICATION:
+        # 通知无需应答（Streamable HTTP：202 空响应）。`notifications/initialized`
+        # 是客户端在 initialize 之后发的礼节性通知，服务端不需要做事。
+        return Response(status_code=status.HTTP_202_ACCEPTED)
+    if kind == _INVALID:
+        return _json_response(
+            _error(
+                body.get("id") if body else None,
+                _JSONRPC_INVALID_REQUEST,
+                "不是合法的 JSON-RPC 2.0 请求",
+            ),
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    assert body is not None  # kind == _REQUEST
+
+    bearer = None
+    if authorization and authorization.lower().startswith("bearer "):
+        bearer = authorization[7:].strip()
+
+    # 同步 DB 逻辑放进线程池，不占事件循环。
+    return await run_in_threadpool(_handle_request, db, bearer, body)

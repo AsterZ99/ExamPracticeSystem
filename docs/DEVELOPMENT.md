@@ -5,6 +5,73 @@
 
 ---
 
+## 2026-09-23 AI 接入 P3：MCP 令牌、`/mcp` 只读端点与审计
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。**分支上的 Alembic head 已从 `033`
+> 前进到 `034`。** 台账见 `requirements/AiFoundationProgress.md` §3.14。
+
+- **迁移 `034_ai_mcp_tokens.py`**：§5.9 的 `mcp_access_tokens`（只存 **SHA-256 哈希** +
+  展示前缀 + 所有者 + scope + 过期/撤销/最后使用）与 `mcp_audit_events`
+  （调用者 / 工具名 / 资源 ID / 状态 / 耗时 / 返回条数 —— **字段就是白名单**，
+  query 全文、chunk 正文、令牌明文想记也塞不进去，AC-AI-19 的形状保证）。
+  审计事件与令牌行是 `ondelete=SET NULL` 的弱关联 + 冗余 `token_prefix`：
+  物理删除令牌时审计历史必须幸存。
+- **为什么手写 JSON-RPC 而不引官方 `mcp` SDK**：§10.1 只要求 Streamable HTTP +
+  挂 FastAPI + 业务下沉 service；P3 的工具面是四个只读工具、无 SSE 推送、无会话状态，
+  恰好是「无状态 JSON 应答」这一档最薄的切片。仓库一贯零新增依赖（P2 用 stdlib urllib），
+  SDK 换来的 SSE/OAuth/会话管理在局域网第一阶段一样用不上，而**工具白名单（AC-AI-17）
+  用一张 schema 表 + dict 分发就能逐条测试**，SDK 反而把"到底暴露了什么"藏进注册器。
+  协议覆盖：`initialize` / `notifications/initialized` / `ping` / `tools/list` /
+  `tools/call`，响应一律 `application/json`（规范允许 JSON 或 SSE 二选一），
+  无状态服务器不维护 `Mcp-Session-Id`。
+- **四个只读工具**（P3 子集）：`resolve_bank`（重名 `ambiguous` 不自动选，AC-AI-16）、
+  `get_bank_ai_context`（§8.1 五态 + §8.2 能力矩阵）、`search_bank_sources`
+  （委托 P2 的 `ai_search`，无资料返回结构化 `unavailable` 而非空结果，§8.3）、
+  `read_source_chunks`（一次 ≤20、只读**绑定版本内**的 chunk；不存在与"属于别的题库"
+  对外同报 `out_of_scope`，不给探测信号，AC-AI-18）。
+  ⚠️ **run_id 与 P4 的边界**：§10.2 给 search/read 写的输入是 `run_id`（审计运行快照），
+  但运行表是 P4 的；P3 以**题库绑定**收口（输入 `bank_id`），P4 落地快照后收紧为
+  run_id ∩ 绑定 —— 边界只会更紧不会更松。已写进工具 service 文档串。
+- **鉴权链**：`MCP_ENABLED` 闸门（503）→ Bearer 校验（401，四种稳定 reason：
+  `MALFORMED` / `UNKNOWN` / `REVOKED` / `EXPIRED`）→ 协议处理 → scope 检查
+  （P3 全部工具需要 `sources:read`，错 scope 得 `SCOPE_NOT_ALLOWED`）。
+  **鉴权失败也写审计（`denied`），但错误响应与审计都不回显令牌的任何部分** ——
+  连前缀都不给，不教别人"这把钥匙长什么样"。`expires_at` 默认 30 天，
+  永不过期必须显式选择（把"这把钥匙不会过期"变成有意识的决定）。
+- **令牌管理 REST**（§11.1）：`POST/GET/DELETE /api/v1/mcp-tokens`，
+  管理员 + `MCP_ENABLED` 闸门（关掉 MCP 后就不应该还能发新钥匙）。
+  创建响应是**明文唯一出现的一次**；`DELETE` 是撤销（`revoked_at` 留痕），不物理删除。
+- **前端「MCP 访问」页**：`AdminMcpAccess.vue`（路由 `/admin/mcp-access`）——
+  创建（scope/有效期）、明文一次性弹窗 + 复制、列表（前缀/状态/最后使用）、撤销确认；
+  503 + `FEATURE_DISABLED` 渲染为说明而非报错。
+- **坑与修复**：SQLite 车道 `DateTime(timezone=True)` 读回 **naive** datetime，
+  与 aware 的当前时间比较直接 TypeError —— 在模型比较入口统一按 UTC 归一化
+  （`_aware`），两条车道行为一致；`ai_switch_off_smoke.sh` 的判据乙路径清单
+  沿用 P1 的 5 条资料库路径，**MCP 路径的关闸拦截由契约测试直接钉住**（503 + code）。
+
+**门禁（本轮实测）**
+
+| 车道 | 结果 |
+|---|---|
+| 迁移演练 `ai_migration_drill.sh` | **DRILL PASSED**（head `034`、public 表 26 → 28、判据 a/b/c/d 全过） |
+| 关闸烟测 `ai_switch_off_smoke.sh` | **SMOKE PASSED**（空库 → `034` 由应用 lifespan 完成、判据甲乙全过） |
+| `pytest`（默认） | **528 passed / 71 skipped / 144 subtests** |
+| `pytest`（注入 `AI_TEST_DATABASE_URL`） | **576 passed / 23 skipped / 171 subtests**（P2 的 19 项 + P3 的 12 项真库用例全绿） |
+| `pytest tests/ai/test_ai_mcp_live.py`（真库单跑） | **12 passed / 10 subtests** |
+| `unittest discover` | **Ran 594 — OK (skipped=69)** |
+| `ruff check app tests ../scripts` / `compileall` | `All checks passed!` / rc 0 |
+| 前端 `type-check` / `test` / `build` | vue-tsc 退出 0 / **89 passed** / 构建成功 |
+
+- **⚠️ AC 口径**：AC-AI-15（无令牌/错 scope/过期/撤销均被拒）、16（ambiguous）、
+  17（白名单无写工具）、18（不跨题库/不读任意路径）、19（审计无令牌/原文/答案）
+  均有自动化测试；**AC-AI-20 的"注入不扩大 scope"在 P3 落实为机制面**
+  （无写路径 + 白名单 + 审计不含正文），其完整判定含 proposal 审核交互，属 P4。
+  实际经 Nginx + 内部 CA HTTPS 暴露属**部署侧**，compose 未接线前只存在于测试环境。
+- **生产影响为零**：未接线 pgvector 镜像、未动 `exampracticesystem_pgdata`、
+  未改 `main`（仍 `f6b47cd`）、生产 `MCP_ENABLED` 等三个开关保持 `false`。
+
+---
+
 ## 2026-09-23 AI 检索 P2：embedding 表、服务层与混合检索
 
 > 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。**分支上的 Alembic head 已从 `032`

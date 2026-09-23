@@ -2,8 +2,10 @@
 
 > - 文档状态：**P0 与 P1 已完成**（AC-AI-01 前半句 ✅、AC-AI-02 ✅、AC-AI-03 ✅、
 >   AC-AI-04～08 ✅）；**P2 服务层已实现**（§3.13；AC-AI-09～13 代码侧就绪，
->   其中 09 卡外部输入、14 卡容量基线，未判通过）；生产 db 底座**已选型并验证**（§3.10、§5.1）
-> - 施工分支：`feature/ai-foundation`（自 `main@f6b47cd` 切出；本轮之前的提交是 `f0c5dd2`）
+>   其中 09 卡外部输入、14 卡容量基线，未判通过）；**P3 MCP 只读面已实现**
+>   （§3.14；AC-AI-15～19 有自动化测试，20 的完整判定属 P4）；
+>   生产 db 底座**已选型并验证**（§3.10、§5.1）
+> - 施工分支：`feature/ai-foundation`（自 `main@f6b47cd` 切出；本轮之前的提交是 `548dda9`）
 > - 施工基线：`AiMcpIntegration.md`（本文件只记录**实际做了什么、实测到什么**）
 > - 最后更新：2026-09-23
 
@@ -437,6 +439,58 @@ builder 在 `postgres:16-alpine` 里编译 pgvector 0.8.6，final 用**同一个
 探针从未对过真实服务；**AC-AI-14** 的容量基线（10,000 资料 / ≥100,000 chunks、
 P95 < 500ms）也未执行。在拿到外部输入并实测之前，§19 表格不得把这两项标成通过。
 
+### 3.14 P3 实现：MCP 令牌、`/mcp` 只读端点与审计（2026-09-23）
+
+**做了什么**：迁移 `034` 建 §5.9 的 `mcp_access_tokens`（只存 SHA-256 哈希）与
+`mcp_audit_events`（字段即白名单）；`/mcp` 端点（手写最小 JSON-RPC Streamable HTTP，
+零新依赖）；四个只读工具 service（`ai_mcp_tools.py`，复用 P2 的 `ai_search` 与五态判定）；
+令牌 service（`ai_mcp_tokens.py`）；令牌管理 REST 与前端「MCP 访问」页；
+`MCP_ENABLED` 接闸门（503 + `FEATURE_DISABLED`）。
+
+**关键决策：为什么手写 JSON-RPC 而不引官方 `mcp` SDK**
+§10.1 只要求 Streamable HTTP + 挂 FastAPI + 业务下沉 service。P3 的工具面是四个只读工具、
+无 SSE 推送、无会话状态 —— 恰好是「无状态 JSON 应答」这一档最薄的切片。
+仓库一贯零新增依赖（P2 的 embedding 客户端用 stdlib urllib）；SDK 换来的 SSE/OAuth/会话
+在局域网第一阶段一样用不上，而 **AC-AI-17 的工具白名单用 schema 表 + dict 分发就能
+逐条测试**，SDK 反而把「到底暴露了什么」藏进注册器。协议覆盖 `initialize` /
+`notifications/initialized` / `ping` / `tools/list` / `tools/call`，
+响应一律 `application/json`（规范允许），不维护 `Mcp-Session-Id`。
+
+**实测到什么**
+
+| 验证项 | 命令 / 方式 | 结果 |
+|---|---|---|
+| 迁移 034 真库演练 | `bash scripts/ai_migration_drill.sh` | **DRILL PASSED**：head `034`，public 表 26 → 28，判据 a/b/c/d 全过 |
+| 关闸烟测 | `bash scripts/ai_switch_off_smoke.sh` | **SMOKE PASSED**：空库 → `034` 由应用自身 lifespan 完成，判据甲乙全过 |
+| 令牌 service | `pytest tests/ai/test_ai_mcp_tokens.py` | 生成形状（256 bit / mcp_ 标签 / SHA-256）、四种拒绝 reason（AC-AI-15）、撤销幂等、审计参数白名单与截断（AC-AI-19 形状） |
+| 工具 service | `pytest tests/ai/test_ai_mcp_tools.py` | 重名 `ambiguous`（AC-AI-16）、五态上下文与能力矩阵、`unavailable` 非空结果冒充（§8.3）、≤20 条与越界不泄露存在性（AC-AI-18）、白名单无写工具（AC-AI-17） |
+| 协议与端点 | `pytest tests/ai/test_mcp_endpoint.py` | 分类/分发全分支、鉴权失败审计、错误响应**不回显令牌任何部分**、tools/list 恰好四工具、路由挂闸门（含 `MCP_ENABLED=false` → 503 的直接断言） |
+| 真库车道 | reset → head → `pytest tests/ai/test_ai_mcp_live.py` | **12 passed + 10 subtests** —— 034 的表/约束/唯一索引、重复哈希被拒、**审计事件 `ON DELETE SET NULL` 在真库实测**（删令牌行后事件幸存且前缀保留）、令牌全链路、工具真库数据路径 |
+| 全量 pytest | 默认 / 注入 | **528 passed / 71 skipped / 144 subtests**；注入后 **576 passed / 23 skipped / 171 subtests** |
+| unittest | `unittest discover` | **Ran 594 — OK (skipped=69)** |
+| ruff / compileall | 同 P2 口径 | 全绿 |
+| 前端 | `vue-tsc -b --noEmit` / `vitest run` / `vite build` | rc 0 / **89 passed** / 构建成功 |
+
+**施工中踩到的坑（留痕防再踩）**：
+
+1. ⚠️ **SQLite 车道 `DateTime(timezone=True)` 读回 naive datetime** —— 与 aware 的
+   `datetime.now(timezone.utc)` 比较直接 `TypeError`。在模型比较入口统一按 UTC 归一化
+   （`_aware` helper），两条车道行为一致。这在 P2 的 live 车道没撞上是因为那边的表
+   没有要做时间比较的列。
+2. ⚠️ **FastAPI `include_router` 的 `_IncludedRouter` 包裹**（P1 就踩过）——
+   `app.routes` 不是平铺的，真实 `APIRoute` 在 `original_router.routes` 里且要递归；
+   嵌套路由的 `path` 是**模块相对路径**，`/api/v1` 前缀只在顶层应用。
+   结构断言按这个已知形状写。
+3. ⚠️ **真库 seed 的 FK 拓扑序又中招一次**：`questions` 按表名排序在
+   `question_banks` 之前 —— P2 教训的直接复现，逐层 `flush()` 解决。
+   另：live 测试的 `_clean()` 必须**覆盖测试自己造的每一行**（本轮 9102 题库
+   首跑残留，第二轮全量注入车道撞主键），否则测试在重复执行时自相矛盾。
+
+**AC 口径**：AC-AI-15～19 有自动化测试（SQLite + 真库双车道）；**AC-AI-20 在 P3
+落实为机制面**（无写路径 + 工具白名单 + 审计不含正文 —— 注入文本没有可扩大的
+scope），完整判定含 proposal 审核交互，属 P4。经 Nginx + 内部 CA 的 HTTPS 暴露属
+**部署侧**，compose 未接线前只存在于测试环境。
+
 ---
 
 ## 4. AC 映射
@@ -457,6 +511,12 @@ P95 < 500ms）也未执行。在拿到外部输入并实测之前，§19 表格�
 | AC-AI-12 | Embedding 不可用时 keyword 可用并返回 `degraded=true` | **测试绿**：hybrid 降级带原因码；semantic 明确抛错、不静默变 keyword（不对称性已文档化并断言）；生产开关仍 `false` |
 | AC-AI-13 | 更换 profile 可重建并原子切换，旧索引在验收前保留 | **测试绿（含真库）**：`activate_profile` 先清后设 + 部分唯一索引兜底；切换后旧 profile 的向量行实测仍在（SQLite 与真库双车道断言） |
 | AC-AI-14 | 10,000 资料 / ≥100,000 chunks 上数据库检索 P95 < 500ms 并记录端到端延迟 | **未执行**：索引与检索机制就绪（§3.13），容量数据集与基线测量未做 —— 需要批量灌数工具与代表性数据 |
+| AC-AI-15 | 无令牌、错误 scope、过期或撤销令牌访问 MCP 均被拒绝 | **测试绿（SQLite + 真库双车道）**：四种 reason（`MALFORMED`/`UNKNOWN`/`REVOKED`/`EXPIRED`）+ `SCOPE_NOT_ALLOWED`；闸门 503；审计记 `denied`；`MCP_ENABLED` 已接闸门（§3.14） |
+| AC-AI-16 | 题库重名时 `resolve_bank` 返回 ambiguous，不自动选择 | **测试绿**：重名返回 `ambiguous` + 候选列表，语义由 status 单一字段承载，连"精确匹配唯一就自动选"都不做 |
+| AC-AI-17 | MCP 工具列表不存在正式题目写入、删除和审批工具 | **测试绿**：tools/list 恰好四个只读工具，白名单外名字在分发层就是 `UNKNOWN_TOOL`；形状测试断言工具名不含 create/update/delete/approve/reject/submit/sql |
+| AC-AI-18 | MCP 不能跨题库读取未绑定资料或通过任意路径读取服务器文件 | **测试绿（含真库）**：越界 chunk 统一 `out_of_scope`（不区分"不存在"与"属于别库"，不给探测信号）；无任何按路径/页码任意读的入口。⚠️ P3 边界是题库绑定；run 快照限定属 P4，只会更紧 |
+| AC-AI-19 | 调用审计不包含令牌、完整原文或题目答案 | **测试绿**：`record_audit` 的参数形状就是白名单（想记正文也塞不进）；契约测试断言 query 全文不出现在审计行；鉴权失败同样不回显令牌前缀 |
+| AC-AI-20 | 原文中的提示注入文本不会扩大工具 scope 或绕过 proposal 审核 | **P3 机制面就绪，完整判定属 P4**：无写路径 + 工具白名单 + 审计不含正文，注入文本没有可扩大的 scope；proposal 审核的绕过面在 P4 落地后一并测 |
 
 ---
 
@@ -620,6 +680,22 @@ bash scripts/ai_test_env.sh reset   # 停容器 + 只删测试卷 + 重建（全
 | `backend/app/core/config.py` | 修改：§14.1 六个 `EMBEDDING_*` 配置项 |
 | `.env.example` / `docker-compose.yml` | 修改：同批六项（三处同步的另外两处，第三处为 `docs/DEVELOPMENT.md`） |
 | `backend/tests/ai/test_ai_embedding.py` / `test_ai_search.py` / `test_ai_indexing.py` / `test_ai_search_live.py` | 新增：26 + 36 + 21 项（SQLite/契约）与 19 项真库用例 |
+| `docs/DEVELOPMENT.md`、`requirements/AiMcpIntegration.md`、本台账 | 修改：文档同步 |
+
+### 7.7 P3 MCP 只读面（本轮）
+
+| 文件 | 性质 |
+|---|---|
+| `backend/alembic/versions/034_ai_mcp_tokens.py` | 新增：`mcp_access_tokens` / `mcp_audit_events`（哈希存储 + 白名单字段 + `SET NULL` 弱关联） |
+| `backend/app/models/mcp_token.py` | 新增：令牌/审计模型、生成与哈希工具、naive/aware 归一化 |
+| `backend/app/services/ai_mcp_tokens.py` | 新增：创建/校验/撤销/审计写入 |
+| `backend/app/services/ai_mcp_tools.py` | 新增：四个只读工具的业务实现 |
+| `backend/app/api/mcp.py` | 新增：`POST /mcp`（手写最小 JSON-RPC Streamable HTTP） |
+| `backend/app/api/v1/mcp_tokens.py` | 新增：令牌管理 REST（管理员 + 闸门） |
+| `backend/app/core/features.py` | 修改：`require_mcp_enabled` 闸门 |
+| `backend/app/main.py` / `app/api/v1/__init__.py` | 修改：注册路由 |
+| `backend/tests/ai/test_ai_mcp_tokens.py` / `test_ai_mcp_tools.py` / `test_mcp_endpoint.py` / `test_ai_mcp_live.py` | 新增：20 + 24 + 20 项（SQLite/契约）与 12 项真库用例 |
+| `frontend/src/pages/admin/AdminMcpAccess.vue` / `router/index.ts` / `App.vue` | 新增/修改：MCP 访问页与菜单 |
 | `docs/DEVELOPMENT.md`、`requirements/AiMcpIntegration.md`、本台账 | 修改：文档同步 |
 
 ## 8. 证据位置与复现命令

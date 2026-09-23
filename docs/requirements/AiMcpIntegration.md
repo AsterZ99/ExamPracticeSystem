@@ -457,6 +457,13 @@ MCP 的 `get_bank_ai_context` 必须返回：
 
 ### 10.2 最小工具集
 
+> 2026-09-23 落地（P3）：传输为**手写的最小 JSON-RPC Streamable HTTP**
+> （`initialize` / `ping` / `tools/list` / `tools/call`，无状态、无 SSE ——
+> 决策理由见台账 §3.14：零新依赖、白名单可逐条测试）。P3 实现前四个只读工具；
+> ⚠️ `search_bank_sources` / `read_source_chunks` 的输入在 P3 是 **`bank_id`**
+> （题库绑定即边界），`run_id` 快照限定属 P4（`ai_audit_runs` 落地后收紧），
+> 边界只会更紧不会更松。
+
 #### `resolve_bank`
 
 输入：`name_or_id`。
@@ -551,8 +558,9 @@ OpenAI 官方 MCP 文档建议限制可用工具、为敏感操作保留审批�
 - `GET /api/v1/banks/{bank_id}/source-versions`：读取题库当前绑定。
   **（P1 补充实现 —— `PUT` 是整体替换语义，没有这个读接口前端就只能盲写，
   一次保存会顺手解绑该题库的其他资料）**
-- `POST /api/v1/mcp-tokens`：创建令牌并仅返回一次明文。
+- `POST /api/v1/mcp-tokens`：创建令牌并仅返回一次明文。**（P3 已实现）**
 - `GET /api/v1/mcp-tokens`、`DELETE /api/v1/mcp-tokens/{id}`：查看和撤销。
+  **（P3 已实现；DELETE 是撤销留痕，不物理删除）**
 - `GET /api/v1/ai-review/batches`：审核批次分页。
 - `GET /api/v1/ai-review/batches/{id}/items`：候选分页及筛选。
 - `POST /api/v1/ai-review/items/{id}/accept`：接受或编辑后接受。
@@ -874,7 +882,7 @@ pnpm run type-check
 | 数据模型与接口契约 | **P1 已落地（资料库部分）** | 迁移 `031` 建出 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表；`032` 建出 `vector` 扩展（§14.2 要求迁移负责扩展）。§11.1 的资料库接口与 §11.2 的「AI 资料库」页面已实现；MCP 令牌与 AI 审核接口仍为规划 |
 | llama.cpp 与 pgvector | **P2 服务层已实现，等外部服务实测** | 迁移 `033` 建出 `embedding_profiles` / `chunk_embeddings`（`halfvec(2560)` + 余弦 HNSW；实测 `vector(2560)` 建不出 HNSW，`halfvec` 是硬约束）。embedding 客户端、维度探针、keyword/semantic/hybrid 检索、重建与原子切换均已实现并有自动化测试（台账 §3.13）。AC-AI-09～13 代码侧就绪；**AC-AI-09 未判通过**（缺 base URL 与**实测**维度），AC-AI-14 容量基线未执行 |
 | 资料库与文本抽取 | **P1 已实现** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的实现与自动化测试均已落地（台账 §3.11） |
-| MCP 服务 | 未施工 | 计划使用远程 Streamable HTTP 和独立 scoped token |
+| MCP 服务 | **P3 只读面已实现**（`/mcp` + 令牌 + 审计），审计运行与候选提交未施工 | Streamable HTTP（手写最小 JSON-RPC，零新依赖）、`mcp_access_tokens` / `mcp_audit_events`（迁移 `034`）、四个只读工具与五态上下文均实现并有自动化测试（台账 §3.14）。`MCP_ENABLED` 已接闸门（503 + `FEATURE_DISABLED`）。审计运行工具（`start_bank_audit` 等）属 P4 |
 | 管理员审核 | 资料库页面已实现，审核/MCP 页面未施工 | 计划独立资料库、MCP 访问和 AI 审核页面 |
 | 自动化及真实 Agent 验收 | 未施工 | 验收项 AC-AI-01～37 已定义 |
 
@@ -909,10 +917,16 @@ pnpm run type-check
 > 就绪，但 **AC-AI-09 不可判通过** —— llama.cpp base URL 与**实测**维度仍缺（§9.3）；
 > AC-AI-14 容量基线未执行。分支上的 Alembic head 已是 `033`；
 > **仍未接线到 compose、仍未合并回 `main`。**
+> 2026-09-23 同日：**P3 只读面完成**（迁移 `034`、`/mcp` 端点、令牌管理与审计、
+> 四个只读工具与五态能力返回；台账 §3.14）。AC-AI-15～19 均有自动化测试；
+> AC-AI-20 在 P3 落实为机制面（无写路径 + 白名单 + 审计不含正文），
+> 完整判定（含 proposal 审核交互）属 P4。分支上的 Alembic head 已是 `034`；
+> **仍未接线到 compose、仍未合并回 `main`，经 Nginx/内部 CA 的 HTTPS 暴露属部署侧。**
 
-当前结论：**P0 与 P1 已完成，P2 服务层已实现**（AC-AI-01 前半句、AC-AI-02、AC-AI-03、
-AC-AI-04～08 均已通过；AC-AI-09～13 代码侧就绪，其中 09 卡外部输入、14 卡容量基线，
-**不得提前判通过**）。三个功能开关保持 `false`，
+当前结论：**P0、P1 已完成，P2 服务层与 P3 MCP 只读面已实现**（AC-AI-01 前半句、
+AC-AI-02～08 通过；AC-AI-15～19 有自动化测试；AC-AI-09～13 代码侧就绪，其中 09 卡
+外部输入、14 卡容量基线；AC-AI-20 的完整判定属 P4 —— **均不得提前判通过**）。
+三个功能开关保持 `false`，
 不得在未完成对应 AC 前启用生产开关。AI 相关代码只在 `feature/ai-foundation` 分支上。**
 
 ---
@@ -1007,6 +1021,33 @@ AC-AI-04～08 均已通过；AC-AI-09～13 代码侧就绪，其中 09 卡外部
   - **仍未做 / 不可判通过**：llama.cpp base URL 与**实测**维度（AC-AI-09）、
     容量基线（AC-AI-14，10,000 资料 / ≥100,000 chunks、P95 < 500ms）；
     compose 接线与合并 `main` 的约束不变。
+- **P3 MCP 只读面完成（台账 §3.14）**：
+  - 迁移 `034_ai_mcp_tokens.py`：`mcp_access_tokens`（只存 SHA-256 哈希 + 展示前缀，
+    明文仅创建响应出现一次）与 `mcp_audit_events`（调用者/工具/资源 ID/状态/耗时/
+    返回条数 —— 字段即白名单，AC-AI-19 的形状保证；`token_id` 对令牌行
+    `ON DELETE SET NULL`，物理删除令牌时审计历史幸存）。
+  - `/mcp` 端点：**手写的最小 JSON-RPC Streamable HTTP**（零新依赖；决策理由见
+    台账 §3.14 —— 官方 SDK 的 SSE/OAuth/会话在局域网第一阶段用不上，
+    而工具白名单用 schema 表 + dict 分发可逐条测试）。无状态服务器，
+    响应一律 `application/json`。`MCP_ENABLED` 已接闸门（503 + `FEATURE_DISABLED`），
+    关掉开关 MCP 功能面整体消失、令牌与审计原样保留（§14.2 回滚口径）。
+  - 四个只读工具：`resolve_bank`（重名 `ambiguous`，AC-AI-16）、
+    `get_bank_ai_context`（§8.1 五态 + §8.2 能力矩阵）、`search_bank_sources`
+    （无资料返回结构化 `unavailable` 而非空结果，§8.3）、`read_source_chunks`
+    （一次 ≤20、仅限绑定版本；越界统一 `out_of_scope` 不给探测信号，AC-AI-18）。
+    ⚠️ P3 的 search/read 输入是 `bank_id`（题库绑定即边界）；`run_id` 快照限定属 P4。
+  - 鉴权链：闸门 → Bearer（`MALFORMED`/`UNKNOWN`/`REVOKED`/`EXPIRED` 四种稳定 reason）
+    → scope 检查（`sources:read`）。**鉴权失败也写审计，但响应与审计均不回显令牌
+    的任何部分**。令牌默认 30 天有效期，永不过期须显式选择。
+  - 令牌管理 REST（管理员 + 闸门）与前端「MCP 访问」页
+    （`AdminMcpAccess.vue`，明文一次性弹窗、撤销确认、503 降级为说明）。
+  - 门禁：迁移演练 **DRILL PASSED**（head `034`、public 26 → 28 表）；
+    关闸烟测 **SMOKE PASSED**（空库 → `034`）；`pytest` **528 passed / 71 skipped**
+    （注入隔离库 **576 / 23 skipped**，31 项真库用例全绿）；`unittest discover`
+    **594 OK（69 skipped）**；ruff / compileall 全绿；前端 vue-tsc 0、
+    vitest **89 passed**、build 成功。
+  - **仍未做**：审计运行工具（P4）；经 Nginx + 内部 CA 的 HTTPS 暴露属部署侧，
+    compose 未接线；未合并回 `main`。
 
 ### 2026-09-22
 

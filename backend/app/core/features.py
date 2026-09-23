@@ -51,3 +51,16 @@ def require_ai_source_enabled() -> None:
 
     if not settings.AI_SOURCE_ENABLED:
         raise _feature_disabled("AI 资料库", "AI_SOURCE_ENABLED")
+
+
+def require_mcp_enabled() -> None:
+    """MCP 功能的闸门：`MCP_ENABLED=false` 时 `/mcp` 与令牌管理接口返回 503。
+
+    P3 的落点。与资料库闸门同一条哲学：关掉开关 = MCP 功能面整体消失，
+    令牌、审计事件与检索能力**原样保留**，重新打开即恢复。
+    令牌管理接口也挂这同一个闸门 —— 理由与 §14.2 的口径一致：
+    「关掉 MCP」之后就不应该还能发新钥匙，哪怕它们暂时用不出去。
+    """
+
+    if not settings.MCP_ENABLED:
+        raise _feature_disabled("MCP 接入", "MCP_ENABLED")

@@ -20,5 +20,6 @@ from app.models.bank_source_version import BankSourceVersion
 from app.models.embedding import ChunkEmbedding, EmbeddingProfile
 from app.models.source_chunk import SourceChunk
 from app.models.source_document import SourceDocument, SourceDocumentVersion
+from app.models.mcp_token import McpAccessToken, McpAuditEvent
 
-__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt", "PracticeSession", "ExamSession", "AnswerFact", "Notification", "Announcement", "AnnouncementRead", "Feedback", "FeedbackComment", "SourceDocument", "SourceDocumentVersion", "BankSourceVersion", "SourceChunk", "EmbeddingProfile", "ChunkEmbedding", "AiJob"]
+__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt", "PracticeSession", "ExamSession", "AnswerFact", "Notification", "Announcement", "AnnouncementRead", "Feedback", "FeedbackComment", "SourceDocument", "SourceDocumentVersion", "BankSourceVersion", "SourceChunk", "EmbeddingProfile", "ChunkEmbedding", "AiJob", "McpAccessToken", "McpAuditEvent"]

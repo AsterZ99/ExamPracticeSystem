@@ -12,6 +12,7 @@ from alembic.config import Config
 from sqlalchemy.orm import Session
 
 from app.api.v1 import router as api_router
+from app.api.mcp import router as mcp_router
 from app.core.database import SessionLocal
 from app.core.security import hash_password
 from app.core.logging_config import setup_logging
@@ -143,6 +144,8 @@ async def log_requests(request: Request, call_next):
 
 
 app.include_router(api_router)
+# MCP 端点不在 /api/v1 下（§10.1：端点就是 /mcp），鉴权走 Bearer 令牌而非会话 Cookie。
+app.include_router(mcp_router)
 
 
 @app.get("/health")

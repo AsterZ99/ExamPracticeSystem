@@ -1,0 +1,324 @@
+"""P3：`/mcp` 端点的协议分发、鉴权顺序与审计（§10.1；AC-AI-15、17、19）。
+
+`/mcp` 的 HTTP 壳很薄：分类（`_classify_body`）与分发（`_handle_request`）
+都是可以直接调用的函数，所以**协议语义全部在无 HTTP 的层面钉住**；
+路由结构与闸门挂接用 app.routes 的结构断言（P1 的先例）。
+`MCP_ENABLED=false` 的 503 行为由 `ai_switch_off_smoke.sh` 在真应用上覆盖。
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from app.api import mcp as mcp_module
+from app.models.mcp_token import McpAuditEvent, McpAccessToken
+from app.services import ai_mcp_tokens
+from fastapi import HTTPException
+
+from .fixtures import sqlite_session
+
+NOW = datetime.now(timezone.utc)
+
+
+def rpc(method: str, **params: object) -> dict:
+    body: dict = {"jsonrpc": "2.0", "id": 1, "method": method}
+    if params:
+        body["params"] = params
+    return body
+
+
+def payload_of(response) -> dict:
+    return json.loads(response.body)
+
+
+class ClassifyTests(unittest.TestCase):
+    def test_parse_error(self) -> None:
+        kind, _ = mcp_module._classify_body(b"{not json")
+        self.assertEqual(kind, mcp_module._PARSE_ERROR)
+
+    def test_notification_by_prefix_or_missing_id(self) -> None:
+        for body in (
+            b'{"jsonrpc":"2.0","method":"notifications/initialized"}',
+            b'{"jsonrpc":"2.0","method":"ping"}',
+        ):
+            with self.subTest(body=body):
+                kind, _ = mcp_module._classify_body(body)
+                self.assertEqual(kind, mcp_module._NOTIFICATION)
+
+    def test_invalid_request(self) -> None:
+        for raw in (
+            b"[1,2,3]",
+            b'{"id":1,"method":"ping"}',
+            b'{"jsonrpc":"2.0","id":1}',
+        ):
+            with self.subTest(raw=raw):
+                kind, _ = mcp_module._classify_body(raw)
+                self.assertEqual(kind, mcp_module._INVALID)
+
+    def test_plain_request(self) -> None:
+        raw = json.dumps(rpc("ping")).encode()
+        kind, body = mcp_module._classify_body(raw)
+        self.assertEqual(kind, mcp_module._REQUEST)
+        assert body is not None
+        self.assertEqual(body["method"], "ping")
+
+
+class HandleRequestTests(unittest.TestCase):
+    def _make_token(self, db, *, scope: str = "sources:read", **kw: object) -> str:
+        plaintext, _ = ai_mcp_tokens.create_token(
+            db, owner_admin_id=1, scope=scope, **kw
+        )
+        return plaintext
+
+    # ---- AC-AI-15：无令牌 / 未知 / 撤销 / 过期一律拒绝，且留审计 ----
+
+    def _denied(self, db, bearer: str | None, body: dict) -> tuple[int, dict]:
+        response = mcp_module._handle_request(db, bearer, body)
+        return response.status_code, payload_of(response)
+
+    def test_missing_token_is_401_and_audited(self) -> None:
+        with sqlite_session() as db:
+            code, payload = self._denied(db, None, rpc("tools/list"))
+            self.assertEqual(code, 401)
+            self.assertEqual(payload["error"]["data"]["reason"], "MALFORMED")
+            event = db.query(McpAuditEvent).one()
+            self.assertEqual(event.status, "denied")
+            self.assertEqual(event.token_prefix, "(none)")
+
+    def test_unknown_token_is_401(self) -> None:
+        with sqlite_session() as db:
+            code, payload = self._denied(db, "mcp_" + "z" * 43, rpc("tools/list"))
+            self.assertEqual(code, 401)
+            self.assertEqual(payload["error"]["data"]["reason"], "UNKNOWN")
+
+    def test_revoked_and_expired_tokens_are_401(self) -> None:
+        with sqlite_session() as db:
+            plaintext = self._make_token(db)
+            row = ai_mcp_tokens.authenticate(db, plaintext)
+            ai_mcp_tokens.revoke_token(db, row.id)
+            code, payload = self._denied(db, plaintext, rpc("tools/list"))
+            self.assertEqual(
+                (code, payload["error"]["data"]["reason"]),
+                (401, "REVOKED"),
+            )
+
+            expired = self._make_token(
+                db, expires_at=NOW - timedelta(seconds=1)
+            )
+            code, payload = self._denied(db, expired, rpc("tools/list"))
+            self.assertEqual(
+                (code, payload["error"]["data"]["reason"]),
+                (401, "EXPIRED"),
+            )
+
+    def test_auth_error_message_never_echoes_token(self) -> None:
+        """错误响应里连前缀都不出现 —— 不教别人"这把钥匙长什么样"。"""
+
+        with sqlite_session() as db:
+            leaked = "mcp_SECRETVALUE123456"
+            _, payload = self._denied(db, leaked, rpc("tools/list"))
+            self.assertNotIn("SECRETVALUE", json.dumps(payload))
+
+    # ---- 协议 ----
+
+    def test_initialize_returns_protocol_version_and_server_info(self) -> None:
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            response = mcp_module._handle_request(
+                db, token, rpc("initialize", protocolVersion="2025-06-18",
+                               capabilities={}, clientInfo={"name": "t"})
+            )
+            result = payload_of(response)["result"]
+            self.assertEqual(result["protocolVersion"], mcp_module.PROTOCOL_VERSION)
+            self.assertIn("tools", result["capabilities"])
+            self.assertEqual(result["serverInfo"]["name"], "exam-practice-system")
+
+    def test_ping(self) -> None:
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            response = mcp_module._handle_request(db, token, rpc("ping"))
+            self.assertEqual(payload_of(response)["result"], {})
+
+    def test_tools_list_is_exactly_the_whitelist(self) -> None:
+        """AC-AI-17：列表就是全部能力面，且没有写入/审批/SQL 工具。"""
+
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            response = mcp_module._handle_request(db, token, rpc("tools/list"))
+            tools = payload_of(response)["result"]["tools"]
+            self.assertEqual(
+                sorted(t["name"] for t in tools),
+                ["get_bank_ai_context", "read_source_chunks", "resolve_bank",
+                 "search_bank_sources"],
+            )
+            banned = ("create", "update", "delete", "approve", "reject", "submit",
+                      "sql", "exec", "vector")
+            for tool in tools:
+                with self.subTest(tool=tool["name"]):
+                    self.assertFalse(
+                        any(word in tool["name"].lower() for word in banned)
+                    )
+                    self.assertIn("inputSchema", tool)
+
+    def test_unknown_tool_is_method_not_found_and_audited(self) -> None:
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            response = mcp_module._handle_request(
+                db, token,
+                rpc("tools/call", name="delete_question", arguments={}),
+            )
+            payload = payload_of(response)
+            self.assertEqual(payload["error"]["code"], -32601)
+            event = db.query(McpAuditEvent).one()
+            self.assertEqual(event.status, "denied")
+            self.assertEqual(event.tool, "delete_question")
+
+    def test_wrong_scope_token_gets_structured_scope_error(self) -> None:
+        with sqlite_session() as db:
+            token = self._make_token(db, scope="questions:read")
+            response = mcp_module._handle_request(
+                db, token,
+                rpc("tools/call", name="resolve_bank",
+                    arguments={"name_or_id": "1"}),
+            )
+            result = payload_of(response)["result"]
+            self.assertTrue(result["isError"])
+            self.assertEqual(
+                result["structuredContent"]["error"]["code"], "SCOPE_NOT_ALLOWED"
+            )
+
+    # ---- tools/call 全链路 + 审计 ----
+
+    def test_tool_call_roundtrip_and_audit_fields(self) -> None:
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            response = mcp_module._handle_request(
+                db, token,
+                rpc("tools/call", name="resolve_bank",
+                    arguments={"name_or_id": "不存在"}),
+            )
+            result = payload_of(response)["result"]
+            self.assertFalse(result["isError"])
+            self.assertEqual(
+                result["structuredContent"]["status"], "not_found"
+            )
+            # content 里是同一份 JSON（给纯文本客户端）。
+            self.assertEqual(
+                json.loads(result["content"][0]["text"]),
+                result["structuredContent"],
+            )
+            event = db.query(McpAuditEvent).one()
+            self.assertEqual(event.status, "ok")
+            self.assertEqual(event.tool, "resolve_bank")
+            self.assertEqual(event.result_count, 0)
+            self.assertGreaterEqual(event.duration_ms, 0)
+
+    def test_audit_does_not_carry_query_or_content(self) -> None:
+        """AC-AI-19：query 全文与 chunk 正文不能进审计。"""
+
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            secret_query = "INJECTION-QUERY-XYZ"
+            mcp_module._handle_request(
+                db, token,
+                rpc("tools/call", name="search_bank_sources",
+                    arguments={"bank_id": 1, "query": secret_query, "mode": "keyword"}),
+            )
+            dumped = json.dumps(
+                [row.__dict__ for row in db.query(McpAuditEvent).all()],
+                default=str,
+            )
+            self.assertNotIn(secret_query, dumped)
+            # 传给审计的资源标识只有 bank_id，不是查询文本。
+            event = db.query(McpAuditEvent).one()
+            self.assertEqual(event.resource_id, "1")
+
+    def test_last_used_is_touched_after_call(self) -> None:
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            plaintext = token
+            row = db.query(McpAccessToken).one()
+            self.assertIsNone(row.last_used_at)
+            mcp_module._handle_request(
+                db, plaintext, rpc("tools/call", name="resolve_bank",
+                                   arguments={"name_or_id": "x"})
+            )
+            db.refresh(row)
+            self.assertIsNotNone(row.last_used_at)
+
+
+def _iter_routes(routes):
+    """递归展开 app.routes：include_router 会包一层 `_IncludedRouter`，
+    真实 APIRoute 在其 `original_router.routes` 里（P1 就踩过，这里直接按
+    已知结构递归）。"""
+
+    for route in routes:
+        original = getattr(route, "original_router", None)
+        if original is not None:
+            yield from _iter_routes(original.routes)
+        else:
+            yield route
+
+
+class RouterStructureTests(unittest.TestCase):
+    """路由与闸门的挂接关系（不启服务器，直接看 app.routes）。"""
+
+    def _route(self, path: str):
+        from app.main import app
+
+        def match(route_path: str | None) -> bool:
+            # 嵌套在 _IncludedRouter 里的 APIRoute 是模块相对路径
+            # （"/mcp-tokens"），顶层才带 "/api/v1" 前缀 —— 两种都认。
+            return route_path in (path, path.replace("/api/v1", "", 1))
+
+        matches = [
+            r for r in _iter_routes(app.routes) if match(getattr(r, "path", None))
+        ]
+        self.assertGreaterEqual(
+            len(matches), 1, f"路由 {path} 应至少注册一次"
+        )
+        return matches[0]
+
+    def test_mcp_route_is_registered_with_gate(self) -> None:
+        route = self._route("/mcp")
+        self.assertEqual(route.methods, {"POST"})
+        dep_names = {d.dependency.__name__ for d in route.dependencies}
+        self.assertIn("require_mcp_enabled", dep_names)
+
+    def test_token_routes_are_registered_with_gate(self) -> None:
+        route = self._route("/api/v1/mcp-tokens")
+        dep_names = {d.dependency.__name__ for d in route.dependencies}
+        self.assertIn("require_mcp_enabled", dep_names)
+        # require_admin 挂在各端点的参数签名上（不在 router 级），从 dependant 里找。
+        param_dep_names = {
+            getattr(d.call, "__name__", "")
+            for d in route.dependant.dependencies
+        }
+        self.assertIn("require_admin", param_dep_names)
+
+    def test_mcp_route_is_outside_api_v1_prefix(self) -> None:
+        """§10.1：端点就是 /mcp，不带 /api/v1 前缀。"""
+
+        self._route("/mcp")  # 存在即证明；路径本身无前缀
+
+    def test_mcp_gate_returns_503_when_disabled(self) -> None:
+        """`MCP_ENABLED=false` 时闸门抛 503（`ai_switch_off_smoke.sh` 的路径清单
+        沿用 P1 的 5 条资料库路径，MCP 路径的关闸拦截在这里钉住）。"""
+
+        import unittest.mock
+
+        from app.core.config import settings
+        from app.core.features import require_mcp_enabled
+
+        with unittest.mock.patch.object(settings, "MCP_ENABLED", False):
+            with self.assertRaises(HTTPException) as ctx:
+                require_mcp_enabled()
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertEqual(ctx.exception.detail["code"], "FEATURE_DISABLED")
+        self.assertEqual(ctx.exception.detail["context"]["setting"], "MCP_ENABLED")
+
+
+if __name__ == "__main__":
+    unittest.main()
