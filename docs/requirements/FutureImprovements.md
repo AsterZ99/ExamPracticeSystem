@@ -24,6 +24,8 @@
 >
 > **2026-09-24 Q72～Q74 整改落地**：演练入口连接前强制隔离守卫（负向用例取证）、持锁/非持锁冻结拆成两条确定性演练并分别归档 PASS（持锁分支实测拨过期被行锁阻塞 2.0s 后释放恢复）、FAIL 保留现场并归档 worker 日志；重跑 14 项判定全 PASS，AC-AI-03/08 恢复无保留判定。生产三个 AI 开关保持关闭。
 >
+> **2026-09-24 MCP 服务实测与 P4 开工**：MCP 只读面补齐两轮真实 HTTP 实测——预设判定 harness 15 项全 PASS（台账 §3.27）与外部 Agent 只拿端点+令牌的自由接入闭环（§3.28，审计对账一致、零越界、令牌零泄露）；随后开工 **P4（审计运行与候选提交）**：迁移 `037` 建 `ai_audit_runs` / `ai_proposal_batches` / `ai_proposal_items` / `ai_proposal_citations`，MCP 工具面扩至 10 个（`search_bank_sources`/`read_source_chunks` 按 §10.2 收紧为 run 快照），scope 层级 `proposals:write ⊃ questions:read ⊃ sources:read`，validate/submit 两层同源校验、批次/条目双幂等、风险标记不可批量接受。AC-AI-21～27 的自动化测试在 SQLite + 真库双车道全绿，**完整判定待下一轮审计复核**。生产三个 AI 开关保持关闭。
+>
 
 ## 2026-09-16 第十一轮发布不可变性纠偏
 

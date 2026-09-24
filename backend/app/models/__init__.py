@@ -21,5 +21,11 @@ from app.models.embedding import ChunkEmbedding, EmbeddingProfile
 from app.models.source_chunk import SourceChunk
 from app.models.source_document import SourceDocument, SourceDocumentVersion
 from app.models.mcp_token import McpAccessToken, McpAuditEvent
+from app.models.ai_audit import (
+    AiAuditRun,
+    AiProposalBatch,
+    AiProposalCitation,
+    AiProposalItem,
+)
 
-__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt", "PracticeSession", "ExamSession", "AnswerFact", "Notification", "Announcement", "AnnouncementRead", "Feedback", "FeedbackComment", "SourceDocument", "SourceDocumentVersion", "BankSourceVersion", "SourceChunk", "EmbeddingProfile", "ChunkEmbedding", "AiJob", "McpAccessToken", "McpAuditEvent"]
+__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt", "PracticeSession", "ExamSession", "AnswerFact", "Notification", "Announcement", "AnnouncementRead", "Feedback", "FeedbackComment", "SourceDocument", "SourceDocumentVersion", "BankSourceVersion", "SourceChunk", "EmbeddingProfile", "ChunkEmbedding", "AiJob", "McpAccessToken", "McpAuditEvent", "AiAuditRun", "AiProposalBatch", "AiProposalItem", "AiProposalCitation"]

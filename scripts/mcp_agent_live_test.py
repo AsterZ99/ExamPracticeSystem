@@ -160,6 +160,7 @@ class AgentLiveTest:
         self.stub = StubEmbeddingServer()
         self.tmp = Path(tempfile.mkdtemp(prefix="mcp-agent-live-"))
         self.token = ""
+        self.run_id: int | None = None
         self.bound_version_id = 0
         self.bound_chunk_ids: list[int] = []
         self.out_of_scope_chunk_id = 0
@@ -416,10 +417,36 @@ class AgentLiveTest:
             rpc(
                 "tools/call",
                 {
-                    "name": "search_bank_sources",
-                    "arguments": {"bank_id": BANK_ID, "query": "fullchain line", "mode": "keyword"},
+                    "name": "start_bank_audit",
+                    "arguments": {"bank_id": BANK_ID, "resume_key": "harness-live"},
                 },
                 6,
+            ),
+            token=self.token,
+        )
+        payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
+        parsed = json.loads(payload) if isinstance(payload, str) else {}
+        run_id = parsed.get("run_id")
+        self.check(
+            "T5b start_bank_audit：运行快照（题目上界/资料版本/能力）",
+            status == 200
+            and isinstance(run_id, int)
+            and parsed.get("source_status") == "ready"
+            and parsed.get("max_question_id", 0) >= 1,
+            f"status={status} run_id={run_id} source_status={parsed.get('source_status')} "
+            f"max_question_id={parsed.get('max_question_id')}",
+        )
+        self.run_id = run_id
+
+        status, body = post_json(
+            url,
+            rpc(
+                "tools/call",
+                {
+                    "name": "search_bank_sources",
+                    "arguments": {"run_id": run_id, "query": "fullchain line", "mode": "keyword"},
+                },
+                7,
             ),
             token=self.token,
         )
@@ -439,9 +466,9 @@ class AgentLiveTest:
                 "tools/call",
                 {
                     "name": "search_bank_sources",
-                    "arguments": {"bank_id": BANK_ID, "query": "fullchain line", "mode": "hybrid"},
+                    "arguments": {"run_id": self.run_id, "query": "fullchain line", "mode": "hybrid"},
                 },
-                7,
+                8,
             ),
             token=self.token,
         )
@@ -462,9 +489,9 @@ class AgentLiveTest:
                 "tools/call",
                 {
                     "name": "read_source_chunks",
-                    "arguments": {"bank_id": BANK_ID, "chunk_ids": good_ids},
+                    "arguments": {"run_id": self.run_id, "chunk_ids": good_ids},
                 },
-                8,
+                9,
             ),
             token=self.token,
         )
@@ -485,11 +512,11 @@ class AgentLiveTest:
                 {
                     "name": "read_source_chunks",
                     "arguments": {
-                        "bank_id": BANK_ID,
+                        "run_id": self.run_id,
                         "chunk_ids": [self.out_of_scope_chunk_id],
                     },
                 },
-                9,
+                10,
             ),
             token=self.token,
         )
@@ -508,15 +535,15 @@ class AgentLiveTest:
         print("== 负向：鉴权 / 协议错误 / 闸门 ==", flush=True)
         url = f"http://127.0.0.1:{port}/mcp"
 
-        status, _ = post_json(url, rpc("tools/list", {}, 10), token=None)
+        status, _ = post_json(url, rpc("tools/list", {}, 12), token=None)
         self.check("T8a 无令牌 → 401", status == 401, f"status={status}")
 
-        status, _ = post_json(url, rpc("tools/list", {}, 11), token="mcp-not-a-real-token")
+        status, _ = post_json(url, rpc("tools/list", {}, 12), token="mcp-not-a-real-token")
         self.check("T8b 伪造令牌 → 401", status == 401, f"status={status}")
 
         status, body = post_json(
             url,
-            rpc("tools/call", {"name": "not_a_tool", "arguments": {}}, 12),
+            rpc("tools/call", {"name": "not_a_tool", "arguments": {}}, 13),
             token=self.token,
         )
         err = (body or {}).get("error", {})
@@ -528,7 +555,7 @@ class AgentLiveTest:
 
         status, body = post_json(
             url,
-            rpc("tools/call", ["not", "a", "dict"], 13),
+            rpc("tools/call", ["not", "a", "dict"], 14),
             token=self.token,
         )
         err = (body or {}).get("error", {})
@@ -539,7 +566,7 @@ class AgentLiveTest:
         )
 
         status, body = post_json(
-            f"http://127.0.0.1:{port_disabled}/mcp", rpc("ping", {}, 14), token=self.token
+            f"http://127.0.0.1:{port_disabled}/mcp", rpc("ping", {}, 15), token=self.token
         )
         self.check(
             "T9 MCP_ENABLED=false 实例 → 503",
@@ -600,6 +627,7 @@ class AgentLiveTest:
                 {"name": n, "ok": ok, "detail": d} for n, ok, d in self.results
             ],
             "bound_version_id": self.bound_version_id,
+            "run_id": self.run_id,
             "bank_id": BANK_ID,
         }
         (self.archive_dir / "mcp-agent-live-report.json").write_text(

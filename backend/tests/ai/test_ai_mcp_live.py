@@ -30,7 +30,7 @@ from app.models.question_bank import QuestionBank
 from app.models.source_chunk import SourceChunk
 from app.models.source_document import SourceDocument, SourceDocumentVersion
 from app.models.user import User
-from app.services import ai_mcp_tokens, ai_mcp_tools, ai_search
+from app.services import ai_audit, ai_mcp_tokens, ai_mcp_tools, ai_search
 from app.services.ai_mcp_tokens import TokenAuthError
 
 from .guard import AI_TEST_DATABASE_URL_ENV, require_ai_test_target
@@ -261,6 +261,15 @@ class McpTokenChainLiveTests(McpLiveBase):
             self.assertEqual(ctx.exception.reason, "EXPIRED")
 
 
+def _live_token_id(db) -> int:
+    """真库 FK 强制：run 的属主必须是真实令牌行，返回其 ID。"""
+
+    _plaintext, row = ai_mcp_tokens.create_token(
+        db, owner_admin_id=ADMIN_ID, scope="proposals:write", expires_at=None
+    )
+    return int(row.id)
+
+
 class McpToolsLiveTests(McpLiveBase):
     def test_resolve_bank_reports_real_question_count(self) -> None:
         with Session(self.engine) as db:
@@ -276,8 +285,12 @@ class McpToolsLiveTests(McpLiveBase):
             self.assertEqual(context["source_status"], "ready")
             self.assertTrue(context["capabilities"]["generate_explanation"])
 
+            token_id = _live_token_id(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
             chunks = ai_mcp_tools.read_source_chunks(
-                db, bank_id=BANK, chunk_ids=[92051]
+                db, run_id=run_id, token_id=token_id, chunk_ids=[92051]
             )
             self.assertEqual(chunks["out_of_scope_chunk_ids"], [])
             self.assertIn("牛顿第二定律", chunks["chunks"][0]["content"])
@@ -285,8 +298,12 @@ class McpToolsLiveTests(McpLiveBase):
     def test_out_of_scope_chunk_on_real_fk_data(self) -> None:
         with Session(self.engine) as db:
             self._seed_bank(db)
+            token_id = _live_token_id(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
             out = ai_mcp_tools.read_source_chunks(
-                db, bank_id=BANK, chunk_ids=[92051, 1]
+                db, run_id=run_id, token_id=token_id, chunk_ids=[92051, 1]
             )
             self.assertEqual(out["out_of_scope_chunk_ids"], [1])
             self.assertEqual(len(out["chunks"]), 1)
@@ -297,8 +314,12 @@ class McpToolsLiveTests(McpLiveBase):
 
         with Session(self.engine) as db:
             self._seed_bank(db)
+            token_id = _live_token_id(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
             out = ai_mcp_tools.search_bank_sources_tool(
-                db, bank_id=BANK, query="牛顿", mode="keyword", top_k=8
+                db, run_id=run_id, token_id=token_id, query="牛顿", mode="keyword", top_k=8
             )
             self.assertNotIn("unavailable", out)
             self.assertEqual(out["results"][0]["chunk_id"], 92051)
@@ -311,8 +332,12 @@ class McpToolsLiveTests(McpLiveBase):
                 QuestionBank(id=9102, name="未绑定的真库", sort_order=1, is_default=False)
             )
             db.commit()
+            token_id = _live_token_id(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=9102)["run_id"]
+            )
             out = ai_mcp_tools.search_bank_sources_tool(
-                db, bank_id=9102, query="随便", mode="keyword", top_k=8
+                db, run_id=run_id, token_id=token_id, query="随便", mode="keyword", top_k=8
             )
             self.assertEqual(out["results"], [])
             self.assertEqual(

@@ -16,6 +16,7 @@
 > - 2026-09-24 **Q72～Q74 已于同日整改落地（§3.26）**：隔离守卫前置 + 两类冻结分支确定性重跑 14 项判定全 PASS，**AC-AI-03/08 恢复无保留判定**。生产三个 AI 开关仍保持 `false`
 > - 2026-09-24 MCP 服务 Agent 实测（§3.27）：真实 uvicorn 子进程 + JSON-RPC 客户端，T1～T10 共 15 项判定全 PASS。**这不是生产启用**：桩 embedding、实例只绑 127.0.0.1，生产 `MCP_ENABLED` 仍为 `false`
 > - 2026-09-24 MCP **自由接入**实测（§3.28）：独立子代理只拿端点+令牌+自然语言任务，自主发现工具并完成「题库识别 → 能力判定 → 检索 → 读取 → 报告」闭环，10 次 RPC 审计对账一致、零越界、令牌零泄露
+> - 2026-09-24 **P4 开工（§3.29）**：迁移 `037` 四张表 + 工具面扩至 10 个（search/read 收紧为 run 快照）+ scope 层级 + 两层同源校验 + 双幂等；AC-AI-21～27 自动化测试双车道全绿，完整判定待下一轮审计复核
 > - 最后更新：2026-09-24
 
 ---
@@ -772,6 +773,22 @@ index/reindex 跨组并发、并发新建资料的 HTTP 异常未转换、匿名
 **两条有价值的真实观察**（不是缺陷，记录给 P4）：① 能力矩阵声明五项纠错能力，但只读面没有执行工具——能力广告与工具暴露的差距正是 P3/P4 边界，P4 的 `start_bank_audit` 等工具落地后此差距闭合；② hybrid 在 keyword 腿 0 命中时退化为纯语义且 `degraded=false`、语义分区分度弱（~0.016–0.025，确定性桩向量所致）——真实 Embedding 实测（AC-AI-09）时需关注语义分区分度与降级语义是否如预期。
 
 **边界**：仍为桩 embedding（不证语义质量）；会话仅本地回环；生产三开关保持 `false`。证据归档 `~/acceptance-archive/exam-system/2026-09-24-mcp-agent-free/`（report + trace + uvicorn 日志）。
+
+### 3.29 P4 开工：审计运行与候选提交（2026-09-24）
+
+用户授权后按 `AiMcpIntegration.md` §15 的 P4 范围施工（AC-AI-21～27）。开工前先钉死三个口径：① **AC-AI-17 收窄口径**——暂存候选工具（`submit_audit_proposals`）可以有，正式题目写入/删除/审批永远没有（§10.3 禁止清单不变，形状测试同步收窄：banned 词去掉 `submit`、增加 `accept/publish` 断言）；② **scope 层级**——`proposals:write ⊃ questions:read ⊃ sources:read`，单 scope 令牌可调用所有层级 ≤ 自己的工具，`sources:read` 钥匙永远提不了候选（AC-AI-20 的机制基础）；③ **run 是快照**——启动时冻结题目 ID 上界、可检索版本列表与五态，AC-AI-26 由此成为机制而非约定。
+
+**改动清单**：
+
+- 迁移 **`037`**（expand-only）：`ai_audit_runs`（含 `uq_ai_audit_runs_resume_key` 幂等键）、`ai_proposal_batches`（`uq (run_id, idempotency_key)`）、`ai_proposal_items`（8 类 kind CHECK、`uq (run_id, agent_idempotency_key)`、状态机 `pending/accepted/rejected/conflict/invalid`）、`ai_proposal_citations`（对 `source_chunks` RESTRICT——被引用的内容块不允许物理删除）。
+- `app/services/ai_audit.py`（新）：run 生命周期（start 快照 / 分页 cursor / finish 核对统计）、`base_question_hash`（§5.8 规范化 JSON SHA-256）、§9.1 确定性规则（首尾空白/连续横向空白/标点异常/异常空行/必填空/选项与答案结构/判断题答案，**围栏代码块内一律不报**）、两层同源校验 `_validate_item`、批次/条目双幂等（先查后返 + 唯一索引兜底）、惰性过期（running 7 天无活动 → expired，只读保留）。
+- `app/services/ai_mcp_tools.py`：`search_bank_sources` / `read_source_chunks` 按 §10.2 收紧为 **run_id** 输入，可访问范围 = 运行快照版本列表（停用资料只影响**新**运行；快照外的命中/ID 对外统一 `out_of_scope`，不给探测信号）；新增 6 个审计工具委托 `ai_audit`。
+- `app/api/mcp.py`：tools/list 扩至 **10 个工具**；`SERVER_INFO` 升为 `p4-audit-staging`；scope 层级检查在 `_call_tool`；run 资源属主校验在 service 层（别人的 run 一律 `RUN_NOT_FOUND`，不给探测信号）；审计 resource_id 对 run 工具记 `run_id`。
+- 测试：新增 `tests/ai/test_ai_mcp_audit.py` **26 项**（SQLite 车道：快照不扩大、两层同源、QUESTION_CHANGED、CITATION_OUT_OF_SNAPSHOT、无原文四类 kind 两层拒绝、format/structural/language/suspected 放行、风险标记不可批量接受、批次/条目幂等、服务端统计、惰性过期、属主隔离、规则引擎与基线哈希）；`test_ai_mcp_tools.py` / `test_mcp_endpoint.py` / `test_ai_mcp_live.py` 按 run 契约同步更新（真库车道补真实令牌行——PG 的 FK 在 SQLite 车道暴露不出来）；实测 harness `mcp_agent_live_test.py` 的 T6/T7 改走 run（新增 T5b start_bank_audit 判定）。
+
+**门禁证据**（归档 `~/acceptance-archive/exam-system/2026-09-24-ai-p4-kickoff/`）：默认 pytest **640 passed / 91 skipped / 174 subtests**；注入隔离库 **708 passed / 23 skipped / 211 subtests**；unittest **727 tests OK (89 skipped)**；ruff + compileall 全绿；`DRILL PASSED`（head **`037`**，空库 upgrade / downgrade -1 / 再 upgrade，public 32 表）；迁移车道 **4 passed**（`014 → head`、`023 → head`，含 037）。
+
+**验收边界（不过度声明）**：AC-AI-21～27 的自动化测试双车道全绿，**本台账不自行判「完整通过」**——判定留给下一轮审计复核（沿用 Q51 以来「审计方复核后才收口」的惯例）；P4 不含审核页面（P5）、正式引用（P5）与真实 Agent 验收（P6，AC-AI-34～37）。生产三个 AI 开关保持 `false`。
 
 ## 4. AC 映射
 

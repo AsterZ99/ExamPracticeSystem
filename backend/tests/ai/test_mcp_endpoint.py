@@ -183,11 +183,23 @@ class HandleRequestTests(unittest.TestCase):
             tools = payload_of(response)["result"]["tools"]
             self.assertEqual(
                 sorted(t["name"] for t in tools),
-                ["get_bank_ai_context", "read_source_chunks", "resolve_bank",
-                 "search_bank_sources"],
+                [
+                    "finish_bank_audit",
+                    "get_audit_page",
+                    "get_audit_status",
+                    "get_bank_ai_context",
+                    "read_source_chunks",
+                    "resolve_bank",
+                    "search_bank_sources",
+                    "start_bank_audit",
+                    "submit_audit_proposals",
+                    "validate_question_candidate",
+                ],
             )
-            banned = ("create", "update", "delete", "approve", "reject", "submit",
-                      "sql", "exec", "vector")
+            # AC-AI-17 的 P4 收窄口径：暂存候选（submit_audit_proposals）合法；
+            # 正式题目写入/删除/审批工具永远没有。
+            banned = ("create", "update", "delete", "approve", "reject",
+                      "sql", "exec", "vector", "accept", "publish")
             for tool in tools:
                 with self.subTest(tool=tool["name"]):
                     self.assertFalse(
@@ -235,12 +247,33 @@ class HandleRequestTests(unittest.TestCase):
             self.assertEqual(event.tool, "resources/read")
 
     def test_wrong_scope_token_gets_structured_scope_error(self) -> None:
+        """层级 scope：sources:read 读不了题目内容（get_audit_page 需要 ≥2），
+        也提不了候选（validate/submit 需要 proposals:write）。"""
+
         with sqlite_session() as db:
-            token = self._make_token(db, scope="questions:read")
+            token = self._make_token(db, scope="sources:read")
             response = mcp_module._handle_request(
                 db, token,
-                rpc("tools/call", name="resolve_bank",
-                    arguments={"name_or_id": "1"}),
+                rpc("tools/call", name="get_audit_page",
+                    arguments={"run_id": 1, "cursor": 0}),
+            )
+            result = payload_of(response)["result"]
+            self.assertTrue(result["isError"])
+            self.assertEqual(
+                result["structuredContent"]["error"]["code"], "SCOPE_NOT_ALLOWED"
+            )
+            event = db.query(McpAuditEvent).one()
+            self.assertEqual(event.status, "error")
+
+    def test_read_only_token_cannot_submit_proposals(self) -> None:
+        """AC-AI-20 的机制基础：sources:read 钥匙永远提不了候选。"""
+
+        with sqlite_session() as db:
+            token = self._make_token(db, scope="sources:read")
+            response = mcp_module._handle_request(
+                db, token,
+                rpc("tools/call", name="submit_audit_proposals",
+                    arguments={"run_id": 1, "idempotency_key": "k", "items": []}),
             )
             result = payload_of(response)["result"]
             self.assertTrue(result["isError"])
@@ -278,21 +311,29 @@ class HandleRequestTests(unittest.TestCase):
         """AC-AI-19：query 全文与 chunk 正文不能进审计。"""
 
         with sqlite_session() as db:
+            from app.models.question_bank import QuestionBank
+
+            db.add(QuestionBank(id=1, name="审计库", sort_order=0, is_default=False))
+            db.commit()
             token = self._make_token(db)
+            run_id = mcp_module.ai_mcp_tools.start_bank_audit(
+                db, token_id=1, bank_id=1
+            )["run_id"]
             secret_query = "INJECTION-QUERY-XYZ"
             mcp_module._handle_request(
                 db, token,
                 rpc("tools/call", name="search_bank_sources",
-                    arguments={"bank_id": 1, "query": secret_query, "mode": "keyword"}),
+                    arguments={"run_id": run_id, "query": secret_query,
+                               "mode": "keyword"}),
             )
             dumped = json.dumps(
                 [row.__dict__ for row in db.query(McpAuditEvent).all()],
                 default=str,
             )
             self.assertNotIn(secret_query, dumped)
-            # 传给审计的资源标识只有 bank_id，不是查询文本。
+            # 传给审计的资源标识只有 run_id，不是查询文本。
             event = db.query(McpAuditEvent).one()
-            self.assertEqual(event.resource_id, "1")
+            self.assertEqual(event.resource_id, str(run_id))
 
     def test_last_used_is_touched_after_call(self) -> None:
         with sqlite_session() as db:

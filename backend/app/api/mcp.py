@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 #: 本服务器实现的 MCP 协议版本（Streamable HTTP 世代）。initialize 时回给客户端。
 PROTOCOL_VERSION = "2025-06-18"
 
-SERVER_INFO = {"name": "exam-practice-system", "version": "p3-read-only"}
+SERVER_INFO = {"name": "exam-practice-system", "version": "p4-audit-staging"}
 
 _JSONRPC_PARSE_ERROR = -32700
 _JSONRPC_INVALID_REQUEST = -32600
@@ -86,8 +86,9 @@ def _tool_schema(
     }
 
 
-#: tools/list 的返回。白名单即边界（AC-AI-17）：这四样之外没有工具，
-#: 也不存在"隐藏工具" —— 列表就是全部能力面。
+#: tools/list 的返回。白名单即边界（AC-AI-17 的 P4 收窄口径）：
+#: 暂存候选工具（submit_audit_proposals）可以有 —— 它只写审核暂存区；
+#: 正式题目写入/删除/审批永远没有。列表就是全部能力面。
 TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     _tool_schema(
         "resolve_bank",
@@ -102,11 +103,34 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         ["bank_id"],
     ),
     _tool_schema(
-        "search_bank_sources",
-        "在题库绑定的资料里检索，返回带 locator 的原文摘录。"
-        "无可用资料时返回结构化 unavailable 状态，而不是空结果。",
+        "start_bank_audit",
+        "启动一次题库审计运行：快照题目上界、资料版本与能力；"
+        "相同 resume key 幂等返回原运行。",
         {
             "bank_id": {"type": "integer"},
+            "page_size": {"type": "integer", "minimum": 1, "maximum": 50,
+                          "default": 20},
+            "resume_key": {"type": "string", "maxLength": 64},
+        },
+        ["bank_id"],
+    ),
+    _tool_schema(
+        "get_audit_page",
+        "分页读取运行范围内的题目：内容、base hash 与确定性规则问题。"
+        "只能读取运行启动时范围内的题目。",
+        {
+            "run_id": {"type": "integer"},
+            "cursor": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        },
+        ["run_id", "cursor"],
+    ),
+    _tool_schema(
+        "search_bank_sources",
+        "在**本次运行快照**的资料里检索，返回带 locator 的原文摘录。"
+        "运行启动时无可用资料时返回结构化 unavailable 状态，而不是空结果。",
+        {
+            "run_id": {"type": "integer"},
             "query": {"type": "string"},
             "mode": {
                 "type": "string",
@@ -115,25 +139,124 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
             },
             "top_k": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
         },
-        ["bank_id", "query"],
+        ["run_id", "query"],
     ),
     _tool_schema(
         "read_source_chunks",
-        "按 ID 读取题库绑定资料内的原文块（含 locator），一次最多 20 条。",
+        "按 ID 读取**运行快照内**的原文块（含 locator），一次最多 20 条。",
         {
-            "bank_id": {"type": "integer"},
+            "run_id": {"type": "integer"},
             "chunk_ids": {
                 "type": "array",
                 "items": {"type": "integer"},
                 "maxItems": 20,
             },
         },
-        ["bank_id", "chunk_ids"],
+        ["run_id", "chunk_ids"],
+    ),
+    _tool_schema(
+        "validate_question_candidate",
+        "校验一个候选（不落库）：返回 errors/warnings/风险标记/规范化结果，"
+        "以及是否可提交、是否可批量接受。",
+        {
+            "run_id": {"type": "integer"},
+            "question_id": {"type": "integer"},
+            "kind": {"type": "string", "enum": [
+                "format_fix", "structural_fix", "language_fix", "factual_fix",
+                "answer_fix", "generate_explanation", "revise_explanation",
+                "suspected_issue",
+            ]},
+            "candidate": {"type": "object"},
+            "citations": {"type": "array"},
+            "risk_flags": {"type": "array",
+                           "items": {"type": "string",
+                                     "enum": ["insufficient_evidence",
+                                              "source_conflict"]}},
+        },
+        ["run_id", "question_id", "kind"],
+    ),
+    _tool_schema(
+        "submit_audit_proposals",
+        "提交一批候选进入审核暂存区（一次最多 50 项）；"
+        "批次键与条目键幂等，重复提交不产生重复行。",
+        {
+            "run_id": {"type": "integer"},
+            "idempotency_key": {"type": "string", "maxLength": 64},
+            "items": {"type": "array", "maxItems": 50},
+        },
+        ["run_id", "idempotency_key", "items"],
+    ),
+    _tool_schema(
+        "get_audit_status",
+        "查询运行状态与服务端统计：游标、检查数、候选数、疑似问题数、"
+        "证据不足数、跳过解析数。",
+        {"run_id": {"type": "integer"}},
+        ["run_id"],
+    ),
+    _tool_schema(
+        "finish_bank_audit",
+        "收尾运行并返回服务端核对的最终统计；未遍历到题目上界时返回 "
+        "AUDIT_INCOMPLETE，除非显式 partial=true。",
+        {
+            "run_id": {"type": "integer"},
+            "cursor": {"type": "integer", "minimum": 0},
+            "summary": {"type": "object"},
+            "partial": {"type": "boolean", "default": False},
+        },
+        ["run_id", "cursor"],
     ),
 )
 
+#: 每个 run 资源出现在哪个参数里（审计 resource_id 用）。
+_RUN_TOOLS = frozenset(
+    {
+        "get_audit_page",
+        "search_bank_sources",
+        "read_source_chunks",
+        "validate_question_candidate",
+        "submit_audit_proposals",
+        "get_audit_status",
+        "finish_bank_audit",
+    }
+)
+
+#: §5.9 三种 scope 的层级（Q：谁能调什么工具）。
+#: 层级语义：`proposals:write` ⊃ `questions:read` ⊃ `sources:read` ——
+#: 一把单 scope 钥匙能调用**所有层级 ≤ 自己**的工具。读候选/提交候选必须
+#: 持 `proposals:write`；读题目内容必须 ≥ `questions:read`；资料检索/读取
+#: 与运行生命周期 ≥ `sources:read` 即可。一把 `sources:read` 钥匙永远提不了
+#: 候选（AC-AI-15 的 scope 维度、AC-AI-20 的机制基础）。
+_SCOPE_LEVELS: dict[str, int] = {
+    "sources:read": 1,
+    "questions:read": 2,
+    "proposals:write": 3,
+}
+
+_TOOL_MIN_SCOPE_LEVEL: dict[str, int] = {
+    "resolve_bank": 1,
+    "get_bank_ai_context": 1,
+    "search_bank_sources": 1,
+    "read_source_chunks": 1,
+    "start_bank_audit": 1,
+    "get_audit_status": 1,
+    "finish_bank_audit": 1,
+    "get_audit_page": 2,
+    "validate_question_candidate": 3,
+    "submit_audit_proposals": 3,
+}
+
+
+def _required_scope_name(min_level: int) -> str:
+    for scope, level in _SCOPE_LEVELS.items():
+        if level == min_level:
+            return scope
+    return "sources:read"
+
 
 def _tool_resource_id(name: str, args: dict[str, Any]) -> str | None:
+    if name in _RUN_TOOLS:
+        run_id = args.get("run_id")
+        return str(run_id) if run_id is not None else None
     bank_id = args.get("bank_id") or args.get("name_or_id")
     return str(bank_id) if bank_id is not None else None
 
@@ -145,43 +268,85 @@ def _count_results(name: str, payload: dict[str, Any]) -> int:
         return len(payload.get("chunks") or [])
     if name == "resolve_bank":
         return len(payload.get("banks") or [])
+    if name == "get_audit_page":
+        return len(payload.get("items") or [])
+    if name == "submit_audit_proposals":
+        return len(payload.get("results") or [])
     return 0
 
 
 def _call_tool(
     db: Session, token: McpAccessToken, name: str, args: dict[str, Any]
 ) -> dict[str, Any]:
-    """分发到 service 层。**scope 检查在这里**：P3 全部工具需要 `sources:read`，
-    将来 P4 的 `questions:read` / `proposals:write` 工具各自带自己的 scope，
-    一把钥匙混用多个用途会被这里拦住（AC-AI-15 的 scope 维度）。"""
+    """分发到 service 层。**scope 检查在这里**（层级语义见 `_TOOL_MIN_SCOPE_LEVEL`），
+    run 资源的属主校验在 service 层（别人的 run 一律 RUN_NOT_FOUND）。"""
 
-    if token.scope != "sources:read":
+    min_level = _TOOL_MIN_SCOPE_LEVEL.get(name, 99)
+    token_level = _SCOPE_LEVELS.get(token.scope, 0)
+    if token_level < min_level:
+        required = _required_scope_name(min_level)
         return {
             "isError": True,
             "payload": {
                 "error": {
                     "code": "SCOPE_NOT_ALLOWED",
                     "message": f"令牌 scope 为 {token.scope!r}，"
-                    "该工具需要 'sources:read'",
+                    f"该工具需要 {required!r} 或更高级别",
                 }
             },
         }
+    token_id = int(token.id) if token.id is not None else None
     try:
         if name == "resolve_bank":
             payload = ai_mcp_tools.resolve_bank(db, args.get("name_or_id"))
         elif name == "get_bank_ai_context":
             payload = ai_mcp_tools.get_bank_ai_context(db, args.get("bank_id"))
+        elif name == "start_bank_audit":
+            payload = ai_mcp_tools.start_bank_audit(
+                db, token_id=token_id, bank_id=args.get("bank_id"),
+                page_size=args.get("page_size"), resume_key=args.get("resume_key"),
+            )
+        elif name == "get_audit_page":
+            payload = ai_mcp_tools.get_audit_page(
+                db, token_id=token_id, run_id=args.get("run_id"),
+                cursor=args.get("cursor"), limit=args.get("limit"),
+            )
         elif name == "search_bank_sources":
             payload = ai_mcp_tools.search_bank_sources_tool(
                 db,
-                bank_id=args.get("bank_id"),
+                run_id=args.get("run_id"),
+                token_id=token_id,
                 query=args.get("query"),
                 mode=args.get("mode"),
                 top_k=args.get("top_k"),
             )
         elif name == "read_source_chunks":
             payload = ai_mcp_tools.read_source_chunks(
-                db, bank_id=args.get("bank_id"), chunk_ids=args.get("chunk_ids")
+                db, run_id=args.get("run_id"), token_id=token_id,
+                chunk_ids=args.get("chunk_ids"),
+            )
+        elif name == "validate_question_candidate":
+            payload = ai_mcp_tools.validate_question_candidate(
+                db, token_id=token_id, run_id=args.get("run_id"),
+                question_id=args.get("question_id"), kind=args.get("kind"),
+                candidate=args.get("candidate"), citations=args.get("citations"),
+                risk_flags=args.get("risk_flags"),
+            )
+        elif name == "submit_audit_proposals":
+            payload = ai_mcp_tools.submit_audit_proposals(
+                db, token_id=token_id, run_id=args.get("run_id"),
+                idempotency_key=args.get("idempotency_key"),
+                items=args.get("items"),
+            )
+        elif name == "get_audit_status":
+            payload = ai_mcp_tools.get_audit_status(
+                db, token_id=token_id, run_id=args.get("run_id"),
+            )
+        elif name == "finish_bank_audit":
+            payload = ai_mcp_tools.finish_bank_audit(
+                db, token_id=token_id, run_id=args.get("run_id"),
+                cursor=args.get("cursor"), summary=args.get("summary"),
+                partial=args.get("partial"),
             )
         else:  # 分发表与白名单脱节时的保险丝，正常到不了
             payload = {"error": {"code": "UNKNOWN_TOOL", "message": name}}
