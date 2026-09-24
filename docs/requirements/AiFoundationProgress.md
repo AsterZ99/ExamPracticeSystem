@@ -14,6 +14,7 @@
 > - 2026-09-24 第五轮审计见 [AiFoundationFifthAuditReport.md](AiFoundationFifthAuditReport.md)：复核 `74cf173`，Q70/Q71 指定路径代码侧已收口；未发现新的高置信度代码缺陷，AC-AI-08 全链路验收仍待完成
 > - 2026-09-24 AC-AI-08 双 worker 全链路演练记录 10 项 PASS（§3.24）；复评发现 Q72～Q74，**已测路径通过，完整覆盖判定暂缓**（§3.25）。生产三个 AI 开关仍保持 `false`
 > - 2026-09-24 **Q72～Q74 已于同日整改落地（§3.26）**：隔离守卫前置 + 两类冻结分支确定性重跑 14 项判定全 PASS，**AC-AI-03/08 恢复无保留判定**。生产三个 AI 开关仍保持 `false`
+> - 2026-09-24 MCP 服务 Agent 实测（§3.27）：真实 uvicorn 子进程 + JSON-RPC 客户端，T1～T10 共 15 项判定全 PASS。**这不是生产启用**：桩 embedding、实例只绑 127.0.0.1，生产 `MCP_ENABLED` 仍为 `false`
 > - 最后更新：2026-09-24
 
 ---
@@ -728,6 +729,28 @@ index/reindex 跨组并发、并发新建资料的 HTTP 异常未转换、匿名
 
 **重跑证据**：整改后演练 **14 项判定全 PASS**（1a 六项 + 1b 三项 + 心跳两项 + 并发三项），ruff 门禁口径全绿，归档 `~/acceptance-archive/exam-system/2026-09-24-ai-fullchain-drill/fullchain-drill.log`。**AC-AI-03 与 AC-AI-08 恢复无保留判定**；生产三个 AI 开关保持 `false`。
 
+### 3.27 MCP 服务 Agent 实测（2026-09-24）
+
+应用户「作为 agent 接入 MCP 实测」的要求，新增 `scripts/mcp_agent_live_test.py`（由子代理执行、主会话监控）：与既有 pytest 车道不同，这次是**真实 HTTP 进程外实测**——harness 以子进程起 `python -m uvicorn app.main:app`（真实应用实例，非进程内 TestClient），同时起本地桩 embedding HTTP 服务，再用 urllib JSON-RPC 客户端（等价外部 Agent 的调用形态）打 `POST /mcp`。数据用隔离测试库上全链路演练产出的真实资料（`演练资料A` ready 版本，8 chunks 带桩向量），MCP 令牌经 `create_token()` 真实签发（`sources:read`，永不过期）。
+
+**判定 T1～T10 共 15 项全 PASS**（报告 `~/acceptance-archive/exam-system/2026-09-24-mcp-agent-live/mcp-agent-live-report.json`）：
+
+| 判定 | 结果 |
+|---|---|
+| T1 initialize | `protocolVersion=2025-06-18`、`serverInfo=exam-practice-system/p3-read-only` |
+| T2 tools/list | 恰好四个只读工具 |
+| T3/T4 resolve_bank | 按名称、按 ID 均 `unique` 且指向题库 9101 |
+| T5 get_bank_ai_context | 五态 `ready` + 事实类等能力开启 |
+| T6a/T6b search_bank_sources | keyword 与 hybrid 均命中 8 条且 `degraded=false`（hybrid 走桩向量真实 HTTP 调用） |
+| T7a/T7b read_source_chunks | 范围内返回 2 块；越界 ID 统一 `out_of_scope` 不泄露内容 |
+| T8a～T8d 负路径 | 无令牌 401、伪造令牌 401、未知工具 -32601、params 畸形 -32602 |
+| T9 闸门 | `MCP_ENABLED=false` 的第二实例 503 + `FEATURE_DISABLED` |
+| T10 审计留痕 | `mcp_audit_events` ok=7 / denied=5 |
+
+**边界（不得过度解读）**：① embedding 是桩服务（确定性 2560 维），向量语义质量不在本次裁决范围——AC-AI-09 的真实 llama.cpp 实测仍是独立前置；② 实例只绑 `127.0.0.1`、令牌只存在于隔离库；③ 生产 `MCP_ENABLED` 保持 `false`，经 Nginx/内部 CA 的 HTTPS 暴露属部署侧未做；④ AC-AI-15～19 的判定仍以自动化测试为准，本次为**运行路径补真实 HTTP 证据**，AC-AI-20（P4）不因此判通过。
+
+**实测中修掉的三处 harness bug**（生产代码零改动）：`resolve_bank` 返回键名实为 `bank_id`；`get_bank_ai_context` 状态键实为 `source_status`；给 uvicorn 注入的环境变量漏了 `AI_EMBEDDING_ENABLED=true` 导致语义腿降级。另修一处流程 bug：seed 失败时未置失败标记导致空报告假 PASS。每轮修改后 ruff 门禁口径全绿。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -1060,6 +1083,11 @@ bash scripts/pg_base_image_ab.sh
 - `gate-pytest.log` / `gate-unittest.log` / `gate-ruff.log` / `gate-compileall.log` /
   `gate-bash-syntax.log`（本轮门禁复跑：pytest 271/31/97、unittest 298 OK(29 skipped)、
   ruff 全绿、compileall rc 0、新脚本 `bash -n` 通过）
+
+`~/acceptance-archive/exam-system/2026-09-24-mcp-agent-live/`（MCP Agent 实测，§3.27）
+
+- `mcp-agent-live-report.json`（T1～T10 共 15 项判定的机读报告，全 `ok:true`）
+- `uvicorn-main.log` / `uvicorn-disabled.log`（第 2 轮失败现场归档保留的 uvicorn 日志副本；成功轮已清理 /tmp 现场）
 
 **仓库内文档为权威口径**；归档日志用于追溯原始输出。
 

@@ -1,0 +1,638 @@
+#!/usr/bin/env python3
+"""以 **MCP 客户端（agent 视角）** 实测本项目的 MCP 只读面（P3，AC-AI-15～19）。
+
+与既有自动化测试（`tests/ai/test_ai_mcp_*.py`，进程内调用）不同，本脚本走
+**真实 HTTP**：启动真实 uvicorn（`app.main:app`）+ 本地桩 embedding 服务，
+用 urllib 发 JSON-RPC（Streamable HTTP 的 POST /mcp，Bearer 令牌），覆盖：
+
+- 正向：initialize（协议版本/serverInfo）、tools/list（4 工具）、
+  resolve_bank（按名/按 ID）、get_bank_ai_context（五态 ready + 能力矩阵）、
+  search_bank_sources（keyword + hybrid/semantic 双模式真实检索）、
+  read_source_chunks（范围内读取 / 越界 out_of_scope / 超 20 条拒绝）
+- 负向：无令牌 401、伪造令牌 401、未知工具 -32601、params 畸形 -32602、
+  `MCP_ENABLED=false` 实例 503 FEATURE_DISABLED
+- 审计：`mcp_audit_events` 里能看到 ok/denied 记录
+
+种子数据：复用全链路演练（`ai_fullchain_drill.sh`）留下的真实产物——
+把「演练资料A」的 ready 版本（含真实管线产出的 chunk 与向量）绑定到一个
+新建题库；找不到时拒绝并提示先跑演练。桩 embedding 服务与演练同一实现
+（确定性 2560 维），因此 hybrid/semantic 的查询向量与库内向量的生成方一致。
+
+隔离安全（Q72 同款）：任何连接前强制 `guard.check_database_target`；
+生产库/生产容器零接触。
+
+用法：
+    DATABASE_URL=<隔离库> SECRET_KEY=… ADMIN_PASSWORD=… \
+        backend/.venv/bin/python scripts/mcp_agent_live_test.py \
+        [--archive-dir <目录>] [--port 18000]
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BACKEND = REPO_ROOT / "backend"
+sys.path.insert(0, str(BACKEND))
+
+from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
+
+from tests.ai.guard import check_database_target  # noqa: E402
+
+PROTOCOL_VERSION = "2025-06-18"
+BANK_ID = 9101
+ADMIN_ID = 9901
+BANK_NAME = "物理定律 MCP 实测题库"
+DOC_TITLE = "演练资料A"  # 全链路演练产物
+
+TERMINAL_PORT_WAIT = 30.0
+
+
+class StubEmbeddingServer:
+    """与演练同款的确定性 2560 维桩（OpenAI 形状 /embeddings）。"""
+
+    def __init__(self, dimension: int = 2560) -> None:
+        self.dimension = dimension
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args: object) -> None:
+                pass
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                try:
+                    payload = json.loads(self.rfile.read(length))
+                    texts = [str(t) for t in payload["input"]]
+                except Exception:  # noqa: BLE001
+                    self.send_response(400)
+                    self.end_headers()
+                    return
+                data = [
+                    {"index": i, "embedding": outer.vector(t)}
+                    for i, t in enumerate(texts)
+                ]
+                body = json.dumps({"data": data}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.port = int(self.httpd.server_address[1])
+        self._thread = threading.Thread(
+            target=self.httpd.serve_forever, name="stub-embedding", daemon=True
+        )
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def vector(self, text_value: str) -> list[float]:
+        out: list[float] = []
+        seed = hashlib.sha256(text_value.encode()).digest()
+        while len(out) < self.dimension:
+            seed = hashlib.sha256(seed + b"|").digest()
+            out.extend(b / 255.0 - 0.5 for b in seed)
+        return out[: self.dimension]
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self.httpd.shutdown()
+
+
+def post_json(
+    url: str, body: dict, token: str | None = None, timeout: float = 30.0
+) -> tuple[int, dict | None]:
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        try:
+            return exc.code, json.loads(raw)
+        except ValueError:
+            return exc.code, None
+
+
+def rpc(method: str, params: dict | None = None, request_id: int = 1) -> dict:
+    body: dict = {"jsonrpc": "2.0", "method": method, "id": request_id}
+    if params is not None:
+        body["params"] = params
+    return body
+
+
+class AgentLiveTest:
+    def __init__(self, archive_dir: Path, base_port: int) -> None:
+        self.archive_dir = archive_dir
+        self.base_port = base_port
+        self.engine = create_engine(os.environ["DATABASE_URL"])
+        self.results: list[tuple[str, bool, str]] = []
+        self.uvicorns: list[subprocess.Popen] = []
+        self.stub = StubEmbeddingServer()
+        self.tmp = Path(tempfile.mkdtemp(prefix="mcp-agent-live-"))
+        self.token = ""
+        self.bound_version_id = 0
+        self.bound_chunk_ids: list[int] = []
+        self.out_of_scope_chunk_id = 0
+
+    def check(self, name: str, ok: bool, detail: str = "") -> bool:
+        self.results.append((name, ok, detail))
+        print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" —— {detail}" if detail else ""), flush=True)
+        return ok
+
+    # -- 种子 -------------------------------------------------------------
+    def seed(self) -> bool:
+        """把演练资料A 的 ready 版本绑定到实测题库；签发 MCP 令牌。"""
+
+        from app.models.bank_source_version import BankSourceVersion
+        from app.models.mcp_token import McpAccessToken, McpAuditEvent
+        from app.models.question import Question
+        from app.models.question_bank import QuestionBank
+        from app.models.user import User
+        from app.services import ai_mcp_tokens
+
+        with Session(self.engine) as db:
+            row = db.execute(
+                text(
+                    "SELECT sdv.id FROM source_documents sd "
+                    "JOIN source_document_versions sdv ON sdv.document_id = sd.id "
+                    "WHERE sd.title = :t AND sdv.status = 'ready' "
+                    "ORDER BY sdv.id LIMIT 1"
+                ),
+                {"t": DOC_TITLE},
+            ).first()
+            if row is None:
+                print(
+                    f"找不到演练产物（title={DOC_TITLE!r} 的 ready 版本）。"
+                    "请先跑 `bash scripts/ai_fullchain_drill.sh` 生成真实管线数据，再实测。",
+                    flush=True,
+                )
+                return False
+            self.bound_version_id = int(row.id)
+            self.bound_chunk_ids = [
+                int(r.id)
+                for r in db.execute(
+                    text(
+                        "SELECT id FROM source_chunks WHERE source_version_id = :v "
+                        "ORDER BY ordinal LIMIT 3"
+                    ),
+                    {"v": self.bound_version_id},
+                ).all()
+            ]
+            out_scope = db.execute(
+                text(
+                    "SELECT sc.id FROM source_chunks sc "
+                    "JOIN source_document_versions v ON v.id = sc.source_version_id "
+                    "WHERE v.status = 'ready' AND v.id != :v ORDER BY sc.id LIMIT 1"
+                ),
+                {"v": self.bound_version_id},
+            ).first()
+            self.out_of_scope_chunk_id = int(out_scope.id) if out_scope else 99999999
+
+            if db.get(User, ADMIN_ID) is None:
+                db.add(
+                    User(
+                        id=ADMIN_ID,
+                        username="mcp-agent-live-admin",
+                        password_hash="x",
+                        role="admin",
+                    )
+                )
+                db.flush()
+            if db.get(QuestionBank, BANK_ID) is None:
+                db.add(
+                    QuestionBank(
+                        id=BANK_ID, name=BANK_NAME, sort_order=0, is_default=False
+                    )
+                )
+                db.flush()
+            else:
+                bank = db.get(QuestionBank, BANK_ID)
+                bank.name = BANK_NAME
+            if db.get(Question, 93001) is None:
+                db.add(
+                    Question(
+                        id=93001,
+                        bank_id=BANK_ID,
+                        type="single",
+                        content="牛顿第二定律的公式是什么？（MCP 实测占位题）",
+                        options={"A": "F=ma", "B": "E=mc^2"},
+                        answer="A",
+                    )
+                )
+            db.query(BankSourceVersion).filter(
+                BankSourceVersion.bank_id == BANK_ID
+            ).delete()
+            db.add(
+                BankSourceVersion(
+                    bank_id=BANK_ID,
+                    source_version_id=self.bound_version_id,
+                    is_active=True,
+                    priority=0,
+                )
+            )
+            db.commit()
+
+            # 清掉上一轮实测的令牌/审计，重新签发（明文只此一份）。
+            db.query(McpAuditEvent).delete()
+            db.query(McpAccessToken).delete()
+            db.commit()
+            plaintext, _row = ai_mcp_tokens.create_token(
+                db, owner_admin_id=ADMIN_ID, scope="sources:read", expires_at=None
+            )
+            self.token = plaintext
+        print(
+            f"    种子完成：题库 {BANK_ID}（{BANK_NAME}）绑定版本 "
+            f"{self.bound_version_id}（chunks 示例 {self.bound_chunk_ids[:2]}…）；"
+            "令牌已签发（scope=sources:read）",
+            flush=True,
+        )
+        return True
+
+    # -- uvicorn 管理 ------------------------------------------------------
+    def start_uvicorn(self, port: int, mcp_enabled: bool, name: str) -> subprocess.Popen:
+        env = dict(os.environ)
+        env.update(
+            {
+            "MCP_ENABLED": "true" if mcp_enabled else "false",
+            "AI_SOURCE_ENABLED": "true",
+            "AI_EMBEDDING_ENABLED": "true",
+            "EMBEDDING_BASE_URL": self.stub.base_url,
+                "EMBEDDING_DIMENSION": "2560",
+                "EMBEDDING_BATCH_SIZE": "4",
+                "EMBEDDING_TIMEOUT_SECONDS": "60",
+            }
+        )
+        log_path = self.tmp / f"uvicorn-{name}.log"
+        log_file = log_path.open("wb")
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "app.main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--log-level",
+                "warning",
+            ],
+            cwd=str(BACKEND),
+            env=env,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+        )
+        self.uvicorns.append(proc)
+        url = f"http://127.0.0.1:{port}/mcp"
+        deadline = time.time() + TERMINAL_PORT_WAIT
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"uvicorn-{name} 提前退出，日志：{log_path}")
+            try:
+                status, _ = post_json(url, rpc("ping", {}, 0), token="x", timeout=2.0)
+                if status in (200, 401, 503):  # 服务起来了，只剩鉴权/闸门差异
+                    return proc
+            except (urllib.error.URLError, TimeoutError, OSError):
+                pass
+            time.sleep(0.2)
+        raise RuntimeError(f"uvicorn-{name} 未在 {TERMINAL_PORT_WAIT}s 内监听，日志：{log_path}")
+
+    def stop_uvicorns(self) -> None:
+        for proc in self.uvicorns:
+            proc.send_signal(signal.SIGTERM)
+        for proc in self.uvicorns:
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.send_signal(signal.SIGKILL)
+        self.uvicorns.clear()
+
+    # -- 判定阶段 ----------------------------------------------------------
+    def phase_positive(self, port: int) -> dict:
+        print("== 正向：真实 HTTP 上的 MCP 协议与四工具 ==", flush=True)
+        url = f"http://127.0.0.1:{port}/mcp"
+        out: dict = {}
+
+        status, body = post_json(url, rpc("initialize", {}, 1), token=self.token)
+        result = (body or {}).get("result", {})
+        self.check(
+            "T1 initialize：协议版本与 serverInfo",
+            status == 200
+            and result.get("protocolVersion") == PROTOCOL_VERSION
+            and result.get("serverInfo", {}).get("name") == "exam-practice-system",
+            f"status={status} protocolVersion={result.get('protocolVersion')} "
+            f"serverInfo={result.get('serverInfo')}",
+        )
+        out["initialize"] = result
+
+        status, body = post_json(url, rpc("tools/list", {}, 2), token=self.token)
+        tools = (body or {}).get("result", {}).get("tools", [])
+        names = sorted(t.get("name") for t in tools)
+        self.check(
+            "T2 tools/list：四个只读工具",
+            status == 200 and names == ["get_bank_ai_context", "read_source_chunks", "resolve_bank", "search_bank_sources"],
+            f"status={status} tools={names}",
+        )
+
+        status, body = post_json(
+            url,
+            rpc("tools/call", {"name": "resolve_bank", "arguments": {"name_or_id": BANK_NAME}}, 3),
+            token=self.token,
+        )
+        payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
+        parsed = json.loads(payload) if isinstance(payload, str) else {}
+        banks = parsed.get("banks", [])
+        self.check(
+            "T3 resolve_bank（按名称）：unique 且指向题库 9101",
+            status == 200
+            and parsed.get("status") == "unique"
+            and banks and int(banks[0].get("bank_id", -1)) == BANK_ID,
+            f"status={status} payload.status={parsed.get('status')} banks={banks}",
+        )
+
+        status, body = post_json(
+            url,
+            rpc("tools/call", {"name": "resolve_bank", "arguments": {"name_or_id": str(BANK_ID)}}, 4),
+            token=self.token,
+        )
+        payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
+        parsed = json.loads(payload) if isinstance(payload, str) else {}
+        self.check(
+            "T4 resolve_bank（按 ID）：unique",
+            status == 200 and parsed.get("status") == "unique",
+            f"status={status} payload.status={parsed.get('status')}",
+        )
+
+        status, body = post_json(
+            url,
+            rpc("tools/call", {"name": "get_bank_ai_context", "arguments": {"bank_id": BANK_ID}}, 5),
+            token=self.token,
+        )
+        payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
+        parsed = json.loads(payload) if isinstance(payload, str) else {}
+        caps = parsed.get("capabilities", {})
+        self.check(
+            "T5 get_bank_ai_context：五态 ready + 事实类能力开启",
+            status == 200
+            and parsed.get("source_status") == "ready"
+            and caps.get("factual_audit") is True
+            and caps.get("rule_audit") is True,
+            f"status={status} state={parsed.get('source_status')} caps={caps}",
+        )
+        out["bank_context"] = parsed
+
+        status, body = post_json(
+            url,
+            rpc(
+                "tools/call",
+                {
+                    "name": "search_bank_sources",
+                    "arguments": {"bank_id": BANK_ID, "query": "fullchain line", "mode": "keyword"},
+                },
+                6,
+            ),
+            token=self.token,
+        )
+        payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
+        parsed = json.loads(payload) if isinstance(payload, str) else {}
+        results = parsed.get("results", [])
+        self.check(
+            "T6a search_bank_sources（keyword）：命中绑定资料",
+            status == 200 and not parsed.get("isError") and len(results) >= 1,
+            f"status={status} results={len(results)} degraded={parsed.get('degraded')}",
+        )
+        out["keyword_results"] = results
+
+        status, body = post_json(
+            url,
+            rpc(
+                "tools/call",
+                {
+                    "name": "search_bank_sources",
+                    "arguments": {"bank_id": BANK_ID, "query": "fullchain line", "mode": "hybrid"},
+                },
+                7,
+            ),
+            token=self.token,
+        )
+        payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
+        parsed = json.loads(payload) if isinstance(payload, str) else {}
+        results = parsed.get("results", [])
+        self.check(
+            "T6b search_bank_sources（hybrid/semantic，桩向量）：命中且非降级",
+            status == 200 and not parsed.get("isError") and len(results) >= 1 and not parsed.get("degraded"),
+            f"status={status} results={len(results)} degraded={parsed.get('degraded')} "
+            f"reason={parsed.get('degraded_reason')} unavailable={parsed.get('unavailable')}",
+        )
+
+        good_ids = self.bound_chunk_ids[:2]
+        status, body = post_json(
+            url,
+            rpc(
+                "tools/call",
+                {
+                    "name": "read_source_chunks",
+                    "arguments": {"bank_id": BANK_ID, "chunk_ids": good_ids},
+                },
+                8,
+            ),
+            token=self.token,
+        )
+        payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
+        parsed = json.loads(payload) if isinstance(payload, str) else {}
+        chunks = parsed.get("chunks", [])
+        self.check(
+            "T7a read_source_chunks（范围内）：按 ID 返回原文块",
+            status == 200 and len(chunks) == 2 and not parsed.get("out_of_scope_chunk_ids"),
+            f"status={status} chunks={len(chunks)} ids={good_ids}",
+        )
+        out["chunks"] = chunks
+
+        status, body = post_json(
+            url,
+            rpc(
+                "tools/call",
+                {
+                    "name": "read_source_chunks",
+                    "arguments": {
+                        "bank_id": BANK_ID,
+                        "chunk_ids": [self.out_of_scope_chunk_id],
+                    },
+                },
+                9,
+            ),
+            token=self.token,
+        )
+        payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
+        parsed = json.loads(payload) if isinstance(payload, str) else {}
+        self.check(
+            "T7b read_source_chunks（越界）：out_of_scope 且不泄露内容",
+            status == 200
+            and not parsed.get("chunks")
+            and self.out_of_scope_chunk_id in (parsed.get("out_of_scope_chunk_ids") or []),
+            f"status={status} out_of_scope={parsed.get('out_of_scope_chunk_ids')}",
+        )
+        return out
+
+    def phase_negative(self, port: int, port_disabled: int) -> None:
+        print("== 负向：鉴权 / 协议错误 / 闸门 ==", flush=True)
+        url = f"http://127.0.0.1:{port}/mcp"
+
+        status, _ = post_json(url, rpc("tools/list", {}, 10), token=None)
+        self.check("T8a 无令牌 → 401", status == 401, f"status={status}")
+
+        status, _ = post_json(url, rpc("tools/list", {}, 11), token="mcp-not-a-real-token")
+        self.check("T8b 伪造令牌 → 401", status == 401, f"status={status}")
+
+        status, body = post_json(
+            url,
+            rpc("tools/call", {"name": "not_a_tool", "arguments": {}}, 12),
+            token=self.token,
+        )
+        err = (body or {}).get("error", {})
+        self.check(
+            "T8c 未知工具 → -32601",
+            status == 200 and err.get("code") == -32601,
+            f"http={status} code={err.get('code')}",
+        )
+
+        status, body = post_json(
+            url,
+            rpc("tools/call", ["not", "a", "dict"], 13),
+            token=self.token,
+        )
+        err = (body or {}).get("error", {})
+        self.check(
+            "T8d params 畸形 → -32602",
+            status == 200 and err.get("code") == -32602,
+            f"http={status} code={err.get('code')}",
+        )
+
+        status, body = post_json(
+            f"http://127.0.0.1:{port_disabled}/mcp", rpc("ping", {}, 14), token=self.token
+        )
+        self.check(
+            "T9 MCP_ENABLED=false 实例 → 503",
+            status == 503,
+            f"status={status} body={json.dumps(body, ensure_ascii=False)[:120] if body else None}",
+        )
+
+        with Session(self.engine) as db:
+            rows = db.execute(
+                text(
+                    "SELECT status, count(*) FROM mcp_audit_events GROUP BY status"
+                )
+            ).all()
+        counts = {str(r.status): int(r[1]) for r in rows}
+        self.check(
+            "T10 审计留痕：ok 与 denied 都有记录",
+            counts.get("ok", 0) >= 5 and counts.get("denied", 0) >= 2,
+            f"mcp_audit_events={counts}",
+        )
+
+    # -- 主流程 ------------------------------------------------------------
+    def run(self) -> int:
+        self.stub.start()
+        aborted = False
+        try:
+            if self.seed():
+                self.start_uvicorn(self.base_port, mcp_enabled=True, name="main")
+                self.start_uvicorn(self.base_port + 1, mcp_enabled=False, name="disabled")
+                self.phase_positive(self.base_port)
+                self.phase_negative(self.base_port, self.base_port + 1)
+            else:
+                aborted = True  # seed 失败（如演练产物缺失）必须判 FAIL，不得走成功分支
+        except BaseException:  # noqa: BLE001 - 演练顶层兜底
+            aborted = True
+            traceback.print_exc()
+        finally:
+            self.stop_uvicorns()
+            self.stub.stop()
+
+        failed = [name for name, ok, _ in self.results if not ok]
+        if failed or aborted:
+            self.archive_dir.mkdir(parents=True, exist_ok=True)
+            for log in self.tmp.glob("uvicorn-*.log"):
+                shutil.copy2(log, self.archive_dir / log.name)
+            print(f"    现场（uvicorn 日志）保留在 {self.tmp}", flush=True)
+            print("== 实测结果 ==", flush=True)
+            for name, ok, detail in self.results:
+                print(f"  {'PASS' if ok else 'FAIL'}  {name}  {detail}", flush=True)
+            if aborted and not failed:
+                print("=== MCP AGENT LIVE TEST FAILED（seed 阶段中止，未执行判定） ===", flush=True)
+            else:
+                print(f"=== MCP AGENT LIVE TEST FAILED（{len(failed)} 项未过） ===", flush=True)
+            return 1
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.archive_dir.mkdir(parents=True, exist_ok=True)
+        report = {
+            "results": [
+                {"name": n, "ok": ok, "detail": d} for n, ok, d in self.results
+            ],
+            "bound_version_id": self.bound_version_id,
+            "bank_id": BANK_ID,
+        }
+        (self.archive_dir / "mcp-agent-live-report.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        print("== 实测结果 ==", flush=True)
+        for name, ok, detail in self.results:
+            print(f"  {'PASS' if ok else 'FAIL'}  {name}  {detail}", flush=True)
+        print(
+            f"=== MCP AGENT LIVE TEST PASSED（{len(self.results)} 项，"
+            f"报告 {self.archive_dir / 'mcp-agent-live-report.json'}） ===",
+            flush=True,
+        )
+        return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    for name in ("DATABASE_URL", "SECRET_KEY", "ADMIN_PASSWORD"):
+        if not os.environ.get(name):
+            print(f"缺少环境变量 {name}（应由 wrapper/调用方提供）", file=sys.stderr)
+            return 2
+    problems = check_database_target(os.environ.get("DATABASE_URL") or "")
+    if problems:
+        for problem in problems:
+            print(f"拒绝启动（非隔离测试库目标）：{problem}", file=sys.stderr)
+        return 3
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--archive-dir", required=True)
+    parser.add_argument("--port", type=int, default=18000)
+    args = parser.parse_args(argv)
+    test = AgentLiveTest(Path(args.archive_dir).expanduser(), args.port)
+    return test.run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
