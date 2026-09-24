@@ -511,6 +511,39 @@ class ProcessEndpointTests(_ApiTestCase):
             1,
         )
 
+    def test_reindex_during_the_handoff_window_is_a_409(self) -> None:
+        """Q71/FA-AI-02：合法交接窗口（extract running + index 在途）里，
+        reindex/process 都必须 409 —— 旧的"先复用后冲突"顺序会返回成功和
+        一条业务写入早已完成的旧 extract 任务，既没重抽也没 409。"""
+
+        uploaded = self._upload("讲义.pdf", PDF_TWO_PAGES)
+        job = claim_next(self.db, worker_id="test-worker")
+        self.assertIsNotNone(job, "先让 upload 的 extract 进入 running")
+        enqueue(self.db, job_type="index", target_id=uploaded.version.id, created_by=ADMIN.id)
+
+        payload = self._expect_http(
+            409, "AI_JOB_CONFLICT", api.reindex_source_version,
+            version_id=uploaded.version.id, db=self.db, admin=ADMIN,
+        )
+        self.assertEqual(payload["context"]["conflicting_job_type"], "index")
+        payload = self._expect_http(
+            409, "AI_JOB_CONFLICT", api.process_source_version,
+            version_id=uploaded.version.id, db=self.db, admin=ADMIN,
+        )
+        self.assertEqual(payload["context"]["conflicting_job_type"], "index")
+        # 两条在途任务都原样保留，没有被并入或重复排队。
+        self.assertEqual(
+            int(
+                self.db.query(func.count(AiJob.id))
+                .filter(AiJob.target_id == uploaded.version.id)
+                .filter(AiJob.status.in_(("queued", "running")))
+                .scalar()
+                or 0
+            ),
+            2,
+            "交接窗口的两条在途任务必须原样并存",
+        )
+
     def test_material_without_text_is_decided_by_the_worker(self) -> None:
         """扫描件（无文本）在请求内探针放行，判定落在任务上（Q53）。
 

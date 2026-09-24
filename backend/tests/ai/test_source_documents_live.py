@@ -35,10 +35,18 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.time import now_utc
 from app.models.ai_job import AiJob
-
+from app.models.embedding import EMBEDDING_DIMENSION, EmbeddingProfile
+from app.models.source_chunk import SourceChunk
 from app.models.source_document import SourceDocument
+from app.services import ai_indexing
 from app.services import source_documents as sources
-from app.services.ai_jobs import LeaseLostError, claim_next, enqueue, execute_claimed
+from app.services.ai_jobs import (
+    LeaseLostError,
+    assert_leased,
+    claim_next,
+    enqueue,
+    execute_claimed,
+)
 from app.services.source_documents import process_extract
 from app.services.upload_limits import UploadValidationError
 
@@ -74,6 +82,11 @@ class _LiveBase(unittest.TestCase):
         cls.engine.dispose()
 
     def setUp(self) -> None:
+        # 队列语义（claim_next 领"最老候选"）要求每个用例面对空队列：
+        # 前面用例遗留的 running/queued 任务会插队，让"worker B 接管"领到
+        # 别的任务、本用例的 token 原封不动 —— 失败形态是假通过（Q70 排障结论）。
+        with self.engine.begin() as connection:
+            connection.execute(text("DELETE FROM ai_jobs"))
         self._root_context = temporary_storage_root()
         self.root = self._root_context.__enter__()
         self.document_ids: list[int] = []
@@ -85,6 +98,10 @@ class _LiveBase(unittest.TestCase):
         if self.document_ids:
             params = {"ids": self.document_ids}
             with self.engine.begin() as connection:
+                # ai_jobs.target_id 指向版本行，先清任务再删版本，别让外键拦路。
+                connection.execute(
+                    text("DELETE FROM ai_jobs WHERE target_id = ANY(:ids)"), params
+                )
                 connection.execute(
                     text(
                         "UPDATE source_documents SET current_version_id = NULL "
@@ -572,6 +589,100 @@ class ExtractLeaseLiveTests(_LiveBase):
             ).scalar_one()
         self.assertEqual(status, "ready")
         self.assertGreater(int(chunks), 0)
+
+    def test_a_takeover_during_embedding_stops_the_vector_write(self) -> None:
+        """Q70/FA-AI-01 的资金场景：嵌入调用**期间**被接管。
+
+        旧实现只在嵌入**之前**核验（普通 SELECT）——"A 检查有效 → 嵌入期间
+        心跳过期 → B 重领 → A 提交向量"完全可达。现在嵌入结束之后、upsert
+        之前要过 `assert_leased(lock=True)`（FOR UPDATE，token 谓词），被接管
+        的批次在这里被拦下：一个向量都不写。
+        """
+
+        document_id, version_id, _reused = self._create("embed lease", "嵌入租约验证")
+        self.document_ids.append(document_id)
+
+        # 先把抽取跑完（chunks 落库、版本 ready），再排一条 index 并领取。
+        with mock.patch.object(settings, "SOURCE_STORAGE_ROOT", str(self.root)):
+            with Session(self.engine) as db:
+                enqueue(db, job_type="extract", target_id=version_id)
+                claimed = claim_next(db, worker_id="extractor")
+                assert claimed is not None
+                finished = execute_claimed(db, claimed, process_extract)
+                self.assertEqual(finished.status, "succeeded")
+        with Session(self.engine) as db:
+            profile = ai_indexing.create_profile(
+                db, model_name="stub", model_fingerprint="lease-v1"
+            )
+            profile_id = int(profile.id)
+        with Session(self.engine) as db:
+            enqueue(db, job_type="index", target_id=version_id)
+            index_job = claim_next(db, worker_id="indexer")
+            assert index_job is not None
+            index_job_id = int(index_job.id)
+            token = index_job.claim_token
+
+        def embed(_text: str) -> tuple[list[float], float]:
+            # 嵌入期间掉线：另一条连接把心跳拨过期并重领（token 被替换）。
+            with Session(self.engine) as other:
+                other.execute(
+                    text(
+                        "UPDATE ai_jobs SET heartbeat_at = now() - interval '400 seconds' "
+                        "WHERE id = :id"
+                    ),
+                    {"id": index_job_id},
+                )
+                other.commit()
+                taken = claim_next(other, worker_id="takeover")
+                assert taken is not None and taken.id == index_job_id
+            return [0.125] * EMBEDDING_DIMENSION, 1.0
+
+        with mock.patch.object(settings, "SOURCE_STORAGE_ROOT", str(self.root)):
+            with Session(self.engine) as db:
+                profile = db.get(EmbeddingProfile, profile_id)
+                chunks = (
+                    db.query(SourceChunk)
+                    .filter(SourceChunk.source_version_id == version_id)
+                    .order_by(SourceChunk.ordinal)
+                    .all()
+                )
+                self.assertGreater(len(chunks), 0)
+
+                def lease_check() -> None:
+                    # 非锁早停：此刻租约仍有效（接管发生在下面的 embed 里）。
+                    assert_leased(db, index_job_id, claim_token=token)
+
+                def lease_lock() -> None:
+                    # 嵌入之后的持锁核验：token 已被替换 → 必须在这里拦下。
+                    assert_leased(db, index_job_id, claim_token=token, lock=True)
+
+                with self.assertRaises(LeaseLostError):
+                    ai_indexing.index_chunks(
+                        db,
+                        chunks=chunks,
+                        profile=profile,
+                        embedder=embed,
+                        probe=False,
+                        lease_check=lease_check,
+                        lease_lock=lease_lock,
+                    )
+
+        # 接管者的批次一个向量都没有留下；chunk 本身分毫未动。
+        with self.engine.begin() as connection:
+            vectors = connection.execute(
+                text(
+                    "SELECT count(*) FROM chunk_embeddings ce "
+                    "JOIN source_chunks sc ON sc.id = ce.chunk_id "
+                    "WHERE sc.source_version_id = :id"
+                ),
+                {"id": version_id},
+            ).scalar_one()
+            chunk_count = connection.execute(
+                text("SELECT count(*) FROM source_chunks WHERE source_version_id = :id"),
+                {"id": version_id},
+            ).scalar_one()
+        self.assertEqual(int(vectors), 0, "被接管的批次不得写入任何向量")
+        self.assertGreater(int(chunk_count), 0)
 
 
 if __name__ == "__main__":  # pragma: no cover - manual invocation

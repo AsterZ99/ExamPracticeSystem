@@ -1,7 +1,7 @@
 # AI 基础建设施工进度
 
 > - 文档状态：**P0 与 P1 已完成**（AC-AI-01 前半句 ✅、AC-AI-02 ✅、AC-AI-03 ✅、
->   AC-AI-04～08 ✅）；**P2 服务层已实现**（§3.13；AC-AI-09～13 代码侧就绪，
+>   AC-AI-04～07 已测场景通过、AC-AI-08 完整判定暂缓）；**P2 服务层已实现**（§3.13；AC-AI-09～13 代码侧就绪，
 >   其中 09 卡外部输入、14 卡容量基线，未判通过）；**P3 MCP 只读面已实现**
 >   （§3.14；AC-AI-15～19 有自动化测试，20 的完整判定属 P4）；
 >   生产 db 底座**已选型并验证**（§3.10、§5.1）；
@@ -10,6 +10,7 @@
 > - 施工基线：`AiMcpIntegration.md`（本文件只记录**实际做了什么、实测到什么**）
 > - 2026-09-24 第二轮审计见 [AiFoundationReauditReport.md](AiFoundationReauditReport.md)：Q59～Q64 待处理；上轮整改的典型路径已落地，完整并发与协议边界仍需复核
 > - 2026-09-24 第三轮审计见 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md)：Q65～Q69 待处理；Q59/Q60/Q61/Q63 的指定整改不等于完整运行边界通过（**Q65～Q69 已于同日整改落地，见 §3.20**）
+> - 2026-09-24 第四轮审计见 [AiFoundationFourthAuditReport.md](AiFoundationFourthAuditReport.md)：Q70～Q71 **已于同日整改落地（见 §3.22）**；AC-AI-08 的完整判定仍暂缓（余下前提是双 worker 全链路故障注入演练，属启用侧）
 > - 最后更新：2026-09-24
 
 ---
@@ -676,6 +677,20 @@ index/reindex 跨组并发、并发新建资料的 HTTP 异常未转换、匿名
 在重置后消失——本轮真库证据全部取自重置后的干净卷。门禁日志归档
 `~/acceptance-archive/exam-system/2026-09-24-ai-third-audit-fix/`。
 
+### 3.21 第四轮静态审计（2026-09-24，`79c3222`）
+
+复核 Q65～Q69 的整改提交后，[第四轮审计报告](AiFoundationFourthAuditReport.md) 发现 Q70～Q71：普通 `SELECT` 租约检查与业务 `commit` 间仍能发生重新领取（索引失败路径还会在核验后 `rollback()`）；抽取与索引合法交接的双在途窗口里，`reindex` 被优先复用为旧抽取任务，绕过约定的跨型 409。两项已登记于 [FutureImprovements.md](FutureImprovements.md)。Q67～Q69 的指定路径本轮未见新缺口。
+
+本轮只做静态复核，未重跑测试、迁移或容器，未连接数据库/模型。§3.20 的绿色门禁数字是整改施工记录，不能替代 Q70 的核验后接管和 Q71 的双在途窗口复验。因此 AC-AI-08 的历史“✅”限定于已跑场景，完整业务一致性验收暂缓；生产 AI 开关继续保持 `false`。
+
+### 3.22 Q70/Q71 整改落地（2026-09-24）
+
+**Q70（租约核验不锁行）**：`assert_leased()` 新增 `lock=True` 变体（`SELECT … FOR UPDATE`，token + running 谓词不变），行锁持有到本事务提交；`claim_next()` 的 `FOR UPDATE SKIP LOCKED` 在此期间必然跳过该行，「核验通过后、提交前被接管」从根上消除。接入：`process_extract()` 四个业务事务边界全部持锁；`process_index()` 批前 `lease_check`（普通 SELECT 早停）+ 嵌入之后、每批 upsert 之前 `lease_lock`（锁不能提前到嵌入调用前，否则会挡住心跳线程对同一行的 UPDATE）；置 indexing/ready 前持锁。失败落账：`_mark_failed()` 移除内部 `rollback()`，调用方先回滚失败事务、再新事务持锁核验后才写失败状态。SQLite 忽略 `FOR UPDATE`，锁变体退化为普通检查（单写者串行化下语义成立）。
+
+**Q71（交接窗口 reindex 被错误复用）**：`_resolve_existing()` 查询顺序对调 —— 先查硬冲突（抛 `AiJobConflictError` → 409 `AI_JOB_CONFLICT`，带 `conflicting_job_type`/`conflicting_job_id`），再判同族复用；排 index 的抽取任务仍由 `ignore_job_ids` 豁免。
+
+**测试**（8 项新增）：`test_ai_jobs.py::LeaseGuardTests`（2）与 `EnqueueConflictTests::test_reindex_during_the_handoff_window_conflicts_too` 等（SQLite）；`test_source_documents_api.py::ProcessEndpointTests::test_reindex_during_the_handoff_window_is_a_409`（API 契约）；真库 `test_ai_jobs_live.py::test_a_lease_locked_job_cannot_be_reclaimed_until_commit`（双连接**双屏障**：A 持锁 → B 领取必须 None → A 提交后 B 才领得走）、`test_reindex_during_the_handoff_window_conflicts_on_real_db`、`test_source_documents_live.py::test_a_takeover_during_embedding_stops_the_vector_write`。排障记录：真库用例类 setUp 现统一 `DELETE FROM ai_jobs`（`claim_next` 领最老候选，前序用例遗留任务会插队造成假通过/假失败）；屏障用例的第二道屏障消除「A 的提交（微秒级）跑赢 B 建连接（毫秒级）」的竞态 —— 初版无屏障时稳定假失败，与生产代码无关（隔离脚本证实锁机制本身正确）。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -687,7 +702,7 @@ index/reindex 跨组并发、并发新建资料的 HTTP 异常未转换、匿名
 | AC-AI-05 | 上传期结构错误（超限、伪造 MIME、损坏文件、ZIP 炸弹）返回结构化 413/422 且不落任何行；**无文本资料由 worker 在处理期判定**（Q64 修订后的口径，见 `AiMcpIntegration.md` §16.2） | **✅（按修订口径）**：上传期四类负路径逐条断言状态码 + `{code,message,context}` 且不落任何行（`_assert_nothing_persisted`）；无文本资料由 `test_source_documents_api.py::ProcessEndpointTests::test_material_without_text_is_decided_by_the_worker` 与 `test_ai_worker.py::test_failed_extract_does_not_queue_index` 验证 —— 上传/入队成功，worker 落成版本与任务同带的 `SOURCE_TEXT_NOT_FOUND` 结构化失败。旧台账把五类并成"同步 413/422"是实现 Q53 之前的表述 |
 | AC-AI-06 | PDF 页码、DOCX 段落/表格 locator 可从 chunk 追溯到原件 | **✅**：PDF 每页一块且**不跨页合并**；DOCX locator 含表格号与行列；`ChunkEndpointTests` 与 `test_source_extract.py` 双向覆盖 |
 | AC-AI-07 | 同哈希文件不重复保存；新版本不覆盖旧版本及历史引用 | **✅**：同哈希返回既有版本（`reused=True`）且只 1 行版本；新版本前进 `current_version_id` 而旧版本行与其 chunk 保持不变。⚠️ 实现口径见 `source_documents.py` 模块文档：`storage_key` 唯一 + 「同哈希不重复保存」联立 ⇒ 一份内容只对应一个版本行。**Q54 收紧边界**：复用只在**同一资料内**成立，跨资料一律 `SOURCE_CONTENT_ALREADY_EXISTS`（在创建资料**之前**拒绝，不留孤儿资料）；真库车道上同资料同内容仍幂等复用（§3.16）。**Q67 补 HTTP 契约**：并发新建的输家现在拿到结构化 422（含归属上下文）而不是 500，数据库零孤儿 + HTTP 错误契约双闭环 |
-| AC-AI-08 | 两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务 | **✅（Q59/Q60/Q65/Q66 补强后）**：真库用例 `test_ai_jobs_live.py` —— 两线程 Barrier 竞争只领取一次、`SKIP LOCKED` 直接验证、事务 aborted 后仍能收尾。**Q59 补租约**：每次领取发不可复用 `claim_token`，心跳/进度/收尾全带 token 条件更新；**Q65 补业务写入租约**（三轮审计）：`assert_leased()` 在每个业务事务边界核验，失租旧 worker 连 chunk/向量/版本状态都写不进（`ExtractLeaseLiveTests` 真库双连接）；**Q60/Q66 补在途互斥**：同型/同族在途复用 + 跨型冲突 409 + 执行层忙碌守卫三层（部分唯一索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index` 兜底），双连接并发入队实测恰好一新一复用 |
+| AC-AI-08 | 两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务 | **已测场景通过；完整判定暂缓（待双 worker 全链路演练）**：真库用例 `test_ai_jobs_live.py` —— 两线程 Barrier 竞争只领取一次、`SKIP LOCKED` 直接验证、事务 aborted 后仍能收尾。**Q59 补租约**：每次领取发不可复用 `claim_token`，心跳/进度/收尾全带 token 条件更新；**Q65 补业务写入租约**（三轮审计）：`assert_leased()` 在每个业务事务边界核验，已失租后才进入任务体的旧 worker 写不进 chunk/版本状态（`ExtractLeaseLiveTests` 真库双连接）；**Q70 补持锁核验**（四轮审计）：业务写入事务以 `FOR UPDATE` 持锁核验，锁持有到提交，核验后接管时序消除（真库双屏障用例）；**Q60/Q66 补在途互斥**：同型/同族在途复用 + 跨型冲突 409 + 执行层忙碌守卫三层（部分唯一索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index` 兜底），双连接并发入队实测恰好一新一复用；**Q71 补交接窗口 409**（四轮审计）：`_resolve_existing()` 先查冲突后判复用，真库用例核对 `conflicting.id`。完整判定余下前提：双 worker 全链路故障注入演练（启用侧） |
 | AC-AI-09 | llama.cpp 维度探针通过后才允许写索引，维度不符明确失败 | **实现与测试就绪，不可判通过**：探针、先探后写、`EMBEDDING_DIMENSION_MISMATCH` 均有自动化测试（§3.13），但真实服务的 base URL 与**实测**维度仍缺（§9.3），探针从未对过真服务 |
 | AC-AI-10 | 模型超时、断开、非法数值和数量不符均可重试且不产生半成品 ready 状态 | **自动化测试全绿**：`test_ai_embedding.py` 逐项断言重试语义（超时/半开连接/非有限值/数量不符可重试，4xx 不重试）；`test_ai_indexing.py` 断言中断后版本停在非 ready 且已完成批次保留；真服务重放待外部输入 |
 | AC-AI-11 | keyword、semantic、hybrid 均只能返回题库绑定版本 | **测试绿（含真库车道）**：`test_ai_search_live.py` 实测 90201 绝不进 BANK_A、快照交集同样作用于向量腿；MCP 侧的调用口径属 P3/P4 |
@@ -1106,3 +1121,7 @@ Q65～Q69 已按 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.
 内部 HTTPS、真实 Embedding 实测（AC-AI-09）、容量基线（AC-AI-14）、
 P4 真实 Agent 验收（AC-AI-20）、等效 pgvector 底座接线（发布变更）。
 生产 AI 开关继续保持 false。
+
+### 9.8 第四轮审计待办（2026-09-24）
+
+Q70（租约核验与业务提交的原子性）和 Q71（交接窗口 reindex 的 409 语义）**已于同日整改落地（§3.22）**：持锁核验 `assert_leased(lock=True)` + 失败落账先回滚再持锁重验；`_resolve_existing()` 先查硬冲突后判同族复用。真库双连接用例覆盖核验后接管与双在途窗口。AC-AI-08 的完整判定余下前提为双 worker 全链路故障注入演练（启用侧）；生产三个 AI 开关保持 `false`。

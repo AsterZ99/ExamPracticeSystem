@@ -385,20 +385,22 @@ def store_chunks(
 def process_extract(db: Session, job) -> JobOutcome:
     """`extract` 任务体：读原件 → 抽取 → 分块 → 落库 → 更新版本状态。
 
-    租约规则（Q65/TA-AI-01）：**每个业务事务边界前核验领取代号** —— 任务行
-    的条件更新锁不住 chunk 与版本状态，旧 worker 失租后恢复，若不核验就能
-    把过期数据提交进业务表。`claim_token` 在函数入口快照：任务中途被回收
-    重领时，ORM 对象上的值可能已经是新领取者的（identity map）。
-    `claim_token` 为 None 说明调用方没走 `claim_next()`（测试/维护直调），
-    没有租约可言，核验自然跳过。
+    租约规则（Q65/TA-AI-01；Q70/FA-AI-01 补强）：**每个业务事务边界前持锁
+    核验领取代号** —— `assert_leased(lock=True)` 的 `FOR UPDATE` 把任务行锁
+    持有到本事务提交，`claim_next()` 的 `SKIP LOCKED` 在此期间根本无法重领
+    这条任务，"核验通过后、提交之前被接管"的时序从根上不存在。任务行上的
+    条件更新（Q59）只锁得住 ai_jobs 自己，锁不住 chunk 与版本状态。
+    `claim_token` 在函数入口快照：任务中途被回收重领时，ORM 对象上的值
+    可能已经是新领取者的（identity map）。`claim_token` 为 None 说明调用方
+    没走 `claim_next()`（测试/维护直调），没有租约可言，核验自然跳过。
     """
 
-    # `getattr` 兜底：测试桩可能是没有 claim_token 属性的 FakeJob（同 process_index）。
     claim_token = getattr(job, "claim_token", None)
 
     def _ensure_leased() -> None:
+        # 每个业务事务都以这条持锁核验开头：锁与业务写入同事务提交（Q70）。
         if claim_token:
-            assert_leased(db, job.id, claim_token=claim_token)
+            assert_leased(db, job.id, claim_token=claim_token, lock=True)
 
     version = db.get(SourceDocumentVersion, job.target_id)
     if version is None:

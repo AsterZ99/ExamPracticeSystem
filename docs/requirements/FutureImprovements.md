@@ -14,6 +14,8 @@
 >
 > **2026-09-24 第三轮 AI 审计**：复核 `c359979` 后发现 Q65～Q69，详见 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md)。Q59～Q64 的指定整改部分已落地；任务业务写入、跨组并发、HTTP 竞态错误及 MCP 审计仍需收口。生产三个 AI 开关保持关闭。
 >
+> **2026-09-24 第四轮 AI 审计**：复核 `79c3222` 的 Q65～Q69 整改，发现 Q70～Q71；详见 [AiFoundationFourthAuditReport.md](AiFoundationFourthAuditReport.md)。Q65 的“同事务核验”在并发接管下仍有竞态，Q66 的 409 契约在合法交接窗口被复用优先级绕过。生产三个 AI 开关保持关闭。
+>
 
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
@@ -222,6 +224,30 @@
 
 ## 新增待解决问题
 
+### 2026-09-24 AI 基础建设第四轮审计发现
+
+第四轮报告见 [AiFoundationFourthAuditReport.md](AiFoundationFourthAuditReport.md)，复核整改提交 `79c3222`。Q70～Q71 为本轮静态审计发现，**均已关闭（代码侧）**（2026-09-24 整改，隔离 PostgreSQL 双连接用例与 SQLite/API 车道同步落地）。Q65/Q66 的指定场景测试已落地，本轮发现的并发交错与合法交接窗口也已补测。
+
+### Q70: 租约核验不锁任务行，核验后仍可被接管并提交业务写入（P1）
+
+**现象**：`assert_leased()` 是普通 `SELECT`；抽取与索引任务核验通过后到业务 `commit` 前，另一连接可以重新领取并替换 token。`index_chunks()` 在耗时嵌入调用前核验，调用后直接 upsert；`_mark_failed()` 甚至在核验后先 `rollback()` 再写失败状态。
+
+**诊断**：同一事务中的非锁定读取不为任务行建立排他权。A 检查有效 → 心跳过期 → B 重新领取 → A 提交 chunk/向量/版本状态，是可达时序；`finish()` 拒绝 A 时已无法撤回业务提交。现有真库测试只覆盖 B 接管已完成后 A 才开始检查，没有在检查与提交之间插入接管。
+
+**建议方案**：在每次业务写入事务中取得并持有任务行锁或使用带 token 条件的写入栅栏直到提交；耗时模型调用后、向量 upsert 前再取得保护。失败落账应先回滚，再在新事务中重新核验并保护。补隔离 PostgreSQL 双连接同步屏障测试，分别覆盖 chunk、向量、失败状态的检查后接管时序。
+
+**状态（2026-09-24）：已关闭（代码侧）。** `assert_leased()` 新增 `lock=True` 变体：`SELECT … FOR UPDATE`（token + running 谓词不变），**行锁持有到本事务提交** —— `claim_next()` 走 `FOR UPDATE SKIP LOCKED`，本事务开着期间该行对任何 worker 都不可领取，「核验通过后、提交前被接管」的时序从根上消除。接入点：`process_extract()` 四个业务事务边界全部改持锁核验；`process_index()` 双层 —— 批前 `lease_check`（普通 SELECT 廉价早停，不跨越嵌入调用）+ 嵌入结束之后、每批 upsert 之前 `lease_lock`（持锁核验，随批次提交释放；**锁不能提前到嵌入调用之前**，否则长时间持有会挡住心跳线程对同一行的 UPDATE，让合法长任务显得失租）；置 indexing、置 ready 前同样持锁。失败落账重构：`_mark_failed()` 不再内部 `rollback()`（会顺手放掉刚拿到的行锁，正是审计点名的直接窗口），调用方先 `db.rollback()` 回滚失败事务，再在新事务里 `assert_leased(lock=True)` 持锁核验后才写失败状态。SQLite 忽略 `FOR UPDATE`，锁变体在单写者串行化下退化为普通检查，语义成立。用例：`test_ai_jobs.py::LeaseGuardTests`（锁变体正反两例，SQLite）；`test_ai_jobs_live.py::test_a_lease_locked_job_cannot_be_reclaimed_until_commit`（真库双连接双屏障：A 持锁 → B `claim_next` 必须 `None` → A 提交后 B 才领得走；第二道屏障保证 A 等到 B 的领取真正发出后才提交，消除"提交跑赛建连接"的竞态）；`test_source_documents_live.py::test_a_takeover_during_embedding_stops_the_vector_write`（嵌入调用**期间**被接管，断言零向量写入、chunk 完好）。排障备注：真库用例的类 setUp 现统一 `DELETE FROM ai_jobs` —— `claim_next` 领"最老候选"，前序用例遗留任务会插队导致假通过/假失败。
+
+### Q71: 合法抽取→索引交接时，reindex 被错误复用而跳过 409（P2）
+
+**现象**：抽取完成业务写入并排好 index 后，extract 仍短暂处于 `running`。此时 `reindex` 入队先命中抽取族复用，尚未检查在途 index 就返回 `reused=True`。
+
+**诊断**：`_resolve_existing()` 的查询顺序为先 `reuse_types()`、后 `conflicting_types()`。合法交接窗口内两类任务同时在途，API 返回成功和已完成业务写入的旧 extract 任务，既没有重新抽取，也没有按 Q66 契约返回 409。现有真库测试分开构造“只有 index”和“只有 extract”，未覆盖两者并存。
+
+**建议方案**：明确交接窗口的 `reindex` 语义；若 index 在途应返回 409，先检查硬冲突再考虑同族复用。补完整 handoff 的路由及隔离真库用例，核对响应、任务 ID 和实际处理次数。
+
+**状态（2026-09-24）：已关闭（代码侧）。** `_resolve_existing()` 查询顺序对调：**先查硬冲突**（`conflicting_types()`，抽取族 × index 的跨型冲突）→ 命中即抛 `AiJobConflictError`（API 层 409 `AI_JOB_CONFLICT`，响应带 `conflicting_job_type`/`conflicting_job_id`），**再判同族复用** —— 交接窗口（extract running + index 在途）里 reindex 不再被旧 extract 任务抢先复用而静默吞掉 409 契约。排 index 的抽取任务本身仍由 `ignore_job_ids` 豁免（前置不是对手）。用例：`test_ai_jobs.py::EnqueueConflictTests::test_reindex_during_the_handoff_window_conflicts_too`（SQLite 单元，交接窗口双在途）；`test_source_documents_api.py::ProcessEndpointTests::test_reindex_during_the_handoff_window_is_a_409`（API 路由，reindex 与 process 端点均 409 且 `conflicting_job_type == "index"`，活跃任务数不变）；`test_ai_jobs_live.py::test_reindex_during_the_handoff_window_conflicts_on_real_db`（真库，`conflicting.id == index_id` 且非 extract 自己）。
+
 ### 2026-09-24 AI 基础建设第三轮审计发现
 
 第三轮报告见 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md)，复核提交 `c359979`。Q65～Q69 为本轮静态审计发现，均待处理；并发时序和 SQL 异常路径需在隔离 PostgreSQL 上复验。
@@ -236,6 +262,8 @@
 
 **状态（2026-09-24）：已关闭（代码侧）。** 新增 `ai_jobs.assert_leased()`（同事务 `SELECT … WHERE claim_token = :token AND status = 'running'`）与 `LeaseLostError`；`process_extract()` 在**每个业务事务边界前**核验租约（开抽、失败落账、落 chunk、置 ready 四处），`process_index()` 在置 indexing、逐批向量写入（`index_chunks` 新增 `lease_check` 回调，每批一次）、失败落账、置 ready 前核验，失租即抛 `LeaseLostError`，`execute_claimed()` 捕获后回滚并不收尾（任务行归新领取者，任何 finish 都命中 0 行）。`claim_token` 在任务体入口快照（identity-map 陷阱：回滚后 ORM 重读会拿到新认领方的 token）。用例：`test_ai_jobs.py::LeaseGuardTests`、`test_ai_worker.py::VersionBusyGuardTests::test_an_old_worker_cannot_write_business_rows_after_a_reclaim`（SQLite）、`test_source_documents_live.py::ExtractLeaseLiveTests`（真库双连接，断言旧 worker 零 chunk、版本状态未动，接管者照常跑完）。
 
+**第四轮审计补充（2026-09-24）**：上述关闭判定仅覆盖接管已经完成后旧 worker 才核验的场景。核验通过后、业务提交前被接管的缺口见 Q70（已关闭（代码侧）：持锁核验 `assert_leased(lock=True)`）。
+
 ### Q66: index 与 reindex 分组不互斥但会写同一版本（P1）
 
 **现象**：`index` 单独成互斥组，`reindex` 属抽取组；管理员可在索引任务 queued/running 时触发重抽取，两名 worker 因任务 ID 不同分别领取并发执行。
@@ -245,6 +273,8 @@
 **建议方案**：允许后继索引排队，但同版本的实际处理必须串行；或等抽取任务落终态再入索引，reindex 遇在途索引时排队/冲突。补隔离真库双 worker 交错测试。
 
 **状态（2026-09-24）：已关闭（代码侧，设计改为「复用/冲突」两类关系）。** 冲突组模型替换为：抽取族 `{extract, reindex}` 互为**同义请求**（在途时复用，同 Q60）；`index` 与抽取族互为**硬冲突**（`conflicting_types()`，`enqueue_exclusive()` 查到即抛新异常 `AiJobConflictError`，API 层翻译为结构化 **409** `AI_JOB_CONFLICT`）——复用对 index↔reindex 是张冠李戴，只能显式拒绝。「抽取成功 → 排索引」的合法交接由 `enqueue_exclusive()` 新增的 `ignore_job_ids` 放行（排 index 的抽取任务自己还在 running，它是前置不是对手，业务写入已全部提交）。另加**执行层忙碌守卫**：`process_index()` 开跑时若同版本有在途抽取族任务且版本状态 ≠ `ready`（抽取正在改写 chunk），以 `AI_JOB_VERSION_BUSY` 带码重试让位（入队层为第一道，此为第二道；交接窗口内版本状态恰为 ready，不受影响）。数据库层无新迁移：reindex×index 的跨型冲突在应用层拒绝（管理路径持有版本行锁），执行层由忙碌守卫串行化。用例：`test_ai_jobs.py::EnqueueConflictTests`、`test_source_documents_api.py::ProcessEndpointTests::test_reindex_while_an_index_is_inflight_is_a_409`、`test_ai_worker.py::VersionBusyGuardTests`（SQLite）、`test_ai_jobs_live.py::test_reindex_on_an_inflight_index_conflicts_on_real_db` 与 `test_handoff_index_enqueue_survives_the_running_family_job`（真库）。
+
+**第四轮审计补充（2026-09-24）**：通常的单一在途任务冲突已实现；合法抽取→索引交接时两类同时在途，`reindex` 会被旧抽取任务优先复用，见 Q71（已关闭（代码侧）：`_resolve_existing()` 先查冲突后判复用）。
 
 ### Q67: 并发新建资料输家的 UploadValidationError 未经 API 转换（P2）
 

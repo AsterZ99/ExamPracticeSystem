@@ -30,6 +30,7 @@ from app.services.ai_jobs import (
     UNEXPECTED_ERROR_CODE,
     AiJobConflictError,
     JobOutcome,
+    assert_leased,
     claim_next,
     enqueue,
     enqueue_exclusive,
@@ -407,6 +408,110 @@ class AiJobQueueLiveTests(unittest.TestCase):
             )
             self.assertFalse(reused, "排除前置自身后应当真的排出 index")
             self.assertEqual(job.job_type, "index")
+
+    # ------------------------------------------------------------------ 租约持锁（Q70/FA-AI-01）
+    def test_a_lease_locked_job_cannot_be_reclaimed_until_commit(self) -> None:
+        """持锁核验的核心机制：`assert_leased(lock=True)` 把任务行锁持有到
+        提交，`claim_next` 的 `SKIP LOCKED` 在此期间必须跳过这条行 ——
+        「核验通过后、提交之前被接管」的时序从根上不存在。
+
+        时序：A 领取 → 心跳被拨过期（任务成为可回收候选）→ A 持锁核验
+        （行锁到手，事务未提交）→ 屏障放行后 B 尝试领取 → 必须 None；
+        A **等到 B 的领取已经发出**（第二道屏障）才提交 —— 否则 A 的提交
+        （本地库微秒级）会跑赢 B 建连接 + 发查询（毫秒级），锁"看起来"没拦住人。
+        A 提交释放锁之后，B 才领得走。
+        """
+
+        job_id = self._enqueue(target_id=130)
+        with Session(self.engine) as db:
+            claimed = claim_next(db, worker_id="worker-a")
+            assert claimed is not None and claimed.id == job_id
+            token = claimed.claim_token
+        # 让任务成为"可回收候选"（心跳过期），但不动行锁相关的东西。
+        with self.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE ai_jobs SET heartbeat_at = now() - interval '400 seconds' "
+                    "WHERE id = :id"
+                ),
+                {"id": job_id},
+            )
+
+        locked = threading.Barrier(2)  # A 持锁 / B 就位 —— 之后才允许 B 领取
+        claimed_attempted = threading.Barrier(2)  # B 的领取已发出 —— 之后 A 才准提交
+        b_first: list[int | None] = []
+        errors: list[BaseException] = []
+
+        def worker_a() -> None:
+            try:
+                with Session(self.engine) as db:
+                    # 持锁核验：FOR UPDATE 到手，事务保持打开。
+                    assert_leased(db, job_id, claim_token=token, lock=True)
+                    locked.wait(timeout=15)
+                    # 等 B 的 claim_next 真正执行过：证明"锁在提交前一直有效"，
+                    # 而不是"提交快到 B 还没来得及查"。
+                    claimed_attempted.wait(timeout=15)
+                    # 模拟业务写入（不动心跳，别影响"仍是候选"这个前提）。
+                    db.execute(
+                        text("UPDATE ai_jobs SET completed_units = 1 WHERE id = :id"),
+                        {"id": job_id},
+                    )
+                    db.commit()  # 锁随提交释放
+            except BaseException as exc:  # noqa: BLE001 - 测试线程里的异常要带回主线程
+                errors.append(exc)
+
+        def worker_b() -> None:
+            try:
+                with Session(self.engine) as db:
+                    locked.wait(timeout=15)
+                    job = claim_next(db, worker_id="worker-b")
+                    b_first.append(None if job is None else int(job.id))
+                    # SKIP LOCKED 不会阻塞（这正是被测语义），到这里不会死锁。
+                    claimed_attempted.wait(timeout=15)
+            except BaseException as exc:  # noqa: BLE001 - 测试线程里的异常要带回主线程
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker_a), threading.Thread(target=worker_b)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        self.assertEqual(errors, [], f"线程抛异常：{errors}")
+        self.assertEqual(
+            b_first,
+            [None],
+            "A 持锁期间 B 的领取必须被 SKIP LOCKED 跳过 —— 否则核验后仍可能被接管",
+        )
+        # 锁释放之后 B 才领得走（任务仍是过期心跳的可回收候选）。
+        with Session(self.engine) as db:
+            job = claim_next(db, worker_id="worker-b")
+            self.assertIsNotNone(job)
+            assert job is not None
+            self.assertEqual(job.id, job_id)
+
+    def test_reindex_during_the_handoff_window_conflicts_on_real_db(self) -> None:
+        """Q71/FA-AI-02：交接双在途窗口（extract running + index 在途）里，
+        reindex 必须撞硬冲突 —— 复用优先级不得吞掉 409 契约。"""
+
+        with Session(self.engine) as db:
+            job, _ = enqueue_exclusive(db, job_type="extract", target_id=122)
+            extract_id = int(job.id)
+        with Session(self.engine) as db:
+            claimed = claim_next(db, worker_id="extract-worker")
+            assert claimed is not None and claimed.id == extract_id
+        with Session(self.engine) as db:
+            job, reused = enqueue_exclusive(
+                db, job_type="index", target_id=122, ignore_job_ids=(extract_id,)
+            )
+            self.assertFalse(reused)
+            index_id = int(job.id)
+
+        with Session(self.engine) as db:
+            with self.assertRaises(AiJobConflictError) as ctx:
+                enqueue_exclusive(db, job_type="reindex", target_id=122)
+            self.assertEqual(ctx.exception.conflicting.job_type, "index")
+            self.assertEqual(ctx.exception.conflicting.id, index_id)
 
 
 @unittest.skipUnless(os.getenv(AI_TEST_DATABASE_URL_ENV), SKIP_REASON)

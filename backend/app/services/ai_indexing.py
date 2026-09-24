@@ -347,13 +347,21 @@ def index_chunks(
     embedder: Embedder | None = None,
     probe: bool = True,
     lease_check: Callable[[], None] | None = None,
+    lease_lock: Callable[[], None] | None = None,
 ) -> IndexOutcome:
     """把一批 chunk 的向量补齐到 `profile` 下（幂等；每批一个事务）。
 
     `lease_check`（Q65/TA-AI-01）：**每个批次开始前**调用一次 —— 嵌入调用
-    可能很慢，逐批核验租约保证"失租即停"，最多多算一个批次而多写不了一个
-    字节（核验在 `_upsert_rows` + commit 之前）。索引本身靠 `text_hash`
-    幂等续跑，中断不产生半成品 ready 状态。
+    可能很慢，逐批核验保证"失租即停"，最多多算一个批次（这是**非锁**的
+    廉价早停：失租就没必要再花这次嵌入调用的钱）。
+
+    `lease_lock`（Q70/FA-AI-01）：**嵌入调用结束之后、upsert 之前**取得
+    任务行锁（`assert_leased(lock=True)`，`FOR UPDATE` 持有到本批 commit）。
+    在耗时调用**之前**取锁会把它横跨整个嵌入调用持着——心跳线程对同一行
+    的 UPDATE 会被堵死，超过心跳期限的合法长任务反而会被当成掉线残局；
+    在调用**之后**取锁，锁只覆盖 upsert + commit 的毫秒级窗口，而"嵌入
+    期间被接管"的时序由锁核验的 token 谓词在提交前拦下。索引本身靠
+    `text_hash` 幂等续跑，中断不产生半成品 ready 状态。
     """
 
     if probe:
@@ -410,6 +418,10 @@ def index_chunks(
             vectors = batch.vectors
             embedding_ms += batch.embedding_ms
 
+        if lease_lock is not None:
+            # Q70/FA-AI-01：嵌入结果到手后、写入前取得任务行锁并持有到本批
+            # commit —— "嵌入期间被接管"的批次在这里被拦下，一个向量都写不进。
+            lease_lock()
         _upsert_rows(db, profile=profile, window=window, vectors=vectors)
         # 每批一个事务：失败时这一批之前的结果仍在库里，重试靠 text_hash 续跑。
         db.commit()
@@ -464,6 +476,7 @@ def index_version(
     embedder: Embedder | None = None,
     probe: bool = True,
     lease_check: Callable[[], None] | None = None,
+    lease_lock: Callable[[], None] | None = None,
 ) -> IndexOutcome:
     """把一个资料版本的全部 chunk 补齐到 `profile` 下。"""
 
@@ -481,6 +494,7 @@ def index_version(
         embedder=embedder,
         probe=probe,
         lease_check=lease_check,
+        lease_lock=lease_lock,
     )
 
 
@@ -546,25 +560,34 @@ def process_index(
     （`ai_embedding`），给了就用注入的实现 —— 于是"worker 把 `index` 任务
     跑通"这件事可以在没有 llama.cpp 的环境里被验证。
 
-    两道并发守卫（Q65/TA-AI-01、Q66/TA-AI-02）：
+    两道并发守卫（Q65/TA-AI-01、Q66/TA-AI-02；Q70/FA-AI-01 补强）：
 
     - **忙碌守卫**：同版本上还有抽取族任务在途、且版本状态不是 `ready`
       （抽取正在改写 chunk）时，本任务**让位重试**（`AI_JOB_VERSION_BUSY`，
       带重试额度地重新排队）。「抽取成功 → 排索引」的合法交接不在其列：
       交接发生时抽取方的业务写入已全部提交，版本状态正是 `ready` ——
       守卫据此区分"前置还没干完"与"前置干完了、只差收尾"。
-    - **租约守卫**：每个业务事务边界（含逐批向量写入）前核验领取代号，
-      失租抛 `LeaseLostError` 立即中止，不让被回收重领的旧 worker 继续
-      写向量或改状态。
+    - **租约守卫**：每个业务事务边界（含逐批向量写入）前核验领取代号；
+      向量批次在**嵌入调用之后、upsert 之前**取得任务行锁（持有到本批
+      commit），失租抛 `LeaseLostError` 立即中止，不让被回收重领的旧
+      worker 继续写向量或改状态。
     """
 
     # `getattr` 兜底：生产任务体恒是 ORM `AiJob`（有该列），测试桩可能是
     # 更窄的 FakeJob —— 没有该属性等价于"没领过，无租约可验"。
     claim_token = getattr(job, "claim_token", None)
 
-    def _ensure_leased() -> None:
+    def _ensure_leased(*, lock: bool = False) -> None:
         if claim_token:
-            assert_leased(db, job.id, claim_token=claim_token)
+            assert_leased(db, job.id, claim_token=claim_token, lock=lock)
+
+    def _lease_check() -> None:
+        # 非锁早停：嵌入调用之前看一眼，失租就不浪费这次调用（Q65）。
+        _ensure_leased()
+
+    def _lease_lock() -> None:
+        # 持锁栅栏：嵌入之后、upsert 之前取得，持有到本批 commit（Q70）。
+        _ensure_leased(lock=True)
 
     version = db.get(SourceDocumentVersion, job.target_id)
     if version is None:
@@ -604,7 +627,7 @@ def process_index(
             context={"version_id": version.id},
         )
 
-    _ensure_leased()
+    _ensure_leased(lock=True)
     version.status = "indexing"
     version.error_code = None
     version.error_message = None
@@ -617,20 +640,23 @@ def process_index(
             profile=profile,
             config=config,
             embedder=embedder,
-            lease_check=_ensure_leased,
+            lease_check=_lease_check,
+            lease_lock=_lease_lock,
         )
     except (EmbeddingError, UploadValidationError, ValueError) as exc:
         code = getattr(exc, "code", "EMBEDDING_INVALID_CONFIG")
-        # 失败落账也是业务写入（Q65/TA-AI-01）：失租后不得改写版本状态，
-        # 让位给新领取者 —— 任务行的收尾反正会被它的 token 条件更新拒绝。
-        _ensure_leased()
+        # 失败落账也是业务写入（Q65/TA-AI-01；Q70/FA-AI-01）：**先回滚**失败
+        # 事务 —— 它可能已经污染了会话，而且任何先取的锁都会被回滚释放 ——
+        # 再在**新事务**里持锁核验租约，失租让位，落账才写入。
+        db.rollback()
+        _ensure_leased(lock=True)
         _mark_failed(db, version.id, code, str(exc))
         # `ai_jobs` 只认识 `UploadValidationError` 这一种带码错误（它刻意不引入业务类型），
         # 所以在这里转一次，让错误码落到 job 行上而不是变成 AI_JOB_UNEXPECTED。
         raise UploadValidationError(code, str(exc), context=getattr(exc, "context", None)) from exc
 
     # 半成品绝不置 ready：所有 chunk（含复用）都有向量了才会走到这里。
-    _ensure_leased()
+    _ensure_leased(lock=True)
     version.status = "ready"
     version.error_code = None
     version.error_message = None
@@ -644,9 +670,14 @@ def process_index(
 
 
 def _mark_failed(db: Session, version_id: int, code: str, message: str) -> None:
-    """失败落账：回滚未提交的批次，把错误码写到版本行上。"""
+    """失败落账：把错误码写到版本行上（Q70/FA-AI-01 调整）。
 
-    db.rollback()
+    ⚠️ 不再内部 `rollback()` —— 调用方必须**先回滚失败事务**，再在新事务里
+    持锁核验租约之后调用本函数。旧的"核验 → 内部回滚 → 写失败状态"顺序
+    会用自己的回滚把刚取得的行锁释放掉，核验形同虚设（第四轮审计点名的
+    直接窗口）。
+    """
+
     fresh = db.get(SourceDocumentVersion, version_id)
     if fresh is None:  # pragma: no cover - 版本行不该消失
         return

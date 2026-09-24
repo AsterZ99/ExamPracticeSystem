@@ -96,21 +96,33 @@ class AiJobConflictError(RuntimeError):
         )
 
 
-def assert_leased(db: Session, job_id: int, *, claim_token: str) -> None:
-    """在**当前事务**内核验任务仍归本次领取所有（Q65/TA-AI-01）。
+def assert_leased(
+    db: Session, job_id: int, *, claim_token: str, lock: bool = False
+) -> None:
+    """核验任务仍归本次领取所有（Q65/TA-AI-01；Q70/FA-AI-01 补强）。
 
-    业务写入的每个事务边界前调用：SELECT 命中 0 行（token 已被新领取者
-    覆盖，或任务已不在 running）即抛 `LeaseLostError`。核验与随后的业务
-    写入在同一个事务里提交，归属判断因此不是"查完就过期"的快照。
+    `lock=False`：普通 `SELECT`，只回答"此刻归不归我" —— 适合**廉价早停**
+    （比如嵌入调用之前先看一眼，失租就不浪费这次调用）。
+
+    `lock=True`：`SELECT … FOR UPDATE`，**任务行锁持有到本事务提交**。
+    这是业务写入的栅栏：核验、业务写入、提交在同一个事务里，锁在提交前
+    不会被释放；而 `claim_next()` 领取走 `FOR UPDATE SKIP LOCKED` —— 只要
+    本事务还开着，那条任务对任何 worker 都是"跳过"的行，**不存在"核验
+    通过后、提交之前被接管"的时序**（第四轮审计 Q70）。若 token 已被替换
+    （接管早已发生），谓词不命中，照样抛 `LeaseLostError`。
+
+    SQLite 忽略 `FOR UPDATE`：单写者串行化让锁变体退化成普通检查，语义
+    在它的车道上仍然成立。
     """
 
-    result = db.execute(
-        select(AiJob.id).where(
-            AiJob.id == job_id,
-            AiJob.claim_token == claim_token,
-            AiJob.status == "running",
-        )
+    stmt = select(AiJob.id).where(
+        AiJob.id == job_id,
+        AiJob.claim_token == claim_token,
+        AiJob.status == "running",
     )
+    if lock:
+        stmt = stmt.with_for_update()
+    result = db.execute(stmt)
     if result.first() is None:
         raise LeaseLostError(
             f"AI 任务 {job_id} 的租约已失效，业务写入被拒绝"
@@ -186,11 +198,12 @@ def enqueue_exclusive(
 
     三种结果，语义各不相同：
 
+    - **冲突**（抛 `AiJobConflictError`，**最先检查**）：`conflicting_types(job_type)`
+      里的类型已有在途任务 —— 在途任务不是同一件事（index 在跑时来了 reindex），
+      复用会张冠李戴，只能显式拒绝。先于复用检查：合法交接窗口里 extract 与
+      index 会短暂并存，reindex 若先查复用会被旧 extract 吞掉（Q71/FA-AI-02）；
     - **复用**（返回 `reused=True`）：同型（抽取族成员互为同义）已有在途
       任务 —— "连点两次 reindex"的正确结果就是第二次拿到第一次那条；
-    - **冲突**（抛 `AiJobConflictError`）：`conflicting_types(job_type)` 里的
-      类型已有在途任务 —— 在途任务不是同一件事（index 在跑时来了 reindex），
-      复用会张冠李戴，只能显式拒绝；
     - **入队**（返回 `reused=False`）：以上都不命中。
 
     `ignore_job_ids` 给 worker 的「抽取成功 → 排索引」衔接用：排这条
@@ -223,14 +236,19 @@ def enqueue_exclusive(
         return query.order_by(AiJob.id.desc()).first()
 
     def _resolve_existing() -> tuple[AiJob, bool] | None:
-        existing = _active_of(reuse_filter)
-        if existing is not None:
-            return existing, True
+        # 顺序有讲究（Q71/FA-AI-02）：**先查硬冲突，再判同族复用**。
+        # 合法的「抽取成功 → 排索引」交接窗口里，extract（running）与
+        # index（queued/running）会短暂并存 —— 此时来一条 reindex 请求，
+        # 若先查复用会命中旧 extract 直接返回成功，既没有真的重新抽取，
+        # 也绕过了「index 在途 → 409」的契约。冲突优先，复用只能兜底。
         conflicting = _active_of(conflict_filter)
         if conflicting is not None:
             raise AiJobConflictError(
                 job_type=job_type, target_id=target_id, conflicting=conflicting
             )
+        existing = _active_of(reuse_filter)
+        if existing is not None:
+            return existing, True
         return None
 
     found = _resolve_existing()

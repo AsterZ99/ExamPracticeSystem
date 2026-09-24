@@ -258,6 +258,14 @@ class LeaseGuardTests(unittest.TestCase):
         # 不抛即通过：在位领取者的业务写入应当畅通。
         assert_leased(self.db, claimed.id, claim_token=claimed.claim_token)
 
+    def test_the_locked_variant_passes_for_the_current_lease(self) -> None:
+        """Q70/FA-AI-01：持锁变体在 SQLite 上退化为普通检查，语义仍成立。"""
+
+        enqueue(self.db, job_type="extract", target_id=7)
+        claimed = claim_next(self.db, worker_id="w1")
+        assert claimed is not None
+        assert_leased(self.db, claimed.id, claim_token=claimed.claim_token, lock=True)
+
     def test_a_revoked_lease_fails_verification(self) -> None:
         enqueue(self.db, job_type="extract", target_id=7)
         claimed = claim_next(self.db, worker_id="w1")
@@ -268,6 +276,17 @@ class LeaseGuardTests(unittest.TestCase):
 
         with self.assertRaises(LeaseLostError):
             assert_leased(self.db, claimed.id, claim_token=stale_token)
+
+    def test_a_revoked_lease_fails_the_locked_variant_too(self) -> None:
+        enqueue(self.db, job_type="extract", target_id=7)
+        claimed = claim_next(self.db, worker_id="w1")
+        assert claimed is not None
+        stale_token = claimed.claim_token
+        later = now_utc() + timedelta(seconds=HEARTBEAT_STALE_SECONDS + 30)
+        claim_next(self.db, worker_id="w2", now=later)
+
+        with self.assertRaises(LeaseLostError):
+            assert_leased(self.db, claimed.id, claim_token=stale_token, lock=True)
 
     def test_a_non_running_job_fails_verification(self) -> None:
         first = self._claimed_snapshot()
@@ -348,6 +367,33 @@ class EnqueueConflictTests(unittest.TestCase):
         )
         self.assertFalse(reused, "排除前置自身后应当真的排出 index")
         self.assertEqual(job.job_type, "index")
+
+    def test_reindex_during_the_handoff_window_conflicts(self) -> None:
+        """Q71/FA-AI-02：交接双在途窗口（extract running + index 在途）里，
+        reindex 必须撞**硬冲突**，而不是被旧 extract 优先复用吞掉。
+
+        旧顺序（先复用后冲突）会返回成功和一条业务写入早已完成的旧任务，
+        既没有重新抽取，也没有按 Q66 契约返回 409。
+        """
+
+        inflight = self._inflight("extract")
+        enqueue(self.db, job_type="index", target_id=7)
+        with self.assertRaises(AiJobConflictError) as ctx:
+            enqueue_exclusive(self.db, job_type="reindex", target_id=7)
+        self.assertEqual(
+            ctx.exception.conflicting.job_type,
+            "index",
+            "冲突必须指向在途的 index，而不是复用旧 extract",
+        )
+        self.assertNotEqual(ctx.exception.conflicting.id, inflight.id)
+
+    def test_extract_during_the_handoff_window_conflicts_too(self) -> None:
+        """同窗口的 process（extract）请求同样 409 —— index 在途是硬约束。"""
+
+        self._inflight("extract")
+        enqueue(self.db, job_type="index", target_id=7)
+        with self.assertRaises(AiJobConflictError):
+            enqueue_exclusive(self.db, job_type="extract", target_id=7)
 
 
 class FailureIsolationTests(unittest.TestCase):
