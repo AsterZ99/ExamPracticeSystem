@@ -34,7 +34,7 @@ from app.core.time import now_utc
 from app.models.bank_source_version import BankSourceVersion
 from app.models.source_chunk import SourceChunk
 from app.models.source_document import SourceDocument, SourceDocumentVersion
-from app.services.ai_jobs import JobOutcome
+from app.services.ai_jobs import JobOutcome, assert_leased
 from app.services.source_extract import chunk_blocks, extract_source
 from app.services.source_storage import (
     SourceLimits,
@@ -383,7 +383,22 @@ def store_chunks(
 
 
 def process_extract(db: Session, job) -> JobOutcome:
-    """`extract` 任务体：读原件 → 抽取 → 分块 → 落库 → 更新版本状态。"""
+    """`extract` 任务体：读原件 → 抽取 → 分块 → 落库 → 更新版本状态。
+
+    租约规则（Q65/TA-AI-01）：**每个业务事务边界前核验领取代号** —— 任务行
+    的条件更新锁不住 chunk 与版本状态，旧 worker 失租后恢复，若不核验就能
+    把过期数据提交进业务表。`claim_token` 在函数入口快照：任务中途被回收
+    重领时，ORM 对象上的值可能已经是新领取者的（identity map）。
+    `claim_token` 为 None 说明调用方没走 `claim_next()`（测试/维护直调），
+    没有租约可言，核验自然跳过。
+    """
+
+    # `getattr` 兜底：测试桩可能是没有 claim_token 属性的 FakeJob（同 process_index）。
+    claim_token = getattr(job, "claim_token", None)
+
+    def _ensure_leased() -> None:
+        if claim_token:
+            assert_leased(db, job.id, claim_token=claim_token)
 
     version = db.get(SourceDocumentVersion, job.target_id)
     if version is None:
@@ -393,6 +408,7 @@ def process_extract(db: Session, job) -> JobOutcome:
             context={"version_id": job.target_id},
         )
 
+    _ensure_leased()
     version.status = "extracting"
     version.error_code = None
     version.error_message = None
@@ -408,6 +424,9 @@ def process_extract(db: Session, job) -> JobOutcome:
         chunks = chunk_blocks(result.blocks, extension=extension)
     except UploadValidationError as exc:
         db.rollback()
+        # 失败落账同样是业务写入（Q65/TA-AI-01）：失租后不得把"我的 failed"
+        # 盖到新领取者正在处理的版本上 —— 让位，错误码随任务体的异常路径丢弃。
+        _ensure_leased()
         failed = db.get(SourceDocumentVersion, job.target_id)
         failed.status = "failed"
         failed.error_code = exc.code
@@ -415,8 +434,10 @@ def process_extract(db: Session, job) -> JobOutcome:
         db.commit()
         raise
 
+    _ensure_leased()
     store_chunks(db, version, chunks)
 
+    _ensure_leased()
     version.status = "ready"
     version.extracted_char_count = result.char_count
     version.page_or_block_count = result.page_or_block_count

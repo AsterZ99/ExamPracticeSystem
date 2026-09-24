@@ -14,10 +14,14 @@ from app.models.ai_job import AiJob
 from app.services.ai_jobs import (
     HEARTBEAT_STALE_SECONDS,
     UNEXPECTED_ERROR_CODE,
+    AiJobConflictError,
     JobOutcome,
+    LeaseLostError,
+    assert_leased,
     cancel,
     claim_next,
     enqueue,
+    enqueue_exclusive,
     execute_claimed,
     finish,
     heartbeat,
@@ -231,6 +235,119 @@ class ClaimLeaseTests(unittest.TestCase):
         self.assertIsNone(
             requeued.claim_token, "重队必须清空租约，否则旧 token 还能匹配"
         )
+
+
+class LeaseGuardTests(unittest.TestCase):
+    """Q65/TA-AI-01：业务写入的租约核验（`assert_leased`）。
+
+    任务行的条件更新（心跳/进度/finish）只锁得住 ai_jobs 自己；
+    chunk / 向量 / 版本状态要靠任务体在每个业务事务边界前主动核验。
+    """
+
+    def setUp(self) -> None:
+        self._context = sqlite_session()
+        self.db = self._context.__enter__()
+
+    def tearDown(self) -> None:
+        self._context.__exit__(None, None, None)
+
+    def test_the_current_lease_passes_verification(self) -> None:
+        enqueue(self.db, job_type="extract", target_id=7)
+        claimed = claim_next(self.db, worker_id="w1")
+        assert claimed is not None
+        # 不抛即通过：在位领取者的业务写入应当畅通。
+        assert_leased(self.db, claimed.id, claim_token=claimed.claim_token)
+
+    def test_a_revoked_lease_fails_verification(self) -> None:
+        enqueue(self.db, job_type="extract", target_id=7)
+        claimed = claim_next(self.db, worker_id="w1")
+        assert claimed is not None
+        stale_token = claimed.claim_token
+        later = now_utc() + timedelta(seconds=HEARTBEAT_STALE_SECONDS + 30)
+        claim_next(self.db, worker_id="w2", now=later)
+
+        with self.assertRaises(LeaseLostError):
+            assert_leased(self.db, claimed.id, claim_token=stale_token)
+
+    def test_a_non_running_job_fails_verification(self) -> None:
+        first = self._claimed_snapshot()
+        token = first["token"]
+        finish(self.db, self.db.get(AiJob, first["id"]), JobOutcome(1, 1))
+        # 任务已落终态：即使 token 还"对得上"（终态行不清 token），核验也必须拒绝 ——
+        # 业务写入只属于一次活着的领取。
+        with self.assertRaises(LeaseLostError):
+            assert_leased(self.db, first["id"], claim_token=token)
+
+    def _claimed_snapshot(self) -> dict[str, object]:
+        params = {"max_retries": 3}
+        enqueue(self.db, job_type="extract", target_id=7, **params)
+        claimed = claim_next(self.db, worker_id="w1")
+        assert claimed is not None
+        return {"id": claimed.id, "token": claimed.claim_token}
+
+
+class EnqueueConflictTests(unittest.TestCase):
+    """Q66/TA-AI-02：入队层的**复用 / 冲突**两类关系。
+
+    冲突组模型（Q60）的缺口：`index` 与 `reindex` 分属两组、却被允许并发，
+    而它们改写的是同一个版本的 chunk / 向量 / 状态。现在跨型冲突在入队时
+    显式拒绝，同型/同族仍复用；「抽取 → 排索引」的合法交接由
+    `ignore_job_ids` 放行。
+    """
+
+    def setUp(self) -> None:
+        self._context = sqlite_session()
+        self.db = self._context.__enter__()
+
+    def tearDown(self) -> None:
+        self._context.__exit__(None, None, None)
+
+    def _inflight(self, job_type: str) -> AiJob:
+        enqueue(self.db, job_type=job_type, target_id=7)
+        claimed = claim_next(self.db, worker_id="w1")
+        assert claimed is not None and claimed.job_type == job_type
+        return claimed
+
+    def test_reindex_on_a_version_with_inflight_index_is_a_conflict(self) -> None:
+        self._inflight("index")
+        with self.assertRaises(AiJobConflictError):
+            enqueue_exclusive(self.db, job_type="reindex", target_id=7)
+
+    def test_index_on_a_version_with_inflight_reindex_is_a_conflict(self) -> None:
+        self._inflight("reindex")
+        with self.assertRaises(AiJobConflictError):
+            enqueue_exclusive(self.db, job_type="index", target_id=7)
+
+    def test_extract_on_a_version_with_inflight_index_is_a_conflict(self) -> None:
+        self._inflight("index")
+        with self.assertRaises(AiJobConflictError):
+            enqueue_exclusive(self.db, job_type="extract", target_id=7)
+
+    def test_family_mates_still_reuse_instead_of_conflicting(self) -> None:
+        inflight = self._inflight("extract")
+        job, reused = enqueue_exclusive(self.db, job_type="reindex", target_id=7)
+        self.assertTrue(reused)
+        self.assertEqual(job.id, inflight.id, "reindex 应复用在途的 extract")
+
+    def test_index_reuses_its_own_inflight_instance(self) -> None:
+        inflight = self._inflight("index")
+        job, reused = enqueue_exclusive(self.db, job_type="index", target_id=7)
+        self.assertTrue(reused)
+        self.assertEqual(job.id, inflight.id)
+
+    def test_ignore_job_ids_exempts_the_handoff_scheduler(self) -> None:
+        """「抽取成功 → 排索引」衔接：在途的抽取任务是 index 的**前置**，
+        必须从冲突检查里排除，否则衔接被自己人挡死（Q60 首版的坑）。"""
+
+        inflight = self._inflight("extract")
+        job, reused = enqueue_exclusive(
+            self.db,
+            job_type="index",
+            target_id=7,
+            ignore_job_ids=(inflight.id,),
+        )
+        self.assertFalse(reused, "排除前置自身后应当真的排出 index")
+        self.assertEqual(job.job_type, "index")
 
 
 class FailureIsolationTests(unittest.TestCase):

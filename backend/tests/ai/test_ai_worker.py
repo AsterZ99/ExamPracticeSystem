@@ -15,6 +15,7 @@ import time
 import unittest
 from contextlib import contextmanager
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from sqlalchemy import create_engine, func
@@ -32,7 +33,8 @@ from app.models.source_chunk import SourceChunk
 from app.models.source_document import SourceDocument, SourceDocumentVersion
 from app.schemas.source_document import AiJobOut
 from app.services import ai_indexing, ai_jobs
-from app.services.ai_jobs import JobOutcome
+from app.services.ai_jobs import JobOutcome, LeaseLostError
+from app.services.source_documents import process_extract
 from app.services.upload_limits import UploadValidationError
 from tests.ai import sqlite_compat  # noqa: F401  # isort: skip - 必须在建 engine 之前导入
 from tests.ai.fixtures import FakeAdmin, build_pdf, make_upload, sqlite_session
@@ -281,6 +283,122 @@ class ExtractThenIndexTests(_ChainTestCase):
         self.assertEqual(self.drain(max_jobs=1), 1)
         self.assertEqual(self.version_status(uploaded.version.id), "ready")
         self.assertEqual(len(self.jobs("index")), 1, "复用的任务照常衔接索引")
+
+
+class VersionBusyGuardTests(_ChainTestCase):
+    """Q66/TA-AI-02：执行层的忙碌守卫 —— index 与抽取族在**执行时**串行化。
+
+    入队层（AiJobConflictError）挡得住管理员的显式请求；这里钉住第二道：
+    index 被领走准备执行时，若同版本还有会改写抽取产物的在途任务、且版本
+    状态不是 ready（抽取正在改写 chunk），它必须让位重试而不是硬闯。
+    「抽取成功 → 排索引」的合法交接（版本已是 ready）不受影响。
+    """
+
+    def test_an_index_claimed_mid_extract_is_deferred(self) -> None:
+        self.activate_profile()
+        uploaded = self.upload()
+
+        # 冻结一条"正在抽取"的任务：领取后手动把版本推到 extracting。
+        extract = ai_jobs.claim_next(self.db, worker_id="w-extract")
+        assert extract is not None
+        version = self.db.get(SourceDocumentVersion, uploaded.version.id)
+        version.status = "extracting"
+        self.db.commit()
+
+        ai_jobs.enqueue(
+            self.db, job_type="index", target_id=uploaded.version.id, created_by=ADMIN.id
+        )
+        index_job = ai_jobs.claim_next(self.db, worker_id="w-index")
+        assert index_job is not None and index_job.id != extract.id
+
+        with self.assertRaises(UploadValidationError) as ctx:
+            ai_indexing.process_index(self.db, index_job)
+        self.assertEqual(ctx.exception.code, ai_jobs.AI_JOB_VERSION_BUSY)
+
+        # 版本状态、chunk、向量都不曾被 index 碰过。
+        self.assertEqual(
+            self.db.get(SourceDocumentVersion, uploaded.version.id).status, "extracting"
+        )
+        self.assertEqual(int(self.db.query(func.count(SourceChunk.id)).scalar() or 0), 0)
+
+        # 走完整收尾：带码失败 + 重试额度未用尽 → 重新排队（延后重试语义）。
+        finished = ai_jobs.execute_claimed(
+            self.db, self.db.get(AiJob, index_job.id), ai_indexing.process_index
+        )
+        self.assertEqual(finished.status, "queued")
+        self.assertEqual(finished.retry_count, 1)
+        self.assertEqual(finished.error_code, ai_jobs.AI_JOB_VERSION_BUSY)
+
+    def test_an_index_claimed_after_the_handoff_commit_runs_normally(self) -> None:
+        """交接窗口：抽取任务还在 running（只差收尾）时 index 就可能被领走 ——
+        只要版本已是 ready（抽取方的业务写入已提交），守卫必须放行。"""
+
+        self.activate_profile()
+        uploaded = self.upload()
+        embedder, _calls = stub_embedder()
+        self.assertEqual(self.drain(max_jobs=1), 1)
+        self.assertEqual(self.version_status(uploaded.version.id), "ready")
+
+        # 人为把已 succeeded 的抽取任务拨回 running，模拟"index 被领取时
+        # 前置还没收尾"的交接窗口。
+        extract = self.jobs("extract")[0]
+        extract.status = "running"
+        self.db.commit()
+
+        self.assertEqual(self.drain(embedder=embedder), 1, "交接窗口内的 index 必须照常执行")
+        stored = int(
+            self.db.query(func.count(ChunkEmbedding.id))
+            .join(SourceChunk, SourceChunk.id == ChunkEmbedding.chunk_id)
+            .filter(SourceChunk.source_version_id == uploaded.version.id)
+            .scalar()
+            or 0
+        )
+        self.assertGreater(stored, 0, "向量应当真的写入")
+
+    def test_an_old_worker_cannot_write_business_rows_after_a_reclaim(self) -> None:
+        """Q65/TA-AI-01：失租旧 worker 的**业务写入**必须被拒。
+
+        任务行的条件更新（Q59）锁不住 chunk 与版本状态 —— 旧 worker 恢复后
+        若不核验租约，仍能把过期数据提交进业务表。现在 process_extract 在
+        每个业务事务边界前核验，失租即抛 LeaseLostError，一行都写不进。
+        """
+
+        self.activate_profile()
+        uploaded = self.upload()
+        claimed = ai_jobs.claim_next(self.db, worker_id="w1")
+        assert claimed is not None
+        stale_token = claimed.claim_token
+
+        later = now_utc() + timedelta(seconds=ai_jobs.HEARTBEAT_STALE_SECONDS + 30)
+        reclaimed = ai_jobs.claim_next(self.db, worker_id="w2", now=later)
+        assert reclaimed is not None
+        self.assertNotEqual(reclaimed.claim_token, stale_token)
+
+        # 旧 worker 带着自己的旧 token 恢复：任务体在第一个业务事务边界就中止。
+        stale_job = SimpleNamespace(
+            id=claimed.id,
+            target_id=uploaded.version.id,
+            claim_token=stale_token,
+            total_units=0,
+            completed_units=0,
+            failed_units=0,
+        )
+        with self.assertRaises(LeaseLostError):
+            process_extract(self.db, stale_job)
+
+        self.assertEqual(
+            self.version_status(uploaded.version.id), "uploaded", "版本状态不得被旧 worker 改写"
+        )
+        self.assertEqual(int(self.db.query(func.count(SourceChunk.id)).scalar() or 0), 0)
+
+        # 新领取者（当前租约在握）照常把活干完。
+        finished = ai_jobs.execute_claimed(
+            self.db, self.db.get(AiJob, claimed.id), process_extract
+        )
+        self.assertEqual(finished.status, "succeeded")
+        self.assertGreater(
+            int(self.db.query(func.count(SourceChunk.id)).scalar() or 0), 0
+        )
 
 
 class HeartbeatTests(unittest.TestCase):

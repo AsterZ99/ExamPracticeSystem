@@ -13,13 +13,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 from sqlalchemy import NullPool, create_engine, text
 from sqlalchemy.orm import Session
 
+from app.api import mcp as mcp_module
 from app.models.bank_source_version import BankSourceVersion
 from app.models.mcp_token import McpAccessToken, McpAuditEvent
 from app.models.question import Question
@@ -315,6 +318,66 @@ class McpToolsLiveTests(McpLiveBase):
             self.assertEqual(
                 out["unavailable"]["code"], ai_search.BANK_SOURCE_NOT_CONFIGURED
             )
+
+
+@unittest.skipUnless(os.getenv(AI_TEST_DATABASE_URL_ENV), SKIP_REASON)
+class McpAuditResilienceLiveTests(McpLiveBase):
+    """Q69/TA-AI-05：工具把 PostgreSQL 事务打进 aborted 状态后的兜底行为。
+
+    为什么必须在真库上跑：SQLite 没有"事务 aborted"语义 —— 一条语句失败
+    并不会让后续语句全部报错，所以"审计沿用 aborted 会话会跟着失败"这个
+    缺陷在 SQLite 车道上永远复现不出来。PostgreSQL 上不先 rollback，
+    随后的审计 INSERT 会直接 `InFailedSqlTransaction`。
+    """
+
+    def test_a_sql_broken_tool_call_still_returns_structured_and_audited(self) -> None:
+        with Session(self.engine) as db:
+            self._ensure_owner(db)
+            plaintext, _row = ai_mcp_tokens.create_token(
+                db, owner_admin_id=ADMIN_ID, scope="sources:read"
+            )
+            body = {
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {"name": "resolve_bank", "arguments": {"name_or_id": "x"}},
+            }
+
+            def abort_the_transaction(*args, **kwargs):
+                # 模拟"工具查询触发 SQL 错误"：在 _call_tool 传进来的同一个
+                # session 上执行一条必然被 PostgreSQL 拒绝的语句 —— 此刻事务
+                # 进入 aborted 状态，之后任何 INSERT 不先 rollback 都会失败。
+                for candidate in args:
+                    if isinstance(candidate, Session):
+                        candidate.execute(text("SELECT 1/0"))
+                        break
+                raise RuntimeError("boom")
+
+            with mock.patch.object(
+                ai_mcp_tools, "resolve_bank", side_effect=abort_the_transaction
+            ):
+                response = mcp_module._handle_payload(
+                    db, plaintext, json.dumps(body).encode()
+                )
+
+            # 调用者拿到的是结构化 isError，不是 500，也不泄露异常消息。
+            self.assertEqual(response.status_code, 200)
+            payload = json.loads(response.body)
+            result = payload["result"]
+            self.assertTrue(result["isError"])
+            self.assertEqual(
+                result["structuredContent"]["error"]["code"], "INTERNAL_ERROR"
+            )
+            self.assertNotIn("boom", json.dumps(payload))
+
+        # 审计在**同一会话**上落了库（先回滚 aborted 事务再写）——
+        # 用独立连接复核，不依赖会话的收尾状态。
+        with self.engine.begin() as connection:
+            event = connection.execute(
+                text("SELECT tool, status FROM mcp_audit_events ORDER BY id DESC LIMIT 1")
+            ).one()
+        self.assertEqual(event.tool, "resolve_bank")
+        self.assertEqual(event.status, "error")
 
 
 if __name__ == "__main__":

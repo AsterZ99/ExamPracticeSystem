@@ -118,15 +118,18 @@ def _schedule_index(db: Session, job: AiJob) -> tuple[bool, str | None]:
     if ai_search.active_profile(db) is None:
         return False, INDEX_SKIPPED_PROFILE_MISSING
 
-    # enqueue_exclusive（Q60/RA-AI-02）：`index` 自成冲突组 —— 已有在途索引任务
-    # 时复用它（reused=True，按"已在途"记原因），并发竞态由部分唯一索引
-    # `uq_ai_jobs_active_index` 兜底。它与运行中的 extract 不互斥，所以
-    # 「抽取刚成功 → 立刻排索引」不会被自己的前置任务挡住。
+    # enqueue_exclusive（Q60/Q66）：`index` 与抽取族互为冲突，但排这条
+    # index 的抽取任务（job 自己）是**前置**而非对手 —— 它的业务写入已在
+    # 入队前全部提交，`ignore_job_ids` 把它从冲突检查里排除，衔接才不会被
+    # 自己人挡死。除此之外的同版本冲突（如管理员在索引在途时触发的
+    # reindex）会以 AiJobConflictError 被显式拒绝；同型在途则复用
+    # （reused=True，按"已在途"记原因）。并发竞态由部分唯一索引兜底。
     _, reused = ai_jobs.enqueue_exclusive(
         db,
         job_type="index",
         target_id=job.target_id,
         created_by=job.created_by,
+        ignore_job_ids=(job.id,),
     )
     if reused:
         return False, INDEX_ALREADY_QUEUED

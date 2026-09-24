@@ -348,6 +348,11 @@ def _dispatch(db: Session, token: McpAccessToken, body: dict[str, Any]) -> Respo
             # 还有漏网异常时的兜底 —— 调用者拿到 isError=true 的结构化结果，
             # 审计里留下一条 error，而不是一个没有审计记录的 HTTP 500。
             logger.exception("MCP 工具 %s 执行出现未预期异常", name)
+            # Q69/TA-AI-05：工具查询若触发了 PostgreSQL 的 SQL 错误，当前事务
+            # 已进入 aborted 状态 —— 不先回滚的话，随后的审计 INSERT/commit
+            # 也会跟着失败，兜底就名存实亡。回滚丢弃的是失败事务的残留，
+            # 不影响已提交的数据。
+            db.rollback()
             outcome = {
                 "isError": True,
                 "payload": {
@@ -362,17 +367,27 @@ def _dispatch(db: Session, token: McpAccessToken, body: dict[str, Any]) -> Respo
         if outcome["isError"]:
             # 业务失败（含 scope 拒绝）以 MCP 约定的 isError=true 正常返回。
             payload = {**payload, "isError": True}
-        ai_mcp_tokens.record_audit(
-            db,
-            token_prefix=token.token_prefix,
-            token_id=token.id,
-            tool=str(name),
-            status="error" if outcome["isError"] else "ok",
-            duration_ms=duration_ms,
-            result_count=_count_results(str(name), payload),
-            resource_id=_tool_resource_id(str(name), arguments),
-        )
-        ai_mcp_tokens.touch_last_used(db, token)
+        try:
+            ai_mcp_tokens.record_audit(
+                db,
+                token_prefix=token.token_prefix,
+                token_id=token.id,
+                tool=str(name),
+                status="error" if outcome["isError"] else "ok",
+                duration_ms=duration_ms,
+                result_count=_count_results(str(name), payload),
+                resource_id=_tool_resource_id(str(name), arguments),
+            )
+            ai_mcp_tokens.touch_last_used(db, token)
+        except Exception:  # noqa: BLE001 - 审计失败不吞调用结果（Q69/TA-AI-05）
+            # 连接级故障时审计落不了库：结构化结果照常返回给调用者，
+            # 这里留下明确的"不可审计"运维日志，而不是把 500 冒上去。
+            logger.error(
+                "MCP 工具 %s 的审计写入失败（连接可能不可用），结果仍返回给调用者",
+                name,
+                exc_info=True,
+            )
+            db.rollback()
         return _json_response(
             _result(request_id, _tool_text_result(payload)),
         )
@@ -403,6 +418,33 @@ _REQUEST = "request"
 #: 解析不出方法名时的审计占位。固定字符串 —— 未认证请求体里的内容不可信。
 _UNKNOWN_METHOD_PLACEHOLDER = "(unparsed)"
 
+#: Q68/TA-AI-04：鉴权失败路径的审计只可能记录这些**协议方法名**。
+#: 未认证请求体里的其他任何字符串（含恶意构造的 method）一律落占位符 ——
+#: 截断存储不是匿名化：`record_audit()` 会原样保存 `tool[:50]`，等于给了
+#: 匿名调用者一条往审计表写自选内容的通道。白名单里的名字不含请求可控部分，
+#: 落库是安全的。
+_KNOWN_PROTOCOL_METHODS = frozenset(
+    {"initialize", "ping", "tools/list", "tools/call"}
+)
+
+
+def _best_effort_method(raw: bytes) -> str:
+    """鉴权失败时审计里的 `tool` 字段取什么。
+
+    只认**白名单内的协议方法名**：解析失败、形状不对、或 method 是任何
+    其他字符串，都给固定占位。宁可少记，也绝不能把未认证请求体里的
+    任意字符串当成工具名写进审计表（Q68/TA-AI-04）。
+    """
+
+    try:
+        body: Any = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return _UNKNOWN_METHOD_PLACEHOLDER
+    method = body.get("method") if isinstance(body, dict) else None
+    if isinstance(method, str) and method in _KNOWN_PROTOCOL_METHODS:
+        return method
+    return _UNKNOWN_METHOD_PLACEHOLDER
+
 
 def _classify_body(raw: bytes) -> tuple[str, dict[str, Any] | None]:
     """协议入口的**纯函数**分类：解析错误 / 通知 / 非法请求 / 正常请求。
@@ -425,23 +467,6 @@ def _classify_body(raw: bytes) -> tuple[str, dict[str, Any] | None]:
     if body.get("jsonrpc") != "2.0" or not body.get("method"):
         return _INVALID, body
     return _REQUEST, body
-
-
-def _best_effort_method(raw: bytes) -> str:
-    """鉴权失败时审计里的 `tool` 字段取什么。
-
-    只做**尽力而为**的解析：解析失败或形状不对就给固定占位。宁可少记，
-    也不能把未认证请求体里的任意字符串当成工具名写进审计表
-    （那等于给了未认证的人一条往审计里写内容的通道）。
-    """
-
-    try:
-        body: Any = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return _UNKNOWN_METHOD_PLACEHOLDER
-    if isinstance(body, dict) and isinstance(body.get("method"), str):
-        return body["method"][:50]
-    return _UNKNOWN_METHOD_PLACEHOLDER
 
 
 def _handle_payload(db: Session, bearer: str | None, raw: bytes) -> Response:

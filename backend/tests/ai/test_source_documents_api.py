@@ -29,8 +29,9 @@ from app.models.source_chunk import SourceChunk
 from app.models.source_document import SourceDocument, SourceDocumentVersion
 from app.schemas.source_document import BankSourceVersionEntry, BankSourceVersionsUpdate
 from app.services import source_documents as sources
-from app.services.ai_jobs import claim_next, execute_claimed
+from app.services.ai_jobs import claim_next, enqueue, execute_claimed
 from app.services.source_storage import SourceStorageError
+from app.services.upload_limits import UploadValidationError
 from tests.ai.fixtures import (
     FakeAdmin,
     build_docx,
@@ -172,6 +173,30 @@ class UploadEndpointTests(_ApiTestCase):
                 self._upload("讲义.pdf", PDF_TWO_PAGES)
         self.assertEqual(ctx.exception.status_code, failure.status_code)
         # 模拟请求收束（FastAPI 的 get_db 在异常路径上回滚）之后再清点。
+        self.db.rollback()
+        self._assert_nothing_persisted()
+
+    def test_a_race_loser_in_new_document_creation_gets_a_structured_422(self) -> None:
+        """Q67/TA-AI-03：并发新建的竞争失败必须转成结构化 422，而不是 500。
+
+        前置查重（`assert_content_unowned`）是快路径，覆盖不了并发 —— 竞争
+        发生在它之后时，`create_document_with_version()` 抛的是
+        `UploadValidationError`。旧代码的第二段 `try` 只捕 `SourceStorageError`，
+        输家拿到未处理异常/500，AC-AI-07 的错误契约缺了最后一块。这里用
+        打桩模拟"查重通过、唯一约束裁决时输掉"的时序。
+        """
+
+        failure = UploadValidationError(
+            "SOURCE_CONTENT_ALREADY_EXISTS",
+            "该内容已属于其他资料",
+            context={"existing_document_id": 3, "existing_version_id": 4},
+        )
+        with patch.object(sources, "create_document_with_version", side_effect=failure):
+            payload = self._expect_http(
+                422, "SOURCE_CONTENT_ALREADY_EXISTS", self._upload, "讲义.pdf", PDF_TWO_PAGES
+            )
+        self.assertEqual(payload["context"]["existing_document_id"], 3)
+        # 数据库侧零孤儿由同事务保证（Q61，见真库用例）；这里断言异常没有半路漏掉。
         self.db.rollback()
         self._assert_nothing_persisted()
 
@@ -443,6 +468,47 @@ class ProcessEndpointTests(_ApiTestCase):
             ),
             1,
             "同一版本在库里只能有一条在途任务",
+        )
+
+    def test_reindex_while_an_index_is_inflight_is_a_409(self) -> None:
+        """Q66/TA-AI-02：index 在途时触发 reindex 必须是**明确的 409**。
+
+        旧冲突组模型允许两者并存（分属两组），可它们改写的是同一版本的
+        chunk / 向量 / 状态 —— 两个 worker 会拿着不同的数据快照交错写。
+        复用也不行（index ≠ reindex，张冠李戴），只能显式拒绝。
+        """
+
+        uploaded = self._upload("讲义.pdf", PDF_TWO_PAGES)
+        # 先把上传自动排的 extract 跑成终态：在途的 extract 会被 reindex
+        # **复用**（同义请求），冲突检查根本轮不到 —— 这条用例要隔离验的
+        # 是「index 在途 → 拒绝」本身。
+        self._process(uploaded.version.id)
+        # 手工排一条在途 index（生产里它来自 worker 的交接）。
+        enqueue(self.db, job_type="index", target_id=uploaded.version.id, created_by=ADMIN.id)
+
+        payload = self._expect_http(
+            409, "AI_JOB_CONFLICT", api.reindex_source_version,
+            version_id=uploaded.version.id, db=self.db, admin=ADMIN,
+        )
+        self.assertEqual(payload["context"]["conflicting_job_type"], "index")
+        self.assertEqual(payload["context"]["requested_job_type"], "reindex")
+
+        # 同理：index 在途时连 process（extract）也进不去。
+        payload = self._expect_http(
+            409, "AI_JOB_CONFLICT", api.process_source_version,
+            version_id=uploaded.version.id, db=self.db, admin=ADMIN,
+        )
+        self.assertEqual(payload["context"]["conflicting_job_type"], "index")
+        # 库里仍然只有那一条在途任务，没有被并入或重复排队。
+        self.assertEqual(
+            int(
+                self.db.query(func.count(AiJob.id))
+                .filter(AiJob.target_id == uploaded.version.id)
+                .filter(AiJob.status.in_(("queued", "running")))
+                .scalar()
+                or 0
+            ),
+            1,
         )
 
     def test_material_without_text_is_decided_by_the_worker(self) -> None:

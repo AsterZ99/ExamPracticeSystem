@@ -25,12 +25,21 @@ import hashlib
 import os
 import threading
 import unittest
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest import mock
 
 from sqlalchemy import NullPool, create_engine, text
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
+from app.core.time import now_utc
+from app.models.ai_job import AiJob
+
 from app.models.source_document import SourceDocument
 from app.services import source_documents as sources
+from app.services.ai_jobs import LeaseLostError, claim_next, enqueue, execute_claimed
+from app.services.source_documents import process_extract
 from app.services.upload_limits import UploadValidationError
 
 from .fixtures import build_pdf
@@ -474,6 +483,95 @@ class SchemaAndCleanupTests(_LiveBase):
                 {"id": document_id},
             ).scalar_one()
         self.assertEqual((int(documents), int(versions)), (0, 0))
+
+
+@unittest.skipUnless(os.getenv(AI_TEST_DATABASE_URL_ENV), SKIP_REASON)
+class ExtractLeaseLiveTests(_LiveBase):
+    """Q65/TA-AI-01：失租旧 worker 的**业务写入**在真库上必须被拒。
+
+    为什么必须在真库上跑：Q59 的条件更新只锁住了 ai_jobs 行；「旧 worker
+    恢复后改写 chunk 与版本状态」这条缺陷的裁决者是**业务行本身** ——
+    租约核验（`assert_leased` 的 SELECT）与业务写入要落在同一条真实连接的
+    事务语义里才作数。
+    """
+
+    def _create(self, marker: str, title: str) -> tuple[int, int, bool]:
+        """新建资料 + 首版本（与 AtomicDocumentCreationTests 同一入口）。"""
+
+        with Session(self.engine) as db:
+            document, ingest = sources.create_document_with_version(
+                db,
+                title=title,
+                filename=f"{marker}.pdf",
+                raw=self.pdf(marker),
+                declared_content_type="application/pdf",
+                storage_root=str(self.root),
+            )
+            return int(document.id), int(ingest.version.id), bool(ingest.reused)
+
+    def test_an_old_worker_cannot_write_business_rows_after_a_reclaim(self) -> None:
+        document_id, version_id, _reused = self._create("lease probe", "租约验证资料")
+        self.document_ids.append(document_id)
+
+        # worker A 领取（拿到 token T1）。
+        with Session(self.engine) as db:
+            enqueue(db, job_type="extract", target_id=version_id)
+            claimed = claim_next(db, worker_id="worker-a")
+            assert claimed is not None
+            job_id = int(claimed.id)
+            stale_token = claimed.claim_token
+
+        # worker A 掉线：心跳过期，worker B 接管（token 换成 T2）。
+        later = now_utc() + timedelta(seconds=300 + 30)
+        with Session(self.engine) as db:
+            taken = claim_next(db, worker_id="worker-b", now=later)
+            assert taken is not None and taken.claim_token != stale_token
+
+        # worker A 恢复，带着旧 token 跑任务体：必须在第一个业务事务边界中止。
+        stale_job = SimpleNamespace(
+            id=job_id,
+            target_id=version_id,
+            claim_token=stale_token,
+            total_units=0,
+            completed_units=0,
+            failed_units=0,
+        )
+        with mock.patch.object(settings, "SOURCE_STORAGE_ROOT", str(self.root)):
+            with Session(self.engine) as db:
+                with self.assertRaises(LeaseLostError):
+                    process_extract(db, stale_job)
+
+        # 版本状态与 chunk 分毫未动 —— 任务行的 finish 被拒撤销不了业务写入，
+        # 所以唯一的防线就是业务写入前的那次核验。
+        with self.engine.begin() as connection:
+            status = connection.execute(
+                text("SELECT status FROM source_document_versions WHERE id = :id"),
+                {"id": version_id},
+            ).scalar_one()
+            chunks = connection.execute(
+                text("SELECT count(*) FROM source_chunks WHERE source_version_id = :id"),
+                {"id": version_id},
+            ).scalar_one()
+        self.assertEqual(status, "uploaded", "旧 worker 不得改写版本状态")
+        self.assertEqual(int(chunks), 0, "旧 worker 不得写入任何 chunk")
+
+        # 接管者（当前租约在握）照常把活干完：状态 ready、chunk 落库。
+        with mock.patch.object(settings, "SOURCE_STORAGE_ROOT", str(self.root)):
+            with Session(self.engine) as db:
+                row = db.get(AiJob, job_id)
+                finished = execute_claimed(db, row, process_extract)
+                self.assertEqual(finished.status, "succeeded")
+        with self.engine.begin() as connection:
+            status = connection.execute(
+                text("SELECT status FROM source_document_versions WHERE id = :id"),
+                {"id": version_id},
+            ).scalar_one()
+            chunks = connection.execute(
+                text("SELECT count(*) FROM source_chunks WHERE source_version_id = :id"),
+                {"id": version_id},
+            ).scalar_one()
+        self.assertEqual(status, "ready")
+        self.assertGreater(int(chunks), 0)
 
 
 if __name__ == "__main__":  # pragma: no cover - manual invocation

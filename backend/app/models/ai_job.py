@@ -8,9 +8,13 @@
 - worker 用 `SELECT … FOR UPDATE SKIP LOCKED` 逐条领取，同一 job 只会被一个 worker 拿到；
 - 每次领取都分配**不可复用的 `claim_token`**（Q59/RA-AI-01）：心跳、进度、收尾都带
   这个 token 条件更新，旧领取者在任务被回收重领后**更新 0 行**，写不进任何东西；
-- 同一目标上**同冲突组**的任务至多一条在途（Q60/RA-AI-02）：由部分唯一索引
-  `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index` 在数据库层兜底，
-  入队侧先查后插只是让冲突变成"复用"；
+- 同一目标上的在途任务按**复用 / 冲突**两类关系管理（Q60/Q66）：
+  `extract` 与 `reindex` 互为**同义请求**（在途时复用，不排第二条）；
+  `index` 同型去重；而**任何**针对同一版本的 `index` 与抽取类任务都**互为冲突**
+  —— 它们会交错改写同一版本的 chunk / 向量 / 状态（Q66/TA-AI-02）。
+  数据库层由部分唯一索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index`
+  兜底同型与同族去重；跨族冲突（reindex×index）在应用层拒绝并在执行时串行化，
+  见 `enqueue_exclusive()` 与 `process_index()` 的忙碌守卫。
 - 每条任务**独立事务**，单条失败不得终止整个 worker 轮次；
 - 进度是服务端的真实计数（`completed_units` / `failed_units`），前端不得造假增长。
 """
@@ -35,22 +39,38 @@ from app.core.database import Base
 #: 任务类型。目标恒为资料版本 ID。
 AI_JOB_TYPES = ("extract", "index", "reindex")
 
-#: Q60/RA-AI-02 的**冲突组**：同组任务对同一目标互斥（同一时刻至多一条在途），
-#: 异组不互斥。`extract` 与 `reindex` 都会重写版本的 chunk 与状态，必须互斥；
-#: `index` 只写向量，而且 worker 的「抽取成功 → 排索引」衔接发生在 extract 仍
-#: `running` 的时候 —— 若把 index 也放进同一组，衔接就会被自己人挡死。
-AI_JOB_CONFLICT_GROUPS: tuple[frozenset[str], ...] = (
-    frozenset({"extract", "reindex"}),
-    frozenset({"index"}),
-)
+#: Q60/Q66 的任务类型关系模型。
+#: `extract` 与 `reindex` 是**同义请求**（都重写版本的 chunk 与状态）：
+#: 对同一目标，一者在途时另一者**复用**在途任务，而不是并列第二条。
+AI_JOB_EXTRACT_FAMILY: frozenset[str] = frozenset({"extract", "reindex"})
 
 
-def conflict_group(job_type: str) -> frozenset[str]:
-    """返回一个任务类型的冲突组；未知类型自成一组（保守互斥）。"""
+def reuse_types(job_type: str) -> frozenset[str]:
+    """入队时可以**复用**其在途实例的任务类型集合（Q60/RA-AI-02）。
 
-    for group in AI_JOB_CONFLICT_GROUPS:
-        if job_type in group:
-            return group
+    抽取族成员互相复用（管理员连点 process/reindex 的正确结果就是拿到同一条）；
+    其余类型只复用同型。
+    """
+
+    if job_type in AI_JOB_EXTRACT_FAMILY:
+        return AI_JOB_EXTRACT_FAMILY
+    return frozenset({job_type})
+
+
+def conflicting_types(job_type: str) -> frozenset[str]:
+    """入队时**必须不存在在途实例**的任务类型集合（Q66/TA-AI-02）。
+
+    `index` 读 chunk、写向量并改写版本状态，与重写 chunk 的抽取类任务并行
+    会拿到不同数据快照 —— 所以 index 与抽取族互为硬冲突。唯一例外是
+    worker 的「抽取成功 → 排索引」衔接：那个在途抽取任务就是**排这条
+    index 的本人**，它的业务写入已全部提交，由 `enqueue_exclusive()` 的
+    `ignore_job_ids` 参数放行（见该函数）。
+    """
+
+    if job_type in AI_JOB_EXTRACT_FAMILY:
+        return frozenset({"index"})
+    if job_type == "index":
+        return AI_JOB_EXTRACT_FAMILY
     return frozenset({job_type})
 
 #: 任务状态机（§5.6）。
@@ -101,9 +121,13 @@ class AiJob(Base):
         # 领取查询固定按 (status, created_at) 过滤并排序。
         Index("ix_ai_jobs_queue", "status", "created_at"),
         Index("ix_ai_jobs_target", "job_type", "target_id"),
-        # Q60/RA-AI-02：同组任务对同一目标至多一条**在途**（queued/running），
-        # 终态行不占坑。冲突组见 AI_JOB_CONFLICT_GROUPS：{extract, reindex} 一组
-        # （都重写 chunk），index 单独一组（自身去重，但不挡抽取→索引衔接）。
+        # Q60/Q66：同型与同族任务对同一目标至多一条**在途**（queued/running），
+        # 终态行不占坑。复用/冲突关系见 reuse_types()/conflicting_types()：
+        # {extract, reindex} 同族去重（都重写 chunk），index 自身去重。
+        # index 与抽取族的跨族冲突在应用层拒绝（enqueue_exclusive）并在
+        # 执行时串行化（process_index 的忙碌守卫），因为「抽取成功后排索引」
+        # 的合法交接要求两者允许短暂并存。PostgreSQL 与 SQLite 都支持部分索引；
+        # 不支持方言语法的库由「先查后插」在应用层兜底。
         # PostgreSQL 与 SQLite 都支持部分索引；不支持方言语法的库由
         # `ai_jobs.enqueue_exclusive()` 的「先查后插」在应用层兜底。
         Index(

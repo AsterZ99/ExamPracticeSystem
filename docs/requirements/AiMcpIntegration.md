@@ -994,9 +994,17 @@ AC-AI-02～08 通过；AC-AI-15～19 有自动化测试；AC-AI-09～13 代码�
 > 新发现 Q59～Q64 涉及任务/上传并发、MCP 协议入口与 AC-AI-05 判据。
 > 结论和整改顺序见 [AiFoundationReauditReport.md](AiFoundationReauditReport.md)；生产开关继续关闭。
 
+> 2026-09-24 第三轮静态审计：Q59～Q64 的指定整改已有实现；
+> 新发现 Q65～Q69，结论及证据见 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md)。
+> 任务业务写入与 MCP 审计边界未完成复验，生产开关保持关闭。
+
 ## 20. 变更记录
 
 ### 2026-09-24
+
++- **Q65～Q69 整改落地**：业务写入纳入租约（`assert_leased()` + `LeaseLostError`，`process_extract`/`process_index` 每个业务事务边界前核验，向量逐批检查）；任务冲突模型改为「复用/冲突」—— index 与抽取族互为硬冲突（`AiJobConflictError` → 409 `AI_JOB_CONFLICT`），「抽取成功 → 排索引」交接由 `ignore_job_ids` 豁免，`process_index` 加执行层忙碌守卫（`AI_JOB_VERSION_BUSY` 让位重试）；上传竞争失败转结构化 422；匿名 MCP 审计白名单化（协议方法名之外一律 `(unparsed)`）；工具 SQL 异常先回滚再审计、审计不可落库记运维日志。证据见 [`AiFoundationProgress.md`](AiFoundationProgress.md) §3.20。
++
+ - 第三轮静态审计复核整改提交 `c359979`，新增 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md)，登记 Q65～Q69；本轮未运行测试或连接业务数据库。
 
 - 第二轮静态审计复核 `36bb039`，新增 [AiFoundationReauditReport.md](AiFoundationReauditReport.md)，登记 Q59～Q64；本轮未运行测试或连接业务数据库。
 - **Q59～Q64 整改落地（与迁移 `036` 同提交）**：任务领取加 `claim_token` 租约（Q59）；同冲突组任务对同一版本至多一条在途 —— `enqueue_exclusive()` + 部分唯一索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index`（Q60）；资料创建与版本登记同事务（Q61）；`/mcp` 鉴权提前到协议分类之前、畸形 `params`/`bank_id` 结构化拒绝并补审计（Q62/Q63）；AC-AI-05 判据拆分修订（Q64，§16.2）。

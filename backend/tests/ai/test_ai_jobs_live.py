@@ -28,6 +28,7 @@ from app.models.ai_job import AiJob
 from app.services.ai_jobs import (
     HEARTBEAT_STALE_SECONDS,
     UNEXPECTED_ERROR_CODE,
+    AiJobConflictError,
     JobOutcome,
     claim_next,
     enqueue,
@@ -356,6 +357,56 @@ class AiJobQueueLiveTests(unittest.TestCase):
             [False, True],
             "必须恰好一条新建、一条复用",
         )
+
+    # ------------------------------------------------------------------ 跨型冲突（Q66/TA-AI-02）
+    def test_reindex_on_an_inflight_index_conflicts_on_real_db(self) -> None:
+        """index 在途（另一个连接持有）时触发 reindex：真库上必须显式冲突。
+
+        旧冲突组模型允许两者并存 —— 可它们改写的是同一版本的 chunk / 向量 /
+        状态，两个 worker 会各拿各的数据快照交错写。审计（第三轮 Q66）点名
+        的就是这条；复用是张冠李戴，唯一正确的答案是拒绝。
+        """
+
+        with Session(self.engine) as db:
+            job, reused = enqueue_exclusive(db, job_type="index", target_id=120)
+            self.assertFalse(reused)
+            index_job_id = int(job.id)
+        with Session(self.engine) as db:
+            claimed = claim_next(db, worker_id="index-worker")
+            assert claimed is not None and claimed.id == index_job_id
+
+        with Session(self.engine) as db:
+            with self.assertRaises(AiJobConflictError) as ctx:
+                enqueue_exclusive(db, job_type="reindex", target_id=120)
+            self.assertEqual(ctx.exception.conflicting.id, index_job_id)
+
+    def test_handoff_index_enqueue_survives_the_running_family_job(self) -> None:
+        """「抽取成功 → 排索引」衔接：排这条 index 的抽取任务自己对同一版本
+        仍是 running —— 它是前置不是对手，`ignore_job_ids` 必须放行。"""
+
+        with Session(self.engine) as db:
+            job, _ = enqueue_exclusive(db, job_type="extract", target_id=121)
+            extract_id = int(job.id)
+        with Session(self.engine) as db:
+            claimed = claim_next(db, worker_id="extract-worker")
+            assert claimed is not None and claimed.id == extract_id
+
+        # 对照：不排除前置自身时，index 入队必须被冲突拒绝（此刻还没有 index 在途，
+        # 复用轮不到 —— 冲突检查真的在挡）。
+        with Session(self.engine) as db:
+            with self.assertRaises(AiJobConflictError):
+                enqueue_exclusive(db, job_type="index", target_id=121)
+
+        # 排除前置自身后：同一入队真的排出 index（守卫放行了衔接）。
+        with Session(self.engine) as db:
+            job, reused = enqueue_exclusive(
+                db,
+                job_type="index",
+                target_id=121,
+                ignore_job_ids=(extract_id,),
+            )
+            self.assertFalse(reused, "排除前置自身后应当真的排出 index")
+            self.assertEqual(job.job_type, "index")
 
 
 @unittest.skipUnless(os.getenv(AI_TEST_DATABASE_URL_ENV), SKIP_REASON)

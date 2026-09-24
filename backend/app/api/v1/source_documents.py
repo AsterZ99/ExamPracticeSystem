@@ -48,7 +48,7 @@ from app.schemas.source_document import (
     SourceVersionProcessResult,
 )
 from app.services import source_documents as sources
-from app.services.ai_jobs import enqueue_exclusive
+from app.services.ai_jobs import AiJobConflictError, enqueue_exclusive
 from app.services.source_extract import probe_source_structure
 from app.services.source_storage import (
     SourceLimits,
@@ -254,6 +254,12 @@ def upload_source_document(
         )
     except SourceStorageError as exc:
         raise source_storage_http_exception(exc) from exc
+    except UploadValidationError as exc:
+        # Q67/TA-AI-03：并发新建的竞争失败发生在前置查重**之后** —— 服务层
+        # 抛的 `SOURCE_CONTENT_ALREADY_EXISTS` / `SOURCE_VERSION_CONFLICT`
+        # 必须在这里转成结构化 422，否则输家拿到的是未审计的 500。
+        # 数据库侧已由同事务保证零孤儿，这里补齐的是 HTTP 错误契约。
+        raise upload_http_exception(exc) from exc
 
     version = ingest.version
     return SourceDocumentUploadResult(
@@ -374,16 +380,33 @@ def _preflight_and_queue(
     except SourceStorageError as exc:
         raise source_storage_http_exception(exc) from exc
 
-    job, reused = enqueue_exclusive(
-        db,
-        job_type=job_type,
-        target_id=version.id,
-        created_by=admin.id,
-        # 入队决策与检查在同一个对版本行持锁的事务里（Q60/RA-AI-02）：
-        # 两名管理员连点 process/reindex，后到者会复用先到者的任务，
-        # 而不是排出第二条、让两个 worker 同时写同一版本。
-        lock=sources.lock_version_row,
-    )
+    try:
+        job, reused = enqueue_exclusive(
+            db,
+            job_type=job_type,
+            target_id=version.id,
+            created_by=admin.id,
+            # 入队决策与检查在同一个对版本行持锁的事务里（Q60/RA-AI-02）：
+            # 两名管理员连点 process/reindex，后到者会复用先到者的任务，
+            # 而不是排出第二条、让两个 worker 同时写同一版本。
+            lock=sources.lock_version_row,
+        )
+    except AiJobConflictError as exc:
+        # Q66/TA-AI-02：在途任务是**另一件事**（如 index 在跑时触发 reindex），
+        # 复用会张冠李戴，只能显式拒绝 —— 给管理员一个可操作的 409，
+        # 而不是让两个 worker 交错改写同一版本的 chunk / 向量 / 状态。
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "AI_JOB_CONFLICT",
+                "message": str(exc),
+                "context": {
+                    "requested_job_type": exc.job_type,
+                    "conflicting_job_id": exc.conflicting.id,
+                    "conflicting_job_type": exc.conflicting.job_type,
+                },
+            },
+        ) from exc
     return SourceVersionProcessResult(
         version=SourceDocumentVersionOut.model_validate(version),
         job=AiJobOut.model_validate(job),

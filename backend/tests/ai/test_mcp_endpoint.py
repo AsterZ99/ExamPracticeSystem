@@ -342,6 +342,41 @@ class PayloadEntryTests(unittest.TestCase):
             self.assertEqual(event.status, "denied")
             self.assertEqual(event.tool, mcp_module._UNKNOWN_METHOD_PLACEHOLDER)
 
+    def test_an_anonymous_method_string_never_reaches_the_audit(self) -> None:
+        """Q68/TA-AI-04：未认证请求体里的任意 method 字符串不得写入审计。
+
+        旧实现把 method 截断成前 50 字符直接入库 —— 截断不是匿名化，等于给了
+        匿名调用者一条往审计表写自选内容的通道。现在只有白名单内的协议方法名
+        可以落库，其余一律固定占位。
+        """
+
+        sentinel = "SECRET-TOKEN-FRAGMENT/method"
+        raw = json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": sentinel, "params": {}}
+        ).encode()
+        with sqlite_session() as db:
+            response = mcp_module._handle_payload(db, None, raw)
+            self.assertEqual(response.status_code, 401)
+            event = db.query(McpAuditEvent).one()
+            self.assertEqual(event.status, "denied")
+            self.assertEqual(
+                event.tool, mcp_module._UNKNOWN_METHOD_PLACEHOLDER, "占位符之外一律不落库"
+            )
+            # 整张审计表里都找不到调用者自选的字符串。
+            tools = [row.tool for row in db.query(McpAuditEvent).all()]
+            self.assertTrue(
+                all(sentinel not in tool for tool in tools), tools,
+            )
+
+    def test_an_anonymous_whitelisted_method_name_is_kept(self) -> None:
+        """白名单内的协议方法名不含请求可控部分，落库是安全且有用的。"""
+
+        raw = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call"}).encode()
+        with sqlite_session() as db:
+            response = mcp_module._handle_payload(db, None, raw)
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(db.query(McpAuditEvent).one().tool, "tools/call")
+
     def test_an_authenticated_notification_is_still_202(self) -> None:
         raw = b'{"jsonrpc":"2.0","method":"notifications/initialized"}'
         with sqlite_session() as db:

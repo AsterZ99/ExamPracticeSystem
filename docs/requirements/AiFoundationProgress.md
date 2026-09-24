@@ -9,6 +9,7 @@
 > - 施工分支：`feature/ai-foundation`（自 `main@f6b47cd` 切出；本轮之前的提交是 `548dda9`）
 > - 施工基线：`AiMcpIntegration.md`（本文件只记录**实际做了什么、实测到什么**）
 > - 2026-09-24 第二轮审计见 [AiFoundationReauditReport.md](AiFoundationReauditReport.md)：Q59～Q64 待处理；上轮整改的典型路径已落地，完整并发与协议边界仍需复核
+> - 2026-09-24 第三轮审计见 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md)：Q65～Q69 待处理；Q59/Q60/Q61/Q63 的指定整改不等于完整运行边界通过（**Q65～Q69 已于同日整改落地，见 §3.20**）
 > - 最后更新：2026-09-24
 
 ---
@@ -623,6 +624,58 @@ Q51～Q58 的指定整改在代码中可见；新发现 Q59～Q64 已登记于
 | ruff（门禁口径）+ compileall | 全绿 |
 | 前端 vue-tsc / Vitest / build | rc 0 / **89 passed** / 成功 |
 
+### 3.19 第三轮静态审计（2026-09-24，`c359979`）
+
+对 Q59～Q64 整改提交的复核见 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md)。
+任务行租约、抽取同组互斥、原子建档、MCP 鉴权前移和 AC-AI-05 文档修订均有实现；
+新发现 Q65～Q69，已登记于 [FutureImprovements.md](FutureImprovements.md)：业务写入未受租约约束、
+index/reindex 跨组并发、并发新建资料的 HTTP 异常未转换、匿名 method 写入审计，
+以及 SQL 异常后同会话审计可能失败。AC-AI-07/08 与 MCP 审计的完整验收需按新报告复核。§4 中相关 AC 的历史“✅”
+仅反映当时已运行的用例，本节是对其尚未覆盖边界的最新审计判定。
+
+本轮未重跑测试、迁移或容器，提交中记录的绿色结果属于历史施工证据。
+
+### 3.20 第三轮审计整改落地（2026-09-24，Q65～Q69）
+
+按 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md) §5 的顺序处理，五项整改如下：
+
+1. **Q65 业务写入纳入租约**（TA-AI-01）：新 `ai_jobs.assert_leased()`（同事务核验 `claim_token` + `running`）与
+   `LeaseLostError`；`process_extract()` 四处、`process_index()` 四处（含 `index_chunks` 新增 `lease_check`
+   **逐批**回调）业务事务边界前核验，失租即中止；`execute_claimed()` 捕获后回滚并不收尾。任务体入口快照
+   token（identity-map：回滚后 ORM 重读会拿到新认领方的 token）。
+2. **Q66 冲突模型改为「复用/冲突」两类关系**（TA-AI-02）：抽取族 `{extract, reindex}` 互为同义请求（在途复用，
+   同 Q60）；`index` 与抽取族互为**硬冲突**——`conflicting_types()` + `enqueue_exclusive()` 抛新异常
+   `AiJobConflictError`，API 翻译为结构化 409 `AI_JOB_CONFLICT`。复用对 index↔reindex 是张冠李戴，
+   显式拒绝是唯一正确答案。**交接豁免**：`enqueue_exclusive()` 新增 `ignore_job_ids`，排 index 的抽取任务
+   自己还在 running、是前置不是对手（业务写入已全部提交），必须从冲突检查排除——Q60 首版「一刀切互斥
+   自阻塞」的镜像坑。**执行层忙碌守卫**：`process_index()` 开跑时同版本有在途抽取族任务且版本状态 ≠
+   `ready` → `AI_JOB_VERSION_BUSY` 带码重试让位（入队层之后的第一道执行串行化；交接窗口内版本恰为
+   ready，不受影响）。数据库无新迁移：跨型冲突在应用层拒绝（管理路径持版本行锁）+ 执行层守卫串行化。
+3. **Q67 上传竞争失败转结构化 422**（TA-AI-03）：`upload_source_document()` 第二段 `try` 补捕
+   `UploadValidationError` → `upload_http_exception()`；输家拿到 422 `SOURCE_CONTENT_ALREADY_EXISTS`
+   （含归属上下文），不再 500。
+4. **Q68 匿名审计白名单化**（TA-AI-04）：`_best_effort_method()` 只放行四个协议方法名
+   （initialize/ping/tools/list/tools/call），其余一律 `(unparsed)`——截断存储不是匿名化。
+5. **Q69 aborted 事务审计兜底**（TA-AI-05）：工具兜底路径先 `db.rollback()` 再审计；`record_audit()` /
+   `touch_last_used()` 加保护，审计不可落库时记「不可审计」运维日志并回滚，结构化结果照常返回。
+
+**门禁（WSL 侧；默认车道**不**注入隔离库）**
+
+| 项 | 结果 |
+|---|---|
+| pytest（默认） | **664 passed / 23 skipped / 189 subtests** |
+| pytest tests/ai（注入隔离库） | **420 passed / 0 skipped / 92 subtests**（含全部真库用例） |
+| unittest（discover） | **Ran 683 — OK (skipped=21)** |
+| ruff（`app tests ../scripts`）+ compileall | 全绿 |
+| `ai_migration_drill.sh` | **DRILL PASSED**（head `036`，判据 a/b/c/d 全过） |
+| 迁移车道（`014→head`、`023→head`） | **4 passed** |
+| 前端 vue-tsc / Vitest / build | rc 0 / **89 passed** / 成功 |
+
+与上一版基线（`583 / 84 / 152`、注入 `400 / 92`、`663 OK (82 skipped)`）的差值全部来自本轮新增用例；
+注：隔离库卷上残留的旧索引 `uq_ai_jobs_active_target`（Q60 首版一刀切设计的产物，卷未随迁移修订重置）
+在重置后消失——本轮真库证据全部取自重置后的干净卷。门禁日志归档
+`~/acceptance-archive/exam-system/2026-09-24-ai-third-audit-fix/`。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -633,19 +686,19 @@ Q51～Q58 的指定整改在代码中可见；新发现 Q59～Q64 已登记于
 | AC-AI-04 | 管理员上传合法 PDF/DOCX 后获得 document/version 和 job ID | **✅**：`test_source_documents_api.py::UploadEndpointTests` + 真库冒烟 §3.11 |
 | AC-AI-05 | 上传期结构错误（超限、伪造 MIME、损坏文件、ZIP 炸弹）返回结构化 413/422 且不落任何行；**无文本资料由 worker 在处理期判定**（Q64 修订后的口径，见 `AiMcpIntegration.md` §16.2） | **✅（按修订口径）**：上传期四类负路径逐条断言状态码 + `{code,message,context}` 且不落任何行（`_assert_nothing_persisted`）；无文本资料由 `test_source_documents_api.py::ProcessEndpointTests::test_material_without_text_is_decided_by_the_worker` 与 `test_ai_worker.py::test_failed_extract_does_not_queue_index` 验证 —— 上传/入队成功，worker 落成版本与任务同带的 `SOURCE_TEXT_NOT_FOUND` 结构化失败。旧台账把五类并成"同步 413/422"是实现 Q53 之前的表述 |
 | AC-AI-06 | PDF 页码、DOCX 段落/表格 locator 可从 chunk 追溯到原件 | **✅**：PDF 每页一块且**不跨页合并**；DOCX locator 含表格号与行列；`ChunkEndpointTests` 与 `test_source_extract.py` 双向覆盖 |
-| AC-AI-07 | 同哈希文件不重复保存；新版本不覆盖旧版本及历史引用 | **✅**：同哈希返回既有版本（`reused=True`）且只 1 行版本；新版本前进 `current_version_id` 而旧版本行与其 chunk 保持不变。⚠️ 实现口径见 `source_documents.py` 模块文档：`storage_key` 唯一 + 「同哈希不重复保存」联立 ⇒ 一份内容只对应一个版本行。**Q54 收紧边界**：复用只在**同一资料内**成立，跨资料一律 `SOURCE_CONTENT_ALREADY_EXISTS`（在创建资料**之前**拒绝，不留孤儿资料）；真库车道上同资料同内容仍幂等复用（§3.16） |
-| AC-AI-08 | 两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务 | **✅（Q59/Q60 补强后）**：真库用例 `test_ai_jobs_live.py` —— 两线程 Barrier 竞争只领取一次、`SKIP LOCKED` 直接验证、事务 aborted 后仍能收尾。**Q59 补租约**：每次领取发不可复用 `claim_token`，心跳/进度/收尾全带 token 条件更新，失联回收后旧 worker 恢复**写不进任何东西**（SQLite + 真库双车道验证）；**Q60 补在途互斥**：同一版本至多一条在途任务（应用层先查后插 + 行锁 + 部分唯一索引 `uq_ai_jobs_active_target` 三层），双连接并发入队实测恰好一新一复用 |
+| AC-AI-07 | 同哈希文件不重复保存；新版本不覆盖旧版本及历史引用 | **✅**：同哈希返回既有版本（`reused=True`）且只 1 行版本；新版本前进 `current_version_id` 而旧版本行与其 chunk 保持不变。⚠️ 实现口径见 `source_documents.py` 模块文档：`storage_key` 唯一 + 「同哈希不重复保存」联立 ⇒ 一份内容只对应一个版本行。**Q54 收紧边界**：复用只在**同一资料内**成立，跨资料一律 `SOURCE_CONTENT_ALREADY_EXISTS`（在创建资料**之前**拒绝，不留孤儿资料）；真库车道上同资料同内容仍幂等复用（§3.16）。**Q67 补 HTTP 契约**：并发新建的输家现在拿到结构化 422（含归属上下文）而不是 500，数据库零孤儿 + HTTP 错误契约双闭环 |
+| AC-AI-08 | 两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务 | **✅（Q59/Q60/Q65/Q66 补强后）**：真库用例 `test_ai_jobs_live.py` —— 两线程 Barrier 竞争只领取一次、`SKIP LOCKED` 直接验证、事务 aborted 后仍能收尾。**Q59 补租约**：每次领取发不可复用 `claim_token`，心跳/进度/收尾全带 token 条件更新；**Q65 补业务写入租约**（三轮审计）：`assert_leased()` 在每个业务事务边界核验，失租旧 worker 连 chunk/向量/版本状态都写不进（`ExtractLeaseLiveTests` 真库双连接）；**Q60/Q66 补在途互斥**：同型/同族在途复用 + 跨型冲突 409 + 执行层忙碌守卫三层（部分唯一索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index` 兜底），双连接并发入队实测恰好一新一复用 |
 | AC-AI-09 | llama.cpp 维度探针通过后才允许写索引，维度不符明确失败 | **实现与测试就绪，不可判通过**：探针、先探后写、`EMBEDDING_DIMENSION_MISMATCH` 均有自动化测试（§3.13），但真实服务的 base URL 与**实测**维度仍缺（§9.3），探针从未对过真服务 |
 | AC-AI-10 | 模型超时、断开、非法数值和数量不符均可重试且不产生半成品 ready 状态 | **自动化测试全绿**：`test_ai_embedding.py` 逐项断言重试语义（超时/半开连接/非有限值/数量不符可重试，4xx 不重试）；`test_ai_indexing.py` 断言中断后版本停在非 ready 且已完成批次保留；真服务重放待外部输入 |
 | AC-AI-11 | keyword、semantic、hybrid 均只能返回题库绑定版本 | **测试绿（含真库车道）**：`test_ai_search_live.py` 实测 90201 绝不进 BANK_A、快照交集同样作用于向量腿；MCP 侧的调用口径属 P3/P4 |
 | AC-AI-12 | Embedding 不可用时 keyword 可用并返回 `degraded=true` | **测试绿**：hybrid 降级带原因码；semantic 明确抛错、不静默变 keyword（不对称性已文档化并断言）；生产开关仍 `false` |
 | AC-AI-13 | 更换 profile 可重建并原子切换，旧索引在验收前保留 | **测试绿（含真库）**：`activate_profile` 先清后设 + 部分唯一索引兜底；切换后旧 profile 的向量行实测仍在（SQLite 与真库双车道断言）。**Q57 增加启用闸门**：目标 profile 必须对每个可检索版本的**全部**当前 chunk 都有向量且 `text_hash` 与当前模板一致，否则 `EMBEDDING_PROFILE_INCOMPLETE` 拒绝启用 —— §5.5 的「重建 → 验收 → 切换」顺序由此被机制强制（§3.16） |
 | AC-AI-14 | 10,000 资料 / ≥100,000 chunks 上数据库检索 P95 < 500ms 并记录端到端延迟 | **未执行**：索引与检索机制就绪（§3.13），容量数据集与基线测量未做 —— 需要批量灌数工具与代表性数据 |
-| AC-AI-15 | 无令牌、错误 scope、过期或撤销令牌访问 MCP 均被拒绝 | **测试绿（SQLite + 真库双车道；Q62 收口后）**：四种 reason（`MALFORMED`/`UNKNOWN`/`REVOKED`/`EXPIRED`）+ `SCOPE_NOT_ALLOWED`；闸门 503；审计记 `denied`。**Q62 收口**：鉴权提前到**一切协议分类之前** —— 无令牌的 `notifications/initialized`、非法 JSON、非法 JSON-RPC 现在都是 401 + 匿名 `denied` 审计，不再存在拿到 202/400 的旁路 |
+| AC-AI-15 | 无令牌、错误 scope、过期或撤销令牌访问 MCP 均被拒绝 | **测试绿（SQLite + 真库双车道；Q62 收口后）**：四种 reason（`MALFORMED`/`UNKNOWN`/`REVOKED`/`EXPIRED`）+ `SCOPE_NOT_ALLOWED`；闸门 503；审计记 `denied`。**Q62 收口**：鉴权提前到**一切协议分类之前** —— 无令牌的 `notifications/initialized`、非法 JSON、非法 JSON-RPC 现在都是 401 + 匿名 `denied` 审计，不再存在拿到 202/400 的旁路。**Q68 收紧匿名审计内容**：未认证路径的审计 `tool` 只可能是白名单协议方法名或 `(unparsed)`，匿名调用者不再有往审计表写自选内容的通道 |
 | AC-AI-16 | 题库重名时 `resolve_bank` 返回 ambiguous，不自动选择 | **测试绿**：重名返回 `ambiguous` + 候选列表，语义由 status 单一字段承载，连"精确匹配唯一就自动选"都不做 |
 | AC-AI-17 | MCP 工具列表不存在正式题目写入、删除和审批工具 | **测试绿**：tools/list 恰好四个只读工具，白名单外名字在分发层就是 `UNKNOWN_TOOL`；形状测试断言工具名不含 create/update/delete/approve/reject/submit/sql |
 | AC-AI-18 | MCP 不能跨题库读取未绑定资料或通过任意路径读取服务器文件 | **测试绿（含真库）**：越界 chunk 统一 `out_of_scope`（不区分"不存在"与"属于别库"，不给探测信号）；无任何按路径/页码任意读的入口。**Q55 收口**：按 ID 读取改为与检索**共用同一个 `bank_source_state()`**，因此停用绑定、未就绪版本一律读不到（原实现只看 `bank_id`，停用后仍能按已知 chunk ID 取走正文）；读取**不传 `profile_id`**——读的是原文，不需要向量。⚠️ P3 边界是题库绑定；run 快照限定属 P4，只会更紧 |
-| AC-AI-19 | 调用审计不包含令牌、完整原文或题目答案 | **测试绿（Q56 + Q63 收口后）**：`record_audit` 的参数形状就是白名单（想记正文也塞不进）；query 全文不出现在审计行；鉴权失败只写固定匿名标记 `(anonymous)`。**Q63 补齐盲区**：畸形 `params`、非法 JSON、非法 JSON-RPC、工具层未预期异常（→ `INTERNAL_ERROR`）现在全部留审计（`denied`/`error`），不存在"调用过但审计里没有"的路径 |
+| AC-AI-19 | 调用审计不包含令牌、完整原文或题目答案 | **测试绿（Q56 + Q63 收口后）**：`record_audit` 的参数形状就是白名单（想记正文也塞不进）；query 全文不出现在审计行；鉴权失败只写固定匿名标记 `(anonymous)`。**Q63 补齐盲区**：畸形 `params`、非法 JSON、非法 JSON-RPC、工具层未预期异常（→ `INTERNAL_ERROR`）现在全部留审计（`denied`/`error`），不存在"调用过但审计里没有"的路径。**Q69 补真库证据**：工具把 PG 事务打进 aborted 后，兜底先回滚再审计 —— 结构化结果与审计行同時交付（`McpAuditResilienceLiveTests`） |
 | AC-AI-20 | 原文中的提示注入文本不会扩大工具 scope 或绕过 proposal 审核 | **P3 机制面就绪，完整判定属 P4**：无写路径 + 工具白名单 + 审计不含正文，注入文本没有可扩大的 scope；proposal 审核的绕过面在 P4 落地后一并测 |
 
 ---
@@ -874,12 +927,13 @@ bash scripts/ai_switch_off_smoke.sh
 # Q51/Q52 的生效配置断言（只读不写；需要能跑 docker compose config）
 bash scripts/ai_compose_assert.sh
 
-# AI 测试包（2026-09-24 基线：默认 583 passed / 84 skipped / 152 subtests）
+# AI 测试包（2026-09-24 三轮整改基线：默认 664 passed / 23 skipped / 189 subtests）
 cd backend
 DATABASE_URL=… SECRET_KEY=… ADMIN_PASSWORD=… \
   .venv/bin/python -m pytest tests/ai -q
-# 注入隔离库后：400 passed / 92 subtests —— 含真库用例（P2 19 + P3 12 +
-# 两轮整改新增），租约失效 / 并发入队互斥 / 并发新建零孤儿都在真库上验
+# 注入隔离库后：420 passed / 0 skipped / 92 subtests —— 含全部真库用例（P2 19 + P3 12 +
+# 三轮整改新增），租约失效 / 并发入队互斥 / 并发新建零孤儿 / 失租业务写入被拒 /
+# aborted 事务后审计仍可写都在真库上验
 AI_TEST_DATABASE_URL="$(bash ../scripts/ai_test_env.sh url)" \
   DATABASE_URL=… SECRET_KEY=… ADMIN_PASSWORD=… \
   .venv/bin/python -m pytest tests/ai -q
@@ -1042,3 +1096,13 @@ Q59～Q63 的代码侧整改与 Q64 的判据修订已于 2026-09-24 完成（§
 下列各项明确**不在本轮**，与 §9.5 的清单一致：双 worker 故障注入的全链路复验、
 内部 HTTPS、真实 Embedding 实测（AC-AI-09）、容量基线（AC-AI-14）、
 P4 真实 Agent 验收（AC-AI-20）、等效 pgvector 底座接线（发布变更）。
+
+### 9.7 第三轮审计待办（2026-09-24）
+
+Q65～Q69 已按 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md) §5 的顺序处理完毕
+（§3.20）：业务写入租约、跨型冲突 409 + 执行层忙碌守卫、HTTP 竞态错误 422、
+匿名审计白名单化、aborted 事务审计兜底，门禁全绿。
+下列各项明确**不在本轮**，与 §9.5 的清单一致：双 worker 故障注入的全链路复验、
+内部 HTTPS、真实 Embedding 实测（AC-AI-09）、容量基线（AC-AI-14）、
+P4 真实 Agent 验收（AC-AI-20）、等效 pgvector 底座接线（发布变更）。
+生产 AI 开关继续保持 false。

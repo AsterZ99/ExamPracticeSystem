@@ -12,11 +12,13 @@
 4. **长任务期间心跳不断**（Q52/AUD-AI-02）—— `supervise_heartbeat()` 在任务体执行期间
    定期刷新 `heartbeat_at`，否则超过 `HEARTBEAT_STALE_SECONDS` 的合法长任务会被
    第二个 worker 当成"掉线的残局"重新领走，同一份工作被做两遍。
-5. **领取要有租约，写入要带 token**（Q59/RA-AI-01）—— 心跳过期后任务可以被第二个
+5. **领取要有租约，写入要带 token**（Q59/RA-AI-01；Q65/TA-AI-01 补强）—— 心跳过期后任务可以被第二个
    worker 领走，这是设计内行为；但**原 worker 恢复后不能继续写**。每次
    `claim_next()` 都发一个不可复用的 `claim_token`，心跳、进度、收尾全部带
    这个 token 条件更新：任务已被别人领走时旧 token 更新 0 行，续不了租也
-   收不了尾。光有 30 秒心跳只降低撞车概率，不提供归属保证。
+   收不了尾。**业务写入同样受租约约束**：任务体在每个业务事务边界前调用
+   `assert_leased()` 核验归属，失租抛 `LeaseLostError` 立即中止 ——
+   光锁任务行锁不住 chunk / 向量 / 版本状态。
 
 本模块**不含业务知识**：任务体由调用方以 handler 形式注入。
 """
@@ -26,12 +28,12 @@ from __future__ import annotations
 import logging
 import secrets
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, or_, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -40,7 +42,8 @@ from app.models.ai_job import (
     AI_JOB_ACTIVE_STATUSES,
     AiJob,
     coerce_warnings,
-    conflict_group,
+    conflicting_types,
+    reuse_types,
 )
 from app.services.upload_limits import UploadValidationError
 
@@ -59,6 +62,59 @@ DEFAULT_MAX_RETRIES = 3
 
 #: 任务体意外崩溃时使用的错误码（与业务错误区分开）。
 UNEXPECTED_ERROR_CODE = "AI_JOB_UNEXPECTED"
+
+#: 执行时忙碌守卫的拒绝码（Q66/TA-AI-02）：同一版本上有会改写抽取产物的
+#: 在途任务时，任务体重试而不是硬闯 —— 入队层是第一道，这是第二道。
+AI_JOB_VERSION_BUSY = "AI_JOB_VERSION_BUSY"
+
+
+class LeaseLostError(RuntimeError):
+    """租约已失效（任务被回收重领），业务写入必须立即中止（Q65/TA-AI-01）。
+
+    任务行层面的条件更新（心跳/进度/finish）只能保证 ai_jobs 行自己不被
+    旧 worker 覆盖；chunk、向量、版本状态这些业务写入必须在每个事务边界
+    前主动核验租约，失租即抛本异常 —— 否则旧 worker 恢复后仍能把过期数据
+    提交进业务表，`finish()` 被拒也撤销不了已提交的内容。
+    """
+
+
+class AiJobConflictError(RuntimeError):
+    """入队请求与同版本上的在途任务**跨型冲突**（Q66/TA-AI-02）。
+
+    与"复用"不同：在途任务不是同一件事（例如 index 在跑时来了 reindex），
+    复用会张冠李戴，并列排队会让两个 worker 交错写同一版本 —— 只能显式拒绝，
+    由调用方翻译成 HTTP 409 或任务体的重试。
+    """
+
+    def __init__(self, *, job_type: str, target_id: int, conflicting: AiJob) -> None:
+        self.job_type = job_type
+        self.target_id = target_id
+        self.conflicting = conflicting
+        super().__init__(
+            f"job_type={job_type} 与同版本上的在途任务冲突："
+            f"id={conflicting.id} type={conflicting.job_type} status={conflicting.status}"
+        )
+
+
+def assert_leased(db: Session, job_id: int, *, claim_token: str) -> None:
+    """在**当前事务**内核验任务仍归本次领取所有（Q65/TA-AI-01）。
+
+    业务写入的每个事务边界前调用：SELECT 命中 0 行（token 已被新领取者
+    覆盖，或任务已不在 running）即抛 `LeaseLostError`。核验与随后的业务
+    写入在同一个事务里提交，归属判断因此不是"查完就过期"的快照。
+    """
+
+    result = db.execute(
+        select(AiJob.id).where(
+            AiJob.id == job_id,
+            AiJob.claim_token == claim_token,
+            AiJob.status == "running",
+        )
+    )
+    if result.first() is None:
+        raise LeaseLostError(
+            f"AI 任务 {job_id} 的租约已失效，业务写入被拒绝"
+        )
 
 
 @dataclass(frozen=True)
@@ -123,44 +179,65 @@ def enqueue_exclusive(
     total_units: int = 0,
     max_retries: int = DEFAULT_MAX_RETRIES,
     lock: Callable[[Session, int], None] | None = None,
+    ignore_job_ids: Collection[int] = (),
 ) -> tuple[AiJob, bool]:
-    """入队一条任务，并保证**同冲突组的任务对同一目标至多一条在途**（Q60/RA-AI-02）。
+    """入队一条任务，并按**复用 / 冲突**两类关系保证同一目标的并发安全
+    （Q60/RA-AI-02；Q66/TA-AI-02）。
 
-    冲突组见 `AI_JOB_CONFLICT_GROUPS`：已有**同组**在途任务时不报错、也不排
-    第二条，而是把既有任务原样返回（`reused=True`）—— 对管理员来说，
-    "连点两次 reindex"的正确结果就是第二次拿到第一次那条。异组不互斥：
-    worker 的「抽取成功 → 排索引」衔接发生在 extract 仍 `running` 的时候，
-    一刀切的"同目标单任务"会把衔接挡死。
+    三种结果，语义各不相同：
+
+    - **复用**（返回 `reused=True`）：同型（抽取族成员互为同义）已有在途
+      任务 —— "连点两次 reindex"的正确结果就是第二次拿到第一次那条；
+    - **冲突**（抛 `AiJobConflictError`）：`conflicting_types(job_type)` 里的
+      类型已有在途任务 —— 在途任务不是同一件事（index 在跑时来了 reindex），
+      复用会张冠李戴，只能显式拒绝；
+    - **入队**（返回 `reused=False`）：以上都不命中。
+
+    `ignore_job_ids` 给 worker 的「抽取成功 → 排索引」衔接用：排这条
+    index 的抽取任务自己对同一版本仍是 `running`，它是 index 的**前置**
+    而非**对手**（其业务写入已在入队前全部提交），必须从冲突检查里排除，
+    否则衔接会被自己人挡死。管理员入队路径没有在途的"自己人"，不传即可。
 
     `lock` 是可选的行锁回调（如 `source_documents.lock_version_row`），在
     「查在途 → 插任务」之前对目标行加锁，把竞态窗口收进同一事务；SQLite
-    车道没有行锁语义，由它的单写者串行化兜底。真正的最后防线是部分唯一
-    索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index`：两个并发
-    入队都闯过检查时，后提交的会撞索引，这里把它翻译成"复用赢家"而不是 500。
+    车道没有行锁语义，由它的单写者串行化兜底。最后防线是部分唯一索引
+    `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index`（同型/同族去重；
+    跨族冲突由此处的应用层检查拒绝）：两个并发入队都闯过检查时，后提交的
+    会撞索引，这里把它翻译成"复用同型赢家"，撞出跨型赢家则翻译成冲突。
     """
-
-    group = conflict_group(job_type)
 
     if lock is not None:
         lock(db, target_id)
 
-    def _active() -> AiJob | None:
-        return (
-            db.query(AiJob)
-            .filter(
-                AiJob.target_id == target_id,
-                AiJob.job_type.in_(sorted(group)),
-                AiJob.status.in_(AI_JOB_ACTIVE_STATUSES),
-            )
-            .order_by(AiJob.id.desc())
-            .first()
-        )
+    reuse_filter = sorted(reuse_types(job_type))
+    conflict_filter = sorted(conflicting_types(job_type))
 
-    existing = _active()
-    if existing is not None:
+    def _active_of(types: list[str]) -> AiJob | None:
+        query = db.query(AiJob).filter(
+            AiJob.target_id == target_id,
+            AiJob.job_type.in_(types),
+            AiJob.status.in_(AI_JOB_ACTIVE_STATUSES),
+        )
+        if ignore_job_ids:
+            query = query.filter(~AiJob.id.in_(ignore_job_ids))
+        return query.order_by(AiJob.id.desc()).first()
+
+    def _resolve_existing() -> tuple[AiJob, bool] | None:
+        existing = _active_of(reuse_filter)
+        if existing is not None:
+            return existing, True
+        conflicting = _active_of(conflict_filter)
+        if conflicting is not None:
+            raise AiJobConflictError(
+                job_type=job_type, target_id=target_id, conflicting=conflicting
+            )
+        return None
+
+    found = _resolve_existing()
+    if found is not None:
         # 回滚只为释放行锁 —— 本事务没有任何待写数据。
         db.rollback()
-        return existing, True
+        return found
 
     try:
         job = AiJob(
@@ -174,12 +251,12 @@ def enqueue_exclusive(
         db.add(job)
         db.commit()
     except IntegrityError:
-        # 并发对手先提交了同目标的在途任务：复用它，而不是让 500 冒上去。
+        # 并发对手先提交了同目标的在途任务：同型复用、跨型拒绝，而不是 500。
         db.rollback()
-        winner = _active()
-        if winner is None:
-            raise
-        return winner, True
+        resolved = _resolve_existing()
+        if resolved is not None:
+            return resolved
+        raise
     db.refresh(job)
     return job, False
 
@@ -458,6 +535,14 @@ def execute_claimed(
                 interval=heartbeat_interval,
             ):
                 outcome = handler(db, job)
+    except LeaseLostError as exc:
+        # Q65/TA-AI-01：任务体在业务事务边界发现租约已失效（任务被回收重领）。
+        # 什么都不写、也不收尾 —— 此刻任务行归新领取者所有，任何 finish()
+        # 都会命中 0 行；干净地退出就是把版本让给对手。
+        db.rollback()
+        logger.warning("AI 任务 %s 的租约已失效，任务体中止：%s", job_id, exc)
+        current = db.get(AiJob, job_id)
+        return current if current is not None else job
     except UploadValidationError as exc:
         # 业务校验类失败：错误码直接透传，便于前端按码提示。
         db.rollback()

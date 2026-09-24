@@ -12,6 +12,9 @@
 
 > **2026-09-24 第二轮 AI 审计**：对整改提交 `36bb039` 复核，发现 Q59～Q64；详见 [AiFoundationReauditReport.md](AiFoundationReauditReport.md)。Q51～Q58 的典型场景已有整改，任务并发、跨资料竞争和 MCP 协议边缘仍需处理。此前“全部代码侧关闭”仅代表原报告指定场景，不代表完整运行验收。
 >
+> **2026-09-24 第三轮 AI 审计**：复核 `c359979` 后发现 Q65～Q69，详见 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md)。Q59～Q64 的指定整改部分已落地；任务业务写入、跨组并发、HTTP 竞态错误及 MCP 审计仍需收口。生产三个 AI 开关保持关闭。
+>
+
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
 - 撤回“Q41～Q44 已代码侧关闭、只剩 R10-S3”的判断：runner 默认在校验旧镜像后重新 build，构建结果不再比对 manifest image ID，任意目标机源码可被重标正确 commit 后进入 database phase。
@@ -218,6 +221,60 @@
 上传统一采用分块读取、MIME/ZIP 元数据、解压大小/条目和行数上限；直连后端及 Nginx 代理对超过 10 MiB 返回结构化 413，伪造 MIME/损坏 XLSX 返回 422，ZIP 炸弹和超行 CSV 在解析前拒绝。并发上传内存峰值建议在生产副本复测。
 
 ## 新增待解决问题
+
+### 2026-09-24 AI 基础建设第三轮审计发现
+
+第三轮报告见 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md)，复核提交 `c359979`。Q65～Q69 为本轮静态审计发现，均待处理；并发时序和 SQL 异常路径需在隔离 PostgreSQL 上复验。
+
+### Q65: 任务租约只保护 ai_jobs 行，旧 worker 仍可写业务数据（P1）
+
+**现象**：重新领取会替换 `claim_token`，旧 worker 的心跳、进度和 `finish()` 更新会被拒；但 `process_extract()` 仍直接提交 chunk 和版本状态，`process_index()` 仍直接提交向量与版本状态，均不核验租约。
+
+**诊断**：旧 worker 在耗时抽取或模型调用期间失联，任务被新 worker 领取后再恢复，仍可落业务写入。最终任务行收尾被拒也不能回滚此前的业务提交。现有“失租不能写”的测试只用无业务写入的 lambda handler。
+
+**建议方案**：在业务写入事务内按领取代号核验任务归属；长批次逐批检查，失租立即停止。补真库旧 worker 失租后继续处理的测试，断言 chunk、向量和版本状态不被它改写。
+
+**状态（2026-09-24）：已关闭（代码侧）。** 新增 `ai_jobs.assert_leased()`（同事务 `SELECT … WHERE claim_token = :token AND status = 'running'`）与 `LeaseLostError`；`process_extract()` 在**每个业务事务边界前**核验租约（开抽、失败落账、落 chunk、置 ready 四处），`process_index()` 在置 indexing、逐批向量写入（`index_chunks` 新增 `lease_check` 回调，每批一次）、失败落账、置 ready 前核验，失租即抛 `LeaseLostError`，`execute_claimed()` 捕获后回滚并不收尾（任务行归新领取者，任何 finish 都命中 0 行）。`claim_token` 在任务体入口快照（identity-map 陷阱：回滚后 ORM 重读会拿到新认领方的 token）。用例：`test_ai_jobs.py::LeaseGuardTests`、`test_ai_worker.py::VersionBusyGuardTests::test_an_old_worker_cannot_write_business_rows_after_a_reclaim`（SQLite）、`test_source_documents_live.py::ExtractLeaseLiveTests`（真库双连接，断言旧 worker 零 chunk、版本状态未动，接管者照常跑完）。
+
+### Q66: index 与 reindex 分组不互斥但会写同一版本（P1）
+
+**现象**：`index` 单独成互斥组，`reindex` 属抽取组；管理员可在索引任务 queued/running 时触发重抽取，两名 worker 因任务 ID 不同分别领取并发执行。
+
+**诊断**：索引读取 chunk 并写向量和版本状态，重抽取更新/删除 chunk 并写版本状态；两者并行可用不同数据快照，最终 ready/failed 状态和向量覆盖可能不一致。当前测试只覆盖同组互斥和抽取后排索引，没有跨组执行交错验收。
+
+**建议方案**：允许后继索引排队，但同版本的实际处理必须串行；或等抽取任务落终态再入索引，reindex 遇在途索引时排队/冲突。补隔离真库双 worker 交错测试。
+
+**状态（2026-09-24）：已关闭（代码侧，设计改为「复用/冲突」两类关系）。** 冲突组模型替换为：抽取族 `{extract, reindex}` 互为**同义请求**（在途时复用，同 Q60）；`index` 与抽取族互为**硬冲突**（`conflicting_types()`，`enqueue_exclusive()` 查到即抛新异常 `AiJobConflictError`，API 层翻译为结构化 **409** `AI_JOB_CONFLICT`）——复用对 index↔reindex 是张冠李戴，只能显式拒绝。「抽取成功 → 排索引」的合法交接由 `enqueue_exclusive()` 新增的 `ignore_job_ids` 放行（排 index 的抽取任务自己还在 running，它是前置不是对手，业务写入已全部提交）。另加**执行层忙碌守卫**：`process_index()` 开跑时若同版本有在途抽取族任务且版本状态 ≠ `ready`（抽取正在改写 chunk），以 `AI_JOB_VERSION_BUSY` 带码重试让位（入队层为第一道，此为第二道；交接窗口内版本状态恰为 ready，不受影响）。数据库层无新迁移：reindex×index 的跨型冲突在应用层拒绝（管理路径持有版本行锁），执行层由忙碌守卫串行化。用例：`test_ai_jobs.py::EnqueueConflictTests`、`test_source_documents_api.py::ProcessEndpointTests::test_reindex_while_an_index_is_inflight_is_a_409`、`test_ai_worker.py::VersionBusyGuardTests`（SQLite）、`test_ai_jobs_live.py::test_reindex_on_an_inflight_index_conflicts_on_real_db` 与 `test_handoff_index_enqueue_survives_the_running_family_job`（真库）。
+
+### Q67: 并发新建资料输家的 UploadValidationError 未经 API 转换（P2）
+
+**现象**：新建上传接口的第二段调用 `create_document_with_version()` 只捕获 `SourceStorageError`；服务层在跨资料归属竞争失败时会抛 `UploadValidationError`。
+
+**诊断**：前置查重是快路径，不能覆盖并发；竞争发生在其后时，服务层虽整体回滚文档与版本，路由却让业务异常冒出，没有全局处理器，接口可能返回 500 而不是带 `SOURCE_CONTENT_ALREADY_EXISTS` 的 422。真库竞态测试只直调服务函数。
+
+**建议方案**：第二段路由也捕获 `UploadValidationError` 并转换为 `upload_http_exception()`；通过 HTTP 入口做并发验收，核对 422、归属上下文和零孤儿资料。
+
+**状态（2026-09-24）：已关闭（代码侧）。** `upload_source_document()` 的第二段 `try` 补捕 `UploadValidationError` 并经 `upload_http_exception()` 转换：并发新建的输家现在拿到 **422** `SOURCE_CONTENT_ALREADY_EXISTS`（含归属上下文），不再是未处理异常/500。数据库侧零孤儿已由 Q61 的同事务保证；本条补齐的是 HTTP 错误契约。用例：`test_source_documents_api.py::UploadEndpointTests::test_a_race_loser_in_new_document_creation_gets_a_structured_422`（打桩模拟「查重通过、唯一约束裁决时输掉」的时序）；真库并发建档的零孤儿证据见 §3.17 / Q61 的 `AtomicDocumentCreationTests`。
+
+### Q68: MCP 匿名请求的 method 可写入审计 tool 字段（P2）
+
+**现象**：鉴权失败时 `_best_effort_method()` 从未认证 JSON 中直接取任意 method 字符串前 50 字符，`record_audit()` 将其保存为 tool。
+
+**诊断**：匿名调用者仍可向审计表写自选文本，甚至嵌入敏感片段；这与该函数注释及拒绝审计不保留调用者可控内容的意图矛盾。
+
+**建议方案**：未认证路径只记录固定占位或白名单内协议方法；未知字符串统一用 `(unparsed)`。加哨兵文本用例，断言审计行不包含请求自选内容。
+
+**状态（2026-09-24）：已关闭（代码侧）。** `_best_effort_method()` 改为**白名单制**：未认证路径的审计 `tool` 只可能是四个协议方法名（`initialize` / `ping` / `tools/list` / `tools/call`，不含请求可控部分），其余任何字符串（含截断后看似无害的）一律落固定占位 `(unparsed)`。用例：`test_mcp_endpoint.py::PayloadEntryTests::test_an_anonymous_method_string_never_reaches_the_audit`（哨兵文本断言整张审计表不含）、`test_an_anonymous_whitelisted_method_name_is_kept`。
+
+### Q69: MCP 工具 SQL 错误后，审计沿用 aborted 会话可能返回 500（P2）
+
+**现象**：`_dispatch()` 捕获工具异常后构造 `INTERNAL_ERROR`，随后直接用同一个 Session 写审计，没有对 PostgreSQL SQL 错误导致的失败事务执行 rollback。
+
+**诊断**：事务处于 aborted 状态时，审计 INSERT/commit 也会失败，因此兜底无法保证结构化响应与数据库审计。现有兜底测试未注入使真库事务 aborted 的 SQL 错误。
+
+**建议方案**：异常兜底先回滚再写审计；连接不可用时提供独立会话或运维日志，并明确数据库审计的可用性边界。补真库 SQL 异常后审计仍可写的测试。
+
+**状态（2026-09-24）：已关闭（代码侧）。** `_dispatch()` 的工具兜底路径现在**先 `db.rollback()` 再审计**（SQL 错误会让 PostgreSQL 事务进入 aborted 状态，不回滚则审计 INSERT 必然 `InFailedSqlTransaction`）；同会话的 `record_audit()` / `touch_last_used()` 整体加保护 —— 审计写不进去（连接级故障）时记明确的「不可审计」运维日志并回滚，结构化结果照常返回调用者，不把 500 冒上去。用例：`test_ai_mcp_live.py::McpAuditResilienceLiveTests`（真库：工具内执行 `SELECT 1/0` 把事务打进 aborted，断言 isError 结构化结果、异常消息不泄露、同会话审计落库成功）。
 
 ### 2026-09-24 AI 基础建设第二轮审计发现
 

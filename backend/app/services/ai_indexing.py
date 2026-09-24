@@ -45,11 +45,16 @@ from app.models.embedding import (
     EmbeddingProfile,
     coerce_vector,
 )
+from app.models.ai_job import (
+    AI_JOB_ACTIVE_STATUSES,
+    AI_JOB_EXTRACT_FAMILY,
+    AiJob,
+)
 from app.models.source_chunk import SourceChunk
 from app.models.source_document import SourceDocumentVersion
-from app.services import ai_embedding, ai_search
+from app.services import ai_embedding, ai_jobs, ai_search
 from app.services.ai_embedding import EmbeddingConfig, EmbeddingError
-from app.services.ai_jobs import JobOutcome
+from app.services.ai_jobs import JobOutcome, assert_leased
 from app.services.upload_limits import UploadValidationError
 
 #: 模板里的文本占位符。其它 `str.format` 占位符一律不允许 ——
@@ -341,8 +346,15 @@ def index_chunks(
     config: EmbeddingConfig | None = None,
     embedder: Embedder | None = None,
     probe: bool = True,
+    lease_check: Callable[[], None] | None = None,
 ) -> IndexOutcome:
-    """把一批 chunk 的向量补齐到 `profile` 下（幂等；每批一个事务）。"""
+    """把一批 chunk 的向量补齐到 `profile` 下（幂等；每批一个事务）。
+
+    `lease_check`（Q65/TA-AI-01）：**每个批次开始前**调用一次 —— 嵌入调用
+    可能很慢，逐批核验租约保证"失租即停"，最多多算一个批次而多写不了一个
+    字节（核验在 `_upsert_rows` + commit 之前）。索引本身靠 `text_hash`
+    幂等续跑，中断不产生半成品 ready 状态。
+    """
 
     if probe:
         # 探针通过才允许写索引：失败会在这一行上抛，下面一句都还没执行。
@@ -382,6 +394,9 @@ def index_chunks(
     embedded = 0
     embedding_ms = 0.0
     for start in range(0, len(pending), batch_size):
+        if lease_check is not None:
+            # Q65/TA-AI-01：逐批核验租约 —— 失租立即停止，不让旧 worker 继续写向量。
+            lease_check()
         window = pending[start : start + batch_size]
         texts = [text for _, text, _ in window]
         if effective is None:
@@ -448,6 +463,7 @@ def index_version(
     config: EmbeddingConfig | None = None,
     embedder: Embedder | None = None,
     probe: bool = True,
+    lease_check: Callable[[], None] | None = None,
 ) -> IndexOutcome:
     """把一个资料版本的全部 chunk 补齐到 `profile` 下。"""
 
@@ -458,7 +474,13 @@ def index_version(
         .all()
     )
     return index_chunks(
-        db, chunks=chunks, profile=profile, config=config, embedder=embedder, probe=probe
+        db,
+        chunks=chunks,
+        profile=profile,
+        config=config,
+        embedder=embedder,
+        probe=probe,
+        lease_check=lease_check,
     )
 
 
@@ -523,7 +545,26 @@ def process_index(
     `config` / `embedder` 是给测试与 worker 注入用的：不给就走真实服务
     （`ai_embedding`），给了就用注入的实现 —— 于是"worker 把 `index` 任务
     跑通"这件事可以在没有 llama.cpp 的环境里被验证。
+
+    两道并发守卫（Q65/TA-AI-01、Q66/TA-AI-02）：
+
+    - **忙碌守卫**：同版本上还有抽取族任务在途、且版本状态不是 `ready`
+      （抽取正在改写 chunk）时，本任务**让位重试**（`AI_JOB_VERSION_BUSY`，
+      带重试额度地重新排队）。「抽取成功 → 排索引」的合法交接不在其列：
+      交接发生时抽取方的业务写入已全部提交，版本状态正是 `ready` ——
+      守卫据此区分"前置还没干完"与"前置干完了、只差收尾"。
+    - **租约守卫**：每个业务事务边界（含逐批向量写入）前核验领取代号，
+      失租抛 `LeaseLostError` 立即中止，不让被回收重领的旧 worker 继续
+      写向量或改状态。
     """
+
+    # `getattr` 兜底：生产任务体恒是 ORM `AiJob`（有该列），测试桩可能是
+    # 更窄的 FakeJob —— 没有该属性等价于"没领过，无租约可验"。
+    claim_token = getattr(job, "claim_token", None)
+
+    def _ensure_leased() -> None:
+        if claim_token:
+            assert_leased(db, job.id, claim_token=claim_token)
 
     version = db.get(SourceDocumentVersion, job.target_id)
     if version is None:
@@ -531,6 +572,23 @@ def process_index(
             "SOURCE_VERSION_NOT_FOUND",
             "任务指向的资料版本不存在",
             context={"version_id": job.target_id},
+        )
+
+    busy_query = db.query(AiJob).filter(
+        AiJob.target_id == job.target_id,
+        AiJob.job_type.in_(sorted(AI_JOB_EXTRACT_FAMILY)),
+        AiJob.status.in_(AI_JOB_ACTIVE_STATUSES),
+    )
+    job_id = getattr(job, "id", None)
+    if job_id is not None:
+        busy_query = busy_query.filter(AiJob.id != job_id)
+    busy = busy_query.first()
+    if busy is not None and version.status != "ready":
+        raise UploadValidationError(
+            ai_jobs.AI_JOB_VERSION_BUSY,
+            f"同一版本上已有在途的 {busy.job_type} 任务（id={busy.id}）正在改写"
+            "抽取产物，本任务延后重试",
+            context={"busy_job_id": busy.id, "busy_job_type": busy.job_type},
         )
 
     profile = (
@@ -546,6 +604,7 @@ def process_index(
             context={"version_id": version.id},
         )
 
+    _ensure_leased()
     version.status = "indexing"
     version.error_code = None
     version.error_message = None
@@ -553,16 +612,25 @@ def process_index(
 
     try:
         outcome = index_version(
-            db, version.id, profile=profile, config=config, embedder=embedder
+            db,
+            version.id,
+            profile=profile,
+            config=config,
+            embedder=embedder,
+            lease_check=_ensure_leased,
         )
     except (EmbeddingError, UploadValidationError, ValueError) as exc:
         code = getattr(exc, "code", "EMBEDDING_INVALID_CONFIG")
+        # 失败落账也是业务写入（Q65/TA-AI-01）：失租后不得改写版本状态，
+        # 让位给新领取者 —— 任务行的收尾反正会被它的 token 条件更新拒绝。
+        _ensure_leased()
         _mark_failed(db, version.id, code, str(exc))
         # `ai_jobs` 只认识 `UploadValidationError` 这一种带码错误（它刻意不引入业务类型），
         # 所以在这里转一次，让错误码落到 job 行上而不是变成 AI_JOB_UNEXPECTED。
         raise UploadValidationError(code, str(exc), context=getattr(exc, "context", None)) from exc
 
     # 半成品绝不置 ready：所有 chunk（含复用）都有向量了才会走到这里。
+    _ensure_leased()
     version.status = "ready"
     version.error_code = None
     version.error_message = None
