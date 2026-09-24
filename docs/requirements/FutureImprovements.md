@@ -18,6 +18,8 @@
 >
 > **2026-09-24 第五轮 AI 审计**：复核 `74cf173`，Q70/Q71 指定路径代码侧已收口；未发现新高置信度代码问题，详见 [AiFoundationFifthAuditReport.md](AiFoundationFifthAuditReport.md)。AC-AI-08 的双 worker 全链路故障注入仍待完成，生产三个 AI 开关保持关闭。
 >
+> **2026-09-24 AC-AI-08 全链路演练完成**：`scripts/ai_fullchain_drill.sh`（真实 worker 进程 + 桩 embedding 服务）10 项判定全 PASS，AC-AI-08 升级为完整判定通过（台账 §3.24）。生产三个 AI 开关保持关闭（启用另有真实 Embedding/容量/HTTPS 前置）。
+>
 
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
