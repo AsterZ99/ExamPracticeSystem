@@ -936,7 +936,7 @@ pnpm run type-check
 | 有/无原文能力边界 | 已完成 | 无原文可纠错但禁止事实性修改和解析生成 |
 | 数据模型与接口契约 | **P1 已落地（资料库部分）** | 迁移 `031` 建出 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表；`032` 建出 `vector` 扩展（§14.2 要求迁移负责扩展）。§11.1 的资料库接口与 §11.2 的「AI 资料库」页面已实现；MCP 令牌与 AI 审核接口仍为规划 |
 | llama.cpp 与 pgvector | **P2 服务层已实现，等外部服务实测** | 迁移 `033` 建出 `embedding_profiles` / `chunk_embeddings`（`halfvec(2560)` + 余弦 HNSW；实测 `vector(2560)` 建不出 HNSW，`halfvec` 是硬约束）。embedding 客户端、维度探针、keyword/semantic/hybrid 检索、重建与原子切换均已实现并有自动化测试（台账 §3.13）。AC-AI-09～13 代码侧就绪；**AC-AI-09 未判通过**（缺 base URL 与**实测**维度），AC-AI-14 容量基线未执行 |
-| 资料库与文本抽取 | **P1 已实现；AC-AI-08 完整验收暂缓** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的既有测试记录见台账 §3.11；Q70/Q71 的并发与交接窗口仍需复验 |
+| 资料库与文本抽取 | **P1 已实现；AC-AI-08 完整验收暂缓** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的既有测试记录见台账 §3.11；Q70/Q71 指定路径已整改并经第五轮复核，AC-AI-08 仍待双 worker 全链路故障注入演练 |
 | MCP 服务 | **P3 只读面已实现**（`/mcp` + 令牌 + 审计），审计运行与候选提交未施工 | Streamable HTTP（手写最小 JSON-RPC，零新依赖）、`mcp_access_tokens` / `mcp_audit_events`（迁移 `034`）、四个只读工具与五态上下文均实现并有自动化测试（台账 §3.14）。`MCP_ENABLED` 已接闸门（503 + `FEATURE_DISABLED`）。审计运行工具（`start_bank_audit` 等）属 P4 |
 | 管理员审核 | 资料库页面已实现，审核/MCP 页面未施工 | 计划独立资料库、MCP 访问和 AI 审核页面 |
 | 自动化及真实 Agent 验收 | 未施工 | 验收项 AC-AI-01～37 已定义 |
@@ -1000,10 +1000,13 @@ AC-AI-02～07 已测场景通过，AC-AI-08 完整判定暂缓（Q70/Q71 已整�
 
 > 2026-09-24 第四轮静态审计：复核 `79c3222` 后发现 Q70～Q71，证据见 [AiFoundationFourthAuditReport.md](AiFoundationFourthAuditReport.md)。租约核验与业务提交之间仍可被接管；合法抽取→索引交接窗口会吞掉 reindex 的 409。AC-AI-08 完整判定暂缓，生产开关保持关闭。
 
+> 2026-09-24 第五轮静态审计：复核 `74cf173`，Q70/Q71 指定路径代码侧已收口，本轮未发现新的高置信度代码缺陷；证据见 [AiFoundationFifthAuditReport.md](AiFoundationFifthAuditReport.md)。AC-AI-08 全链路演练仍未完成，生产开关保持关闭。
+
 ## 20. 变更记录
 
 ### 2026-09-24
 
+- 第五轮审计复核 `74cf173`，新增 [AiFoundationFifthAuditReport.md](AiFoundationFifthAuditReport.md)；Q70/Q71 指定整改代码侧维持已关闭，AC-AI-08 完整判定继续暂缓。本轮只核对代码、测试与施工归档，未独立重跑测试。
 +- **Q70～Q71 整改落地**（第四轮审计）：`assert_leased()` 新增 `lock=True` 持锁核验（`SELECT … FOR UPDATE`，锁持有到提交，`SKIP LOCKED` 令核验后接管不可达）；`process_extract` 四个业务事务边界持锁，`process_index` 批前早停 + 每批 upsert 前持锁（锁不跨越嵌入调用），置 indexing/ready 前持锁；`_mark_failed` 移除内部 rollback，失败落账改为「先回滚、再新事务持锁重验」；`_resolve_existing()` 先查硬冲突后判同族复用，交接窗口 reindex 恢复 409 契约。8 项新测试（SQLite/API/真库双连接双屏障）。证据见 [`AiFoundationProgress.md`](AiFoundationProgress.md) §3.22。
  - 第四轮静态审计复核整改提交 `79c3222`，新增 [AiFoundationFourthAuditReport.md](AiFoundationFourthAuditReport.md)，登记 Q70～Q71，更新 AC-AI-08 的验收边界；本轮未运行测试或连接数据库。
 +- **Q65～Q69 整改落地**：业务写入纳入租约（`assert_leased()` + `LeaseLostError`，`process_extract`/`process_index` 每个业务事务边界前核验，向量逐批检查）；任务冲突模型改为「复用/冲突」—— index 与抽取族互为硬冲突（`AiJobConflictError` → 409 `AI_JOB_CONFLICT`），「抽取成功 → 排索引」交接由 `ignore_job_ids` 豁免，`process_index` 加执行层忙碌守卫（`AI_JOB_VERSION_BUSY` 让位重试）；上传竞争失败转结构化 422；匿名 MCP 审计白名单化（协议方法名之外一律 `(unparsed)`）；工具 SQL 异常先回滚再审计、审计不可落库记运维日志。证据见 [`AiFoundationProgress.md`](AiFoundationProgress.md) §3.20。

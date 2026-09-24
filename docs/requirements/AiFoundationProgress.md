@@ -11,6 +11,7 @@
 > - 2026-09-24 第二轮审计见 [AiFoundationReauditReport.md](AiFoundationReauditReport.md)：Q59～Q64 待处理；上轮整改的典型路径已落地，完整并发与协议边界仍需复核
 > - 2026-09-24 第三轮审计见 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md)：Q65～Q69 待处理；Q59/Q60/Q61/Q63 的指定整改不等于完整运行边界通过（**Q65～Q69 已于同日整改落地，见 §3.20**）
 > - 2026-09-24 第四轮审计见 [AiFoundationFourthAuditReport.md](AiFoundationFourthAuditReport.md)：Q70～Q71 **已于同日整改落地（见 §3.22）**；AC-AI-08 的完整判定仍暂缓（余下前提是双 worker 全链路故障注入演练，属启用侧）
+> - 2026-09-24 第五轮审计见 [AiFoundationFifthAuditReport.md](AiFoundationFifthAuditReport.md)：复核 `74cf173`，Q70/Q71 指定路径代码侧已收口；未发现新的高置信度代码缺陷，AC-AI-08 全链路验收仍待完成
 > - 最后更新：2026-09-24
 
 ---
@@ -691,6 +692,12 @@ index/reindex 跨组并发、并发新建资料的 HTTP 异常未转换、匿名
 
 **测试**（8 项新增）：`test_ai_jobs.py::LeaseGuardTests`（2）与 `EnqueueConflictTests::test_reindex_during_the_handoff_window_conflicts_too` 等（SQLite）；`test_source_documents_api.py::ProcessEndpointTests::test_reindex_during_the_handoff_window_is_a_409`（API 契约）；真库 `test_ai_jobs_live.py::test_a_lease_locked_job_cannot_be_reclaimed_until_commit`（双连接**双屏障**：A 持锁 → B 领取必须 None → A 提交后 B 才领得走）、`test_reindex_during_the_handoff_window_conflicts_on_real_db`、`test_source_documents_live.py::test_a_takeover_during_embedding_stops_the_vector_write`。排障记录：真库用例类 setUp 现统一 `DELETE FROM ai_jobs`（`claim_next` 领最老候选，前序用例遗留任务会插队造成假通过/假失败）；屏障用例的第二道屏障消除「A 的提交（微秒级）跑赢 B 建连接（毫秒级）」的竞态 —— 初版无屏障时稳定假失败，与生产代码无关（隔离脚本证实锁机制本身正确）。
 
+### 3.23 第五轮静态复核（2026-09-24，`74cf173`）
+
+[第五轮审计报告](AiFoundationFifthAuditReport.md) 沿 `claim_next → assert_leased(lock=True) → 业务 commit` 和抽取→索引交接的请求链复核 Q70/Q71：抽取各业务事务与索引逐批向量写入的锁范围已接对，索引失败落账先回滚再持锁重验，交接双在途窗口优先返回 index 冲突。本轮未发现新的高置信度代码缺陷；Q70/Q71 维持“代码侧已关闭”的判定。
+
+审计方核对了施工归档的默认/隔离库 pytest、ruff、迁移和前端门禁摘要，与提交记录一致；**本轮未独立重跑**，未连接数据库或模型。AC-AI-08 的完整判定仍需双 worker 全链路故障注入演练，真实 Embedding、容量、内部 HTTPS、pgvector 底座接线及 P4 验收仍按既有前置处理。生产三个 AI 开关保持 `false`。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -1125,3 +1132,7 @@ P4 真实 Agent 验收（AC-AI-20）、等效 pgvector 底座接线（发布变�
 ### 9.8 第四轮审计待办（2026-09-24）
 
 Q70（租约核验与业务提交的原子性）和 Q71（交接窗口 reindex 的 409 语义）**已于同日整改落地（§3.22）**：持锁核验 `assert_leased(lock=True)` + 失败落账先回滚再持锁重验；`_resolve_existing()` 先查硬冲突后判同族复用。真库双连接用例覆盖核验后接管与双在途窗口。AC-AI-08 的完整判定余下前提为双 worker 全链路故障注入演练（启用侧）；生产三个 AI 开关保持 `false`。
+
+### 9.9 第五轮审计结论（2026-09-24）
+
+Q70/Q71 指定整改经 [AiFoundationFifthAuditReport.md](AiFoundationFifthAuditReport.md) 静态复核与施工归档日志核对，代码侧维持已关闭；本轮无新增高置信度代码问题。下一步完成 AC-AI-08 双 worker 全链路故障注入，再按 §9.5 处理真实模型、容量及部署前置；三个 AI 开关继续保持 `false`。

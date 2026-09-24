@@ -16,6 +16,8 @@
 >
 > **2026-09-24 第四轮 AI 审计**：复核 `79c3222` 的 Q65～Q69 整改，发现 Q70～Q71；详见 [AiFoundationFourthAuditReport.md](AiFoundationFourthAuditReport.md)。Q65 的“同事务核验”在并发接管下仍有竞态，Q66 的 409 契约在合法交接窗口被复用优先级绕过。生产三个 AI 开关保持关闭。
 >
+> **2026-09-24 第五轮 AI 审计**：复核 `74cf173`，Q70/Q71 指定路径代码侧已收口；未发现新高置信度代码问题，详见 [AiFoundationFifthAuditReport.md](AiFoundationFifthAuditReport.md)。AC-AI-08 的双 worker 全链路故障注入仍待完成，生产三个 AI 开关保持关闭。
+>
 
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
