@@ -19,7 +19,7 @@ export PYTHONPATH="$PWD/backend"
 ( cd backend && DATABASE_URL="$DATABASE_URL" .venv/bin/alembic upgrade head ) || exit 1
 
 echo "== 3/3 全链路故障注入演练 =="
-backend/.venv/bin/python scripts/ai_fullchain_drill.py 2>&1 | tee "$ARCHIVE/fullchain-drill.log"
+backend/.venv/bin/python scripts/ai_fullchain_drill.py --archive-dir "$ARCHIVE" 2>&1 | tee "$ARCHIVE/fullchain-drill.log"
 rc=${PIPESTATUS[0]}
 echo "drill rc=$rc；日志已归档 $ARCHIVE/fullchain-drill.log"
 exit "$rc"

@@ -1,37 +1,50 @@
 #!/usr/bin/env python3
-"""AC-AI-08 双 worker 全链路故障注入演练（`AiMcpIntegration.md` §5.6；Progress §9.9）。
+"""AC-AI-08 双 worker 全链路故障注入演练（`AiMcpIntegration.md` §5.6；Progress §3.24/§3.26）。
 
 在**隔离测试库**上把真实 worker 进程（`app.ai_worker` 常驻轮询 + 独立心跳线程）
-与完整业务链（上传建档 → 抽取 → 自动排索引 → 向量落库）合成一次演练，
-注入故障并逐项判定：
+与完整业务链（上传建档 → 抽取 → 自动排索引 → 向量落库）合成一次演练。
 
-- **J1 全链路**：健康资料的版本走到 ready，chunk 全量拿到向量（chunk_embeddings
-  数 == chunk 数，`(chunk_id, profile_id)` 唯一约束兜底"恰好一次"）。
-- **J2 击杀接管**：worker-a 在任务执行中被 SIGSTOP 冻结（心跳随之停止）→
-  心跳拨过期 → worker-b 重领并跑完；冻结点若恰好持行锁，则 SIGKILL 释放后
-  再回收 —— 两种情况都必须收敛为"恰好一次成功"，业务行精确。
-- **J3 失败隔离**：无文本 PDF 的任务由 worker 带码判定失败
-  （SOURCE_TEXT_NOT_FOUND，Q53 口径），不拖垮 worker 循环，后续任务照常成功。
-- **J4 心跳监护**：存活 worker 跑长索引（桩 embedding 服务人为延迟）期间
-  `heartbeat_at` 持续前进（supervise_heartbeat 在真进程里工作），任务不被重领。
-- **J5 双 worker 并发**：两个 worker 同时消费，全部恰好一次成功，
-  `locked_by` 出现 ≥2 个不同 worker。
+隔离安全（第六轮审计 Q72）：入口在建立**任何连接**之前强制校验
+`DATABASE_URL` 必须是隔离测试库（回环地址 + 精确库名 + 生产库名黑名单，
+复用 `tests/ai/guard.check_database_target`），临时存储根必须通过
+`check_storage_root`；校验不过直接退出，零连接零写入。`force_stale`
+只改写**本轮冻结的那个 job**，不做全表 UPDATE。
 
-embedding 用**本地桩 HTTP 服务**（`{base_url}/embeddings`，OpenAI 形状，
-确定性 2560 维向量）：真实 worker + 真实 HTTP 客户端 + 真实维度契约，
-只替换模型本身。检索腿（keyword/semantic/hybrid 的范围判定）由 AC-AI-11
-的自动化测试覆盖，不在本演练裁决范围。
+故障注入分两条**确定性**演练（第六轮审计 Q73，不依赖 SIGSTOP 时机随机命中）：
+
+- **非持锁冻结**：worker 停在 embedding 调用里（桩服务挂起请求）——该窗口
+  不持有任务行锁（Q70 的持锁核验在 embed 之后）→ 拨过期立即生效 →
+  另一 worker 重领跑完。
+- **持锁冻结**：driver 先以独立会话**真实领取**任务并提交（等价于冻结
+  worker 已提交的 claim），再用第二条连接 `FOR UPDATE` 持住该行——等价于
+  冻结在 `assert_leased(lock=True)` 窗口的 worker。此时带 `lock_timeout`
+  的拨过期必须被锁阻塞（锁保护证据），释放锁（= worker 死亡）后拨过期
+  成功、接管者收尾。
+
+判定（判定失败时**保留现场**，worker 日志拷贝进归档目录；第六轮审计 Q74）：
+
+- **J1 全链路**：健康资料版本 `ready`，chunk 全量拿到向量。
+- **J2a 非持锁冻结接管**：冻结在 embed 的任务被接管至 `succeeded`，业务行精确。
+- **J2b 持锁冻结恢复**：持锁期间拨过期被锁阻塞；释放后接管者收尾，业务行精确。
+- **J3 失败隔离**：无文本 PDF 由 worker 判定 `SOURCE_TEXT_NOT_FOUND`，不拖垮循环。
+- **J4 心跳监护**：长索引（桩延迟）期间 `heartbeat_at` 前进、任务不被重领。
+- **J5 双 worker 并发**：全部恰好一次成功，`locked_by` 出现 ≥2 个 worker。
+
+embedding 是本地桩（OpenAI 形状、确定性 2560 维）：真实 worker + 真实 HTTP
+客户端 + 真实维度契约，只替换模型本身。检索腿由 AC-AI-11 的自动化测试覆盖。
 
 用法（经 wrapper，见 `scripts/ai_fullchain_drill.sh`）：
 
     DATABASE_URL=<隔离库> SECRET_KEY=… ADMIN_PASSWORD=… \
-        backend/.venv/bin/python scripts/ai_fullchain_drill.py
+        backend/.venv/bin/python scripts/ai_fullchain_drill.py \
+        [--archive-dir <归档目录>]
 
 前提：隔离库已完成 `alembic upgrade head`（wrapper 负责）；生产库零接触。
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -42,6 +55,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -49,18 +63,38 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKEND = REPO_ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
 
-from sqlalchemy import create_engine, text  # noqa: E402
-from sqlalchemy.orm import Session  # noqa: E402
-
-from app.services import ai_indexing  # noqa: E402
-from app.services import source_documents as sources  # noqa: E402
-from app.services.ai_jobs import enqueue  # noqa: E402
-from tests.ai.fixtures import build_pdf  # noqa: E402
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
 
 #: 心跳拨过期用的间隔（> HEARTBEAT_STALE_SECONDS=300，见 ai_jobs.py）。
-_FORCE_STALE_SQL = "UPDATE ai_jobs SET heartbeat_at = now() - interval '400 seconds' WHERE status = 'running'"
+_FORCE_STALE_SQL = (
+    "UPDATE ai_jobs SET heartbeat_at = now() - interval '400 seconds' "
+    "WHERE id = :id AND status = 'running'"
+)
+
+#: 持锁冻结分支：拨过期允许被锁阻塞的时长（超时即"锁保护"证据）。
+_LOCK_TIMEOUT_SECONDS = 2
 
 TERMINAL = ("succeeded", "failed")
+
+
+def validate_target(database_url: str | None) -> list[str]:
+    """Q72：在任何连接建立之前校验目标身份。返回拒绝理由列表。
+
+    注意：app/guard 全部**惰性导入** —— 本模块被负向用例在默认 SQLite
+    车道加载时，不触发 Settings 校验，也不建立任何连接。
+    """
+
+    from tests.ai.guard import check_database_target
+
+    return check_database_target(database_url or "")
+
+
+def validate_storage_root(candidate: Path) -> list[str]:
+    from app.core.config import settings
+    from tests.ai.guard import check_storage_root
+
+    return check_storage_root(candidate, production_root=settings.SOURCE_STORAGE_ROOT)
 
 
 # --------------------------------------------------------------------- 桩服务
@@ -79,7 +113,7 @@ class StubEmbeddingServer:
             def log_message(self, *args: object) -> None:  # 静音
                 pass
 
-            def do_POST(self) -> None:  # noqa: N802 - http.server 命名
+            def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length", "0"))
                 try:
                     payload = json.loads(self.rfile.read(length))
@@ -88,7 +122,7 @@ class StubEmbeddingServer:
                     self.send_response(400)
                     self.end_headers()
                     return
-                outer._hold.wait(timeout=120)
+                outer._hold.wait(timeout=180)
                 with outer._lock:
                     delay = outer._delay
                 if delay > 0:
@@ -143,7 +177,8 @@ class StubEmbeddingServer:
 
 # --------------------------------------------------------------------- 演练器
 class FullChainDrill:
-    def __init__(self) -> None:
+    def __init__(self, archive_dir: Path | None = None) -> None:
+        self.archive_dir = archive_dir
         self.engine = create_engine(os.environ["DATABASE_URL"])
         self.results: list[tuple[str, bool, str]] = []
         self.workers: dict[str, subprocess.Popen] = {}
@@ -152,7 +187,6 @@ class FullChainDrill:
         self.root = self.tmp / "storage"
         self.root.mkdir(parents=True)
         self.stub = StubEmbeddingServer()
-        self.profile_id: int | None = None
 
     # -- 基础设施 ---------------------------------------------------------
     def check(self, name: str, ok: bool, detail: str = "") -> bool:
@@ -231,11 +265,28 @@ class FullChainDrill:
                 proc.send_signal(signal.SIGKILL)
         proc.wait(timeout=10)
 
+    def preserve_logs(self) -> None:
+        """Q74：把 worker 日志拷进归档目录（若提供），并打印现场位置。"""
+
+        if self.archive_dir is not None:
+            try:
+                self.archive_dir.mkdir(parents=True, exist_ok=True)
+                for log_path in self.worker_logs.values():
+                    if log_path.exists():
+                        shutil.copy2(log_path, self.archive_dir / log_path.name)
+            except OSError as exc:  # 归档失败不影响失败报告本身
+                print(f"    (worker 日志归档失败：{exc})", flush=True)
+        print(f"    现场（worker 日志/临时文件）保留在 {self.tmp}", flush=True)
+
     # -- 业务入口（与 API 同一层的服务函数）--------------------------------
     def upload(self, title: str, marker: str, pages: int) -> tuple[int, int]:
+        from app.services import source_documents as sources
+        from app.services.ai_jobs import enqueue
+        from tests.ai.fixtures import build_pdf
+
         body = build_pdf([[f"{marker} line {i} "] * 3 for i in range(pages)])
         with Session(self.engine) as db:
-            document, ingest = sources.create_document_with_version(
+            _document, ingest = sources.create_document_with_version(
                 db,
                 title=title,
                 filename=f"{marker}.pdf",
@@ -250,8 +301,12 @@ class FullChainDrill:
     def upload_textless(self, title: str, marker: str) -> tuple[int, int]:
         """结构合法但无文本的 PDF：上传期探针放行，判定落在任务上（Q53）。"""
 
+        from app.services import source_documents as sources
+        from app.services.ai_jobs import enqueue
+        from tests.ai.fixtures import build_pdf
+
         with Session(self.engine) as db:
-            document, ingest = sources.create_document_with_version(
+            _document, ingest = sources.create_document_with_version(
                 db,
                 title=title,
                 filename=f"{marker}.pdf",
@@ -264,6 +319,8 @@ class FullChainDrill:
             return int(ingest.version.id), int(job.id)
 
     def setup_profile(self) -> None:
+        from app.services import ai_indexing
+
         with Session(self.engine) as db:
             profile = ai_indexing.create_profile(
                 db, model_name="stub", model_fingerprint="fullchain-v1"
@@ -271,7 +328,7 @@ class FullChainDrill:
             profile_id = int(profile.id)
             ai_indexing.activate_profile(db, profile_id)
             db.commit()
-        self.profile_id = profile_id
+        return profile_id
 
     # -- 观测 -------------------------------------------------------------
     def job_info(self, job_id: int) -> dict:
@@ -322,9 +379,19 @@ class FullChainDrill:
             )
         )
 
-    def force_stale(self) -> None:
+    def force_stale(self, job_id: int, *, lock_timeout: float | None = None) -> None:
+        """只拨本条任务的心跳（Q72：不做全表 UPDATE）。
+
+        `lock_timeout`：给语句设置 `lock_timeout`；持锁冻结分支用它证明
+        "拨过期被任务行锁阻塞"（超时抛异常）。
+        """
+
         with Session(self.engine) as db:
-            db.execute(text(_FORCE_STALE_SQL))
+            if lock_timeout is not None:
+                db.execute(
+                    text(f"SET LOCAL lock_timeout = '{int(lock_timeout)}s'")
+                )
+            db.execute(text(_FORCE_STALE_SQL), {"id": int(job_id)})
             db.commit()
 
     def wait_all_terminal(self, timeout: float, desc: str) -> None:
@@ -334,80 +401,81 @@ class FullChainDrill:
         info = self.version_info(version_id)
         chunks = self.chunk_count(version_id)
         vectors = self.vector_count(version_id)
-        ok = (
-            info["status"] == "ready"
-            and chunks > 0
-            and vectors == chunks
-        )
+        ok = info["status"] == "ready" and chunks > 0 and vectors == chunks
         return self.check(
             name,
             ok,
             f"status={info['status']} chunks={chunks} vectors={vectors}",
         )
 
-    # -- 阶段 --------------------------------------------------------------
-    def phase1_kill_and_takeover(self) -> None:
-        print("== 阶段 1：worker 冻结/击杀 + 接管（J1/J2/J3） ==", flush=True)
-        self.stub.set_delay(0.5)  # 索引阶段必然 >0.5s，冻结窗口必然可捕获
-        va, ja = self.upload("演练资料A", "fullchain-a", pages=8)
-        vb_bad, jb_bad = self.upload_textless("演练资料无文本", "fullchain-bad")
-        vb, jb = self.upload("演练资料B", "fullchain-b", pages=4)
-
+    # -- 阶段 1a：非持锁冻结 + 接管（确定性：冻结在 embed 调用里）----------
+    def phase1a_unlocked_freeze(self) -> tuple[int, int, int]:
+        print("== 阶段 1a：非持锁冻结（embed 调用中）+ 接管（J1/J2a/J3） ==", flush=True)
+        # 桩服务挂起所有 embedding 请求 → worker-a 必然停在 embed 里（不持行锁）。
+        self.stub.hold()
+        va, _ja = self.upload("演练资料A", "fullchain-a", pages=8)
         self.start_worker("drill-worker-a", poll=0.2)
-        # 冻结窗口：worker-a 领到任何一条任务（running）就 SIGSTOP。
-        running = self.wait_until(
-            "worker-a 领到首条任务（running）",
-            lambda: self.running_job_of("drill-worker-a"),
-            timeout=60,
-            interval=0.005,
+        index_row = self.wait_until(
+            "资料A 的 index 任务进入 running（首个 embed 请求被桩挂起）",
+            lambda: (
+                dict(rows[0]._mapping)
+                if (
+                    rows := self._all(
+                        "SELECT id, status FROM ai_jobs "
+                        "WHERE target_id = :v AND job_type = 'index' "
+                        "AND status = 'running' LIMIT 1",
+                        v=va,
+                    )
+                )
+                else None
+            ),
+            timeout=120,
         )
-        frozen_id = int(running["id"])
-        frozen_type = str(running["job_type"])
-        frozen_target = int(running["target_id"])
+        frozen_id = int(index_row["id"])
         self.workers["drill-worker-a"].send_signal(signal.SIGSTOP)
-        print(f"    已 SIGSTOP worker-a；冻结任务 id={frozen_id} type={frozen_type}", flush=True)
+        print(f"    已 SIGSTOP worker-a；冻结任务 id={frozen_id}（embed 调用中）", flush=True)
 
-        self.force_stale()  # 心跳随冻结停摆 → 立即构成可回收候选
+        # 冻结在 embed 里不持任务行锁：带 lock_timeout 的拨过期必须立即成功 ——
+        # 若这里超时说明冻结点意外持锁，演练判 FAIL（Q73：两分支可区分）。
+        try:
+            self.force_stale(frozen_id, lock_timeout=_LOCK_TIMEOUT_SECONDS)
+            unlocked = True
+        except Exception as exc:  # noqa: BLE001 - lock_timeout 超时会走到这里
+            unlocked = False
+            print(f"    (拨过期被锁阻塞：{exc})", flush=True)
+        self.check(
+            "J2a 冻结点不持任务行锁（拨过期未被阻塞）",
+            unlocked,
+            f"job={frozen_id}",
+        )
+
+        vb_bad, jb_bad = self.upload_textless("演练资料无文本", "fullchain-bad")
+        vb, _jb = self.upload("演练资料B", "fullchain-b", pages=4)
         self.start_worker("drill-worker-b", poll=0.2)
-        self.wait_all_terminal(300, "阶段 1 全部任务终态")
-
-        # 冻结点若恰好持有行锁，B 的 SKIP LOCKED 会跳过它 —— 此时击杀 A 释放
-        # 锁，再拨一次过期，B（仍在轮询）把它回收重跑。两种情况都必须收敛。
-        if self.job_info(frozen_id)["status"] not in TERMINAL:
-            print("    冻结任务仍 running（冻结点持有行锁）→ SIGKILL a 后二次回收", flush=True)
-            self.stop_worker("drill-worker-a", force=True)
-            time.sleep(1.0)  # 等后端发现连接断开、回滚
-            self.force_stale()
-            self.wait_all_terminal(120, "二次回收后全部任务终态")
+        # 接管者已领取被冻结任务（重跑 embed），放行桩请求让它跑完。
+        self.stub.set_delay(0.3)
+        self.stub.release()
+        self.wait_all_terminal(300, "阶段 1a 全部任务终态")
         self.stop_worker("drill-worker-a", force=True)
 
         # J1 全链路
         self.assert_version_indexed(va, "J1 资料A：ready + 向量全覆盖")
         self.assert_version_indexed(vb, "J1 资料B：ready + 向量全覆盖")
-        # J2 接管恰好一次
+        # J2a 接管恰好一次
         info = self.job_info(frozen_id)
         self.check(
-            "J2 冻结任务由 worker-b 接管并成功",
+            "J2a 非持锁冻结任务由 worker-b 接管并成功",
             info["status"] == "succeeded" and info["locked_by"] == "drill-worker-b",
             f"status={info['status']} locked_by={info['locked_by']}",
         )
-        if frozen_type == "extract":
-            chunks = self.chunk_count(frozen_target)
-            job_total = int(info["total_units"])
-            self.check(
-                "J2 接管重跑业务行精确（无重复 chunk）",
-                chunks == job_total and chunks > 0,
-                f"chunks={chunks} total_units={job_total}",
-            )
-        else:
-            chunks = self.chunk_count(frozen_target)
-            vectors = self.vector_count(frozen_target)
-            self.check(
-                "J2 接管重跑向量恰好一次（(chunk,profile) 唯一）",
-                vectors == chunks and chunks > 0,
-                f"chunks={chunks} vectors={vectors}",
-            )
-        # J3 失败隔离（无文本 PDF：worker 期 SOURCE_TEXT_NOT_FOUND，失败后重试额度耗尽终态失败）
+        chunks = self.chunk_count(va)
+        vectors = self.vector_count(va)
+        self.check(
+            "J2a 接管重跑向量恰好一次（(chunk,profile) 唯一）",
+            vectors == chunks and chunks > 0,
+            f"chunks={chunks} vectors={vectors}",
+        )
+        # J3 失败隔离（无文本 PDF：worker 期 SOURCE_TEXT_NOT_FOUND，重试耗尽终态失败）
         bad = self.version_info(vb_bad)
         bad_job = self.job_info(jb_bad)
         self.check(
@@ -419,17 +487,79 @@ class FullChainDrill:
             f"bad: status={bad['status']} code={bad['error_code']}；"
             f"job={bad_job['status']}；资料B={self.version_info(vb)['status']}",
         )
+        return frozen_id, va, vb
 
+    # -- 阶段 1b：持锁冻结 + 恢复（确定性：driver 持行锁模拟冻结窗口）------
+    def phase1b_locked_freeze(self) -> None:
+        print("== 阶段 1b：持锁冻结 + 恢复（J2b） ==", flush=True)
+        from app.services.ai_jobs import claim_next
+
+        # b（阶段 1a 启动）继续在岗；队列此刻为空。为杜绝竞态（upload 后
+        # b 抢先领走、driver 领空），先 SIGSTOP 暂停 b，等 driver 领取并
+        # 持锁后再 SIGCONT 恢复 —— 时序完全确定。
+        proc_b = self.workers["drill-worker-b"]
+        proc_b.send_signal(signal.SIGSTOP)
+        vd, jd = self.upload("演练资料锁", "fullchain-lock", pages=4)
+        # driver 会话 1：**真实领取**这条任务并提交 —— 等价于"冻结 worker 已
+        # 提交的 claim"（任务 running、心跳新鲜、租约在握）。
+        with Session(self.engine) as db:
+            claimed = claim_next(db, worker_id="drill-worker-a")
+            assert claimed is not None and int(claimed.id) == jd, (
+                f"最老候选应是本条任务：claimed={claimed.id if claimed else None} 期望={jd}"
+            )
+            db.commit()  # claim 落库；此后 driver 用另一条连接模拟持锁窗口
+        # driver 会话 2：FOR UPDATE 持住任务行 —— 等价于冻结在
+        # `assert_leased(lock=True)` 窗口的 worker（业务事务开着、锁不放）。
+        locker = self.engine.connect()
+        locker.execute(
+            text("SELECT id FROM ai_jobs WHERE id = :id FOR UPDATE"), {"id": jd}
+        )
+        proc_b.send_signal(signal.SIGCONT)  # b 复岗：轮询但 SKIP LOCKED 跳过该行
+        print(f"    已持住任务行锁：job={jd}（模拟冻结在持锁窗口的 worker）", flush=True)
+        try:
+            # 持锁期间拨过期：必须被锁阻塞到 lock_timeout —— 锁保护的直接证据。
+            blocked = False
+            started = time.time()
+            try:
+                self.force_stale(jd, lock_timeout=_LOCK_TIMEOUT_SECONDS)
+            except Exception as exc:  # noqa: BLE001 - lock_timeout 超时即证据
+                blocked = True
+                print(f"    (拨过期被行锁阻塞 {time.time() - started:.1f}s：{exc})", flush=True)
+            elapsed = time.time() - started
+            still_running = self.job_info(jd)
+            self.check(
+                "J2b 持锁冻结期间拨过期被任务行锁阻塞、任务不被触碰",
+                blocked and still_running["status"] == "running",
+                f"blocked={blocked} elapsed={elapsed:.1f}s "
+                f"status={still_running['status']} locked_by={still_running['locked_by']}",
+            )
+        finally:
+            # 释放锁 = 模拟冻结 worker 死亡（业务事务回滚；claim 已提交，
+            # 任务保持 running、心跳停在 claim 时刻）。
+            locker.close()
+        self.force_stale(jd)  # 锁已释放，拨过期成功
+        self.wait_all_terminal(120, "阶段 1b 全部任务终态")
+        info = self.job_info(jd)
+        self.check(
+            "J2b 锁释放后由 worker-b 接管并成功",
+            info["status"] == "succeeded" and info["locked_by"] == "drill-worker-b",
+            f"status={info['status']} locked_by={info['locked_by']}",
+        )
+        chunks = self.chunk_count(vd)
+        self.check(
+            "J2b 接管重跑业务行精确（无重复 chunk）",
+            chunks == int(info["total_units"]) and chunks > 0,
+            f"chunks={chunks} total_units={info['total_units']}",
+        )
+
+    # -- 阶段 2：长索引期间的心跳监护（J4） --------------------------------
     def phase2_heartbeat_supervision(self) -> None:
         print("== 阶段 2：长索引期间的心跳监护（J4） ==", flush=True)
         # 单 worker 独占：先停掉阶段 1 的 b，排除竞争。
         self.stop_worker("drill-worker-b")
-        self.stub.hold()  # 挂起所有 embedding 请求，制造确定的"索引进行中"窗口
-        vc, jc = self.upload("演练资料C", "fullchain-c", pages=16)
+        self.stub.hold()
+        vc, _jc = self.upload("演练资料C", "fullchain-c", pages=16)
         self.start_worker("drill-worker-c", poll=0.2)
-        # 注意：extract 成功后同一 worker 循环会立刻领取 index 并把版本置
-        # 'indexing' —— "ready" 只是毫秒级中间态，不能拿来当等待条件；
-        # 直接等 index 任务出现并进入 running（第一个 embed 请求被桩挂住）。
         index_row = self.wait_until(
             "资料C 的 index 任务出现",
             lambda: (
@@ -493,6 +623,7 @@ class FullChainDrill:
         self.stub.set_delay(0.0)
         self.stop_worker("drill-worker-c")
 
+    # -- 阶段 3：双 worker 并发消费（J5） ----------------------------------
     def phase3_two_workers(self) -> None:
         print("== 阶段 3：双 worker 并发消费（J5） ==", flush=True)
         vd, jd = self.upload("演练资料D", "fullchain-d", pages=4)
@@ -527,37 +658,63 @@ class FullChainDrill:
         print(f"    storage root: {self.root}", flush=True)
         self.stub.start()
         self.setup_profile()
+        aborted = False
         try:
-            self.phase1_kill_and_takeover()
+            self.phase1a_unlocked_freeze()
+            self.phase1b_locked_freeze()
             self.phase2_heartbeat_supervision()
             self.phase3_two_workers()
-        except BaseException:
-            # 失败/异常时保留现场（worker 日志在 tmp 里），别让排障两手空空。
-            print(f"!!! 演练未通过：worker 日志与现场保留在 {self.tmp}", flush=True)
-            raise
+        except BaseException:  # noqa: BLE001 - 演练顶层兜底：任何异常都要留现场
+            aborted = True
+            traceback.print_exc()  # 现场要保留，异常原因也要立刻可见
         finally:
             for worker_id in list(self.workers):
                 self.stop_worker(worker_id, force=True)
             self.stub.stop()
-        shutil.rmtree(self.tmp, ignore_errors=True)  # 只有全过才清理现场
 
         failed = [name for name, ok, _ in self.results if not ok]
+        # Q74：先汇总全部判定，再决定是否清理现场 —— FAIL/异常一律保留，
+        # 并把 worker 日志拷进归档目录。
+        if failed or aborted:
+            self.preserve_logs()
+            print("== 演练结果 ==", flush=True)
+            for name, ok, detail in self.results:
+                print(f"  {'PASS' if ok else 'FAIL'}  {name}  {detail}", flush=True)
+            print(f"=== DRILL FAILED（{len(failed)} 项未过） ===", flush=True)
+            return 1
+        shutil.rmtree(self.tmp, ignore_errors=True)  # 全部通过才清理现场
         print("== 演练结果 ==", flush=True)
         for name, ok, detail in self.results:
             print(f"  {'PASS' if ok else 'FAIL'}  {name}  {detail}", flush=True)
-        if failed:
-            print(f"=== DRILL FAILED（{len(failed)} 项未过） ===", flush=True)
-            return 1
         print("=== DRILL PASSED ===", flush=True)
         return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     for name in ("DATABASE_URL", "SECRET_KEY", "ADMIN_PASSWORD"):
         if not os.environ.get(name):
             print(f"缺少环境变量 {name}（应由 wrapper 提供）", file=sys.stderr)
             return 2
-    drill = FullChainDrill()
+    # Q72：在建立任何连接、启动任何 worker 之前校验目标身份。
+    problems = validate_target(os.environ.get("DATABASE_URL"))
+    if problems:
+        for problem in problems:
+            print(f"拒绝启动（非隔离测试库目标）：{problem}", file=sys.stderr)
+        return 3
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--archive-dir",
+        default=None,
+        help="判定失败时把 worker 日志拷贝到该目录（wrapper 传入归档路径）",
+    )
+    args = parser.parse_args(argv)
+    archive_dir = Path(args.archive_dir) if args.archive_dir else None
+    drill = FullChainDrill(archive_dir=archive_dir)
+    root_problems = validate_storage_root(drill.root)
+    if root_problems:
+        for problem in root_problems:
+            print(f"拒绝启动（存储根不是合法测试根）：{problem}", file=sys.stderr)
+        return 3
     return drill.run()
 
 

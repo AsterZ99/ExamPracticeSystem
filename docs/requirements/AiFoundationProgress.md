@@ -1,7 +1,7 @@
 # AI 基础建设施工进度
 
-> - 文档状态：**P0 与 P1 已完成**（AC-AI-01 前半句 ✅、AC-AI-02 ✅、AC-AI-03 ✅、
->   AC-AI-04～07 已测场景通过、AC-AI-08 完整判定暂缓）；**P2 服务层已实现**（§3.13；AC-AI-09～13 代码侧就绪，
+> - 文档状态：**P0 与 P1 已实现**（AC-AI-01 前半句 ✅、AC-AI-02 ✅、AC-AI-03 ✅（Q72 整改后恢复）、
+>   AC-AI-04～07 已测场景通过、AC-AI-08 ✅ 完整判定（Q73 整改后恢复））；**P2 服务层已实现**（§3.13；AC-AI-09～13 代码侧就绪，
 >   其中 09 卡外部输入、14 卡容量基线，未判通过）；**P3 MCP 只读面已实现**
 >   （§3.14；AC-AI-15～19 有自动化测试，20 的完整判定属 P4）；
 >   生产 db 底座**已选型并验证**（§3.10、§5.1）；
@@ -12,7 +12,8 @@
 > - 2026-09-24 第三轮审计见 [AiFoundationThirdAuditReport.md](AiFoundationThirdAuditReport.md)：Q65～Q69 待处理；Q59/Q60/Q61/Q63 的指定整改不等于完整运行边界通过（**Q65～Q69 已于同日整改落地，见 §3.20**）
 > - 2026-09-24 第四轮审计见 [AiFoundationFourthAuditReport.md](AiFoundationFourthAuditReport.md)：Q70～Q71 **已于同日整改落地（见 §3.22）**；AC-AI-08 的完整判定仍暂缓（余下前提是双 worker 全链路故障注入演练，属启用侧）
 > - 2026-09-24 第五轮审计见 [AiFoundationFifthAuditReport.md](AiFoundationFifthAuditReport.md)：复核 `74cf173`，Q70/Q71 指定路径代码侧已收口；未发现新的高置信度代码缺陷，AC-AI-08 全链路验收仍待完成
-> - 2026-09-24 **AC-AI-08 双 worker 全链路故障注入演练完成（§3.24），完整判定通过**；生产三个 AI 开关仍保持 `false`（开关启用还有真实 Embedding、容量、HTTPS 等其它前置）
+> - 2026-09-24 AC-AI-08 双 worker 全链路演练记录 10 项 PASS（§3.24）；复评发现 Q72～Q74，**已测路径通过，完整覆盖判定暂缓**（§3.25）。生产三个 AI 开关仍保持 `false`
+> - 2026-09-24 **Q72～Q74 已于同日整改落地（§3.26）**：隔离守卫前置 + 两类冻结分支确定性重跑 14 项判定全 PASS，**AC-AI-03/08 恢复无保留判定**。生产三个 AI 开关仍保持 `false`
 > - 最后更新：2026-09-24
 
 ---
@@ -704,12 +705,28 @@ index/reindex 跨组并发、并发新建资料的 HTTP 异常未转换、匿名
 新增 `scripts/ai_fullchain_drill.sh` + `scripts/ai_fullchain_drill.py`：在隔离测试库（重置空卷 → `alembic upgrade head`）上启动**真实 worker 进程**（`python -m app.ai_worker` 常驻轮询 + 独立心跳线程，`--worker-id`/`--poll-interval` 注入），embedding 用本地桩 HTTP 服务（`{base_url}/embeddings`，OpenAI 形状，确定性 2560 维）——真实 worker + 真实 HTTP 客户端 + 真实维度契约，只替换模型本身。检索腿由 AC-AI-11 的自动化测试覆盖，不在本演练裁决范围。故障注入与判定（10 项全 PASS，日志归档 `~/acceptance-archive/exam-system/2026-09-24-ai-fullchain-drill/`）：
 
 - **J1 全链路（2 项）**：健康 PDF 经 `create_document_with_version` 入队后由 worker 自动完成 抽取 → 排索引 → 向量落库，版本 `ready` 且 `chunk_embeddings` 数 == chunk 数（`(chunk_id, profile_id)` 唯一约束兜底"恰好一次"）。
-- **J2 击杀接管（2 项）**：worker-a 领到任务后 `SIGSTOP` 冻结（心跳随之停摆）→ 心跳拨过期 → worker-b 重领并跑完，冻结任务终态 `succeeded` 且 `locked_by == worker-b`；接管重跑业务行精确（chunks == total_units，无重复写入）。冻结点若恰好持 `FOR UPDATE` 行锁，`SKIP LOCKED` 会让 b 跳过它 —— 脚本对这种分支显式 SIGKILL a 释放锁后二次回收，两种情况都必须收敛。
+- **J2 击杀接管（2 项）**：worker-a 领到任务后 `SIGSTOP` 冻结（心跳随之停摆）→ 心跳拨过期 → worker-b 重领并跑完，冻结任务终态 `succeeded` 且 `locked_by == worker-b`；接管重跑业务行精确（chunks == total_units，无重复写入）。脚本设计了冻结点持 `FOR UPDATE` 行锁时击杀 A 后二次回收的分支；该分支的实际可达性与取证结论见 §3.25。
 - **J3 失败隔离（1 项）**：无文本 PDF（Q53 口径，上传期探针放行）由 worker 判定 `SOURCE_TEXT_NOT_FOUND`，重试额度耗尽后终态失败，不拖垮 worker 循环，后续资料照常 ready。
 - **J4 心跳监护（2 项）**：桩服务挂起/延迟 embedding 请求把索引拉长到 45s（> 30s 心跳间隔），期间 `heartbeat_at` 实测前进（14:17:50 → 14:18:20），`locked_by` 稳定不被重领；最终成功且向量全覆盖。
 - **J5 双 worker 并发（3 项）**：两个 worker 同时启动消费，extract 与 index 各自落到不同 worker（`locked_by` ≥2 人），全部恰好一次成功，版本 ready + 向量全覆盖。
 
-**判定：AC-AI-08 完整验收通过（代码侧 + 本演练证据）。** 演练同时实证了 Q59～Q71 的整条整改链在真实进程编排下成立（租约、持锁核验、重试、忙碌守卫、心跳、SKIP LOCKED）。生产三个 AI 开关**仍保持 `false`**：开关启用另有真实 Embedding 实测（AC-AI-09）、容量基线（AC-AI-14）、内部 HTTPS、pgvector 底座接线等前置，见 §9.5。
+**施工当时判定：AC-AI-08 完整验收通过（代码侧 + 本演练证据；最新复评见 §3.25）。** 演练为租约、重试、忙碌守卫、心跳和 `SKIP LOCKED` 的已走路径提供了真实进程证据；持锁冻结分支未被本次日志证明，见 §3.25。生产三个 AI 开关**仍保持 `false`**：开关启用另有真实 Embedding 实测（AC-AI-09）、容量基线（AC-AI-14）、内部 HTTPS、pgvector 底座接线等前置，见 §9.5。
+
+### 3.25 本轮施工复评（2026-09-24，`d75b9e3`）
+
+§3.24 记录施工当时的判定；复评见 [AiFoundationRoundAssessment.md](AiFoundationRoundAssessment.md)。10 项 PASS 及实际发生的非持锁冻结接管、失败隔离、心跳和双 worker 分担证据保留。新增演练驱动问题 Q72～Q74：Python 直接入口未在连接前校验测试库目标，持行锁冻结时全表拨过期和终态等待会阻断脚本预设的 SIGKILL 恢复分支，判定失败时先删除 worker 日志再汇总失败。成功日志没有覆盖持锁冻结分支。
+
+**最新判定**：AC-AI-03 的既有守卫证据有效，但新增直接入口违反隔离约束，Q72 修复前不能无保留判通过；AC-AI-08 的已测全链路路径通过，完整覆盖判定暂缓至 Q73 的两类冻结路径可重复实测。Q74 影响失败取证质量。此处未发现新的 worker 业务代码缺陷，生产三个 AI 开关继续为 `false`。
+
+### 3.26 Q72～Q74 整改落地（2026-09-24）
+
+**Q72（入口隔离守卫，P0）**：`ai_fullchain_drill.py` 的 `main()` 在创建 engine、启动任何 worker **之前**强制 `validate_target()`（`guard.check_database_target`：回环地址 + 精确测试库名 + 生产库名黑名单），校验不过退出码 3、零连接零写入；临时存储根在 worker 启动前过 `check_storage_root`。`force_stale()` 限定到本轮冻结的**单个 job ID**。app/guard 依赖改为惰性导入，负向用例在默认 SQLite 车道加载驱动模块不触发 Settings、不连库。新增 `tests/ai/test_fullchain_drill_guard.py`（7 项）：缺失 URL/生产库名/局域网主机/错误库名四类拒绝 + 隔离库 URL 通过 + `check(False)`/`check(True)` 记录语义（Q74）。
+
+**Q73（两条确定性冻结演练，P1）**：持锁/非持锁拆成阶段 1a/1b，不依赖 SIGSTOP 时机：**1a 非持锁**——桩服务挂起 embedding 请求，worker 必然停在 embed 调用里（该窗口无行锁），带 `lock_timeout=2s` 的单行拨过期立即成功（反证），worker-b 重领收尾、向量恰好一次；**1b 持锁**——driver 先独立会话 `claim_next` 真实领取并提交（等价冻结 worker 已提交的 claim），再以第二条连接 `FOR UPDATE` 持住该行（等价冻结在 `assert_leased(lock=True)` 窗口），拨过期**实测被锁阻塞 2.0s**（psycopg2 `LockNotAvailable`），释放锁后拨过期成功、worker-b 接管、chunks == total_units。upload→claim 的竞态用 SIGSTOP/SIGCONT 冻结 b 消除。
+
+**Q74（失败留痕，P2）**：`run()` 先汇总全部判定再清理——全 PASS 才 `rmtree`；FAIL/异常保留现场并打印 traceback，worker 日志拷进 `--archive-dir`（wrapper 传入）。排障实战验证：首轮 1b 异常退出时 `/tmp/ai-fullchain-9gg0mw3w` 现场完整可查。
+
+**重跑证据**：整改后演练 **14 项判定全 PASS**（1a 六项 + 1b 三项 + 心跳两项 + 并发三项），ruff 门禁口径全绿，归档 `~/acceptance-archive/exam-system/2026-09-24-ai-fullchain-drill/fullchain-drill.log`。**AC-AI-03 与 AC-AI-08 恢复无保留判定**；生产三个 AI 开关保持 `false`。
 
 ## 4. AC 映射
 
@@ -717,12 +734,12 @@ index/reindex 跨组并发、并发新建资料的 HTTP 异常未转换、匿名
 |---|---|---|
 | AC-AI-01 | 隔离 PostgreSQL 16 可启用 pgvector 并完成 upgrade；现有题目和成绩数据不变化 | **前半句 ✅**（§3.5：空库 upgrade 到 `030`；§3.11 起为 `031`，§3.12 起为 `032`，且扩展自 `032` 起**由迁移建出**）。**后半句未验**：「现有数据不变化」需要真实数据副本 ⇒ 待 S3-1 的线上 014 副本 |
 | AC-AI-02 | 应用关闭 AI 功能开关后可在保留新增表和 extension 的情况下运行 | **✅**（§3.12）：三个开关全 `false` 起应用、由其 lifespan 跑到 head，主流程全部可用，五张新表与 `vector` 扩展保留；并且关掉 `AI_SOURCE_ENABLED` 时资料库整块接口 503 + `FEATURE_DISABLED` —— §14.2 的「应用回滚靠关开关完成」由此**真的成立** |
-| AC-AI-03 | 测试环境无法连接生产数据库或生产原文目录 | **✅**：生产库未发布到宿主、测试库在独立 compose 网络与独立卷内、守卫在连接前就拒绝非回环/非测试库名目标；生产原文目录由 `check_storage_root` 拒绝（含父目录与 `/data/` 容器路径）。**残余**：守卫由脚本入口与测试调用，本仓库无 CI 强制 |
+| AC-AI-03 | 测试环境无法连接生产数据库或生产原文目录 | **✅（Q72 整改后恢复无保留判定）**：生产库未发布到宿主、测试库在独立 compose 网络与独立卷内、守卫在连接前就拒绝非回环/非测试库名目标；生产原文目录由 `check_storage_root` 拒绝（含父目录与 `/data/` 容器路径）。**Q72 补口**：新演练入口 `ai_fullchain_drill.py` 现在在创建 engine/启动 worker 之前强制 `check_database_target` + `check_storage_root`（负向用例取证，§3.26）。**残余**：本仓库无 CI 强制所有测试入口调用守卫 |
 | AC-AI-04 | 管理员上传合法 PDF/DOCX 后获得 document/version 和 job ID | **✅**：`test_source_documents_api.py::UploadEndpointTests` + 真库冒烟 §3.11 |
 | AC-AI-05 | 上传期结构错误（超限、伪造 MIME、损坏文件、ZIP 炸弹）返回结构化 413/422 且不落任何行；**无文本资料由 worker 在处理期判定**（Q64 修订后的口径，见 `AiMcpIntegration.md` §16.2） | **✅（按修订口径）**：上传期四类负路径逐条断言状态码 + `{code,message,context}` 且不落任何行（`_assert_nothing_persisted`）；无文本资料由 `test_source_documents_api.py::ProcessEndpointTests::test_material_without_text_is_decided_by_the_worker` 与 `test_ai_worker.py::test_failed_extract_does_not_queue_index` 验证 —— 上传/入队成功，worker 落成版本与任务同带的 `SOURCE_TEXT_NOT_FOUND` 结构化失败。旧台账把五类并成"同步 413/422"是实现 Q53 之前的表述 |
 | AC-AI-06 | PDF 页码、DOCX 段落/表格 locator 可从 chunk 追溯到原件 | **✅**：PDF 每页一块且**不跨页合并**；DOCX locator 含表格号与行列；`ChunkEndpointTests` 与 `test_source_extract.py` 双向覆盖 |
 | AC-AI-07 | 同哈希文件不重复保存；新版本不覆盖旧版本及历史引用 | **✅**：同哈希返回既有版本（`reused=True`）且只 1 行版本；新版本前进 `current_version_id` 而旧版本行与其 chunk 保持不变。⚠️ 实现口径见 `source_documents.py` 模块文档：`storage_key` 唯一 + 「同哈希不重复保存」联立 ⇒ 一份内容只对应一个版本行。**Q54 收紧边界**：复用只在**同一资料内**成立，跨资料一律 `SOURCE_CONTENT_ALREADY_EXISTS`（在创建资料**之前**拒绝，不留孤儿资料）；真库车道上同资料同内容仍幂等复用（§3.16）。**Q67 补 HTTP 契约**：并发新建的输家现在拿到结构化 422（含归属上下文）而不是 500，数据库零孤儿 + HTTP 错误契约双闭环 |
-| AC-AI-08 | 两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务 | **✅（完整判定，§3.24）**：真库用例 `test_ai_jobs_live.py` —— 两线程 Barrier 竞争只领取一次、`SKIP LOCKED` 直接验证、事务 aborted 后仍能收尾。**Q59 补租约**：每次领取发不可复用 `claim_token`，心跳/进度/收尾全带 token 条件更新；**Q65 补业务写入租约**（三轮审计）：`assert_leased()` 在每个业务事务边界核验，已失租后才进入任务体的旧 worker 写不进 chunk/版本状态（`ExtractLeaseLiveTests` 真库双连接）；**Q70 补持锁核验**（四轮审计）：业务写入事务以 `FOR UPDATE` 持锁核验，锁持有到提交，核验后接管时序消除（真库双屏障用例）；**Q60/Q66 补在途互斥**：同型/同族在途复用 + 跨型冲突 409 + 执行层忙碌守卫三层（部分唯一索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index` 兜底），双连接并发入队实测恰好一新一复用；**Q71 补交接窗口 409**（四轮审计）：`_resolve_existing()` 先查冲突后判复用，真库用例核对 `conflicting.id`。**完整判定的双 worker 全链路故障注入演练已于 2026-09-24 完成并 10 项判定全 PASS（§3.24）**：真实 worker 进程 + 桩 embedding 服务，击杀接管恰好一次、失败隔离、长任务心跳监护、双 worker 并发分担全部取证 |
+| AC-AI-08 | 两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务 | **✅（完整判定，§3.24/§3.26；Q73 整改后恢复）**：真库用例 `test_ai_jobs_live.py` —— 两线程 Barrier 竞争只领取一次、`SKIP LOCKED` 直接验证、事务 aborted 后仍能收尾。**Q59 补租约**：每次领取发不可复用 `claim_token`，心跳/进度/收尾全带 token 条件更新；**Q65 补业务写入租约**（三轮审计）：`assert_leased()` 在每个业务事务边界核验，已失租后才进入任务体的旧 worker 写不进 chunk/版本状态（`ExtractLeaseLiveTests` 真库双连接）；**Q70 补持锁核验**（四轮审计）：业务写入事务以 `FOR UPDATE` 持锁核验，锁持有到提交，核验后接管时序消除（真库双屏障用例）；**Q60/Q66 补在途互斥**：同型/同族在途复用 + 跨型冲突 409 + 执行层忙碌守卫三层（部分唯一索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index` 兜底），双连接并发入队实测恰好一新一复用；**Q71 补交接窗口 409**（四轮审计）：`_resolve_existing()` 先查冲突后判复用，真库用例核对 `conflicting.id`。**双 worker 全链路故障注入演练（§3.24，2026-09-24）**：真实 worker 进程 + 桩 embedding 服务；复评 Q73 要求的两类冻结分支已改为确定性演练并重跑（§3.26）——非持锁（embed 窗口）拨过期直通 + 接管、持锁（`FOR UPDATE` 窗口）拨过期实测阻塞 2.0s 后释放恢复，14 项判定全 PASS；接管恰好一次、失败隔离、心跳监护、双 worker 并发分担全部取证 |
 | AC-AI-09 | llama.cpp 维度探针通过后才允许写索引，维度不符明确失败 | **实现与测试就绪，不可判通过**：探针、先探后写、`EMBEDDING_DIMENSION_MISMATCH` 均有自动化测试（§3.13），但真实服务的 base URL 与**实测**维度仍缺（§9.3），探针从未对过真服务 |
 | AC-AI-10 | 模型超时、断开、非法数值和数量不符均可重试且不产生半成品 ready 状态 | **自动化测试全绿**：`test_ai_embedding.py` 逐项断言重试语义（超时/半开连接/非有限值/数量不符可重试，4xx 不重试）；`test_ai_indexing.py` 断言中断后版本停在非 ready 且已完成批次保留；真服务重放待外部输入 |
 | AC-AI-11 | keyword、semantic、hybrid 均只能返回题库绑定版本 | **测试绿（含真库车道）**：`test_ai_search_live.py` 实测 90201 绝不进 BANK_A、快照交集同样作用于向量腿；MCP 侧的调用口径属 P3/P4 |
@@ -1152,4 +1169,10 @@ Q70/Q71 指定整改经 [AiFoundationFifthAuditReport.md](AiFoundationFifthAudit
 
 ### 9.10 全链路演练完成后的剩余项（2026-09-24）
 
-AC-AI-08 的双 worker 全链路故障注入演练已完成（§3.24，判定通过）。其余待办与 §9.5 一致且**均需外部输入或属发布变更**：真实 Embedding 实测（AC-AI-09，缺 llama.cpp base URL 与实测维度）、容量基线（AC-AI-14）、经 Nginx + 内部 CA 的内部 HTTPS、`epcs-postgres-pgvector:16-alpine-0.8.6` 接线 compose（与 AI 迁移同批，R11-S3 之后）、P4 真实 Agent 验收（AC-AI-20）。生产三个 AI 开关保持 `false`。
+AC-AI-08 的双 worker 全链路演练已记录 10 项 PASS（§3.24；完整覆盖判定随后由 §3.25 调整为暂缓）。其余待办与 §9.5 一致且**均需外部输入或属发布变更**：真实 Embedding 实测（AC-AI-09，缺 llama.cpp base URL 与实测维度）、容量基线（AC-AI-14）、经 Nginx + 内部 CA 的内部 HTTPS、`epcs-postgres-pgvector:16-alpine-0.8.6` 接线 compose（与 AI 迁移同批，R11-S3 之后）、P4 真实 Agent 验收（AC-AI-20）。生产三个 AI 开关保持 `false`。
+
+### 9.11 本轮复评后的推进顺序（2026-09-24）
+
+先修 Q72 的直接入口零连接隔离守卫和全表拨过期范围，再按 Q73 将持锁/非持锁冻结路径改为确定性且有超时的两项独立演练，按 Q74 保留 FAIL 日志；只在隔离测试库补齐证据后恢复 AC-AI-03/08 的无保留判定。主线 R11-S3 的外部验收仍依 [R11S3AcceptancePlan.md](R11S3AcceptancePlan.md) 独立推进。之后获取真实 llama.cpp 输入并做 AC-AI-09/14 实测，再在 R11-S3 签收后安排 AI 合并、pgvector 底座接线、内部 HTTPS 和 P4～P6。详见 [本轮评估](AiFoundationRoundAssessment.md)。
+
+**（2026-09-24 更新）Q72～Q74 已整改落地（§3.26）：AC-AI-03/08 已恢复无保留判定。** 剩余待办与 §9.5 一致且均需外部输入或属发布变更：真实 Embedding 实测（AC-AI-09）、容量基线（AC-AI-14）、内部 HTTPS、pgvector 底座接线（与 AI 迁移同批，R11-S3 之后）、P4 真实 Agent 验收（AC-AI-20）；主线 R11-S3 外部验收（S3-1/2/3/5）独立推进。生产三个 AI 开关保持 `false`。

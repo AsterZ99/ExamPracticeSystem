@@ -20,6 +20,10 @@
 >
 > **2026-09-24 AC-AI-08 全链路演练完成**：`scripts/ai_fullchain_drill.sh`（真实 worker 进程 + 桩 embedding 服务）10 项判定全 PASS，AC-AI-08 升级为完整判定通过（台账 §3.24）。生产三个 AI 开关保持关闭（启用另有真实 Embedding/容量/HTTPS 前置）。
 >
+> **2026-09-24 本轮施工复评**：归档的 10 项 PASS 可保留，但演练驱动新增 Q72～Q74（直接入口无测试库守卫、持锁冻结分支不可达、FAIL 清理现场）。详见 [AiFoundationRoundAssessment.md](AiFoundationRoundAssessment.md)。AC-AI-08 改为“已测路径通过，完整覆盖待补”；生产三个 AI 开关保持关闭。
+>
+> **2026-09-24 Q72～Q74 整改落地**：演练入口连接前强制隔离守卫（负向用例取证）、持锁/非持锁冻结拆成两条确定性演练并分别归档 PASS（持锁分支实测拨过期被行锁阻塞 2.0s 后释放恢复）、FAIL 保留现场并归档 worker 日志；重跑 14 项判定全 PASS，AC-AI-03/08 恢复无保留判定。生产三个 AI 开关保持关闭。
+>
 
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
@@ -227,6 +231,40 @@
 上传统一采用分块读取、MIME/ZIP 元数据、解压大小/条目和行数上限；直连后端及 Nginx 代理对超过 10 MiB 返回结构化 413，伪造 MIME/损坏 XLSX 返回 422，ZIP 炸弹和超行 CSV 在解析前拒绝。并发上传内存峰值建议在生产副本复测。
 
 ## 新增待解决问题
+
+### 2026-09-24 AI 双 worker 演练复评发现
+
+对 `d75b9e3` 的新增脚本、归档日志与项目发布前置复评，详见 [AiFoundationRoundAssessment.md](AiFoundationRoundAssessment.md)。Q72～Q74 均待处理；已通过的 10 项实际路径证据保留，演练宣称的持锁冻结分支尚未取得证据。
+
+### Q72: 全链路演练 Python 入口没有测试库目标守卫（P0）
+
+**现象**：`ai_fullchain_drill.py` 直接从 `DATABASE_URL` 创建 engine，`main()` 只检查变量非空；随后创建资料/profile/任务、启动 worker，并以全表 UPDATE 拨旧所有 `running` 任务心跳。脚本文档给出直接 Python 调用方式。
+
+**诊断**：shell wrapper 从受控 `ai_test_env.sh` 取测试库 URL，因此已有成功日志没有生产连接迹象；但直接入口未调用 `tests.ai.guard.check_database_target()`/`require_ai_test_target()`，误传生产 URL 时会先连接并写入，违反 AC-AI-03“测试环境不能连接生产库”的要求。全表心跳更新还会触及目标库的其它运行任务。
+
+**建议方案**：Python 入口在 `create_engine()` 之前校验实际 `DATABASE_URL` 的回环主机和精确测试库名，并校验存储根；负向用例断言错误目标零连接、零 worker 启动。把拨过期 UPDATE 限定到本轮冻结 job ID。
+
+**状态（2026-09-24）：已关闭（代码侧）。** `ai_fullchain_drill.py` 的 `main()` 在创建 engine、启动任何 worker **之前**强制调用 `tests.ai.guard.check_database_target()`（回环地址 + 精确测试库名 + 生产库名黑名单），存储根在创建后、任何连接前过 `check_storage_root`；校验不过退出码 3，零连接零写入。app/guard 依赖全部**惰性导入**，负向用例在默认 SQLite 车道加载驱动模块不触发 Settings。`force_stale()` 限定到**本轮冻结的单个 job ID**（`WHERE id = :id AND status = 'running'`），不再全表 UPDATE。负向用例：`tests/ai/test_fullchain_drill_guard.py::DrillTargetValidationTests`（缺失 URL/生产库名/局域网主机/错误库名四类拒绝 + 隔离库 URL 通过）与 `DrillCheckRecordingTests`（Q74 的 `check(False)` 记录）。
+
+### Q73: 持锁冻结时演练无法走到击杀后二次回收（P1）
+
+**现象**：阶段 1 `SIGSTOP` A 后立即执行全表 `force_stale()`；若 A 正持任务行锁，该 UPDATE 会等待冻结进程释放锁。即使该步返回，脚本还在“若仍 running 则 SIGKILL”判断之前调用 `wait_all_terminal(300)`，冻结任务不可能终态，判断不可达。
+
+**诊断**：代码注释和施工记录声称“冻结时持锁/不持锁两分支都收敛”，实际归档只记录 A 冻结在 extract 后由 B 直接接管，没有进入 SIGKILL 后二次回收分支。因此 10 项 PASS 不能证明持锁冻结场景。若真命中持锁点，脚本可能无期限等待 SQL 锁，或先等 300 秒后异常退出。
+
+**建议方案**：将冻结 job 的探测/拨旧限定到单行并加数据库语句超时；识别持锁时先击杀 A 释放锁，再拨旧并等待 B 接管。把持锁与非持锁场景各做成确定性演练并分别归档。
+
+**状态（2026-09-24）：已关闭（代码侧）。** 持锁/非持锁拆成**两条确定性演练**（阶段 1a/1b），不再依赖 SIGSTOP 时机随机命中：**1a 非持锁**——桩服务挂起 embedding 请求，worker 必然停在 embed 调用里（Q70 的持锁核验在 embed 之后，该窗口无行锁），带 `lock_timeout=2s` 的单行拨过期立即成功（反证不持锁），worker-b 重领收尾；**1b 持锁**——driver 先以独立会话 `claim_next` **真实领取**并提交（等价冻结 worker 已提交的 claim），再用第二条连接 `FOR UPDATE` 持住该行（等价冻结在 `assert_leased(lock=True)` 窗口），带 `lock_timeout=2s` 的拨过期**实测被锁阻塞 2.0s**（`LockNotAvailable`，锁保护直接证据），释放锁（= worker 死亡）后拨过期成功、worker-b 接管收尾、业务行精确。upload→claim 的竞态用 SIGSTOP/SIGCONT 冻结 b 消除。14 项判定全 PASS，归档 `~/acceptance-archive/exam-system/2026-09-24-ai-fullchain-drill/fullchain-drill.log`。
+
+### Q74: 判定 FAIL 仍删除 worker 日志与临时现场（P2）
+
+**现象**：`self.check()` 仅记录 False；`run()` 在汇总 False 之前先执行 `shutil.rmtree(self.tmp)`，随后才输出 `DRILL FAILED`。
+
+**诊断**：普通判定失败不会进入 `except` 的“保留现场”路径；用于排查的 worker 日志先被删除，与脚本注释和演练可复核要求不符。
+
+**建议方案**：先汇总判定，全部 PASS 才清理；FAIL 时保留并归档 worker 日志路径。补 `check(False)` 的本地负向用例。
+
+**状态（2026-09-24）：已关闭（代码侧）。** `run()` 改为**先汇总全部判定再决定清理**：全部 PASS 才 `rmtree` 临时现场；FAIL/异常一律保留（`traceback.print_exc()` 即时可见），并把 worker 日志拷贝进 `--archive-dir` 归档目录（wrapper 已传入）。负向用例 `tests/ai/test_fullchain_drill_guard.py::DrillCheckRecordingTests` 断言 `check(False)` 只记录不抛异常。排障实战验证：首轮 1b 阶段异常退出时现场完整保留（`/tmp/ai-fullchain-9gg0mw3w`），worker 日志可直接查证。
 
 ### 2026-09-24 AI 基础建设第四轮审计发现
 
