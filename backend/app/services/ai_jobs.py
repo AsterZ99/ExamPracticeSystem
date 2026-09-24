@@ -12,6 +12,11 @@
 4. **长任务期间心跳不断**（Q52/AUD-AI-02）—— `supervise_heartbeat()` 在任务体执行期间
    定期刷新 `heartbeat_at`，否则超过 `HEARTBEAT_STALE_SECONDS` 的合法长任务会被
    第二个 worker 当成"掉线的残局"重新领走，同一份工作被做两遍。
+5. **领取要有租约，写入要带 token**（Q59/RA-AI-01）—— 心跳过期后任务可以被第二个
+   worker 领走，这是设计内行为；但**原 worker 恢复后不能继续写**。每次
+   `claim_next()` 都发一个不可复用的 `claim_token`，心跳、进度、收尾全部带
+   这个 token 条件更新：任务已被别人领走时旧 token 更新 0 行，续不了租也
+   收不了尾。光有 30 秒心跳只降低撞车概率，不提供归属保证。
 
 本模块**不含业务知识**：任务体由调用方以 handler 形式注入。
 """
@@ -19,18 +24,24 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Callable
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, or_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.time import now_utc
-from app.models.ai_job import AiJob, coerce_warnings
+from app.models.ai_job import (
+    AI_JOB_ACTIVE_STATUSES,
+    AiJob,
+    coerce_warnings,
+    conflict_group,
+)
 from app.services.upload_limits import UploadValidationError
 
 logger = logging.getLogger(__name__)
@@ -83,7 +94,11 @@ def enqueue(
     total_units: int = 0,
     max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> AiJob:
-    """把一个任务放进队列并提交。"""
+    """把一个任务放进队列并提交。
+
+    无去重语义 —— 需要保证"同一目标至多一条在途任务"的调用方（Q60/RA-AI-02）
+    应使用 `enqueue_exclusive()`。
+    """
 
     job = AiJob(
         job_type=job_type,
@@ -99,10 +114,82 @@ def enqueue(
     return job
 
 
+def enqueue_exclusive(
+    db: Session,
+    *,
+    job_type: str,
+    target_id: int,
+    created_by: int | None = None,
+    total_units: int = 0,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    lock: Callable[[Session, int], None] | None = None,
+) -> tuple[AiJob, bool]:
+    """入队一条任务，并保证**同冲突组的任务对同一目标至多一条在途**（Q60/RA-AI-02）。
+
+    冲突组见 `AI_JOB_CONFLICT_GROUPS`：已有**同组**在途任务时不报错、也不排
+    第二条，而是把既有任务原样返回（`reused=True`）—— 对管理员来说，
+    "连点两次 reindex"的正确结果就是第二次拿到第一次那条。异组不互斥：
+    worker 的「抽取成功 → 排索引」衔接发生在 extract 仍 `running` 的时候，
+    一刀切的"同目标单任务"会把衔接挡死。
+
+    `lock` 是可选的行锁回调（如 `source_documents.lock_version_row`），在
+    「查在途 → 插任务」之前对目标行加锁，把竞态窗口收进同一事务；SQLite
+    车道没有行锁语义，由它的单写者串行化兜底。真正的最后防线是部分唯一
+    索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index`：两个并发
+    入队都闯过检查时，后提交的会撞索引，这里把它翻译成"复用赢家"而不是 500。
+    """
+
+    group = conflict_group(job_type)
+
+    if lock is not None:
+        lock(db, target_id)
+
+    def _active() -> AiJob | None:
+        return (
+            db.query(AiJob)
+            .filter(
+                AiJob.target_id == target_id,
+                AiJob.job_type.in_(sorted(group)),
+                AiJob.status.in_(AI_JOB_ACTIVE_STATUSES),
+            )
+            .order_by(AiJob.id.desc())
+            .first()
+        )
+
+    existing = _active()
+    if existing is not None:
+        # 回滚只为释放行锁 —— 本事务没有任何待写数据。
+        db.rollback()
+        return existing, True
+
+    try:
+        job = AiJob(
+            job_type=job_type,
+            target_id=target_id,
+            status="queued",
+            total_units=total_units,
+            max_retries=max_retries,
+            created_by=created_by,
+        )
+        db.add(job)
+        db.commit()
+    except IntegrityError:
+        # 并发对手先提交了同目标的在途任务：复用它，而不是让 500 冒上去。
+        db.rollback()
+        winner = _active()
+        if winner is None:
+            raise
+        return winner, True
+    db.refresh(job)
+    return job, False
+
+
 def claim_next(db: Session, *, worker_id: str, now: datetime | None = None) -> AiJob | None:
     """领取下一条可执行任务；没有就返回 None。
 
     可领取 = 队列里排在最前的 `queued`，或心跳已经过期的 `running`（原 worker 掉线）。
+    每次领取都发一个新的 `claim_token`（Q59/RA-AI-01）：它就是本次领取的
+    租约，心跳/进度/收尾都要带上它做条件更新。
     """
 
     moment = now or now_utc()
@@ -128,6 +215,8 @@ def claim_next(db: Session, *, worker_id: str, now: datetime | None = None) -> A
     job.locked_by = worker_id
     job.locked_at = moment
     job.heartbeat_at = moment
+    # 租约：每次领取都必须换新 token —— 这是"旧 worker 写不进来"的根据。
+    job.claim_token = secrets.token_urlsafe(24)
     if job.started_at is None:
         job.started_at = moment
     db.commit()
@@ -135,17 +224,37 @@ def claim_next(db: Session, *, worker_id: str, now: datetime | None = None) -> A
     return job
 
 
-def heartbeat(db: Session, job: AiJob, *, now: datetime | None = None) -> None:
-    """刷新心跳，让别的 worker 知道这条任务还活着。"""
+def heartbeat(
+    db: Session, job: AiJob, *, claim_token: str | None = None, now: datetime | None = None
+) -> bool:
+    """刷新心跳，让别的 worker 知道这条任务还活着。
 
-    job.heartbeat_at = now or now_utc()
+    条件更新：只在自己仍是领取者（token 匹配且仍 `running`）时写入。
+    返回 False 表示租约已失效 —— 调用方应当停止为这条任务做任何事。
+    """
+
+    token = job.claim_token if claim_token is None else claim_token
+    result = db.execute(
+        update(AiJob)
+        .where(
+            AiJob.id == job.id,
+            AiJob.claim_token == token,
+            AiJob.status == "running",
+        )
+        .values(heartbeat_at=now or now_utc())
+    )
     db.commit()
+    if result.rowcount == 0:
+        logger.warning("AI 任务 %s 的租约已失效，心跳被丢弃", job.id)
+        return False
+    return True
 
 
 @contextmanager
 def supervise_heartbeat(
     job_id: int,
     *,
+    claim_token: str,
     session_factory: Callable[[], Session],
     interval: float = HEARTBEAT_INTERVAL_SECONDS,
 ) -> Iterator[None]:
@@ -155,6 +264,10 @@ def supervise_heartbeat(
     心跳的 UPDATE 走同一个会话要么被卷入它的事务，要么在它回滚时一起消失。
     用独立会话刷心跳，语义就是"另一个连接看到这条任务还在动"——正是
     `claim_next()` 判断"原 worker 是否掉线"时看到的那个视角。
+
+    `claim_token` 必须传**本次领取**拿到的那个（Q59/RA-AI-01）：任务被回收
+    重领后，条件更新命中 0 行，心跳线程立刻收手 —— 原 worker 不再续租，
+    也不会在 finish 时覆盖新领取者的结果。
 
     `session_factory` 由调用方注入（worker 传 `SessionLocal`），本模块因此
     仍然不依赖全局会话状态，测试可以塞一个自己的工厂。
@@ -169,11 +282,19 @@ def supervise_heartbeat(
             session: Session | None = None
             try:
                 session = session_factory()
-                job = session.get(AiJob, job_id)
-                # 任务已经不在这条 worker 手里（跑完、被撤销、被回收）：停手。
-                if job is None or job.status != "running":
+                result = session.execute(
+                    update(AiJob)
+                    .where(
+                        AiJob.id == job_id,
+                        AiJob.claim_token == claim_token,
+                        AiJob.status == "running",
+                    )
+                    .values(heartbeat_at=now_utc())
+                )
+                if result.rowcount == 0:
+                    # 已经不在这条 worker 手里（跑完、被撤销、被回收重领）：停手。
+                    session.rollback()
                     return
-                job.heartbeat_at = now_utc()
                 session.commit()
             except Exception:  # noqa: BLE001 - 心跳是运维信号，不能影响任务本身
                 logger.warning("AI 任务 %s 的心跳刷新失败", job_id, exc_info=True)
@@ -200,48 +321,97 @@ def record_progress(
     total_units: int | None = None,
     completed_units: int | None = None,
     failed_units: int | None = None,
-) -> None:
-    """写入真实进度（前端读到的就是这些数，不做假增长）。"""
+    claim_token: str | None = None,
+) -> bool:
+    """写入真实进度（前端读到的就是这些数，不做假增长）。
 
+    与心跳同一条租约规则：token 不匹配（任务已被回收重领）时**什么都不写**，
+    返回 False —— 旧领取者的进度数字没有资格留在行上。
+    """
+
+    token = job.claim_token if claim_token is None else claim_token
+    values: dict[str, object] = {"heartbeat_at": now_utc()}
     if total_units is not None:
-        job.total_units = total_units
+        values["total_units"] = total_units
     if completed_units is not None:
-        job.completed_units = completed_units
+        values["completed_units"] = completed_units
     if failed_units is not None:
-        job.failed_units = failed_units
-    job.heartbeat_at = now_utc()
+        values["failed_units"] = failed_units
+    result = db.execute(
+        update(AiJob)
+        .where(AiJob.id == job.id, AiJob.claim_token == token, AiJob.status == "running")
+        .values(**values)
+    )
     db.commit()
+    if result.rowcount == 0:
+        logger.warning("AI 任务 %s 的租约已失效，进度写入被丢弃", job.id)
+        return False
+    return True
 
 
 def finish(
-    db: Session, job: AiJob, outcome: JobOutcome, *, now: datetime | None = None
+    db: Session,
+    job: AiJob,
+    outcome: JobOutcome,
+    *,
+    claim_token: str | None = None,
+    now: datetime | None = None,
 ) -> AiJob:
-    """按结果收尾：整体失败且还有重试额度就重新排队，否则落终态。"""
+    """按结果收尾：整体失败且还有重试额度就重新排队，否则落终态。
+
+    收尾同样受租约约束（Q59/RA-AI-01）：`claim_token` 不匹配时**丢弃本次
+    结果**并返回数据库里的现状 —— 后收尾的旧 worker 不得覆盖新领取者或
+    已落账的终态。`claim_token` 参数给 `execute_claimed()` 用：异常路径上
+    会话已回滚、ORM 对象过期，必须用它**在领取时刻**捕获的 token，而不是
+    重新从数据库读（那会读到新领取者的 token，等于把锁钥匙交给对手）。
+    """
 
     moment = now or now_utc()
-    job.total_units = outcome.total_units
-    job.completed_units = outcome.completed_units
-    job.failed_units = outcome.failed_units
-    job.error_code = outcome.error_code
-    job.error_message = outcome.error_message
-    # 警告落账（Q53/AUD-AI-03）：正文抽取挪进后台之后，这些提示没有别的落点。
-    # 只在这里写，不参与状态推导 —— 有警告不等于失败。
-    job.warnings = coerce_warnings(outcome.warnings) or None
+    token = job.claim_token if claim_token is None else claim_token
+
+    values: dict[str, object] = {
+        "total_units": outcome.total_units,
+        "completed_units": outcome.completed_units,
+        "failed_units": outcome.failed_units,
+        "error_code": outcome.error_code,
+        "error_message": outcome.error_message,
+        # 警告落账（Q53/AUD-AI-03）：正文抽取挪进后台之后，这些提示没有别的落点。
+        # 只在这里写，不参与状态推导 —— 有警告不等于失败。
+        "warnings": coerce_warnings(outcome.warnings) or None,
+    }
 
     status = outcome.status
     if status == "failed" and job.retry_count < job.max_retries:
-        # 重新排队：清掉领取者信息，让下一条查询能再次看到它。
-        job.status = "queued"
-        job.retry_count += 1
-        job.locked_by = None
-        job.locked_at = None
-        job.heartbeat_at = None
+        # 重新排队：清掉领取者信息与租约，让下一条查询能再次看到它。
+        values.update(
+            {
+                "status": "queued",
+                "retry_count": AiJob.retry_count + 1,
+                "locked_by": None,
+                "locked_at": None,
+                "heartbeat_at": None,
+                "claim_token": None,
+            }
+        )
     else:
-        job.status = status
-        job.finished_at = moment
+        values.update({"status": status, "finished_at": moment})
+
+    result = db.execute(
+        update(AiJob)
+        .where(AiJob.id == job.id, AiJob.claim_token == token)
+        .values(**values)
+    )
+    lost = result.rowcount == 0
     db.commit()
-    db.refresh(job)
-    return job
+    db.expire_all()
+    current = db.get(AiJob, job.id)
+    if lost:
+        logger.warning(
+            "AI 任务 %s 的租约已失效，本次收尾被丢弃（现状：status=%s）",
+            job.id,
+            current.status if current is not None else "?",
+        )
+    return current if current is not None else job
 
 
 def cancel(db: Session, job: AiJob) -> AiJob:
@@ -273,12 +443,19 @@ def execute_claimed(
     """
 
     job_id = job.id
+    # 租约 token 必须在**任何事务工作之前**捕获（Q59/RA-AI-01）：handler 里的
+    # rollback 会让 ORM 对象过期，之后再读 `job.claim_token` 会从数据库重新
+    # 加载 —— 那可能已经是新领取者的 token 了。收尾必须用领取时刻的这一份。
+    claim_token = job.claim_token
     try:
         if session_factory is None:
             outcome = handler(db, job)
         else:
             with supervise_heartbeat(
-                job_id, session_factory=session_factory, interval=heartbeat_interval
+                job_id,
+                claim_token=claim_token,
+                session_factory=session_factory,
+                interval=heartbeat_interval,
             ):
                 outcome = handler(db, job)
     except UploadValidationError as exc:
@@ -294,6 +471,7 @@ def execute_claimed(
                 error_code=exc.code,
                 error_message=str(exc),
             ),
+            claim_token=claim_token,
         )
     except Exception as exc:  # noqa: BLE001 - 单条任务的异常必须被隔离
         db.rollback()
@@ -307,8 +485,9 @@ def execute_claimed(
                 error_code=UNEXPECTED_ERROR_CODE,
                 error_message=f"{type(exc).__name__}: {exc}",
             ),
+            claim_token=claim_token,
         )
-    return finish(db, job, outcome)
+    return finish(db, job, outcome, claim_token=claim_token)
 
 
 def run_worker(

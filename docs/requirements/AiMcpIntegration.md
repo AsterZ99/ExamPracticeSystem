@@ -3,7 +3,7 @@
 > - 文档版本：1.0
 > - 文档状态：规划完成；P0 施工中（独立分支 `feature/ai-foundation`）
 > - 任务等级：L3（跨后端、前端、数据库、部署与外部 Agent）
-> - 最后更新：2026-09-22
+> - 最后更新：2026-09-24
 > - 适用范围：`backend/`、`frontend/`、`docker-compose.yml`、`docs/`
 > - 关联规范：`AGENTS.md`、`docs/DEVELOPMENT.md`、`docs/requirements/ExamPracticeSystem.md`
 
@@ -824,7 +824,11 @@ MCP 连接信息只需在 Agent 客户端配置一次。日常提示词：
 ### 16.2 资料处理
 
 - **AC-AI-04**：管理员上传合法 PDF/DOCX 后获得 document/version 和 job ID。
-- **AC-AI-05**：超限、伪造 MIME、损坏文件、ZIP 炸弹和无文本资料返回结构化 413/422。
+- **AC-AI-05**：上传期结构错误（超限、伪造 MIME、损坏文件、ZIP 炸弹）返回结构化
+  413/422 且不落任何行；**无文本资料不在上传期判定**（Q64，2026-09-24 修订）——
+  上传成功并创建版本与任务，由 worker 在处理期把版本与任务落成
+  `SOURCE_TEXT_NOT_FOUND` 的带码失败状态。两类判定点分开验收：
+  HTTP 响应验前者，任务/版本最终状态验后者。
 - **AC-AI-06**：PDF 页码、DOCX 段落/表格 locator 可从 chunk 追溯到原件。
 - **AC-AI-07**：同哈希文件不重复保存；新版本不覆盖旧版本及历史引用。
 - **AC-AI-08**：两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务。
@@ -986,7 +990,16 @@ AC-AI-02～08 通过；AC-AI-15～19 有自动化测试；AC-AI-09～13 代码�
 
 ---
 
+> 2026-09-24 第二轮静态审计：整改提交 `36bb039` 的指定场景已落地；
+> 新发现 Q59～Q64 涉及任务/上传并发、MCP 协议入口与 AC-AI-05 判据。
+> 结论和整改顺序见 [AiFoundationReauditReport.md](AiFoundationReauditReport.md)；生产开关继续关闭。
+
 ## 20. 变更记录
+
+### 2026-09-24
+
+- 第二轮静态审计复核 `36bb039`，新增 [AiFoundationReauditReport.md](AiFoundationReauditReport.md)，登记 Q59～Q64；本轮未运行测试或连接业务数据库。
+- **Q59～Q64 整改落地（与迁移 `036` 同提交）**：任务领取加 `claim_token` 租约（Q59）；同冲突组任务对同一版本至多一条在途 —— `enqueue_exclusive()` + 部分唯一索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index`（Q60）；资料创建与版本登记同事务（Q61）；`/mcp` 鉴权提前到协议分类之前、畸形 `params`/`bank_id` 结构化拒绝并补审计（Q62/Q63）；AC-AI-05 判据拆分修订（Q64，§16.2）。
 
 ### 2026-09-23
 

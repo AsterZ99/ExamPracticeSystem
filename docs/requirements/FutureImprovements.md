@@ -10,6 +10,8 @@
 >
 > ⚠️ **审计报告里仍未关闭的部分不在本轮范围**：经 Nginx + 内部 CA 的 HTTPS 暴露（部署侧）、真实 Embedding 服务实测（AC-AI-09 因此**不判通过**）、容量基线（AC-AI-14）、P4 审计运行工具（AC-AI-20），以及把 `epcs-postgres-pgvector:16-alpine-0.8.6` 接线到 compose（属发布变更，须与 AI 迁移同批、在 R11-S3 之后）。生产三个 AI 开关继续保持 `false`。
 
+> **2026-09-24 第二轮 AI 审计**：对整改提交 `36bb039` 复核，发现 Q59～Q64；详见 [AiFoundationReauditReport.md](AiFoundationReauditReport.md)。Q51～Q58 的典型场景已有整改，任务并发、跨资料竞争和 MCP 协议边缘仍需处理。此前“全部代码侧关闭”仅代表原报告指定场景，不代表完整运行验收。
+>
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
 - 撤回“Q41～Q44 已代码侧关闭、只剩 R10-S3”的判断：runner 默认在校验旧镜像后重新 build，构建结果不再比对 manifest image ID，任意目标机源码可被重标正确 commit 后进入 database phase。
@@ -216,6 +218,70 @@
 上传统一采用分块读取、MIME/ZIP 元数据、解压大小/条目和行数上限；直连后端及 Nginx 代理对超过 10 MiB 返回结构化 413，伪造 MIME/损坏 XLSX 返回 422，ZIP 炸弹和超行 CSV 在解析前拒绝。并发上传内存峰值建议在生产副本复测。
 
 ## 新增待解决问题
+
+### 2026-09-24 AI 基础建设第二轮审计发现
+
+第二轮报告见 [AiFoundationReauditReport.md](AiFoundationReauditReport.md)，范围为整改提交 `36bb039`。以下 Q59～Q64 均为待处理；这是静态复核，尚未对并发路径做运行复现。
+
+### Q59: 失联任务重新领取后缺少执行归属隔离（P1）
+
+**现象**：`claim_next()` 可在心跳过期后把 running 任务分配给新 worker；原 worker 的心跳线程只查 `status == running`，恢复后仍会继续续租，`finish()` 也没有核对 `locked_by` 或领取代号。
+
+**诊断**：短暂数据库故障或进程暂停超过 300 秒时，两名 worker 可对同一 job 执行业务写入，完成状态可能互相覆盖。定时心跳降低概率，但没有形成失联后的 fencing。
+
+**建议方案**：领取时生成单调 lease/generation 或 claim token；心跳、进度、完成均按该标识条件更新，旧领取者失去归属后停止写入。通过隔离真库的双 worker 故障注入验收。
+
+**状态（2026-09-24）：已关闭（代码侧）。** `ai_jobs.claim_next()` 每次领取发不可复用的 `claim_token`（迁移 `036` 加列），`heartbeat()` / `record_progress()` / `finish()` 全部按 token 条件更新：失联回收重领后，旧领取者续不了租、写不进进度、落不了终态（命中 0 行即丢弃）；重队时清空 token。用例：`test_ai_jobs.py::ClaimLeaseTests`（SQLite）、`test_ai_jobs_live.py::test_reclaimed_job_rejects_the_previous_claimants_writes`（真库双连接）、`test_ai_worker.py::test_a_revoked_lease_stops_the_writeback`。双 worker 故障注入的全链路复验仍属启用验收侧。
+
+### Q60: 同一资料版本可以同时排入多个抽取或重建任务（P1）
+
+**现象**：process/reindex 接口每次都新建任务；上传自动 extract 与手动 reindex 也可并存。两个 worker 可分别领取不同 job，却同时修改同一版本与 chunk。
+
+**诊断**：队列只保证“同一 job 不被重复领取”，没有保证“同一版本一次只被一个处理任务修改”；chunk 的 `(source_version_id, ordinal)` 唯一约束会把其中一条并发插入变成失败，版本状态亦可能互相覆盖。
+
+**建议方案**：按版本加锁并复用在途任务或返回明确冲突；必要时增加数据库部分唯一索引。补真库双 worker 同版本处理验收。
+
+**状态（2026-09-24）：已关闭（代码侧）。** 新增 `ai_jobs.enqueue_exclusive()`：入队前对目标版本行 `SELECT … FOR UPDATE`（`source_documents.lock_version_row()`），已有**同冲突组**在途任务就原样复用（`reused=True`），并发撞 `IntegrityError` 也翻译成复用而不是 500；数据库层兜底是冲突组部分唯一索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index`（迁移 `036`；`{extract, reindex}` 同组互斥，`index` 单独一组以免挡住抽取→索引衔接）。process/reindex 与上传入队统一走它，worker 排索引同步改道。用例：`test_source_documents_api.py::ProcessEndpointTests`（连点复用）、`test_ai_worker.py::test_reindex_while_extract_is_inflight_reuses_the_job`、`test_ai_jobs_live.py::test_concurrent_exclusive_enqueue_produces_a_single_active_job`（真库双连接并发入队，实测恰好一新一复用）。
+
+### Q61: 新建资料与版本登记分开提交，失败可能留下孤儿资料（P1）
+
+**现象**：上传接口先查全库哈希，再独立提交新 document，之后才登记带唯一 storage key 的版本；两请求并发查重均未命中时，竞争失败的一方已留下空 document；后续原件持久化失败也会留下空 document。
+
+**诊断**：Q54 的“先查再建”只覆盖顺序场景；Q58 的行锁按各自 document ID 工作，不能保护跨 document 的同内容归属。现有真库测试没有覆盖并发创建两份新资料或落盘失败后的回滚。
+
+**建议方案**：新 document 与版本在同一事务提交，冲突时整体回滚；或先对内容归属取得可序列化锁。并发验收须断言失败请求不留下 `current_version_id = NULL` 的资料。
+
+**状态（2026-09-24）：已关闭（代码侧）。** 新增 `source_documents.create_document_with_version()`：document 与首个版本**同一事务**落库（`add_document_version(commit=False)`），唯一冲突整体回滚 ——并发新建与落盘失败都不再留下 `current_version_id = NULL` 的孤儿资料；上传接口改走它（原 `create_document()` 保留给非上传场景并在 docstring 里标注禁止用于上传）。用例：`test_source_documents_live.py::AtomicDocumentCreationTests`（真库 5 轮并发新建：恰好一个赢家、输家零残留）与 `test_source_documents_api.py`（落盘失败零残留）。
+
+### Q62: MCP 通知与非法请求在 Bearer 鉴权前返回（P2）
+
+**现象**：`/mcp` 在解析错误、通知或非法 JSON-RPC 请求时直接返回 400/202，未到 Bearer 校验；无令牌通知可得到 202，也不会写拒绝审计。
+
+**诊断**：端点实际顺序与模块声明的“闸门→Bearer→协议处理”及 AC-AI-15 的无令牌拒绝口径不一致。当前不返回业务内容，但鉴权边界不完整。
+
+**建议方案**：功能闸门后先做 Bearer 认证，再分类协议请求；为无令牌通知、非法 JSON 和非法请求补端点与审计用例。
+
+**状态（2026-09-24）：已关闭（代码侧）。** `/mcp` 端点改为 `_handle_payload()`：Bearer 校验提前到**一切协议分类之前** —— 无令牌的通知、非法 JSON、非法 JSON-RPC 一律 401 + 匿名 `(anonymous)` `denied` 审计（AC-AI-15 的旁路封死）；已认证调用者的协议级 400 同样补 `denied` 审计；已认证通知仍 202 且不留审计。用例：`test_mcp_endpoint.py::PayloadEntryTests`。
+
+### Q63: MCP 畸形 params 或 bank_id 可能返回 500 且漏审计（P2）
+
+**现象**：`params` 为非空数组/字符串时，分发直接调用 `.get()`；`bank_id` 缺失或非数字时，工具内直接 `int()`。异常没有统一翻译，也发生在调用审计写入之前。
+
+**诊断**：新增的 `arguments` 类型错误审计用例仅覆盖一条路径，其他 JSON-RPC 入参形状仍可触发 `AttributeError`、`TypeError` 或 `ValueError`，结果为非结构化 500 与审计缺口。
+
+**建议方案**：分发前验证 `params`、`name`、`arguments` 及必需字段；工具层将转换异常统一转成 `ToolInputError`，返回 `-32602` 并落审计。补畸形请求矩阵用例。
+
+**状态（2026-09-24）：已关闭（代码侧）。** 分发前校验 `params`/`name`/`arguments` 的形状（非法 → JSON-RPC `-32602`/`-32601` + `denied` 审计）；工具层新增 `_int_arg()` 把 `int()` 转换异常统一翻成 `ToolInputError`（`INVALID_INPUT`），`bool` 也不当整数用；`_call_tool` 兜底未预期异常 → `isError` 结果（`INTERNAL_ERROR`，不回显内部消息）+ `error` 审计 —— 不存在「调用过但审计里没有」或未审计 500 的路径。用例：`test_mcp_endpoint.py::PayloadEntryTests`。
+
+### Q64: AC-AI-05 的无文本资料验收口径与异步实现不一致（P2）
+
+**现象**：需求与施工进度仍写“无文本资料返回 413/422 且不落行”；现代码先接受上传并创建版本/任务，再由 worker 把无文本资料标为 `SOURCE_TEXT_NOT_FOUND` 失败。
+
+**诊断**：Q53 把正文抽取迁入后台后，原 AC 的同步 HTTP 判据没有同步修订，导致 AC-AI-05 的通过结论缺少一致标准。
+
+**建议方案**：拆分上传期 413/422 与处理期带码失败状态两项验收；同步需求、台账和用例映射，再重新判定 AC-AI-05。
+
+**状态（2026-09-24）：已关闭（文档侧）。** AC-AI-05 拆为两条判据：上传期结构错误（超限、伪造 MIME、损坏文件、ZIP 炸弹）413/422 且不落任何行；无文本资料由 worker 在处理期落成版本与任务同带的 `SOURCE_TEXT_NOT_FOUND` 结构化失败。`AiMcpIntegration.md` §16.2 与本台账 AC 表（§4）已同步修订（§3.18）。
 
 ### 2026-09-23 AI 接入 P1～P3 只读复审发现
 

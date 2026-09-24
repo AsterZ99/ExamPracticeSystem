@@ -8,7 +8,8 @@
 >   2026-09-23 静态审计发现 Q51～Q58，结论与整改顺序见 [AiFoundationAuditReport.md](AiFoundationAuditReport.md)
 > - 施工分支：`feature/ai-foundation`（自 `main@f6b47cd` 切出；本轮之前的提交是 `548dda9`）
 > - 施工基线：`AiMcpIntegration.md`（本文件只记录**实际做了什么、实测到什么**）
-> - 最后更新：2026-09-23
+> - 2026-09-24 第二轮审计见 [AiFoundationReauditReport.md](AiFoundationReauditReport.md)：Q59～Q64 待处理；上轮整改的典型路径已落地，完整并发与协议边界仍需复核
+> - 最后更新：2026-09-24
 
 ---
 
@@ -566,6 +567,62 @@ scope），完整判定含 proposal 审核交互，属 P4。经 Nginx + 内部 C
 P4 审计运行工具与 run 快照收窄（AC-AI-20）、把 `epcs-postgres-pgvector:16-alpine-0.8.6`
 接线到 compose（属发布变更，须与 AI 迁移同批、在 R11-S3 之后）。**生产三个开关保持 `false`。**
 
+### 3.17 第二轮审计（2026-09-24，整改提交 `36bb039`）
+
+第二轮静态审计报告：[AiFoundationReauditReport.md](AiFoundationReauditReport.md)。
+Q51～Q58 的指定整改在代码中可见；新发现 Q59～Q64 已登记于
+[FutureImprovements.md](FutureImprovements.md)。重点是失联任务缺领取归属隔离、
+同版本可并行排处理任务、跨资料并发查重留下空资料、MCP 鉴权早退与畸形参数漏审计，
+以及 AC-AI-05 的无文本资料判据未同步。当前不把 AC-AI-05/07/08/15/19 视为完整并发或协议验收通过。
+
+本轮未重跑测试、容器或真库；`36bb039` 提交记录的绿灯是既有证据，
+不代表本轮复验。三个 AI 开关继续保持 false。
+
+### 3.18 第二轮审计整改落地（2026-09-24，Q59～Q64）
+
+按复审报告 §5 的顺序修复，与迁移 `036`（`ai_jobs.claim_token` 列 + 冲突组部分
+唯一索引 `uq_ai_jobs_active_extract` / `uq_ai_jobs_active_index`）同一提交：
+
+- **Q59 租约**：`claim_next()` 每次领取发不可复用 `claim_token`；`heartbeat` /
+  `record_progress` / `finish` 全部按 token 条件更新 —— 任务被回收重领后，旧
+  worker 恢复也**更新 0 行**（续不了租、写不进进度、落不了终态）；`execute_claimed`
+  在任何事务工作**之前**捕获 token（异常路径上 ORM 已过期，重新读库会读到对手
+  的 token，等于把锁钥匙交给对手）。
+- **Q60 在途互斥**：`enqueue_exclusive()`（`lock_version_row()` 行锁 + 复用既有
+  在途任务 + `IntegrityError` 翻成复用）+ 部分唯一索引在数据库层兜底；process/
+  reindex/上传入队与 worker 排索引统一改道。互斥范围按**冲突组**划分
+  （`AI_JOB_CONFLICT_GROUPS`）：`{extract, reindex}` 同组互斥 —— 都重写版本
+  chunk 与状态；`index` 单独一组 —— 只写向量，且 worker 的「抽取成功 → 排索引」
+  衔接发生在 extract 仍 `running` 的时候，一刀切互斥会把衔接挡死（首版实现
+  真踩到了，索引自阻塞导致抽取后永远没有向量）。「同组至多一条在途」由此成为
+  状态机的一部分，而不是调用方的自觉。
+- **Q61 同事务**：`create_document_with_version()` —— document 与首个版本一起
+  提交，唯一冲突整体回滚；并发新建（真库 5 轮）与落盘失败都实测零孤儿。
+- **Q62/Q63 MCP 入口**：鉴权提前到协议分类之前（无令牌的通知 / 非法 JSON /
+  非法 JSON-RPC → 401 + 匿名 `denied` 审计，AC-AI-15 的旁路封死）；`params`/
+  `name`/`arguments` 形状校验（`-32602`/`-32601`）+ 工具层 `_int_arg()` +
+  `_call_tool` 兜底（`INTERNAL_ERROR` + `error` 审计）—— 未审计 500 清零。
+- **Q64 判据修订**：AC-AI-05 拆成「上传期 413/422 且不落行」与「处理期无文本由
+  worker 落带码失败」两条（`AiMcpIntegration.md` §16.2、§4 AC 表同步）。
+
+复验用例分布：SQLite 车道 `ClaimLeaseTests`、`PayloadEntryTests`、入队复用与
+落盘失败零残留；真库车道 `test_reclaimed_job_rejects_the_previous_claimants_writes`
+（双连接租约失效）、`test_concurrent_exclusive_enqueue_produces_a_single_active_job`
+（双连接并发入队，恰好一新一复用）、`AtomicDocumentCreationTests`（5 轮并发新建，
+恰好一个赢家、零孤儿）。
+
+门禁（2026-09-24，日志归档 `~/acceptance-archive/exam-system/2026-09-24-ai-reaudit-fix/`）：
+
+| 车道 | 结果 |
+|---|---|
+| pytest 默认 | **583 passed / 84 skipped / 152 subtests** |
+| pytest tests/ai 注入隔离库 | **400 passed / 92 subtests** |
+| unittest discover | **Ran 663 — OK (skipped=82)** |
+| 迁移演练 `ai_migration_drill.sh` | **DRILL PASSED**：head `036`，空库 upgrade / `036 → 035` downgrade / 再 upgrade，判据 a/b/c/d 全过 |
+| 迁移车道 `test_postgres_migration_lanes.py` | **4 passed**（`014 → head` 与 `023 → head`，含 036） |
+| ruff（门禁口径）+ compileall | 全绿 |
+| 前端 vue-tsc / Vitest / build | rc 0 / **89 passed** / 成功 |
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -574,21 +631,21 @@ P4 审计运行工具与 run 快照收窄（AC-AI-20）、把 `epcs-postgres-pgv
 | AC-AI-02 | 应用关闭 AI 功能开关后可在保留新增表和 extension 的情况下运行 | **✅**（§3.12）：三个开关全 `false` 起应用、由其 lifespan 跑到 head，主流程全部可用，五张新表与 `vector` 扩展保留；并且关掉 `AI_SOURCE_ENABLED` 时资料库整块接口 503 + `FEATURE_DISABLED` —— §14.2 的「应用回滚靠关开关完成」由此**真的成立** |
 | AC-AI-03 | 测试环境无法连接生产数据库或生产原文目录 | **✅**：生产库未发布到宿主、测试库在独立 compose 网络与独立卷内、守卫在连接前就拒绝非回环/非测试库名目标；生产原文目录由 `check_storage_root` 拒绝（含父目录与 `/data/` 容器路径）。**残余**：守卫由脚本入口与测试调用，本仓库无 CI 强制 |
 | AC-AI-04 | 管理员上传合法 PDF/DOCX 后获得 document/version 和 job ID | **✅**：`test_source_documents_api.py::UploadEndpointTests` + 真库冒烟 §3.11 |
-| AC-AI-05 | 超限、伪造 MIME、损坏文件、ZIP 炸弹和无文本资料返回结构化 413/422 | **✅**：五类负路径逐条断言状态码 + `{code,message,context}`，并额外断言**不落任何行**（`_assert_nothing_persisted`）；判定点分工见 §11.1 |
+| AC-AI-05 | 上传期结构错误（超限、伪造 MIME、损坏文件、ZIP 炸弹）返回结构化 413/422 且不落任何行；**无文本资料由 worker 在处理期判定**（Q64 修订后的口径，见 `AiMcpIntegration.md` §16.2） | **✅（按修订口径）**：上传期四类负路径逐条断言状态码 + `{code,message,context}` 且不落任何行（`_assert_nothing_persisted`）；无文本资料由 `test_source_documents_api.py::ProcessEndpointTests::test_material_without_text_is_decided_by_the_worker` 与 `test_ai_worker.py::test_failed_extract_does_not_queue_index` 验证 —— 上传/入队成功，worker 落成版本与任务同带的 `SOURCE_TEXT_NOT_FOUND` 结构化失败。旧台账把五类并成"同步 413/422"是实现 Q53 之前的表述 |
 | AC-AI-06 | PDF 页码、DOCX 段落/表格 locator 可从 chunk 追溯到原件 | **✅**：PDF 每页一块且**不跨页合并**；DOCX locator 含表格号与行列；`ChunkEndpointTests` 与 `test_source_extract.py` 双向覆盖 |
 | AC-AI-07 | 同哈希文件不重复保存；新版本不覆盖旧版本及历史引用 | **✅**：同哈希返回既有版本（`reused=True`）且只 1 行版本；新版本前进 `current_version_id` 而旧版本行与其 chunk 保持不变。⚠️ 实现口径见 `source_documents.py` 模块文档：`storage_key` 唯一 + 「同哈希不重复保存」联立 ⇒ 一份内容只对应一个版本行。**Q54 收紧边界**：复用只在**同一资料内**成立，跨资料一律 `SOURCE_CONTENT_ALREADY_EXISTS`（在创建资料**之前**拒绝，不留孤儿资料）；真库车道上同资料同内容仍幂等复用（§3.16） |
-| AC-AI-08 | 两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务 | **✅**：真库用例 `test_ai_jobs_live.py` —— 两线程 Barrier 竞争只领取一次、`SKIP LOCKED` 直接验证（另起事务锁行后领取返回 `None` 而非阻塞）、事务被搞成 aborted 后仍能收尾并继续处理下一条 |
+| AC-AI-08 | 两个 worker 并发时同一 job 只执行一次，单任务失败不终止其他任务 | **✅（Q59/Q60 补强后）**：真库用例 `test_ai_jobs_live.py` —— 两线程 Barrier 竞争只领取一次、`SKIP LOCKED` 直接验证、事务 aborted 后仍能收尾。**Q59 补租约**：每次领取发不可复用 `claim_token`，心跳/进度/收尾全带 token 条件更新，失联回收后旧 worker 恢复**写不进任何东西**（SQLite + 真库双车道验证）；**Q60 补在途互斥**：同一版本至多一条在途任务（应用层先查后插 + 行锁 + 部分唯一索引 `uq_ai_jobs_active_target` 三层），双连接并发入队实测恰好一新一复用 |
 | AC-AI-09 | llama.cpp 维度探针通过后才允许写索引，维度不符明确失败 | **实现与测试就绪，不可判通过**：探针、先探后写、`EMBEDDING_DIMENSION_MISMATCH` 均有自动化测试（§3.13），但真实服务的 base URL 与**实测**维度仍缺（§9.3），探针从未对过真服务 |
 | AC-AI-10 | 模型超时、断开、非法数值和数量不符均可重试且不产生半成品 ready 状态 | **自动化测试全绿**：`test_ai_embedding.py` 逐项断言重试语义（超时/半开连接/非有限值/数量不符可重试，4xx 不重试）；`test_ai_indexing.py` 断言中断后版本停在非 ready 且已完成批次保留；真服务重放待外部输入 |
 | AC-AI-11 | keyword、semantic、hybrid 均只能返回题库绑定版本 | **测试绿（含真库车道）**：`test_ai_search_live.py` 实测 90201 绝不进 BANK_A、快照交集同样作用于向量腿；MCP 侧的调用口径属 P3/P4 |
 | AC-AI-12 | Embedding 不可用时 keyword 可用并返回 `degraded=true` | **测试绿**：hybrid 降级带原因码；semantic 明确抛错、不静默变 keyword（不对称性已文档化并断言）；生产开关仍 `false` |
 | AC-AI-13 | 更换 profile 可重建并原子切换，旧索引在验收前保留 | **测试绿（含真库）**：`activate_profile` 先清后设 + 部分唯一索引兜底；切换后旧 profile 的向量行实测仍在（SQLite 与真库双车道断言）。**Q57 增加启用闸门**：目标 profile 必须对每个可检索版本的**全部**当前 chunk 都有向量且 `text_hash` 与当前模板一致，否则 `EMBEDDING_PROFILE_INCOMPLETE` 拒绝启用 —— §5.5 的「重建 → 验收 → 切换」顺序由此被机制强制（§3.16） |
 | AC-AI-14 | 10,000 资料 / ≥100,000 chunks 上数据库检索 P95 < 500ms 并记录端到端延迟 | **未执行**：索引与检索机制就绪（§3.13），容量数据集与基线测量未做 —— 需要批量灌数工具与代表性数据 |
-| AC-AI-15 | 无令牌、错误 scope、过期或撤销令牌访问 MCP 均被拒绝 | **测试绿（SQLite + 真库双车道）**：四种 reason（`MALFORMED`/`UNKNOWN`/`REVOKED`/`EXPIRED`）+ `SCOPE_NOT_ALLOWED`；闸门 503；审计记 `denied`；`MCP_ENABLED` 已接闸门（§3.14） |
+| AC-AI-15 | 无令牌、错误 scope、过期或撤销令牌访问 MCP 均被拒绝 | **测试绿（SQLite + 真库双车道；Q62 收口后）**：四种 reason（`MALFORMED`/`UNKNOWN`/`REVOKED`/`EXPIRED`）+ `SCOPE_NOT_ALLOWED`；闸门 503；审计记 `denied`。**Q62 收口**：鉴权提前到**一切协议分类之前** —— 无令牌的 `notifications/initialized`、非法 JSON、非法 JSON-RPC 现在都是 401 + 匿名 `denied` 审计，不再存在拿到 202/400 的旁路 |
 | AC-AI-16 | 题库重名时 `resolve_bank` 返回 ambiguous，不自动选择 | **测试绿**：重名返回 `ambiguous` + 候选列表，语义由 status 单一字段承载，连"精确匹配唯一就自动选"都不做 |
 | AC-AI-17 | MCP 工具列表不存在正式题目写入、删除和审批工具 | **测试绿**：tools/list 恰好四个只读工具，白名单外名字在分发层就是 `UNKNOWN_TOOL`；形状测试断言工具名不含 create/update/delete/approve/reject/submit/sql |
 | AC-AI-18 | MCP 不能跨题库读取未绑定资料或通过任意路径读取服务器文件 | **测试绿（含真库）**：越界 chunk 统一 `out_of_scope`（不区分"不存在"与"属于别库"，不给探测信号）；无任何按路径/页码任意读的入口。**Q55 收口**：按 ID 读取改为与检索**共用同一个 `bank_source_state()`**，因此停用绑定、未就绪版本一律读不到（原实现只看 `bank_id`，停用后仍能按已知 chunk ID 取走正文）；读取**不传 `profile_id`**——读的是原文，不需要向量。⚠️ P3 边界是题库绑定；run 快照限定属 P4，只会更紧 |
-| AC-AI-19 | 调用审计不包含令牌、完整原文或题目答案 | **测试绿**：`record_audit` 的参数形状就是白名单（想记正文也塞不进）；契约测试断言 query 全文不出现在审计行。**Q56 收口**：鉴权失败不再写 bearer 的任何子串，一律写固定匿名标记 `(anonymous)`（未通过校验的调用者没有名字）；`arguments` 类型错误与未知方法两条拒答路径也各补一条 `denied` 审计 |
+| AC-AI-19 | 调用审计不包含令牌、完整原文或题目答案 | **测试绿（Q56 + Q63 收口后）**：`record_audit` 的参数形状就是白名单（想记正文也塞不进）；query 全文不出现在审计行；鉴权失败只写固定匿名标记 `(anonymous)`。**Q63 补齐盲区**：畸形 `params`、非法 JSON、非法 JSON-RPC、工具层未预期异常（→ `INTERNAL_ERROR`）现在全部留审计（`denied`/`error`），不存在"调用过但审计里没有"的路径 |
 | AC-AI-20 | 原文中的提示注入文本不会扩大工具 scope 或绕过 proposal 审核 | **P3 机制面就绪，完整判定属 P4**：无写路径 + 工具白名单 + 审计不含正文，注入文本没有可扩大的 scope；proposal 审核的绕过面在 P4 落地后一并测 |
 
 ---
@@ -817,12 +874,12 @@ bash scripts/ai_switch_off_smoke.sh
 # Q51/Q52 的生效配置断言（只读不写；需要能跑 docker compose config）
 bash scripts/ai_compose_assert.sh
 
-# AI 测试包（本轮基线：默认 566 passed / 79 skipped / 148 subtests）
+# AI 测试包（2026-09-24 基线：默认 583 passed / 84 skipped / 152 subtests）
 cd backend
 DATABASE_URL=… SECRET_KEY=… ADMIN_PASSWORD=… \
   .venv/bin/python -m pytest tests/ai -q
-# 注入隔离库后：378 passed / 83 subtests —— 含 39 项真库用例
-# （P2 19 + P3 12 + 本轮新增 8）
+# 注入隔离库后：400 passed / 92 subtests —— 含真库用例（P2 19 + P3 12 +
+# 两轮整改新增），租约失效 / 并发入队互斥 / 并发新建零孤儿都在真库上验
 AI_TEST_DATABASE_URL="$(bash ../scripts/ai_test_env.sh url)" \
   DATABASE_URL=… SECRET_KEY=… ADMIN_PASSWORD=… \
   .venv/bin/python -m pytest tests/ai -q
@@ -978,3 +1035,10 @@ Q51～Q58 已全部代码侧关闭；**下列各项明确不在本轮范围**，
 生产库与生产容器在整轮整改中**零连接、零写入**：本轮只改代码、Compose 配置与文档，
 实测全部发生在隔离测试库（`127.0.0.1:55436`）与一次性临时目录里。
 
+
+### 9.6 第二轮审计待办（2026-09-24）
+
+Q59～Q63 的代码侧整改与 Q64 的判据修订已于 2026-09-24 完成（§3.18）。
+下列各项明确**不在本轮**，与 §9.5 的清单一致：双 worker 故障注入的全链路复验、
+内部 HTTPS、真实 Embedding 实测（AC-AI-09）、容量基线（AC-AI-14）、
+P4 真实 Agent 验收（AC-AI-20）、等效 pgvector 底座接线（发布变更）。

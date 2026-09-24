@@ -17,22 +17,28 @@
 不维护 `Mcp-Session-Id`）。协议层错误走 JSON-RPC error；工具业务错误走
 ``isError=true`` 的正常 result（MCP 约定）。
 
-**鉴权顺序**：`MCP_ENABLED` 闸门（503，router 级依赖）→ Bearer 校验
-（401）→ 协议处理。闸门在最前，与资料库闸门的实测顺序一致。
+**鉴权顺序**（Q62/RA-AI-04 收紧）：`MCP_ENABLED` 闸门（503，router 级依赖）
+→ **Bearer 校验（401）** → 协议分类与处理。校验在**一切协议分类之前**：
+JSON 解析失败、无 id 通知、非法 JSON-RPC 这些早年会在鉴权前返回的路径，
+现在也必须先递令牌 —— 无令牌的 `notifications/initialized` 得到的是 401
+而不是 202，否则 AC-AI-15 的「无令牌访问 MCP 被拒绝」就有了一条旁路。
+闸门在最前，与资料库闸门的实测顺序一致。
 
-**审计**（AC-AI-19、Q56/AUD-AI-06）：每次 `tools/call` 都写
+**审计**（AC-AI-19、Q56/AUD-AI-06、Q63/RA-AI-05）：每次 `tools/call` 都写
 `mcp_audit_events`，字段只有调用者/工具/资源/状态/耗时/条数 ——
 query 全文、chunk 正文、令牌明文**进不了**这个表（`record_audit`
 的参数形状就是白名单）。**被拒的调用同样留痕**，否则"试过但没成"会在审计里
-完全消失：鉴权失败、未知工具、`arguments` 形状错误、未知方法各写一条
-`denied`。其中只有**鉴权失败**一条特殊 —— 它不写请求里 Bearer 的任何片段
-（那可能是调用者自编的、也可能是撤销令牌的真实前缀），只写固定的
-`ANONYMOUS_TOKEN_PREFIX`。
+完全消失：鉴权失败、畸形 `params`、未知工具、`arguments` 形状错误、未知方法、
+协议级 400 各写一条 `denied`；工具层的未预期异常落一条 `error` ——
+不存在"调用过但审计里没有"的路径。其中只有**鉴权失败**一条特殊 ——
+它不写请求里 Bearer 的任何片段（那可能是调用者自编的、也可能是撤销令牌
+的真实前缀），只写固定的 `ANONYMOUS_TOKEN_PREFIX`。
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import time
 from typing import Any
 
@@ -47,6 +53,8 @@ from app.services import ai_mcp_tokens, ai_mcp_tools, ai_search
 from app.services.ai_mcp_tokens import TokenAuthError
 
 router = APIRouter(tags=["mcp"])
+
+logger = logging.getLogger(__name__)
 
 #: 本服务器实现的 MCP 协议版本（Streamable HTTP 世代）。initialize 时回给客户端。
 PROTOCOL_VERSION = "2025-06-18"
@@ -220,7 +228,13 @@ def _tool_text_result(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_request(db: Session, bearer: str | None, body: dict[str, Any]) -> Response:
-    """鉴权 + 协议分发（同步，跑在线程池里）。"""
+    """鉴权 + 协议分发（同步，跑在线程池里）。
+
+    `_handle_payload` 已经在原始字节层面先鉴权过一次（Q62/RA-AI-04）；
+    这里保留完整的「鉴权 → 分发」形状，是因为协议分发的单测直接调它。
+    请求路径的鉴权会执行两次（各一次哈希查询），换来的是两条入口
+    共享同一套拒绝/审计语义，不各自漂移。
+    """
 
     method = body.get("method")
     request_id = body.get("id")
@@ -247,6 +261,16 @@ def _handle_request(db: Session, bearer: str | None, body: dict[str, Any]) -> Re
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
+    return _dispatch(db, token, body)
+
+
+def _dispatch(db: Session, token: McpAccessToken, body: dict[str, Any]) -> Response:
+    """协议分发（调用方必须已完成鉴权）。畸形 `params` 在这里被挡下
+    （Q63/RA-AI-05）—— 它们过去会以 `AttributeError` 变成未审计的 500。"""
+
+    method = body.get("method")
+    request_id = body.get("id")
+
     if method == "initialize":
         return _json_response(
             _result(
@@ -263,10 +287,30 @@ def _handle_request(db: Session, bearer: str | None, body: dict[str, Any]) -> Re
     if method == "tools/list":
         return _json_response(_result(request_id, {"tools": list(TOOL_DEFINITIONS)}))
     if method == "tools/call":
-        params = body.get("params") or {}
+        params = body.get("params")
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            # Q63/RA-AI-05：`params` 形状先于一切取值检查 —— 旧代码的
+            # `params.get(...)` 对数组/字符串会抛 AttributeError 变成 500。
+            ai_mcp_tokens.record_audit(
+                db,
+                token_prefix=token.token_prefix,
+                token_id=token.id,
+                tool=str(method)[:50],
+                status="denied",
+                duration_ms=0,
+                result_count=0,
+                resource_id=None,
+            )
+            return _json_response(
+                _error(request_id, _JSONRPC_INVALID_PARAMS, "params 必须是对象")
+            )
         name = params.get("name")
-        arguments = params.get("arguments") or {}
-        if name not in ai_mcp_tools.TOOL_NAMES:
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(name, str) or name not in ai_mcp_tools.TOOL_NAMES:
             ai_mcp_tokens.record_audit(
                 db,
                 token_prefix=token.token_prefix,
@@ -297,7 +341,22 @@ def _handle_request(db: Session, bearer: str | None, body: dict[str, Any]) -> Re
                 _error(request_id, _JSONRPC_INVALID_PARAMS, "arguments 必须是对象")
             )
         started = time.perf_counter()
-        outcome = _call_tool(db, token, str(name), arguments)
+        try:
+            outcome = _call_tool(db, token, str(name), arguments)
+        except Exception as exc:  # noqa: BLE001 - 工具异常绝不能变成未审计的 500
+            # Q63/RA-AI-05 的最后防线：协议层已挡住已知畸形，这里是万一服务层
+            # 还有漏网异常时的兜底 —— 调用者拿到 isError=true 的结构化结果，
+            # 审计里留下一条 error，而不是一个没有审计记录的 HTTP 500。
+            logger.exception("MCP 工具 %s 执行出现未预期异常", name)
+            outcome = {
+                "isError": True,
+                "payload": {
+                    "error": {
+                        "code": "INTERNAL_ERROR",
+                        "message": f"工具执行出现未预期异常：{type(exc).__name__}",
+                    }
+                },
+            }
         duration_ms = int((time.perf_counter() - started) * 1000)
         payload: dict[str, Any] = outcome["payload"]
         if outcome["isError"]:
@@ -341,6 +400,9 @@ _NOTIFICATION = "notification"
 _INVALID = "invalid"
 _REQUEST = "request"
 
+#: 解析不出方法名时的审计占位。固定字符串 —— 未认证请求体里的内容不可信。
+_UNKNOWN_METHOD_PLACEHOLDER = "(unparsed)"
+
 
 def _classify_body(raw: bytes) -> tuple[str, dict[str, Any] | None]:
     """协议入口的**纯函数**分类：解析错误 / 通知 / 非法请求 / 正常请求。
@@ -365,25 +427,82 @@ def _classify_body(raw: bytes) -> tuple[str, dict[str, Any] | None]:
     return _REQUEST, body
 
 
-@router.post("/mcp", dependencies=[Depends(require_mcp_enabled)])
-async def mcp_endpoint(
-    request: Request,
-    authorization: str | None = Header(default=None),
-    db: Session = Depends(get_db),
-) -> Response:
-    """Streamable HTTP 入口（无状态）。协议覆盖面见模块 docstring。"""
+def _best_effort_method(raw: bytes) -> str:
+    """鉴权失败时审计里的 `tool` 字段取什么。
 
-    kind, body = _classify_body(await request.body())
+    只做**尽力而为**的解析：解析失败或形状不对就给固定占位。宁可少记，
+    也不能把未认证请求体里的任意字符串当成工具名写进审计表
+    （那等于给了未认证的人一条往审计里写内容的通道）。
+    """
+
+    try:
+        body: Any = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return _UNKNOWN_METHOD_PLACEHOLDER
+    if isinstance(body, dict) and isinstance(body.get("method"), str):
+        return body["method"][:50]
+    return _UNKNOWN_METHOD_PLACEHOLDER
+
+
+def _handle_payload(db: Session, bearer: str | None, raw: bytes) -> Response:
+    """原始字节层的入口：**先鉴权，再分类**（Q62/RA-AI-04）。
+
+    过去 JSON 解析错误、无 id 通知、非法 JSON-RPC 都在 Bearer 校验之前就
+    返回了 —— 无令牌的 `notifications/initialized` 也能拿到 202，AC-AI-15
+    的「无令牌访问被拒绝」存在一条旁路。现在这三个路径同样必须先递令牌；
+    已认证调用者的协议级错误（解析失败、非法请求）也补一条 `denied` 审计，
+    让「试过但没成」不留盲区。
+    """
+
+    try:
+        token = ai_mcp_tokens.authenticate(db, bearer)
+    except TokenAuthError as exc:
+        ai_mcp_tokens.record_audit(
+            db,
+            token_prefix=ai_mcp_tokens.ANONYMOUS_TOKEN_PREFIX,
+            token_id=None,
+            tool=_best_effort_method(raw),
+            status="denied",
+            duration_ms=0,
+            result_count=0,
+            resource_id=None,
+        )
+        return _json_response(
+            _error(None, -32001, exc.message, {"reason": exc.reason}),
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    kind, body = _classify_body(raw)
     if kind == _PARSE_ERROR:
+        ai_mcp_tokens.record_audit(
+            db,
+            token_prefix=token.token_prefix,
+            token_id=token.id,
+            tool=_UNKNOWN_METHOD_PLACEHOLDER,
+            status="denied",
+            duration_ms=0,
+            result_count=0,
+            resource_id=None,
+        )
         return _json_response(
             _error(None, _JSONRPC_PARSE_ERROR, "请求体不是合法 JSON"),
             status_code=status.HTTP_400_BAD_REQUEST,
         )
     if kind == _NOTIFICATION:
-        # 通知无需应答（Streamable HTTP：202 空响应）。`notifications/initialized`
-        # 是客户端在 initialize 之后发的礼节性通知，服务端不需要做事。
+        # 通知无需应答（Streamable HTTP：202 空响应）。能走到这里说明令牌
+        # 已经通过校验 —— 无令牌的通知在上面就被 401 拦下了。
         return Response(status_code=status.HTTP_202_ACCEPTED)
     if kind == _INVALID:
+        ai_mcp_tokens.record_audit(
+            db,
+            token_prefix=token.token_prefix,
+            token_id=token.id,
+            tool=str(body.get("method"))[:50] if body else _UNKNOWN_METHOD_PLACEHOLDER,
+            status="denied",
+            duration_ms=0,
+            result_count=0,
+            resource_id=None,
+        )
         return _json_response(
             _error(
                 body.get("id") if body else None,
@@ -393,10 +512,21 @@ async def mcp_endpoint(
             status_code=status.HTTP_400_BAD_REQUEST,
         )
     assert body is not None  # kind == _REQUEST
+    return _dispatch(db, token, body)
 
+
+@router.post("/mcp", dependencies=[Depends(require_mcp_enabled)])
+async def mcp_endpoint(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Streamable HTTP 入口（无状态）。协议覆盖面见模块 docstring。"""
+
+    raw = await request.body()
     bearer = None
     if authorization and authorization.lower().startswith("bearer "):
         bearer = authorization[7:].strip()
 
     # 同步 DB 逻辑放进线程池，不占事件循环。
-    return await run_in_threadpool(_handle_request, db, bearer, body)
+    return await run_in_threadpool(_handle_payload, db, bearer, raw)

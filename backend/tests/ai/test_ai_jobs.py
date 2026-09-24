@@ -20,6 +20,8 @@ from app.services.ai_jobs import (
     enqueue,
     execute_claimed,
     finish,
+    heartbeat,
+    record_progress,
     run_worker,
 )
 from app.services.upload_limits import UploadValidationError
@@ -135,6 +137,100 @@ class JobQueueTests(unittest.TestCase):
         running = self._enqueue()
         claim_next(self.db, worker_id="w1")
         self.assertEqual(cancel(self.db, running).status, "running")
+
+
+class ClaimLeaseTests(unittest.TestCase):
+    """Q59/RA-AI-01：领取租约（`claim_token`）的归属语义。
+
+    SQLite 车道钉的是**条件更新本身的形状**；「两个真连接并发回收」
+    在 `test_ai_jobs_live.py` 里对真库跑。
+    """
+
+    def setUp(self) -> None:
+        self._context = sqlite_session()
+        self.db = self._context.__enter__()
+
+    def tearDown(self) -> None:
+        self._context.__exit__(None, None, None)
+
+    def _claimed(self, *, worker_id: str = "w1", target_id: int = 7, **kwargs) -> AiJob:
+        params = {"max_retries": 0}
+        params.update(kwargs)
+        enqueue(self.db, job_type="extract", target_id=target_id, **params)
+        claimed = claim_next(self.db, worker_id=worker_id)
+        assert claimed is not None
+        return claimed
+
+    def test_every_claim_gets_a_fresh_lease_token(self) -> None:
+        first = self._claimed()
+        # ⚠️ 同一会话里 ORM 是同一身份实例：回收重领后 `first` 的属性会被
+        # 新领取覆盖，token 必须**先快照成局部变量**再比较。
+        stale_token = first.claim_token
+        self.assertIsNotNone(stale_token)
+        # 心跳过期被回收后，新的领取必须拿到**不同的** token ——
+        # 可复用的 token 等于没有租约。
+        later = now_utc() + timedelta(seconds=HEARTBEAT_STALE_SECONDS + 30)
+        reclaimed = claim_next(self.db, worker_id="w2", now=later)
+        assert reclaimed is not None
+        self.assertNotEqual(reclaimed.claim_token, stale_token)
+
+    def test_a_stale_lease_cannot_renew_the_heartbeat(self) -> None:
+        first = self._claimed()
+        stale_token = first.claim_token
+        later = now_utc() + timedelta(seconds=HEARTBEAT_STALE_SECONDS + 30)
+        claim_next(self.db, worker_id="w2", now=later)
+        baseline = first.heartbeat_at
+
+        self.assertFalse(
+            heartbeat(self.db, first, claim_token=stale_token),
+            "旧 token 的续租必须被拒绝并返回 False",
+        )
+        self.db.expire_all()
+        current = self.db.get(AiJob, first.id)
+        self.assertEqual(current.locked_by, "w2")
+        self.assertEqual(current.heartbeat_at, baseline, "心跳不得被旧 token 改写")
+
+    def test_a_stale_lease_cannot_write_progress_or_finish(self) -> None:
+        first = self._claimed()
+        stale_token = first.claim_token
+        later = now_utc() + timedelta(seconds=HEARTBEAT_STALE_SECONDS + 30)
+        claim_next(self.db, worker_id="w2", now=later)
+
+        self.assertFalse(
+            record_progress(
+                self.db, first, total_units=9, completed_units=9,
+                claim_token=stale_token,
+            ),
+            "旧 token 的进度写入必须被拒绝",
+        )
+        current = finish(self.db, first, JobOutcome(9, 9), claim_token=stale_token)
+        self.assertEqual(current.locked_by, "w2", "收尾后领取者必须还是接管者")
+        self.assertEqual(current.status, "running", "旧 token 落不了终态")
+        self.assertIsNone(current.finished_at)
+        self.assertEqual(int(current.completed_units), 0)
+
+    def test_the_current_lease_still_writes_normally(self) -> None:
+        first = self._claimed()
+        self.assertTrue(
+            heartbeat(self.db, first, claim_token=first.claim_token),
+            "在位领取者的心跳必须照常成功",
+        )
+        self.assertTrue(
+            record_progress(self.db, first, total_units=3, completed_units=1)
+        )
+        self.db.expire_all()
+        current = self.db.get(AiJob, first.id)
+        self.assertEqual((current.total_units, current.completed_units), (3, 1))
+        done = finish(self.db, first, JobOutcome(3, 3))
+        self.assertEqual(done.status, "succeeded")
+
+    def test_requeue_clears_the_lease(self) -> None:
+        first = self._claimed(max_retries=3)
+        requeued = finish(self.db, first, JobOutcome(0, 0, error_code="BOOM"))
+        self.assertEqual(requeued.status, "queued")
+        self.assertIsNone(
+            requeued.claim_token, "重队必须清空租约，否则旧 token 还能匹配"
+        )
 
 
 class FailureIsolationTests(unittest.TestCase):

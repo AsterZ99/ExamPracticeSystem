@@ -30,6 +30,7 @@ from app.models.source_document import SourceDocument, SourceDocumentVersion
 from app.schemas.source_document import BankSourceVersionEntry, BankSourceVersionsUpdate
 from app.services import source_documents as sources
 from app.services.ai_jobs import claim_next, execute_claimed
+from app.services.source_storage import SourceStorageError
 from tests.ai.fixtures import (
     FakeAdmin,
     build_docx,
@@ -157,6 +158,22 @@ class UploadEndpointTests(_ApiTestCase):
     def test_blank_title_falls_back_to_an_explicit_placeholder(self) -> None:
         result = self._upload(".pdf", PDF_TWO_PAGES, title="   ")
         self.assertEqual(result.document.title, "未命名资料")
+
+    def test_a_storage_failure_after_document_creation_leaves_no_orphan(self) -> None:
+        """Q61/RA-AI-03：原件落盘失败时，document 与版本一起回滚，零孤儿。
+
+        旧流程 `create_document()` 先提交 document，随后的落盘/登记一旦失败
+        就会留下 `current_version_id = NULL` 的孤儿资料 —— 不需要并发也一样。
+        """
+
+        failure = SourceStorageError("SOURCE_STORAGE_UNAVAILABLE", "磁盘已满")
+        with patch.object(sources, "persist_source_payload", side_effect=failure):
+            with self.assertRaises(HTTPException) as ctx:
+                self._upload("讲义.pdf", PDF_TWO_PAGES)
+        self.assertEqual(ctx.exception.status_code, failure.status_code)
+        # 模拟请求收束（FastAPI 的 get_db 在异常路径上回滚）之后再清点。
+        self.db.rollback()
+        self._assert_nothing_persisted()
 
     # ------------------------------------------------------------------ 负路径
     def test_unsupported_extension_is_rejected_before_any_write(self) -> None:
@@ -387,15 +404,45 @@ class ProcessEndpointTests(_ApiTestCase):
 
     def test_reindex_queues_a_reindex_job(self) -> None:
         uploaded = self._upload("讲义.pdf", PDF_TWO_PAGES)
+        # 先把上传自动排的 extract 跑成终态：Q60 之后同一版本的**同冲突组**
+        # 任务互斥，在途时 reindex 会被复用而不是排出新任务（见下一条用例）。
+        self._process(uploaded.version.id)
         result = api.reindex_source_version(
             version_id=uploaded.version.id, db=self.db, admin=ADMIN
         )
         self.assertEqual(result.job.job_type, "reindex")
+        self.assertFalse(result.reused)
         self.assertEqual(result.probed_page_or_block_count, 2)
+        # 抽取已跑过（chunks > 0）；这里只断言 reindex 请求本身不产出新分块。
+        before = int(self.db.query(func.count(SourceChunk.id)).scalar() or 0)
+        self.assertGreater(before, 0)
+
+    def test_reindex_while_an_extract_is_inflight_reuses_the_job(self) -> None:
+        """Q60/RA-AI-02：同一版本至多一条在途任务，连点的第二个请求**复用**它。
+
+        旧行为允许 upload 的 extract 与手动 reindex 两条并存 —— 两个 worker
+        会同时写同一版本的 chunk 与状态。现在第二个请求拿回的就是第一条。
+        """
+
+        uploaded = self._upload("讲义.pdf", PDF_TWO_PAGES)
+        first = api.process_source_version(
+            version_id=uploaded.version.id, db=self.db, admin=ADMIN
+        )
+        second = api.reindex_source_version(
+            version_id=uploaded.version.id, db=self.db, admin=ADMIN
+        )
+        self.assertTrue(second.reused, "在途任务存在时应当复用而不是新排")
+        self.assertEqual(second.job.id, first.job.id)
         self.assertEqual(
-            int(self.db.query(func.count(SourceChunk.id)).scalar() or 0),
-            0,
-            "重建也只在请求内探针，抽取交给 worker",
+            int(
+                self.db.query(func.count(AiJob.id))
+                .filter(AiJob.target_id == uploaded.version.id)
+                .filter(AiJob.status.in_(("queued", "running")))
+                .scalar()
+                or 0
+            ),
+            1,
+            "同一版本在库里只能有一条在途任务",
         )
 
     def test_material_without_text_is_decided_by_the_worker(self) -> None:

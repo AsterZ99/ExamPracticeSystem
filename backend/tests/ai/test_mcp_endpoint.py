@@ -308,6 +308,157 @@ class HandleRequestTests(unittest.TestCase):
             self.assertIsNotNone(row.last_used_at)
 
 
+class PayloadEntryTests(unittest.TestCase):
+    """Q62/RA-AI-04 + Q63/RA-AI-05：原始字节层的入口 —— **先鉴权，再分类**。
+
+    旧行为：JSON 解析错误、无 id 通知、非法 JSON-RPC 在 Bearer 校验之前就返回，
+    无令牌的 `notifications/initialized` 能拿到 202 —— AC-AI-15 的旁路。
+    这些用例把每条早退路径都钉在「401 + 一条匿名 denied 审计」上。
+    """
+
+    @staticmethod
+    def _make_token(db) -> str:
+        plaintext, _ = ai_mcp_tokens.create_token(
+            db, owner_admin_id=1, scope="sources:read"
+        )
+        return plaintext
+
+    def test_a_notification_without_a_token_is_401_and_audited(self) -> None:
+        raw = b'{"jsonrpc":"2.0","method":"notifications/initialized"}'
+        with sqlite_session() as db:
+            response = mcp_module._handle_payload(db, None, raw)
+            self.assertEqual(response.status_code, 401)
+            event = db.query(McpAuditEvent).one()
+            self.assertEqual(event.status, "denied")
+            self.assertEqual(
+                event.token_prefix, ai_mcp_tokens.ANONYMOUS_TOKEN_PREFIX
+            )
+
+    def test_invalid_json_without_a_token_is_401_and_audited(self) -> None:
+        with sqlite_session() as db:
+            response = mcp_module._handle_payload(db, None, b"{not json")
+            self.assertEqual(response.status_code, 401)
+            event = db.query(McpAuditEvent).one()
+            self.assertEqual(event.status, "denied")
+            self.assertEqual(event.tool, mcp_module._UNKNOWN_METHOD_PLACEHOLDER)
+
+    def test_an_authenticated_notification_is_still_202(self) -> None:
+        raw = b'{"jsonrpc":"2.0","method":"notifications/initialized"}'
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            response = mcp_module._handle_payload(db, token, raw)
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(
+                db.query(McpAuditEvent).count(), 0, "正常通知不是调用，不留审计"
+            )
+
+    def test_parse_error_after_auth_is_400_and_audited(self) -> None:
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            response = mcp_module._handle_payload(db, token, b"{not json")
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(payload_of(response)["error"]["code"], -32700)
+            self.assertEqual(db.query(McpAuditEvent).one().status, "denied")
+
+    def test_invalid_request_after_auth_is_400_and_audited(self) -> None:
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            response = mcp_module._handle_payload(db, token, b"[1,2,3]")
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(payload_of(response)["error"]["code"], -32600)
+            self.assertEqual(db.query(McpAuditEvent).one().status, "denied")
+
+    def test_non_object_params_get_invalid_params_and_audit(self) -> None:
+        """Q63/RA-AI-05：`params` 是数组/字符串时必须是 -32602，而不是 AttributeError→500。"""
+
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            body = {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": ["not", "an", "object"],
+            }
+            response = mcp_module._handle_payload(db, token, json.dumps(body).encode())
+            self.assertEqual(payload_of(response)["error"]["code"], -32602)
+            self.assertEqual(db.query(McpAuditEvent).one().status, "denied")
+
+    def test_missing_params_still_reaches_dispatch(self) -> None:
+        """params 缺省与 `{}` 等价：未知工具照常 -32601，不炸、不 500。"""
+
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            body = {"jsonrpc": "2.0", "id": 6, "method": "tools/call"}
+            response = mcp_module._handle_payload(db, token, json.dumps(body).encode())
+            self.assertEqual(payload_of(response)["error"]["code"], -32601)
+
+    def test_a_garbage_bank_id_is_a_tool_input_error_not_a_500(self) -> None:
+        """Q63/RA-AI-05：缺失/非数字的 `bank_id` → 结构化 INVALID_INPUT + error 审计。
+
+        旧代码的 `int(bank_id)` 会抛 TypeError/ValueError 穿透捕获变 500，
+        且审计发生在异常之前 —— 调用痕迹完全消失。
+        """
+
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            cases = (
+                {},
+                {"bank_id": "十二"},
+                {"bank_id": None},
+                {"bank_id": True},
+            )
+            for arguments in cases:
+                body = {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "tools/call",
+                    "params": {"name": "get_bank_ai_context", "arguments": arguments},
+                }
+                with self.subTest(arguments=arguments):
+                    response = mcp_module._handle_payload(
+                        db, token, json.dumps(body).encode()
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    result = payload_of(response)["result"]
+                    self.assertTrue(result["isError"])
+                    self.assertEqual(
+                        result["structuredContent"]["error"]["code"], "INVALID_INPUT"
+                    )
+            events = db.query(McpAuditEvent).all()
+            self.assertEqual(len(events), len(cases))
+            self.assertTrue(all(event.status == "error" for event in events))
+
+    def test_an_unexpected_tool_exception_is_structured_and_audited(self) -> None:
+        """工具层漏网的异常也要变成 isError 结果 + error 审计，而不是未审计的 500。"""
+
+        from unittest import mock
+
+        from app.services import ai_mcp_tools
+
+        with sqlite_session() as db:
+            token = self._make_token(db)
+            body = {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "resolve_bank",
+                    "arguments": {"name_or_id": "x"},
+                },
+            }
+            with mock.patch.object(
+                ai_mcp_tools, "resolve_bank", side_effect=RuntimeError("boom")
+            ):
+                response = mcp_module._handle_payload(db, token, json.dumps(body).encode())
+            result = payload_of(response)["result"]
+            self.assertTrue(result["isError"])
+            self.assertEqual(
+                result["structuredContent"]["error"]["code"], "INTERNAL_ERROR"
+            )
+            self.assertNotIn("boom", json.dumps(payload_of(response)))
+            self.assertEqual(db.query(McpAuditEvent).one().status, "error")
+
+
 def _iter_routes(routes):
     """递归展开 app.routes：include_router 会包一层 `_IncludedRouter`，
     真实 APIRoute 在其 `original_router.routes` 里（P1 就踩过，这里直接按

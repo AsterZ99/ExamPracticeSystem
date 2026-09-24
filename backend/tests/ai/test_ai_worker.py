@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 from contextlib import contextmanager
+from datetime import timedelta
 from unittest.mock import patch
 
 from sqlalchemy import create_engine, func
@@ -24,6 +25,7 @@ from app import ai_worker
 from app.api.v1 import source_documents as api
 from app.core.config import settings
 from app.core.database import Base
+from app.core.time import now_utc
 from app.models.ai_job import AI_JOB_TYPES, AiJob, coerce_warnings
 from app.models.embedding import EMBEDDING_DIMENSION, ChunkEmbedding
 from app.models.source_chunk import SourceChunk
@@ -256,16 +258,29 @@ class ExtractThenIndexTests(_ChainTestCase):
         self.assertEqual(extract_job.retry_count, 1)
         self.assertEqual(self.jobs("index"), [], "抽取都失败了，不该再排索引")
 
-    def test_reindex_job_runs_the_same_handler_and_queues_index(self) -> None:
+    def test_reindex_while_extract_is_inflight_reuses_the_job(self) -> None:
+        """Q60/RA-AI-02：同一版本至多一条在途任务。
+
+        旧用例允许 upload 的 extract 与手动 reindex 两条并存（靠单 worker
+        顺序执行掩盖了问题）——复审明确点名了这条。现在 reindex 复用在途的
+        extract，队列里只有一条要跑。
+        """
+
         self.activate_profile()
         uploaded = self.upload()
-        api.reindex_source_version(
+        result = api.reindex_source_version(
             version_id=uploaded.version.id, db=self.db, admin=ADMIN
         )
-        # 队列里此时有 upload 的 extract 与本次的 reindex，两条都要跑。
-        self.assertEqual(self.drain(max_jobs=2), 2)
-        self.assertEqual(self.jobs("reindex")[0].status, "succeeded")
-        self.assertEqual(len(self.jobs("index")), 1)
+        self.assertTrue(result.reused)
+        self.assertEqual(
+            result.job.id,
+            self.jobs("extract")[0].id,
+            "在途的 extract 应当被原样返回",
+        )
+        self.assertEqual(self.jobs("reindex"), [], "不该再排出第二条任务")
+        self.assertEqual(self.drain(max_jobs=1), 1)
+        self.assertEqual(self.version_status(uploaded.version.id), "ready")
+        self.assertEqual(len(self.jobs("index")), 1, "复用的任务照常衔接索引")
 
 
 class HeartbeatTests(unittest.TestCase):
@@ -335,6 +350,50 @@ class HeartbeatTests(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_a_revoked_lease_stops_the_writeback(self) -> None:
+        """Q59/RA-AI-01：任务被回收重领后，原 worker 恢复了也写不进任何东西。
+
+        心跳过期 → 第二个 worker 领走（换了新 `claim_token`）→ 原 worker
+        的任务体跑完来收尾：条件更新命中 0 行，状态、领取者、结果计数
+        都保持新领取者的视角。这正是 30 秒心跳给不了的归属保证。
+        """
+
+        with file_session_factory() as factory:
+            db = factory()
+            try:
+                ai_jobs.enqueue(db, job_type="extract", target_id=1)
+                claimed = ai_jobs.claim_next(db, worker_id="w1")
+                assert claimed is not None
+                stale_token = claimed.claim_token
+
+                # 模拟原 worker 停摆：心跳推到过期，被第二个 worker 领走。
+                later = now_utc() + timedelta(
+                    seconds=ai_jobs.HEARTBEAT_STALE_SECONDS + 30
+                )
+                with factory() as other:
+                    taken = ai_jobs.claim_next(other, worker_id="w2", now=later)
+                    assert taken is not None
+                self.assertNotEqual(taken.claim_token, stale_token)
+
+                # 原 worker 恢复，带着**自己的旧 token** 收尾。
+                finished = ai_jobs.execute_claimed(
+                    db,
+                    claimed,
+                    lambda _session, _job: JobOutcome(total_units=9, completed_units=9),
+                    session_factory=factory,
+                    heartbeat_interval=0.05,
+                )
+                self.assertEqual(finished.locked_by, "w2", "领取者必须还是接管者")
+                self.assertEqual(finished.status, "running", "旧 token 收不了尾")
+                self.assertIsNone(finished.finished_at)
+                self.assertEqual(
+                    int(finished.completed_units),
+                    0,
+                    "旧 worker 的结果计数不得留在行上",
+                )
+            finally:
+                db.close()
+
     def test_heartbeat_leaves_a_job_that_is_not_running_alone(self) -> None:
         """任务已经不在 `running`（跑完/被撤销/被回收）时，心跳线程必须收手。"""
 
@@ -345,7 +404,10 @@ class HeartbeatTests(unittest.TestCase):
                 db.add(job)
                 db.commit()
                 with ai_jobs.supervise_heartbeat(
-                    job.id, session_factory=factory, interval=0.05
+                    job.id,
+                    claim_token="not-a-real-lease",
+                    session_factory=factory,
+                    interval=0.05,
                 ):
                     time.sleep(0.25)
                 db.expire_all()

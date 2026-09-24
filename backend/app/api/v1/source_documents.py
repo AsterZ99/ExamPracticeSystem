@@ -29,7 +29,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.features import require_ai_source_enabled
 from app.core.security import require_admin
-from app.models.ai_job import AI_JOB_ACTIVE_STATUSES, AiJob
+from app.models.ai_job import AiJob
 from app.models.bank_source_version import BankSourceVersion
 from app.models.question_bank import QuestionBank
 from app.models.source_chunk import SourceChunk
@@ -48,7 +48,7 @@ from app.schemas.source_document import (
     SourceVersionProcessResult,
 )
 from app.services import source_documents as sources
-from app.services.ai_jobs import enqueue
+from app.services.ai_jobs import enqueue_exclusive
 from app.services.source_extract import probe_source_structure
 from app.services.source_storage import (
     SourceLimits,
@@ -124,21 +124,6 @@ def _latest_job(db: Session, version_id: int) -> AiJob | None:
     )
 
 
-def _active_job(db: Session, version_id: int) -> AiJob | None:
-    """该版本上还没跑完的任务。
-
-    存在的意义：同哈希内容重复上传时会命中去重、直接复用既有版本行（AC-AI-07），
-    如果此时那条版本的抽取任务还在队列里，再排一条就是**同一份工作的两份重复**。
-    """
-
-    return (
-        db.query(AiJob)
-        .filter(AiJob.target_id == version_id, AiJob.status.in_(AI_JOB_ACTIVE_STATUSES))
-        .order_by(AiJob.id.desc())
-        .first()
-    )
-
-
 def _document_out(db: Session, document: SourceDocument) -> SourceDocumentOut:
     version = (
         db.get(SourceDocumentVersion, document.current_version_id)
@@ -165,6 +150,33 @@ def _document_out(db: Session, document: SourceDocument) -> SourceDocumentOut:
 def _fallback_title(filename: str | None) -> str:
     stem = (filename or "").rsplit("/", 1)[-1].rsplit(".", 1)[0].strip()
     return (stem or "未命名资料")[:255]
+
+
+def _queue_extract_if_needed(
+    db: Session,
+    version: SourceDocumentVersion,
+    *,
+    reused: bool,
+    admin: User,
+) -> AiJobOut | None:
+    """确保该版本有一条抽取任务在途（Q60/RA-AI-02 的唯一入队口）。
+
+    命中内容去重且已经处理好的版本不需要重跑；否则入队 —— `extract` 与
+    `reindex` 同属一个冲突组（都重写 chunk），该版本组内已有在途任务时
+    **复用它**（`enqueue_exclusive`），同一份工作不排两份，两个 worker
+    也就不会同时写同一版本的 chunk 与状态。
+    """
+
+    if reused and version.status == "ready":
+        return None
+    job, _reused = enqueue_exclusive(
+        db,
+        job_type="extract",
+        target_id=version.id,
+        created_by=admin.id,
+        lock=sources.lock_version_row,
+    )
+    return AiJobOut.model_validate(job)
 
 
 def _ingest(
@@ -195,20 +207,11 @@ def _ingest(
         raise source_storage_http_exception(exc) from exc
 
     version = ingest.version
-    job_out: AiJobOut | None = None
-    # 命中内容去重且已经处理好的版本不需要重跑；否则确保有一条抽取任务在途
-    # —— 已经有在途任务就复用它，不再排第二条（同一份工作不重复做）。
-    if not ingest.reused or version.status != "ready":
-        job = _active_job(db, version.id) or enqueue(
-            db, job_type="extract", target_id=version.id, created_by=admin.id
-        )
-        job_out = AiJobOut.model_validate(job)
-
     return SourceDocumentUploadResult(
         document=_document_out(db, document),
         version=SourceDocumentVersionOut.model_validate(version),
         reused=ingest.reused,
-        job=job_out,
+        job=_queue_extract_if_needed(db, version, reused=ingest.reused, admin=admin),
     )
 
 
@@ -231,17 +234,34 @@ def upload_source_document(
         # Q54/AUD-AI-04：内容已属于别的资料时，**在创建 document 之前**拒绝。
         # 反过来（先建 document 再查重）会留下一个没有 current version 的孤儿资料，
         # 而响应里返回的却是别人的版本 —— document/version 归属自相矛盾。
+        # 这是尽力而为的快路径；真正的保证在 `create_document_with_version`
+        # 的同事务 + 唯一约束上（Q61/RA-AI-03：并发新建也要零孤儿）。
         sources.assert_content_unowned(db, payload.sha256)
     except UploadValidationError as exc:
         raise upload_http_exception(exc) from exc
 
-    document = sources.create_document(
-        db,
-        title=(title or "").strip() or _fallback_title(file.filename),
-        description=(description or "").strip() or None,
-        created_by=admin.id,
+    try:
+        # Q61/RA-AI-03：document 与首个 version 在**同一事务**里落库。
+        # 唯一冲突整体回滚 —— 失败请求不留 `current_version_id = NULL` 的资料。
+        document, ingest = sources.create_document_with_version(
+            db,
+            title=(title or "").strip() or _fallback_title(file.filename),
+            filename=file.filename,
+            raw=raw,
+            declared_content_type=file.content_type,
+            description=(description or "").strip() or None,
+            created_by=admin.id,
+        )
+    except SourceStorageError as exc:
+        raise source_storage_http_exception(exc) from exc
+
+    version = ingest.version
+    return SourceDocumentUploadResult(
+        document=_document_out(db, document),
+        version=SourceDocumentVersionOut.model_validate(version),
+        reused=ingest.reused,
+        job=_queue_extract_if_needed(db, version, reused=ingest.reused, admin=admin),
     )
-    return _ingest(db, document, file, raw, admin)
 
 
 @router.get("/source-documents", response_model=SourceDocumentListOut)
@@ -354,11 +374,21 @@ def _preflight_and_queue(
     except SourceStorageError as exc:
         raise source_storage_http_exception(exc) from exc
 
-    job = enqueue(db, job_type=job_type, target_id=version.id, created_by=admin.id)
+    job, reused = enqueue_exclusive(
+        db,
+        job_type=job_type,
+        target_id=version.id,
+        created_by=admin.id,
+        # 入队决策与检查在同一个对版本行持锁的事务里（Q60/RA-AI-02）：
+        # 两名管理员连点 process/reindex，后到者会复用先到者的任务，
+        # 而不是排出第二条、让两个 worker 同时写同一版本。
+        lock=sources.lock_version_row,
+    )
     return SourceVersionProcessResult(
         version=SourceDocumentVersionOut.model_validate(version),
         job=AiJobOut.model_validate(job),
         probed_page_or_block_count=page_or_block_count,
+        reused=reused,
     )
 
 

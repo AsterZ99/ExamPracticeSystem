@@ -115,6 +115,14 @@ def next_version_number(db: Session, document_id: int) -> int:
     return (current or 0) + 1
 
 
+def _lock_row(db: Session, model: type, row_id: int) -> None:
+    """对单行 `SELECT … FOR UPDATE`；非 PostgreSQL 方言没有行锁语义，直接跳过。"""
+
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    db.execute(select(model.id).where(model.id == row_id).with_for_update())
+
+
 def lock_document_row(db: Session, document_id: int) -> None:
     """锁住 document 行，串行化同一份资料的版本号分配（Q58/AUD-AI-08）。
 
@@ -127,13 +135,19 @@ def lock_document_row(db: Session, document_id: int) -> None:
     那里由 SQLite 自身的单写者串行化兜住。
     """
 
-    if db.get_bind().dialect.name != "postgresql":
-        return
-    db.execute(
-        select(SourceDocument.id)
-        .where(SourceDocument.id == document_id)
-        .with_for_update()
-    )
+    _lock_row(db, SourceDocument, document_id)
+
+
+def lock_version_row(db: Session, version_id: int) -> None:
+    """锁住版本行，串行化同一版本的入队决策（Q60/RA-AI-02）。
+
+    「查在途任务 → 插新任务」这两步必须发生在同一个对版本行持锁的事务里，
+    否则两名管理员连点 process/reindex 会各自查到"没有在途任务"、各自插一条
+    —— 两个 worker 随后会同时写同一版本的 chunk 与状态。行锁让后到者等到
+    先到者提交，那时它就能查到那条在途任务并复用。SQLite 车道由单写者兜底。
+    """
+
+    _lock_row(db, SourceDocumentVersion, version_id)
 
 
 def _translate_integrity_error(
@@ -164,11 +178,82 @@ def create_document(
     description: str | None = None,
     created_by: int | None = None,
 ) -> SourceDocument:
+    """单独创建一份资料（不登记版本）。
+
+    ⚠️ 新建**上传**不要用这个函数 —— 它先提交 document，版本登记若随后失败
+    会留下没有 current version 的孤儿资料（Q61/RA-AI-03）。上传走
+    `create_document_with_version()`。
+    """
+
     document = SourceDocument(title=title, description=description, created_by=created_by)
     db.add(document)
     db.commit()
     db.refresh(document)
     return document
+
+
+def create_document_with_version(
+    db: Session,
+    *,
+    title: str,
+    filename: str | None,
+    raw: bytes,
+    declared_content_type: str | None,
+    description: str | None = None,
+    created_by: int | None = None,
+    storage_root: str | None = None,
+    limits: SourceLimits | None = None,
+) -> tuple[SourceDocument, VersionIngest]:
+    """新建资料并登记首个版本，**两者同一事务**（Q61/RA-AI-03）。
+
+    为什么必须同事务：旧流程 `create_document()`（提交）→ `add_document_version()`
+    （再提交）之间隔着两次提交。两个并发新建用同一份内容时，双方都能在查重时
+    看到"未归属"，后提交版本的一方撞 `uq_..._storage_key` —— 它的版本行回滚了，
+    **document 却已经提交**，库里多出一个没有 current version 的孤儿资料，正是
+    Q54 要消灭的残留。同事务之后，唯一冲突的回滚把 document 一起带走：
+    并发新建的最终状态是「一个赢家，输家什么都没留下」。
+
+    即便没有并发，原件落盘（`persist_source_payload`）之后、版本提交之前的
+    任何失败，也不再留下半个资料行。落盘的文件本身是内容寻址、幂等的，
+    回滚后留在盘上无害（赢家引用的正是同一个文件）。
+    """
+
+    document = SourceDocument(title=title, description=description, created_by=created_by)
+    db.add(document)
+    db.flush()  # 拿到 document.id；事务尚未提交
+
+    try:
+        ingest = add_document_version(
+            db,
+            document,
+            filename=filename,
+            raw=raw,
+            declared_content_type=declared_content_type,
+            created_by=created_by,
+            storage_root=storage_root,
+            limits=limits,
+            commit=False,
+        )
+    except IntegrityError:
+        # 整体回滚：document 与 version 一起消失，库里不留孤儿。
+        db.rollback()
+        # 只在错误路径重算一次 payload（纯 CPU 哈希），用于指认内容现在的归属。
+        effective_limits = limits or SourceLimits.from_settings()
+        payload = prepare_source_payload(
+            filename, declared_content_type, raw, limits=effective_limits
+        )
+        owner = find_version_by_sha256(db, payload.sha256)
+        if owner is not None:
+            raise content_already_exists_error(owner, requested_document_id=None)
+        raise UploadValidationError(
+            "SOURCE_VERSION_CONFLICT",
+            "登记资料版本时发生并发冲突，请重试",
+            context={"title": title},
+        )
+    db.commit()
+    db.refresh(document)
+    db.refresh(ingest.version)
+    return document, ingest
 
 
 def add_document_version(
@@ -181,8 +266,14 @@ def add_document_version(
     created_by: int | None = None,
     storage_root: str | None = None,
     limits: SourceLimits | None = None,
+    commit: bool = True,
 ) -> VersionIngest:
-    """校验、落盘并登记一个新版本；内容已存在时直接复用既有版本行。"""
+    """校验、落盘并登记一个新版本；内容已存在时直接复用既有版本行。
+
+    `commit=False` 把提交时机交给调用方（`create_document_with_version` 用它把
+    document 与 version 并进同一事务）；此模式下唯一冲突**原样抛出**
+    `IntegrityError`，由调用方决定回滚范围与对外错误。
+    """
 
     effective_limits = limits or SourceLimits.from_settings()
     payload: SourcePayload = prepare_source_payload(
@@ -221,13 +312,17 @@ def add_document_version(
         db.flush()
         # 新上传的版本自动成为当前版本；旧版本行保持不动（不覆盖、可回溯）。
         document.current_version_id = version.id
-        db.commit()
+        if commit:
+            db.commit()
     except IntegrityError as exc:
         db.rollback()
+        if not commit:
+            raise
         raise _translate_integrity_error(
             db, sha256_hex=payload.sha256, document_id=document.id
         ) from exc
-    db.refresh(version)
+    if commit:
+        db.refresh(version)
     return VersionIngest(version=version, reused=False)
 
 

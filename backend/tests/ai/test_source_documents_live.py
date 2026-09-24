@@ -330,6 +330,114 @@ class ConflictTranslationTests(_LiveBase):
         self.assertEqual(self.version_numbers(document_id), [1])
 
 
+class AtomicDocumentCreationTests(_LiveBase):
+    """Q61/RA-AI-03：新建资料与首个版本必须**同一事务**，竞态零孤儿。
+
+    为什么必须在真库上跑：竞态的裁决者是 `uq_source_document_versions_storage_key`
+    这条唯一约束与 PostgreSQL 的回滚语义 —— 双方都闯过查重后，后提交者的
+    `IntegrityError` 必须把 document 一起回滚掉。SQLite 车道测不出这个。
+    """
+
+    def _create(self, marker: str, title: str) -> tuple[int, int, bool]:
+        with Session(self.engine) as db:
+            document, ingest = sources.create_document_with_version(
+                db,
+                title=title,
+                filename=f"{marker}.pdf",
+                raw=self.pdf(marker),
+                declared_content_type="application/pdf",
+                storage_root=str(self.root),
+            )
+            return int(document.id), int(ingest.version.id), bool(ingest.reused)
+
+    def test_a_failed_new_document_upload_leaves_nothing_behind(self) -> None:
+        """串行场景：同一内容再"新建资料"被拒时，不得留下第二个 document。"""
+
+        document_id, _version_id, reused = self._create("atomic probe", "原子性验证一号")
+        self.document_ids.append(document_id)
+        self.assertFalse(reused)
+
+        with self.assertRaises(UploadValidationError) as ctx:
+            self._create("atomic probe", "原子性验证二号")
+        self.assertEqual(ctx.exception.code, "SOURCE_CONTENT_ALREADY_EXISTS")
+
+        with self.engine.begin() as connection:
+            documents = connection.execute(
+                text("SELECT count(*) FROM source_documents WHERE title = :title"),
+                {"title": "原子性验证二号"},
+            ).scalar_one()
+        self.assertEqual(
+            int(documents), 0, "被拒的新建资料不能留下 document 行（Q61 的孤儿）"
+        )
+
+    def test_concurrent_new_documents_with_the_same_content_leave_one_winner(self) -> None:
+        """核心竞态：两个"新建资料"同一份内容 —— 一个赢家，输家零残留。
+
+        每轮跑完断言：该内容的版本行只有一行；库里"竞态资料"标题的行数
+        恰好等于已完成的轮数（= 每轮只留下赢家，没有任何孤儿）。
+        """
+
+        for round_index in range(CONCURRENT_ROUNDS):
+            with self.subTest(round=round_index):
+                raw = self.pdf(f"race probe round {round_index}")
+                barrier = threading.Barrier(2)
+
+                def create(
+                    offset: int, *, _raw: bytes = raw, _round: int = round_index
+                ) -> tuple[int, int]:
+                    barrier.wait(timeout=10)
+                    with Session(self.engine) as db:
+                        document, ingest = sources.create_document_with_version(
+                            db,
+                            title=f"竞态资料 {_round} 号{offset}",
+                            filename=f"race-{_round}-{offset}.pdf",
+                            raw=_raw,
+                            declared_content_type="application/pdf",
+                            storage_root=str(self.root),
+                        )
+                        return int(document.id), int(ingest.version.id)
+
+                results = self.run_concurrently([lambda: create(0), lambda: create(1)])
+                winners = [item for item in results if not isinstance(item, Exception)]
+                losers = [item for item in results if isinstance(item, Exception)]
+                self.assertEqual(
+                    len(winners),
+                    1,
+                    f"应当恰好一个赢家，实际：{results}",
+                )
+                for loser in losers:
+                    self.assertIsInstance(loser, UploadValidationError)
+                    self.assertEqual(
+                        loser.code,  # type: ignore[attr-defined]
+                        "SOURCE_CONTENT_ALREADY_EXISTS",
+                        f"输家必须是带码的结构化错误，实际：{loser!r}",
+                    )
+                self.document_ids.append(int(winners[0][0]))
+
+                with self.engine.begin() as connection:
+                    versions = connection.execute(
+                        text(
+                            "SELECT count(*) FROM source_document_versions "
+                            "WHERE sha256 = :sha"
+                        ),
+                        {"sha": sha256_hex(raw)},
+                    ).scalar_one()
+                    documents = connection.execute(
+                        text(
+                            "SELECT count(*) FROM source_documents "
+                            "WHERE title LIKE '竞态资料 %'"
+                        )
+                    ).scalar_one()
+                self.assertEqual(
+                    int(versions), 1, "同一份内容在库里只能有一个版本行"
+                )
+                self.assertEqual(
+                    int(documents),
+                    round_index + 1,
+                    "每轮只允许留下赢家那份资料 —— 多出来的都是孤儿",
+                )
+
+
 class SchemaAndCleanupTests(_LiveBase):
     """Q58 依赖的两个约束必须在真库上存在；本文件的清理必须真的清干净。"""
 

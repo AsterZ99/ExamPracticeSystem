@@ -43,7 +43,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.logging_config import setup_logging
-from app.models.ai_job import AI_JOB_ACTIVE_STATUSES, AiJob
+from app.models.ai_job import AiJob
 from app.services import ai_indexing, ai_jobs, ai_search
 from app.services.ai_embedding import EmbeddingConfig
 from app.services.ai_jobs import JobHandler, JobOutcome
@@ -118,24 +118,18 @@ def _schedule_index(db: Session, job: AiJob) -> tuple[bool, str | None]:
     if ai_search.active_profile(db) is None:
         return False, INDEX_SKIPPED_PROFILE_MISSING
 
-    existing = (
-        db.query(AiJob.id)
-        .filter(
-            AiJob.job_type == "index",
-            AiJob.target_id == job.target_id,
-            AiJob.status.in_(AI_JOB_ACTIVE_STATUSES),
-        )
-        .first()
-    )
-    if existing is not None:
-        return False, INDEX_ALREADY_QUEUED
-
-    ai_jobs.enqueue(
+    # enqueue_exclusive（Q60/RA-AI-02）：`index` 自成冲突组 —— 已有在途索引任务
+    # 时复用它（reused=True，按"已在途"记原因），并发竞态由部分唯一索引
+    # `uq_ai_jobs_active_index` 兜底。它与运行中的 extract 不互斥，所以
+    # 「抽取刚成功 → 立刻排索引」不会被自己的前置任务挡住。
+    _, reused = ai_jobs.enqueue_exclusive(
         db,
         job_type="index",
         target_id=job.target_id,
         created_by=job.created_by,
     )
+    if reused:
+        return False, INDEX_ALREADY_QUEUED
     return True, None
 
 

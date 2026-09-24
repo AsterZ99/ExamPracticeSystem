@@ -52,6 +52,25 @@ TOOL_NAMES: tuple[str, ...] = (
 _READ_CHUNKS_MAX = 20
 
 
+def _int_arg(value: object, *, field: str) -> int:
+    """把入参统一转成整数；失败翻成 `ToolInputError`（Q63/RA-AI-05）。
+
+    裸 `int(value)` 对缺失/非数字值抛 `TypeError`/`ValueError`，会穿透
+    `_call_tool` 的 `ToolInputError` 捕获变成 HTTP 500 且不留审计。
+    畸形输入对 Agent 就该是结构化的 `INVALID_INPUT`，不是 500。
+    """
+
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        # bool 是 int 的子类：`true` 当 bank_id 用是畸形输入，不是 1。
+        raise ToolInputError("INVALID_INPUT", f"{field} 必须是整数，收到 {value!r}")
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ToolInputError(
+            "INVALID_INPUT", f"{field} 必须是整数，收到 {value!r}"
+        ) from exc
+
+
 class ToolInputError(ValueError):
     """工具入参不合法。``code`` 是给 Agent 的稳定错误码。"""
 
@@ -145,10 +164,11 @@ _STATUS_MESSAGES = {
 def get_bank_ai_context(db: Session, bank_id: object) -> dict[str, object]:
     """§8.1 的题库 AI 上下文。五态由 `ai_search.bank_source_state` 判定。"""
 
-    bank = db.get(QuestionBank, int(bank_id))  # type: ignore[arg-type]
+    bank_key = _int_arg(bank_id, field="bank_id")
+    bank = db.get(QuestionBank, bank_key)
     if bank is None:
         raise ToolInputError("BANK_NOT_FOUND", f"题库不存在：{bank_id}")
-    state = ai_search.bank_source_state(db, int(bank_id))
+    state = ai_search.bank_source_state(db, bank_key)
     return {
         **state.as_dict(),
         "bank_name": str(bank.name),
@@ -173,18 +193,22 @@ def search_bank_sources_tool(
 
     if not isinstance(query, str) or not query.strip():
         raise ToolInputError("INVALID_QUERY", "query 不能为空")
-    if db.get(QuestionBank, int(bank_id)) is None:  # type: ignore[arg-type]
+    bank_key = _int_arg(bank_id, field="bank_id")
+    if db.get(QuestionBank, bank_key) is None:
         raise ToolInputError("BANK_NOT_FOUND", f"题库不存在：{bank_id}")
     if not ai_search.query_terms(query):
         # 纯标点查询会让 like 变成 `%%` 全表匹配 —— 在工具层就拒绝。
         raise ToolInputError("INVALID_QUERY", "query 里没有任何可用的检索词")
+    if mode is not None and not isinstance(mode, str):
+        raise ToolInputError("INVALID_INPUT", f"mode 必须是字符串，收到 {mode!r}")
+    top_k_value = _int_arg(top_k, field="top_k") if top_k is not None else None
     try:
         outcome = ai_search.search_bank_sources(
             db,
-            bank_id=int(bank_id),  # type: ignore[arg-type]
+            bank_id=bank_key,
             query=query,
             mode=str(mode) if mode is not None else ai_search.MODE_HYBRID,
-            limit=int(top_k) if top_k is not None else ai_search.DEFAULT_LIMIT,
+            limit=top_k_value if top_k_value is not None else ai_search.DEFAULT_LIMIT,
         )
     except ai_search.SourceUnavailable as exc:
         # 无资料 / 处理中 / 失败 / stale：返回带处理状态的结构化 unavailable。
@@ -239,7 +263,7 @@ def read_source_chunks(
             ids.append(int(raw))  # type: ignore[arg-type]
         except (TypeError, ValueError) as exc:
             raise ToolInputError("INVALID_INPUT", f"chunk_id 不是整数：{raw!r}") from exc
-    bank_key = int(bank_id)  # type: ignore[arg-type]
+    bank_key = _int_arg(bank_id, field="bank_id")
     bank = db.get(QuestionBank, bank_key)
     if bank is None:
         raise ToolInputError("BANK_NOT_FOUND", f"题库不存在：{bank_id}")

@@ -107,6 +107,9 @@ class SourceVersionProcessResult(BaseModel):
     version: SourceDocumentVersionOut
     job: AiJobOut
     probed_page_or_block_count: int
+    #: 该版本已有在途任务时为 True：本次请求**复用**了它而没有排第二条
+    #: （Q60/RA-AI-02 —— 同一版本至多一条在途任务）。
+    reused: bool = False
 
 
 class SourceDocumentListOut(BaseModel):

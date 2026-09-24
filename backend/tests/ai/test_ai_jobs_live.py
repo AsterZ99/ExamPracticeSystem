@@ -31,8 +31,10 @@ from app.services.ai_jobs import (
     JobOutcome,
     claim_next,
     enqueue,
+    enqueue_exclusive,
     execute_claimed,
     finish,
+    heartbeat,
 )
 from app.services.upload_limits import UploadValidationError
 
@@ -252,6 +254,108 @@ class AiJobQueueLiveTests(unittest.TestCase):
 
         self.assertEqual(self._status_of(bad_id), "failed")
         self.assertEqual(self._status_of(good_id), "succeeded")
+
+    # ------------------------------------------------------------------ 领取租约（Q59/RA-AI-01）
+    def test_reclaimed_job_rejects_the_previous_claimants_writes(self) -> None:
+        """回收重领后，原 worker 的心跳、进度与收尾都必须命中 0 行。
+
+        这条在真库上跑才有意义：两个独立的连接、真实的事务隔离 ——
+        "旧 worker 恢复后不得覆盖新领取者"正是靠条件更新跨连接成立。
+        """
+
+        job_id = self._enqueue(target_id=109)
+        with Session(self.engine) as first:
+            claimed = claim_next(first, worker_id="worker-a")
+            assert claimed is not None
+            stale_token = claimed.claim_token
+
+        later = now_utc() + timedelta(seconds=HEARTBEAT_STALE_SECONDS + 30)
+        with Session(self.engine) as second:
+            taken = claim_next(second, worker_id="worker-b", now=later)
+            assert taken is not None
+            self.assertIsNotNone(taken.claim_token)
+            self.assertNotEqual(taken.claim_token, stale_token)
+
+        with Session(self.engine) as zombie:
+            row = zombie.get(AiJob, job_id)
+            self.assertFalse(
+                heartbeat(zombie, row, claim_token=stale_token),
+                "旧 token 的续租必须失败",
+            )
+        with Session(self.engine) as zombie:
+            row = zombie.get(AiJob, job_id)
+            current = finish(zombie, row, JobOutcome(9, 9), claim_token=stale_token)
+            self.assertEqual(current.locked_by, "worker-b")
+            self.assertEqual(current.status, "running")
+            self.assertIsNone(current.finished_at)
+            self.assertEqual(int(current.completed_units), 0)
+
+        self.assertEqual(self._status_of(job_id), "running", "旧 worker 不得落终态")
+
+        # 新领取者用自己的 token 一切照常。
+        with Session(self.engine) as fresh:
+            row = fresh.get(AiJob, job_id)
+            self.assertTrue(heartbeat(fresh, row, claim_token=row.claim_token))
+            done = finish(fresh, row, JobOutcome(9, 9), claim_token=row.claim_token)
+            self.assertEqual(done.status, "succeeded")
+        self.assertEqual(self._status_of(job_id), "succeeded")
+
+    # ------------------------------------------------------------------ 在途任务互斥（Q60/RA-AI-02）
+    def test_exclusive_enqueue_reuses_the_inflight_job(self) -> None:
+        """同目标已有在途任务时返回它（reused=True），不再排第二条。"""
+
+        job_id = self._enqueue(target_id=110)
+        with Session(self.engine) as db:
+            job, reused = enqueue_exclusive(db, job_type="reindex", target_id=110)
+            self.assertTrue(reused)
+            self.assertEqual(job.id, job_id)
+
+        # 任务落终态之后，同一目标可以再排新任务（部分唯一索引只约束在途行）。
+        with Session(self.engine) as db:
+            row = db.get(AiJob, job_id)
+            self.assertEqual(finish(db, row, JobOutcome(1, 1)).status, "succeeded")
+        with Session(self.engine) as db:
+            job, reused = enqueue_exclusive(db, job_type="reindex", target_id=110)
+            self.assertFalse(reused)
+            self.assertNotEqual(job.id, job_id)
+
+    def test_concurrent_exclusive_enqueue_produces_a_single_active_job(self) -> None:
+        """两个连接同时入队同一目标：恰好一条新建、一条复用，撞索引也不 500。"""
+
+        barrier = threading.Barrier(2)
+        results: dict[int, tuple[int, bool]] = {}
+        errors: list[BaseException] = []
+
+        def racer(index: int) -> None:
+            try:
+                with Session(self.engine) as db:
+                    barrier.wait(timeout=15)
+                    job, reused = enqueue_exclusive(
+                        db, job_type="extract", target_id=111
+                    )
+                    results[index] = (int(job.id), reused)
+            except BaseException as exc:  # noqa: BLE001 - 测试线程里的异常要带回主线程
+                errors.append(exc)
+
+        threads = [threading.Thread(target=racer, args=(i,)) for i in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        self.assertEqual(errors, [], f"并发入队抛异常：{errors}")
+        self.assertEqual(len(results), 2, f"两个请求都应有结果：{results}")
+        ids = {job_id for job_id, _ in results.values()}
+        self.assertEqual(
+            len(ids),
+            1,
+            f"同一目标只能有一条在途任务，实际：{results}",
+        )
+        self.assertEqual(
+            sorted(reused for _, reused in results.values()),
+            [False, True],
+            "必须恰好一条新建、一条复用",
+        )
 
 
 @unittest.skipUnless(os.getenv(AI_TEST_DATABASE_URL_ENV), SKIP_REASON)
