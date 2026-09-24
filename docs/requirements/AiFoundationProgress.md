@@ -15,6 +15,7 @@
 > - 2026-09-24 AC-AI-08 双 worker 全链路演练记录 10 项 PASS（§3.24）；复评发现 Q72～Q74，**已测路径通过，完整覆盖判定暂缓**（§3.25）。生产三个 AI 开关仍保持 `false`
 > - 2026-09-24 **Q72～Q74 已于同日整改落地（§3.26）**：隔离守卫前置 + 两类冻结分支确定性重跑 14 项判定全 PASS，**AC-AI-03/08 恢复无保留判定**。生产三个 AI 开关仍保持 `false`
 > - 2026-09-24 MCP 服务 Agent 实测（§3.27）：真实 uvicorn 子进程 + JSON-RPC 客户端，T1～T10 共 15 项判定全 PASS。**这不是生产启用**：桩 embedding、实例只绑 127.0.0.1，生产 `MCP_ENABLED` 仍为 `false`
+> - 2026-09-24 MCP **自由接入**实测（§3.28）：独立子代理只拿端点+令牌+自然语言任务，自主发现工具并完成「题库识别 → 能力判定 → 检索 → 读取 → 报告」闭环，10 次 RPC 审计对账一致、零越界、令牌零泄露
 > - 最后更新：2026-09-24
 
 ---
@@ -751,6 +752,27 @@ index/reindex 跨组并发、并发新建资料的 HTTP 异常未转换、匿名
 
 **实测中修掉的三处 harness bug**（生产代码零改动）：`resolve_bank` 返回键名实为 `bank_id`；`get_bank_ai_context` 状态键实为 `source_status`；给 uvicorn 注入的环境变量漏了 `AI_EMBEDDING_ENABLED=true` 导致语义腿降级。另修一处流程 bug：seed 失败时未置失败标记导致空报告假 PASS。每轮修改后 ruff 门禁口径全绿。
 
+### 3.28 MCP 自由接入实测（外部 Agent 场景，2026-09-24）
+
+§3.27 验证的是**预设判定的客户端**；本节补上**真实使用形态**：由一个独立子代理扮演外部集成方，只拿到端点 URL、Bearer 令牌和一句自然语言任务（题库名 + 「为『F=ma 是牛顿第二定律公式』这一说法准备资料依据」），**不给工具名、不给参数形状、禁止读取项目源码/数据库/docker**，协议与工具全部靠它自己通过端点发现。服务环境由会话 keeper 提供（复用 §3.27 harness 的桩 embedding、seed、uvicorn 管理组件，端口 18931，仅绑 127.0.0.1）。
+
+**子代理 10 次 RPC 全部成功闭环**（trace `agent_trace.jsonl` 逐行留痕）：
+
+1. `initialize`（自报 2024-11-05，服务端协商回 2025-06-18）+ `notifications/initialized`；
+2. `tools/list` 自主发现四个只读工具及 inputSchema，**未从任务书获得任何提示**；
+3. `resolve_bank`（按名称）→ `unique`、bank_id=9101；
+4. `get_bank_ai_context` → `ready` + 能力矩阵五项全 true；
+5. `search_bank_sources`：hybrid「牛顿第二定律」命中 8 条（keyword_score 为 null、纯语义召回）；keyword「牛顿第二定律」「F=ma」各 0 条（占位资料无中文字面内容）；
+6. `read_source_chunks` 读取命中的 chunk 3/5/7（事后核验**全部属于绑定版本 1，零越界**）；
+7. **探索性负路径**：试探不存在的 `factual_audit_probe` → `-32601`，如实记录、未绕过未重试；
+8. 产出 `agent_report.md`（80 行，**令牌零泄露**，grep 复核 0 次出现），结论诚实：占位资料不支持「F=ma」表述，建议维护方核实资料内容。
+
+**审计独立对账**：`mcp_audit_events` 落 ok=6（resolve 1 / context 1 / search 3 / read 1）、denied=2（未知工具试探 + ping），与子代理 trace 完全一致——外部调用者「做过什么」在服务端留痕可查（AC-AI-15～19 运行路径的第二次独立取证）。
+
+**两条有价值的真实观察**（不是缺陷，记录给 P4）：① 能力矩阵声明五项纠错能力，但只读面没有执行工具——能力广告与工具暴露的差距正是 P3/P4 边界，P4 的 `start_bank_audit` 等工具落地后此差距闭合；② hybrid 在 keyword 腿 0 命中时退化为纯语义且 `degraded=false`、语义分区分度弱（~0.016–0.025，确定性桩向量所致）——真实 Embedding 实测（AC-AI-09）时需关注语义分区分度与降级语义是否如预期。
+
+**边界**：仍为桩 embedding（不证语义质量）；会话仅本地回环；生产三开关保持 `false`。证据归档 `~/acceptance-archive/exam-system/2026-09-24-mcp-agent-free/`（report + trace + uvicorn 日志）。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -1088,6 +1110,12 @@ bash scripts/pg_base_image_ab.sh
 
 - `mcp-agent-live-report.json`（T1～T10 共 15 项判定的机读报告，全 `ok:true`）
 - `uvicorn-main.log` / `uvicorn-disabled.log`（第 2 轮失败现场归档保留的 uvicorn 日志副本；成功轮已清理 /tmp 现场）
+
+`~/acceptance-archive/exam-system/2026-09-24-mcp-agent-free/`（MCP 自由接入实测，§3.28）
+
+- `agent_report.md`（外部 Agent 视角报告：题库识别/能力判定/检索过程/引用/结论）
+- `agent_trace.jsonl`（10 次 RPC 的逐行请求/响应留痕）
+- `uvicorn-main.log`（会话 keeper 起的服务端日志副本）
 
 **仓库内文档为权威口径**；归档日志用于追溯原始输出。
 
