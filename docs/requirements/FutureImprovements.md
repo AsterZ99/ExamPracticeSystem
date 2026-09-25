@@ -26,6 +26,7 @@
 >
 > **2026-09-24 MCP 服务实测与 P4 开工**：MCP 只读面补齐两轮真实 HTTP 实测——预设判定 harness 15 项全 PASS（台账 §3.27）与外部 Agent 只拿端点+令牌的自由接入闭环（§3.28，审计对账一致、零越界、令牌零泄露）；随后开工 **P4（审计运行与候选提交）**：迁移 `037` 建 `ai_audit_runs` / `ai_proposal_batches` / `ai_proposal_items` / `ai_proposal_citations`，MCP 工具面扩至 10 个（`search_bank_sources`/`read_source_chunks` 按 §10.2 收紧为 run 快照），scope 层级 `proposals:write ⊃ questions:read ⊃ sources:read`，validate/submit 两层同源校验、批次/条目双幂等、风险标记不可批量接受。AC-AI-21～27 的自动化测试在 SQLite + 真库双车道全绿，**完整判定待下一轮审计复核**。生产三个 AI 开关保持关闭。
 >
+> **2026-09-24 第七轮 AI 审计**：复核 `0cf9c1c`，Q72～Q74 指定整改及 14 项演练证据维持；P4 新发现 Q75～Q79，另有工程文档漂移 Q80、MCP 演练数据隔离 Q81；完整验收暂缓，详见 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md)。施工归档的 pytest/迁移通过不等于 P4 候选写链在 PostgreSQL 已覆盖。生产三个 AI 开关保持关闭。
 
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
@@ -233,6 +234,80 @@
 上传统一采用分块读取、MIME/ZIP 元数据、解压大小/条目和行数上限；直连后端及 Nginx 代理对超过 10 MiB 返回结构化 413，伪造 MIME/损坏 XLSX 返回 422，ZIP 炸弹和超行 CSV 在解析前拒绝。并发上传内存峰值建议在生产副本复测。
 
 ## 新增待解决问题
+
+### 2026-09-24 AI P4 第七轮审计发现
+
+审计基线 `0cf9c1c`，完整证据与整改顺序见 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md)。Q72～Q74 的指定整改维持关闭；Q75～Q81 已按报告 §4 顺序完成代码侧整改（先 Q75/Q76 → 再 Q77～Q79 → 隔离 PG 真实闭环复验 → Q80/Q81），逐项证据见各条状态；AC-AI-21～28 的完整判定权在审计方。
+
+### Q75: PostgreSQL 对 JSON 风险标记分组导致状态与收尾失败（P1）
+
+**现象**：迁移 `037` 将 `ai_proposal_items.risk_flags` 建为 `sa.JSON()`；`ai_audit._live_counts()` 用 `GROUP BY kind, risk_flags`，`get_audit_status` 与 `finish_bank_audit` 均调用该查询。
+
+**诊断**：PostgreSQL 的 `json` 不具备 GROUP BY 所需的相等比较运算符；SQLite 用例可通过，但 P4 新增测试均是 SQLite，既有真库用例只覆盖 run 创建和 search/read，没有执行状态/收尾写链。此为静态高置信度运行风险，本轮未独立连库复现。
+
+**建议方案**：改为不按 JSON 列分组的统计 SQL 或可比较的持久化结构；隔离 PostgreSQL 对 0/1/多种风险标记的候选实跑 status/finish 并核对计数。
+
+**状态（2026-09-24）：代码侧关闭。** `_live_counts()` 改为按行取回 `(kind, risk_flags)` 后在服务层有界计数，不再按 `json` 列 GROUP BY（SQLite 与 PG 同一条代码路径）；隔离 PG 上 0/1/多种风险标记组合的 status/finish 计数实跑核对（`test_ai_mcp_audit_live.py::test_risk_flag_counts_on_postgres`），全链闭环含混合批次统计。
+
+### Q76: run 快照检索在排序后过滤且停用语义不一致（P1）
+
+**现象**：`search_bank_sources_tool()` 调检索服务时未传 `snapshot_version_ids`，只对已截断的 top_k 结果做快照过滤；新绑资料占据前 k 名时旧运行可返回不足 k 条甚至空结果。旧资料停用后 search 重新按当前绑定范围判 unavailable，而 read 仍按旧 run 快照允许读取。
+
+**诊断**：检索服务已有 `snapshot_version_ids` 参数，但工具层未使用。当前实现与“停用资料只影响新运行”的 P4 快照口径不一致，两种读取工具互相矛盾。
+
+**建议方案**：明确停用后的访问策略，并在候选检索/排序前收窄快照；让 search/read 使用统一策略。补新版本高分挤占 top_k、旧版本停用、后来新增绑定的双工具用例。
+
+**状态（2026-09-24）：代码侧关闭。** `resolve_scope()` 新增 `snapshot_strict` 语义：快照即范围、在候选检索与排名前生效、不回查实时绑定；`search_bank_sources_tool` 传入快照并移除排序后过滤，响应 `source_status` 以运行快照为准 —— search/read 对停用资料语义一致（停用不影响已启动运行，新运行两者都 unavailable）。补 `top_k=1` 新版本高分不挤占、停用后双工具一致性两组用例（SQLite 车道 `test_ai_mcp_audit.py`）。
+
+### Q77: 审计游标可伪造完成，检查数误用最大题目 ID（P1）
+
+**现象**：未读任何页的运行可直接 `finish_bank_audit(cursor=max_question_id)` 并被标记完整；从旧 cursor 重读还会倒退服务端游标。统计以 `cursor_question_id` 作为 `checked_count`、以 `max_question_id` 作为无原文跳过解析数，题目 ID 不连续时虚高。
+
+**诊断**：`finish_run()` 只校验调用者游标的范围，不与服务端分页进度核对；`get_audit_page()` 每次覆盖游标而非单调推进；`_live_counts()` 混用了 ID 值和题目数量。`bool(partial)` 对字符串 `"false"` 也判 true。
+
+**建议方案**：服务端维护单调游标与真实已遍历数量，finish 只认服务端分页记录；严格校验 partial 的布尔类型，使用题库快照真实题目数统计跳过解析。补稀疏 ID、未读页直接 finish、重复页和非法 partial 用例。
+
+**状态（2026-09-24）：代码侧关闭。** `get_audit_page` 的 cursor 必须等于服务端单调游标（倒退/跳页 `INVALID_CURSOR`）；`finish_run` 只接受与服务端一致的游标、完整性判定基于 `checked_count` vs `snapshot_question_count`（真实 COUNT）、`partial` 严格布尔校验；无原文跳过数与已读数均基于快照题目计数。补未读页 finish、重读旧页、稀疏 ID（含另一题库占位更高 ID）、非法 partial 四组用例，并在隔离 PG 复验。
+
+### Q78: 候选提交并发幂等未覆盖 flush 冲突且重放丢逐项结果（P1）
+
+**现象**：批次与 item 的唯一约束冲突可在 `db.flush()` 阶段发生，但异常处理只包住后面的 `db.commit()`；同键并发可能返回 `INTERNAL_ERROR`。顺序重放时只从已暂存行重建 `staged` 结果，原调用的 rejected/duplicate 项消失。
+
+**诊断**：`submit_proposals()` 的两处 flush 位于 try 之外；`_batch_result()` 未持久化完整批次响应。现有单条成功重放用例不能覆盖混合批次与真库双连接并发。
+
+**建议方案**：将 flush 纳入可回滚、可辨认的唯一冲突处理；分别处理批次与条目键冲突，并持久化逐项提交结果以原样重放。补隔离 PostgreSQL 并发屏障和成功/拒绝/重复混合批次用例。
+
+**状态（2026-09-24）：代码侧关闭。** 批次 flush 与逐项 flush 均纳入明确冲突处理：批次键冲突回滚后整体重放；条目键冲突用 SAVEPOINT 隔离单条、改报 duplicate（指向并发赢家的 proposal），批次与条目分别处理。逐项结果（含 rejected/duplicate）持久化到 `ai_proposal_batches.item_results`（迁移 `038`），同键重放原样返回。隔离 PG 双连接屏障：同批次键并发（赢家落库/输家 replayed=true、结果逐项一致）与同条目键跨批次并发（duplicate 指向同一 proposal、库内仅一行）均有用例；混合"成功＋拒绝"批次重放用例在两条车道落地。
+
+### Q79: 候选内容与修改前快照未由服务端验证（P2）
+
+**现象**：带正确 base hash 的 `candidate.after={"content":""}`、无效答案或未知字段可通过当前校验并成为 pending；`can_batch_accept` 可能仍为 true。`candidate.before` 可为空或由 Agent 伪造，入库前未和真实题目核对。
+
+**诊断**：`_validate_item()` 只验证 after 为非空对象，确定性规则运行于原题而非候选；`submit_proposals()` 直接把客户端 before 存入 `before_snapshot`。这无法保证 §5.8 的“修改前完整快照”，也会给 P5 审核传递错误的候选有效性信号。
+
+**建议方案**：定义可修改字段白名单与题型结构，组合 after 后运行确定性校验；before 快照由服务端生成。补空题干、非法答案、未知字段和伪造 before 的 validate/submit 双层用例，P5 不直接信任现有 `can_batch_accept`。
+
+**状态（2026-09-24）：代码侧关闭。** `candidate.after` 白名单（`content/options/answer/explanation/tags`）+ 逐字段类型检查（`AFTER_UNKNOWN_FIELD` / `AFTER_FIELD_TYPE_INVALID`）；after 应用到原题副本后复检确定性规则 —— 引入新问题为 error（`AFTER_RULE_VIOLATION`），未修掉的原有问题降为 `AFTER_PREEXISTING_ISSUE` 警告；`candidate.before` 由服务端从当前题目构造（含当前基线哈希），客户端伪造值被忽略。空题干/答案不在选项/未知字段/伪造 before 的 validate/submit 双层用例已补。
+
+### Q80: P4 API 与迁移变更未同步工程文档（P2）
+
+**现象**：`docs/DEVELOPMENT.md` 仍描述 MCP 为 P3 四个只读工具、`search/read` 输入是 `bank_id`、P4 run 快照属未来阶段，且 AI 分支迁移 head 记录停在 `035`；当前代码已是 10 工具、`run_id` 输入与迁移 `037`。
+
+**诊断**：P4 是 API、数据模型与架构变更，但对应提交未同步工程文档，违反 `AGENTS.md` 的文档同步要求。读者可能按过时契约接入 MCP 或准备迁移。
+
+**建议方案**：在 P4 整改提交中同步 `docs/DEVELOPMENT.md` 的当前 MCP 工具、scope、run 快照、迁移 head 与发布边界，并在需求台账中留变更记录；不改写旧阶段的历史实测。
+
+**状态（2026-09-24）：代码侧关闭。** `docs/DEVELOPMENT.md` 新增 P4 章节：10 工具面与 scope 层级、`search/read` 的 `run_id` 快照语义（Q76 收口后）、服务端游标契约、迁移 head `038` 与发布边界；不改写旧阶段历史记录。
+
+### Q81: MCP 实测驱动全表清理测试库令牌和审计记录（P2）
+
+**现象**：`scripts/mcp_agent_live_test.py::seed()` 在通过测试库目标守卫后，无条件执行 `db.query(McpAuditEvent).delete()` 和 `db.query(McpAccessToken).delete()`；固定题库 ID 已存在时还改名并删除其全部资料绑定。
+
+**诊断**：守卫保证不接触生产库，但不保证隔离测试库只有该脚本的数据。复用共享测试库运行脚本会删除其它用例/Agent 的令牌与审计历史，并覆盖同 ID 题库的绑定；迁移 `037` 的既有 run 还可能因令牌被删变成无属主、无法续跑。
+
+**建议方案**：运行前要求专用空库或专用 namespace，并在脚本层强制检测；更稳妥的是只清理本次脚本创建的 token、audit、题库绑定等实体，不使用全表删除。增加“预置外部令牌与审计行后运行，外部行不变”的隔离库用例。
+
+**状态（2026-09-24）：代码侧关闭。** `seed()` 改为 `purge_script_owned()` 定向清理：只删 harness 管理员用户名（`mcp-agent-live-admin`）名下的令牌及其前缀对应的审计事件、名称命中前缀的实测题库及其题目/绑定；每轮创建带随机后缀的新题库，不再全表删除、不再覆盖固定 ID 题库。「预置外部令牌/审计/题库后清理，外部行不变」用例落在 `tests/ai/test_mcp_agent_live_seed.py`（含无脚本数据时的空操作用例）。
 
 ### 2026-09-24 AI 双 worker 演练复评发现
 

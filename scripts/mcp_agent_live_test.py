@@ -5,8 +5,9 @@
 **真实 HTTP**：启动真实 uvicorn（`app.main:app`）+ 本地桩 embedding 服务，
 用 urllib 发 JSON-RPC（Streamable HTTP 的 POST /mcp，Bearer 令牌），覆盖：
 
-- 正向：initialize（协议版本/serverInfo）、tools/list（4 工具）、
+- 正向：initialize（协议版本/serverInfo）、tools/list（P4 后的 10 个工具）、
   resolve_bank（按名/按 ID）、get_bank_ai_context（五态 ready + 能力矩阵）、
+  start_bank_audit（运行快照）、
   search_bank_sources（keyword + hybrid/semantic 双模式真实检索）、
   read_source_chunks（范围内读取 / 越界 out_of_scope / 超 20 条拒绝）
 - 负向：无令牌 401、伪造令牌 401、未知工具 -32601、params 畸形 -32602、
@@ -14,12 +15,15 @@
 - 审计：`mcp_audit_events` 里能看到 ok/denied 记录
 
 种子数据：复用全链路演练（`ai_fullchain_drill.sh`）留下的真实产物——
-把「演练资料A」的 ready 版本（含真实管线产出的 chunk 与向量）绑定到一个
-新建题库；找不到时拒绝并提示先跑演练。桩 embedding 服务与演练同一实现
-（确定性 2560 维），因此 hybrid/semantic 的查询向量与库内向量的生成方一致。
+把「演练资料A」的 ready 版本（含真实管线产出的 chunk 与向量）绑定到
+**本次新建**的题库（名称带随机后缀）；找不到时拒绝并提示先跑演练。
+桩 embedding 服务与演练同一实现（确定性 2560 维），因此 hybrid/semantic
+的查询向量与库内向量的生成方一致。
 
 隔离安全（Q72 同款）：任何连接前强制 `guard.check_database_target`；
-生产库/生产容器零接触。
+生产库/生产容器零接触。数据范围（Q81）：清理只针对**脚本自有**的数据
+（`purge_script_owned`，按管理员用户名 + 题库名前缀定向删除），
+共享测试库上其他运行的令牌/审计/题库不受影响。
 
 用法：
     DATABASE_URL=<隔离库> SECRET_KEY=… ADMIN_PASSWORD=… \
@@ -56,12 +60,73 @@ from sqlalchemy.orm import Session  # noqa: E402
 from tests.ai.guard import check_database_target  # noqa: E402
 
 PROTOCOL_VERSION = "2025-06-18"
-BANK_ID = 9101
 ADMIN_ID = 9901
-BANK_NAME = "物理定律 MCP 实测题库"
+#: 脚本自有的管理员用户名 —— 定向清理（Q81）的属主标记：只清这个
+#: 用户名名下的令牌/审计，共享测试库上其他运行的令牌不动。
+HARNESS_ADMIN_USERNAME = "mcp-agent-live-admin"
+#: 题库命名前缀。每次实测创建**带随机后缀的新题库**（不再复用固定 ID，
+#: 也就不会覆盖其他运行绑在同一题库上的资料）；清理时按前缀定向删除。
+BANK_NAME_PREFIX = "物理定律 MCP 实测题库"
 DOC_TITLE = "演练资料A"  # 全链路演练产物
 
 TERMINAL_PORT_WAIT = 30.0
+
+
+def purge_script_owned(db, *, admin_username: str, bank_name_prefix: str) -> None:
+    """定向清理本脚本的历史数据（Q81 整改）。
+
+    旧版 `seed()` 全表删除 `mcp_audit_events` 与 `mcp_access_tokens`，并覆盖
+    固定 ID 题库的绑定 —— 共享测试库上其他运行的令牌/审计/绑定会被误伤。
+    现在只清**属主可识别**的数据：
+
+    - 令牌与审计：只删 `admin_username` 这个用户名名下管理员签发的令牌，
+      以及这些令牌前缀对应的审计事件；
+    - 题库：只删名称命中 `bank_name_prefix` 前缀的题库及其题目/绑定
+      （实测题库每次带随机后缀新建，前缀即属主标记）。
+
+    外部数据（其他工具/其他运行的令牌、审计、题库）一律不动 ——
+    不变性由 `tests/ai/test_mcp_agent_live_seed.py` 钉住。
+    """
+
+    from app.models.bank_source_version import BankSourceVersion
+    from app.models.mcp_token import McpAccessToken, McpAuditEvent
+    from app.models.question import Question
+    from app.models.question_bank import QuestionBank
+    from app.models.user import User
+
+    admins = (
+        db.query(User)
+        .filter(User.username == admin_username)
+        .all()
+    )
+    admin_ids = [int(admin.id) for admin in admins]
+    if admin_ids:
+        tokens = (
+            db.query(McpAccessToken)
+            .filter(McpAccessToken.owner_admin_id.in_(admin_ids))
+            .all()
+        )
+        prefixes = [token.token_prefix for token in tokens]
+        if prefixes:
+            db.query(McpAuditEvent).filter(
+                McpAuditEvent.token_prefix.in_(prefixes)
+            ).delete(synchronize_session=False)
+        for token in tokens:
+            db.delete(token)
+
+    for bank in (
+        db.query(QuestionBank)
+        .filter(QuestionBank.name.like(f"{bank_name_prefix}%"))
+        .all()
+    ):
+        db.query(Question).filter(Question.bank_id == bank.id).delete(
+            synchronize_session=False
+        )
+        db.query(BankSourceVersion).filter(
+            BankSourceVersion.bank_id == bank.id
+        ).delete(synchronize_session=False)
+        db.delete(bank)
+    db.commit()
 
 
 class StubEmbeddingServer:
@@ -161,6 +226,8 @@ class AgentLiveTest:
         self.tmp = Path(tempfile.mkdtemp(prefix="mcp-agent-live-"))
         self.token = ""
         self.run_id: int | None = None
+        self.bank_id = 0
+        self.bank_name = ""
         self.bound_version_id = 0
         self.bound_chunk_ids: list[int] = []
         self.out_of_scope_chunk_id = 0
@@ -172,15 +239,21 @@ class AgentLiveTest:
 
     # -- 种子 -------------------------------------------------------------
     def seed(self) -> bool:
-        """把演练资料A 的 ready 版本绑定到实测题库；签发 MCP 令牌。"""
+        """把演练资料A 的 ready 版本绑定到**本次新建**的实测题库；签发 MCP 令牌。
 
-        from app.models.bank_source_version import BankSourceVersion
-        from app.models.mcp_token import McpAccessToken, McpAuditEvent
+        Q81：先用 `purge_script_owned` 定向清理上一轮实测自有数据，
+        再创建带随机后缀的题库 —— 不复用固定 ID、不覆盖任何外部行的绑定。
+        """
+
+        import uuid
+
         from app.models.question import Question
         from app.models.question_bank import QuestionBank
         from app.models.user import User
         from app.services import ai_mcp_tokens
 
+        bank_name = f"{BANK_NAME_PREFIX} {uuid.uuid4().hex[:8]}"
+        self.bank_name = bank_name
         with Session(self.engine) as db:
             row = db.execute(
                 text(
@@ -219,43 +292,41 @@ class AgentLiveTest:
             ).first()
             self.out_of_scope_chunk_id = int(out_scope.id) if out_scope else 99999999
 
+            # 定向清理（Q81）：只删本脚本自有数据，外部行不动。
+            purge_script_owned(
+                db,
+                admin_username=HARNESS_ADMIN_USERNAME,
+                bank_name_prefix=BANK_NAME_PREFIX,
+            )
+
             if db.get(User, ADMIN_ID) is None:
                 db.add(
                     User(
                         id=ADMIN_ID,
-                        username="mcp-agent-live-admin",
+                        username=HARNESS_ADMIN_USERNAME,
                         password_hash="x",
                         role="admin",
                     )
                 )
                 db.flush()
-            if db.get(QuestionBank, BANK_ID) is None:
-                db.add(
-                    QuestionBank(
-                        id=BANK_ID, name=BANK_NAME, sort_order=0, is_default=False
-                    )
+            bank = QuestionBank(name=bank_name, sort_order=0, is_default=False)
+            db.add(bank)
+            db.flush()
+            self.bank_id = int(bank.id)
+            db.add(
+                Question(
+                    bank_id=self.bank_id,
+                    type="single",
+                    content="牛顿第二定律的公式是什么？（MCP 实测占位题）",
+                    options={"A": "F=ma", "B": "E=mc^2"},
+                    answer="A",
                 )
-                db.flush()
-            else:
-                bank = db.get(QuestionBank, BANK_ID)
-                bank.name = BANK_NAME
-            if db.get(Question, 93001) is None:
-                db.add(
-                    Question(
-                        id=93001,
-                        bank_id=BANK_ID,
-                        type="single",
-                        content="牛顿第二定律的公式是什么？（MCP 实测占位题）",
-                        options={"A": "F=ma", "B": "E=mc^2"},
-                        answer="A",
-                    )
-                )
-            db.query(BankSourceVersion).filter(
-                BankSourceVersion.bank_id == BANK_ID
-            ).delete()
+            )
+            from app.models.bank_source_version import BankSourceVersion
+
             db.add(
                 BankSourceVersion(
-                    bank_id=BANK_ID,
+                    bank_id=self.bank_id,
                     source_version_id=self.bound_version_id,
                     is_active=True,
                     priority=0,
@@ -263,18 +334,14 @@ class AgentLiveTest:
             )
             db.commit()
 
-            # 清掉上一轮实测的令牌/审计，重新签发（明文只此一份）。
-            db.query(McpAuditEvent).delete()
-            db.query(McpAccessToken).delete()
-            db.commit()
             plaintext, _row = ai_mcp_tokens.create_token(
                 db, owner_admin_id=ADMIN_ID, scope="sources:read", expires_at=None
             )
             self.token = plaintext
         print(
-            f"    种子完成：题库 {BANK_ID}（{BANK_NAME}）绑定版本 "
+            f"    种子完成：题库 {self.bank_id}（{bank_name}）绑定版本 "
             f"{self.bound_version_id}（chunks 示例 {self.bound_chunk_ids[:2]}…）；"
-            "令牌已签发（scope=sources:read）",
+            "令牌已签发（scope=sources:read）；历史自有数据已定向清理",
             flush=True,
         )
         return True
@@ -359,31 +426,45 @@ class AgentLiveTest:
         status, body = post_json(url, rpc("tools/list", {}, 2), token=self.token)
         tools = (body or {}).get("result", {}).get("tools", [])
         names = sorted(t.get("name") for t in tools)
+        expected_tools = sorted(
+            (
+                "resolve_bank",
+                "get_bank_ai_context",
+                "search_bank_sources",
+                "read_source_chunks",
+                "start_bank_audit",
+                "get_audit_page",
+                "validate_question_candidate",
+                "submit_audit_proposals",
+                "get_audit_status",
+                "finish_bank_audit",
+            )
+        )
         self.check(
-            "T2 tools/list：四个只读工具",
-            status == 200 and names == ["get_bank_ai_context", "read_source_chunks", "resolve_bank", "search_bank_sources"],
+            "T2 tools/list：P4 后的十个工具（四只读 + 六审计）",
+            status == 200 and names == expected_tools,
             f"status={status} tools={names}",
         )
 
         status, body = post_json(
             url,
-            rpc("tools/call", {"name": "resolve_bank", "arguments": {"name_or_id": BANK_NAME}}, 3),
+            rpc("tools/call", {"name": "resolve_bank", "arguments": {"name_or_id": self.bank_name}}, 3),
             token=self.token,
         )
         payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
         parsed = json.loads(payload) if isinstance(payload, str) else {}
         banks = parsed.get("banks", [])
         self.check(
-            "T3 resolve_bank（按名称）：unique 且指向题库 9101",
+            f"T3 resolve_bank（按名称）：unique 且指向实测题库 {self.bank_id}",
             status == 200
             and parsed.get("status") == "unique"
-            and banks and int(banks[0].get("bank_id", -1)) == BANK_ID,
+            and banks and int(banks[0].get("bank_id", -1)) == self.bank_id,
             f"status={status} payload.status={parsed.get('status')} banks={banks}",
         )
 
         status, body = post_json(
             url,
-            rpc("tools/call", {"name": "resolve_bank", "arguments": {"name_or_id": str(BANK_ID)}}, 4),
+            rpc("tools/call", {"name": "resolve_bank", "arguments": {"name_or_id": str(self.bank_id)}}, 4),
             token=self.token,
         )
         payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
@@ -396,7 +477,7 @@ class AgentLiveTest:
 
         status, body = post_json(
             url,
-            rpc("tools/call", {"name": "get_bank_ai_context", "arguments": {"bank_id": BANK_ID}}, 5),
+            rpc("tools/call", {"name": "get_bank_ai_context", "arguments": {"bank_id": self.bank_id}}, 5),
             token=self.token,
         )
         payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
@@ -418,7 +499,7 @@ class AgentLiveTest:
                 "tools/call",
                 {
                     "name": "start_bank_audit",
-                    "arguments": {"bank_id": BANK_ID, "resume_key": "harness-live"},
+                    "arguments": {"bank_id": self.bank_id, "resume_key": "harness-live"},
                 },
                 6,
             ),
@@ -628,7 +709,7 @@ class AgentLiveTest:
             ],
             "bound_version_id": self.bound_version_id,
             "run_id": self.run_id,
-            "bank_id": BANK_ID,
+            "bank_id": self.bank_id,
         }
         (self.archive_dir / "mcp-agent-live-report.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"

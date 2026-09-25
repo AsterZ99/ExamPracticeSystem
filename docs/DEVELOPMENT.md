@@ -5,6 +5,57 @@
 
 ---
 
+## 2026-09-24 AI P4：MCP 审计运行与候选暂存（迁移 037/038，第七轮审计整改 Q75～Q81）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **分支上的 Alembic head 已前进到 `038`**（`037` 建审计运行与候选暂存四张表，
+> `038` 给 `ai_proposal_batches` 加逐项结果存档列）。`main` 仍是 `f6b47cd`、head 仍 `030`。
+> 施工台账见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.27～§3.31，
+> 审计结论见 [`requirements/AiFoundationSeventhAuditReport.md`](./requirements/AiFoundationSeventhAuditReport.md)。
+
+**MCP 从"四个只读工具"变成"十个工具"**（`/mcp` 的 `tools/list` 与白名单都以
+`ai_mcp_tools.TOOL_NAMES` 为准）：
+
+- 四个只读工具的 `search_bank_sources` / `read_source_chunks` 输入从 `bank_id`
+  **收紧为 `run_id`**：可访问范围 = 审计运行启动时冻结的资料版本快照
+  （AC-AI-26）。快照在**候选检索与排名之前**生效（`resolve_scope(snapshot_strict=True)`，
+  Q76）——运行启动后新绑定的资料即使得分更高也不占 top_k 名额；
+  快照即范围、不回查实时绑定：旧资料被停用不影响已启动的运行，
+  search 与 read 对停用资料的语义一致；停用后**新开**的运行快照为空，
+  两个工具都返回结构化 `unavailable`。
+- 新增六个审计运行工具：`start_bank_audit` / `get_audit_page` /
+  `validate_question_candidate` / `submit_audit_proposals` / `get_audit_status` /
+  `finish_bank_audit`，全部只写暂存区（`ai_proposal_*`），正式写题/审批不存在
+  （AC-AI-17 的 P4 收窄口径）。scope 层级：`proposals:write(3) ⊃ questions:read(2)
+  ⊃ sources:read(1)`，validate/submit 需要 `proposals:write`。
+- **游标是服务端状态**（Q77）：`get_audit_page` 的 cursor 必须等于服务端已推进
+  到的游标（首次传 0，之后用 `next_cursor`），倒退/跳页被 `INVALID_CURSOR` 拒绝；
+  `finish_bank_audit` 只接受与服务端一致的游标，完整性判定基于真实题目计数
+  （`checked_count` vs `snapshot_question_count`），不用最大 ID 冒充题目数 ——
+  题目 ID 有空洞时统计不漂移。`partial` 必须是严格布尔值。
+- **统计与幂等在 PostgreSQL 上才算数**（Q75/Q78）：`risk_flags` 是 `json` 列
+  （无相等运算符），统计走"按行取回 + 服务层计数"，两条车道同一条代码路径；
+  批次/条目唯一约束冲突在 flush 阶段就有明确的冲突处理（条目用 SAVEPOINT
+  隔离，冲突项改报 duplicate），逐项结果（含 rejected/duplicate）持久化在
+  `ai_proposal_batches.item_results`，同键重放**原样**返回 —— 真库双连接屏障
+  并发用例见 `tests/ai/test_ai_mcp_audit_live.py`。
+- **候选载荷受白名单约束**（Q79）：`candidate.after` 只允许
+  `content/options/answer/explanation/tags` 且逐字段类型检查；after 应用到原题
+  副本后复检确定性规则 —— 引入新问题是 error，没修掉的原有问题降为
+  `AFTER_PREEXISTING_ISSUE` 警告留人工复核；`candidate.before` 由服务端从当前
+  题目构造，客户端伪造值被忽略。
+- **实测 harness 的数据范围**（Q81）：`scripts/mcp_agent_live_test.py` 的种子
+  改为按属主定向清理（`purge_script_owned`：管理员用户名 + 题库名前缀），
+  每轮创建带随机后缀的新题库，不再全表删令牌/审计、不再覆盖固定 ID 题库；
+  外部行不变由 `tests/ai/test_mcp_agent_live_seed.py` 钉住。
+
+**门禁（本轮整改实测）**：迁移 `037 → 038` 于隔离测试库实跑；真库闭环
+（start → 分页 → search/read → validate → 混合批次 submit → status → finish →
+重放）+ 双连接并发幂等 6 项全绿（`test_ai_mcp_audit_live.py`）；
+全量门禁数字见 `AiFoundationProgress.md` §3.31。
+
+---
+
 ## 2026-09-23 AI 审计整改：持久化、worker、边界与覆盖核验（Q51～Q58）
 
 > 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。

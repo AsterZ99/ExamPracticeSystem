@@ -16,7 +16,9 @@
 > - 2026-09-24 **Q72～Q74 已于同日整改落地（§3.26）**：隔离守卫前置 + 两类冻结分支确定性重跑 14 项判定全 PASS，**AC-AI-03/08 恢复无保留判定**。生产三个 AI 开关仍保持 `false`
 > - 2026-09-24 MCP 服务 Agent 实测（§3.27）：真实 uvicorn 子进程 + JSON-RPC 客户端，T1～T10 共 15 项判定全 PASS。**这不是生产启用**：桩 embedding、实例只绑 127.0.0.1，生产 `MCP_ENABLED` 仍为 `false`
 > - 2026-09-24 MCP **自由接入**实测（§3.28）：独立子代理只拿端点+令牌+自然语言任务，自主发现工具并完成「题库识别 → 能力判定 → 检索 → 读取 → 报告」闭环，10 次 RPC 审计对账一致、零越界、令牌零泄露
-> - 2026-09-24 **P4 开工（§3.29）**：迁移 `037` 四张表 + 工具面扩至 10 个（search/read 收紧为 run 快照）+ scope 层级 + 两层同源校验 + 双幂等；AC-AI-21～27 自动化测试双车道全绿，完整判定待下一轮审计复核
+> - 2026-09-24 **P4 开工（§3.29）**：迁移 `037` 四张表 + 工具面扩至 10 个 + scope 层级 + 两层同源校验 + 双幂等；施工门禁已归档，完整判定待复核
+> - 2026-09-24 **第七轮审计（§3.30）**：Q72～Q74 指定整改维持关闭；P4 新发现 Q75～Q79，AC-AI-21～27 完整判定暂缓，生产 AI 开关继续关闭
+> - 2026-09-24 **第七轮整改（§3.31）**：Q75～Q81 按审计指定顺序落地——PG json 统计、排名前快照、服务端单调游标、SAVEPOINT 并发幂等 + 迁移 `038`、after 白名单与服务端 before、文档同步、harness 定向清理；隔离 PG 真实闭环 + 双连接并发 6 项全绿。完整判定待审计复核
 > - 最后更新：2026-09-24
 
 ---
@@ -790,6 +792,42 @@ index/reindex 跨组并发、并发新建资料的 HTTP 异常未转换、匿名
 
 **验收边界（不过度声明）**：AC-AI-21～27 的自动化测试双车道全绿，**本台账不自行判「完整通过」**——判定留给下一轮审计复核（沿用 Q51 以来「审计方复核后才收口」的惯例）；P4 不含审核页面（P5）、正式引用（P5）与真实 Agent 验收（P6，AC-AI-34～37）。生产三个 AI 开关保持 `false`。
 
+### 3.30 第七轮审计：P4 运行与候选边界（2026-09-24，`0cf9c1c`）
+
+[第七轮审计报告](AiFoundationSeventhAuditReport.md) 核对迁移 `037`、P4 服务/工具/协议、SQLite 测试、既有真库测试范围及施工归档。Q72～Q74 的指定整改代码与 14 项全链路演练记录相符，维持关闭；两轮 MCP 真实 HTTP/自由接入证据保留。**本轮未独立运行测试或连接数据库。**
+
+P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY；快照检索先排名后过滤且停用后 search/read 行为冲突；游标可被客户端直接推进，题目 ID 被误计为数量；唯一冲突的 flush 在异常处理之外、混合批次重放丢逐项结果；候选 after 与 before 快照缺服务端有效性校验。`test_ai_mcp_audit.py` 新增 26 项均使用 SQLite；注入隔离库的总体通过数不能代替 PostgreSQL P4 写链覆盖。故 **AC-AI-21～27 仅保留各指定用例成果，完整判定暂缓**；AC-AI-28 的已实现幂等部分也待 Q78 复验。生产三个 AI 开关保持 `false`。
+
+### 3.31 第七轮整改：Q75～Q81 按审计指定顺序落地（2026-09-24）
+
+严格按 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md) §4 的推进顺序施工：**先 Q75/Q76 → 再 Q77～Q79 → 隔离 PG 真实闭环复验 → Q80/Q81**。判定权仍在审计方，本节只记录改动与证据。
+
+**改动清单**：
+
+- **Q75（`ai_audit._live_counts`）**：去掉对 `json` 列 `risk_flags` 的 `GROUP BY`，改为按行取回 `(kind, risk_flags)` 后服务层有界计数 —— SQLite 与 PostgreSQL 同一条代码路径。`checked_count` / `explanations_skipped_source_unavailable` 改为真实 COUNT（新增 `_snapshot_question_count`），响应新增 `snapshot_question_count`。
+- **Q76（快照检索）**：`ai_search.resolve_scope()` 新增 `snapshot_strict` 语义（快照即范围、候选与排名前生效、不回查实时绑定），`search_bank_sources_tool` 传入 run 快照并删除排序后过滤；响应 `source_status` 固定为运行快照五态。停用后的统一口径：**已启动运行 search/read 都按快照继续可用；停用后新开运行两者都 unavailable**。新增 `top_k=1` 新版本高分不挤占、停用后双工具一致性用例。
+- **Q77（游标与统计）**：`get_audit_page` 的 cursor 必须等于服务端单调游标（倒退/跳页 `INVALID_CURSOR`）；`finish_run` 只接受与服务端一致的游标、完整性判定基于计数而非 ID 对比、`partial` 严格布尔校验（`bool("false")` 陷阱消除）。新增未读页 finish / 重读旧页 / 稀疏 ID（跨题库占位更高 ID）/ 非法 partial 用例。
+- **Q78（并发幂等）**：批次 flush 纳入 `IntegrityError` 处理（冲突→回滚→整体重放）；条目插入用 **SAVEPOINT**（`begin_nested`）隔离，冲突项改报 duplicate（指向并发赢家的 proposal），批次与条目分别处理；逐项结果持久化到 `ai_proposal_batches.item_results`（**迁移 `038`**，expand-only，`server_default '[]'`），`_batch_result` 重放优先取存档。同键重放检查移到 `RUN_CLOSED` 之前 —— 收尾后的同键重试仍能取回原结果。
+- **Q79（候选有效性）**：`after` 白名单 `content/options/answer/explanation/tags` + 类型检查；after 应用到原题副本（`_apply_after`）后复检确定性规则，**新问题 → error（`AFTER_RULE_VIOLATION`）、未修掉的原有问题 → warning（`AFTER_PREEXISTING_ISSUE`）**；`candidate.before` 由服务端构造（含当前基线哈希），客户端伪造值忽略。
+- **Q80（文档）**：`docs/DEVELOPMENT.md` 新增 P4 章节（10 工具、`run_id` 快照、服务端游标、head `038`）。
+- **Q81（harness 数据范围）**：`mcp_agent_live_test.py` 的 `seed()` 改为 `purge_script_owned()` 定向清理（管理员用户名 + 题库名前缀），每轮创建随机后缀新题库；T2 判定更新为 10 工具面。新增 `tests/ai/test_mcp_agent_live_seed.py`（外部行不变 + 空操作两用例）。
+- 测试：`test_ai_mcp_audit.py` 更新/新增至 **40 项**（含 Q76/Q77/Q79 各组负向用例与混合批次重放）；**新增 `tests/ai/test_ai_mcp_audit_live.py` 6 项**（真库闭环）。
+
+**真库闭环复验（隔离 PG，`epcs-ai-test`）**：迁移 `037 → 038` 实跑；`test_ai_mcp_audit_live.py` **6 passed** —— ① 完整请求体路径闭环（start → 分页×2 → search/read → validate 拒空题干 → 混合批次 submit（1 staged + 1 rejected）→ status 计数 → finish → 同键重放逐项一致）；② 未读页 finish 被服务端游标核对拒绝；③ Q75 的 0/1/多标记计数（status + finish 双核对）；④ 稀疏 ID 计数；⑤ **双连接屏障同批次键并发**（赢家落库、输家 `replayed=true` 且结果逐项一致、库内恰一行）；⑥ **同条目键跨批次并发**（SAVEPOINT 后 duplicate 指向同一 proposal、库内恰一行）。
+
+**门禁证据**（归档 `~/acceptance-archive/exam-system/2026-09-24-ai-seventh-fix/`）：
+
+| 车道 | 结果 |
+|---|---|
+| `ruff check app tests ../scripts` / `compileall` | 全绿 / rc 0 |
+| `pytest`（默认，`DATABASE_URL`=不可达 db:5432） | **655 passed / 97 skipped / 183 subtests** |
+| `ai_migration_drill.sh`（自带 reset） | **DRILL PASSED**（head **`038`**，空库 upgrade / downgrade / 再 upgrade） |
+| 迁移车道 `test_postgres_migration_lanes.py` | **4 passed**（`014 → head`、`023 → head`，含 038） |
+| `pytest`（注入隔离库，真库用例全量） | **729 passed / 23 skipped / 220 subtests**（含 `test_ai_mcp_audit_live.py` 6 项闭环与并发） |
+| `unittest discover` | **Ran 748 — OK (95 skipped)** |
+
+**验收边界**：AC 判定权在审计方；本节不自行宣布 AC-AI-21～28 完整通过。生产三个 AI 开关保持 `false`，AI 分支不合回 `main`。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -810,10 +848,15 @@ index/reindex 跨组并发、并发新建资料的 HTTP 异常未转换、匿名
 | AC-AI-14 | 10,000 资料 / ≥100,000 chunks 上数据库检索 P95 < 500ms 并记录端到端延迟 | **未执行**：索引与检索机制就绪（§3.13），容量数据集与基线测量未做 —— 需要批量灌数工具与代表性数据 |
 | AC-AI-15 | 无令牌、错误 scope、过期或撤销令牌访问 MCP 均被拒绝 | **测试绿（SQLite + 真库双车道；Q62 收口后）**：四种 reason（`MALFORMED`/`UNKNOWN`/`REVOKED`/`EXPIRED`）+ `SCOPE_NOT_ALLOWED`；闸门 503；审计记 `denied`。**Q62 收口**：鉴权提前到**一切协议分类之前** —— 无令牌的 `notifications/initialized`、非法 JSON、非法 JSON-RPC 现在都是 401 + 匿名 `denied` 审计，不再存在拿到 202/400 的旁路。**Q68 收紧匿名审计内容**：未认证路径的审计 `tool` 只可能是白名单协议方法名或 `(unparsed)`，匿名调用者不再有往审计表写自选内容的通道 |
 | AC-AI-16 | 题库重名时 `resolve_bank` 返回 ambiguous，不自动选择 | **测试绿**：重名返回 `ambiguous` + 候选列表，语义由 status 单一字段承载，连"精确匹配唯一就自动选"都不做 |
-| AC-AI-17 | MCP 工具列表不存在正式题目写入、删除和审批工具 | **测试绿**：tools/list 恰好四个只读工具，白名单外名字在分发层就是 `UNKNOWN_TOOL`；形状测试断言工具名不含 create/update/delete/approve/reject/submit/sql |
-| AC-AI-18 | MCP 不能跨题库读取未绑定资料或通过任意路径读取服务器文件 | **测试绿（含真库）**：越界 chunk 统一 `out_of_scope`（不区分"不存在"与"属于别库"，不给探测信号）；无任何按路径/页码任意读的入口。**Q55 收口**：按 ID 读取改为与检索**共用同一个 `bank_source_state()`**，因此停用绑定、未就绪版本一律读不到（原实现只看 `bank_id`，停用后仍能按已知 chunk ID 取走正文）；读取**不传 `profile_id`**——读的是原文，不需要向量。⚠️ P3 边界是题库绑定；run 快照限定属 P4，只会更紧 |
+| AC-AI-17 | MCP 工具列表不存在正式题目写入、删除和审批工具 | **P4 暂存工具已加入，正式写题边界仍成立**：tools/list 现有 10 个工具，包含 `submit_audit_proposals`，只写审核暂存；未知工具在分发层拒绝，仍无正式题目写入、删除、审批工具。Q75～Q79 整改已落地（§3.31），完整判定待审计复核。 |
+| AC-AI-18 | MCP 不能跨题库读取未绑定资料或通过任意路径读取服务器文件 | **既有越界保护有效；Q76 已收口（§3.31）**：read 对越界 chunk 统一 `out_of_scope`，无任意路径入口；search 在候选与排名前套 run 快照（`snapshot_strict`），停用资料对 search/read 语义一致（已启动运行按快照可用、新运行两者 unavailable），一致性有双工具用例。 |
 | AC-AI-19 | 调用审计不包含令牌、完整原文或题目答案 | **测试绿（Q56 + Q63 收口后）**：`record_audit` 的参数形状就是白名单（想记正文也塞不进）；query 全文不出现在审计行；鉴权失败只写固定匿名标记 `(anonymous)`。**Q63 补齐盲区**：畸形 `params`、非法 JSON、非法 JSON-RPC、工具层未预期异常（→ `INTERNAL_ERROR`）现在全部留审计（`denied`/`error`），不存在"调用过但审计里没有"的路径。**Q69 补真库证据**：工具把 PG 事务打进 aborted 后，兜底先回滚再审计 —— 结构化结果与审计行同時交付（`McpAuditResilienceLiveTests`） |
-| AC-AI-20 | 原文中的提示注入文本不会扩大工具 scope 或绕过 proposal 审核 | **P3 机制面就绪，完整判定属 P4**：无写路径 + 工具白名单 + 审计不含正文，注入文本没有可扩大的 scope；proposal 审核的绕过面在 P4 落地后一并测 |
+| AC-AI-20 | 原文中的提示注入文本不会扩大工具 scope 或绕过 proposal 审核 | **机制面部分就绪，完整判定待 P4/P5 复验**：工具 scope 与 run 属主检查已实现，暂存提交没有正式题库写入口；真实提示注入及审核绕过尚未完成演练。 |
+| AC-AI-21～24 | 有/无原文能力、候选种类与两层拒绝 | **指定用例已落地，完整判定待审计复核**：五态能力、无原文格式/结构/疑似问题可暂存，解析/事实/答案类在 validate/submit 同源拒绝；Q75～Q79 整改已落地（§3.31）。 |
+| AC-AI-25 | 非 ready 五态区分且准确统计跳过解析 | **Q75/Q77 整改已落地（§3.31）**：统计不再按 `json` 列分组，跳过解析数/已读数基于真实 COUNT；隔离 PG 上 0/1/多种标记的 status/finish 计数实跑核对。完整判定待审计复核。 |
+| AC-AI-26 | 新绑定资料不扩大旧 run 范围 | **Q76 整改已落地（§3.31）**：快照在候选与排名前生效且不回查实时绑定；top_k 挤占与停用一致性用例双覆盖。完整判定待审计复核。 |
+| AC-AI-27 | 证据不足/资料冲突标记且不能批量接受 | **Q79 整改已落地（§3.31）**：risk_flags 门控有用例；after 白名单 + 应用后复检、服务端构造 before 快照均已实现并有双层用例。P5 批量审批未实现。 |
+| AC-AI-28 | 重复幂等键不生成重复 proposal | **Q78 整改已落地（§3.31）**：flush 冲突纳入事务处理（条目 SAVEPOINT 化）、逐项结果持久化后原样重放；真库双连接屏障并发（同批次键 / 同条目键）与混合批次重放均取证。 |
 
 ---
 
@@ -1249,3 +1292,7 @@ AC-AI-08 的双 worker 全链路演练已记录 10 项 PASS（§3.24；完整覆
 先修 Q72 的直接入口零连接隔离守卫和全表拨过期范围，再按 Q73 将持锁/非持锁冻结路径改为确定性且有超时的两项独立演练，按 Q74 保留 FAIL 日志；只在隔离测试库补齐证据后恢复 AC-AI-03/08 的无保留判定。主线 R11-S3 的外部验收仍依 [R11S3AcceptancePlan.md](R11S3AcceptancePlan.md) 独立推进。之后获取真实 llama.cpp 输入并做 AC-AI-09/14 实测，再在 R11-S3 签收后安排 AI 合并、pgvector 底座接线、内部 HTTPS 和 P4～P6。详见 [本轮评估](AiFoundationRoundAssessment.md)。
 
 **（2026-09-24 更新）Q72～Q74 已整改落地（§3.26）：AC-AI-03/08 已恢复无保留判定。** 剩余待办与 §9.5 一致且均需外部输入或属发布变更：真实 Embedding 实测（AC-AI-09）、容量基线（AC-AI-14）、内部 HTTPS、pgvector 底座接线（与 AI 迁移同批，R11-S3 之后）、P4 真实 Agent 验收（AC-AI-20）；主线 R11-S3 外部验收（S3-1/2/3/5）独立推进。生产三个 AI 开关保持 `false`。
+
+### 9.12 第七轮审计后的 P4 待办（2026-09-24）
+
+依 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md) 先修 Q75 的 PostgreSQL 统计与 Q76 的快照检索，再修 Q77 的服务端游标/真实计数、Q78 的并发幂等与原样重放、Q79 的候选 after/before 校验。用隔离 PostgreSQL 完成完整 P4 写链与真实 HTTP 复验，逐项恢复 AC-AI-21～28 判定。按 Q80 同步更新 `docs/DEVELOPMENT.md` 中 P3 只读/旧 head 的工程说明；按 Q81 限定 MCP 实测驱动的测试库数据清理范围。主线 R11-S3、真实 Embedding、容量、HTTPS 与 pgvector 发布接线仍按既有计划推进；生产 AI 开关继续保持 `false`。

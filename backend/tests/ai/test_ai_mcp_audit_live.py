@@ -1,0 +1,435 @@
+"""P4 审计运行与候选暂存在**真 PostgreSQL** 上的闭环（第七轮审计 §4.3）。
+
+为什么这些用例不能放 SQLite 车道：
+
+- Q75 的 `risk_flags` 统计：SQLite 的 `json` 列没有"无相等运算符"问题，
+  只有在 PostgreSQL 上跑过才知道统计路径可用；
+- Q77 的稀疏 ID 计数与 Q78 的唯一索引竞态：唯一约束、事务与 SAVEPOINT
+  语义只有真库才算数 —— SQLite 连"并发插入撞唯一索引"都复现不出来；
+- 迁移 `037`/`038` 建出的约束与默认值在真库上的实际形状。
+
+闭环走 `_handle_payload`（鉴权 → 协议分类 → scope → service 的完整请求体
+路径；真实 socket 已由 `scripts/mcp_agent_live_test.py` 的 uvicorn 实测覆盖）：
+start → 分页 → search/read → validate → 混合批次 submit → status → finish → 重放。
+
+默认**跳过**；设置 `AI_TEST_DATABASE_URL` 后执行（AC-AI-03 的守卫先跑）。
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import threading
+import unittest
+
+from sqlalchemy import NullPool, create_engine, text
+from sqlalchemy.orm import Session
+
+from app.api import mcp as mcp_module
+from app.models.question import Question
+from app.services import ai_audit, ai_mcp_tokens
+from app.services.ai_audit import ToolInputError, base_question_hash
+
+from .guard import AI_TEST_DATABASE_URL_ENV, require_ai_test_target
+from .test_ai_mcp_live import ADMIN_ID, BANK, McpLiveBase
+
+SKIP_REASON = (
+    f"设置 {AI_TEST_DATABASE_URL_ENV}（bash scripts/ai_test_env.sh url 的输出）后才会跑真库用例"
+)
+
+QUESTION_IDS = (93001, 93005)  # 稀疏：2~4 缺位，验证 Q77 的计数口径
+OTHER_BANK = 9102
+OTHER_BANK_QUESTION_ID = 93999
+
+
+@unittest.skipUnless(os.getenv(AI_TEST_DATABASE_URL_ENV), SKIP_REASON)
+class AuditClosureLiveTests(McpLiveBase):
+    def _clean(self) -> None:
+        """先清本类用到的 P4 暂存链（只清本题库两个 bank 的 run），
+        再走基类的 MCP/题目/资料清理 —— questions 对 ai_proposal_items
+        是 RESTRICT，顺序反了会让清理自己撞外键。"""
+
+        with self.engine.begin() as connection:
+            for statement in (
+                "DELETE FROM ai_proposal_citations WHERE item_id IN ("
+                " SELECT i.id FROM ai_proposal_items i"
+                " JOIN ai_audit_runs r ON r.id = i.run_id"
+                " WHERE r.bank_id IN (:a, :b))",
+                "DELETE FROM ai_proposal_items WHERE run_id IN ("
+                " SELECT id FROM ai_audit_runs WHERE bank_id IN (:a, :b))",
+                "DELETE FROM ai_proposal_batches WHERE run_id IN ("
+                " SELECT id FROM ai_audit_runs WHERE bank_id IN (:a, :b))",
+                "DELETE FROM ai_audit_runs WHERE bank_id IN (:a, :b)",
+            ):
+                connection.execute(text(statement), {"a": BANK, "b": OTHER_BANK})
+        super()._clean()
+
+    def _seed_p4_bank(self, db: Session) -> None:
+        """题库 BANK：稀疏题目 + ready 资料（版本 92011，chunk 92051）。"""
+
+        self._ensure_owner(db)
+        from app.models.bank_source_version import BankSourceVersion
+        from app.models.source_chunk import SourceChunk
+        from app.models.source_document import SourceDocument, SourceDocumentVersion
+        from app.models.question_bank import QuestionBank
+
+        db.add(QuestionBank(id=BANK, name="P4 真库闭环题库", sort_order=0, is_default=False))
+        db.flush()
+        for qid in QUESTION_IDS:
+            db.add(
+                Question(
+                    id=qid, bank_id=BANK, type="single", content=f"题干 {qid}",
+                    options={"A": "a", "B": "b"}, answer="A",
+                )
+            )
+        db.add(QuestionBank(id=OTHER_BANK, name="P4 真库另一库", sort_order=1, is_default=False))
+        db.flush()
+        db.add(
+            Question(
+                id=OTHER_BANK_QUESTION_ID, bank_id=OTHER_BANK, type="single",
+                content="别库的题", options={"A": "x"}, answer="A",
+            )
+        )
+        db.add(SourceDocument(id=92001, title="P4 真库资料"))
+        db.flush()
+        db.add(
+            SourceDocumentVersion(
+                id=92011, document_id=92001, version_number=1,
+                original_filename="p4.pdf", storage_key="kp4", sha256="hp4",
+                mime_type="application/pdf", byte_size=1, status="ready",
+            )
+        )
+        db.flush()
+        db.add(
+            BankSourceVersion(bank_id=BANK, source_version_id=92011,
+                              is_active=True, priority=0)
+        )
+        db.add(
+            SourceChunk(
+                id=92051, source_version_id=92011, ordinal=0,
+                content="真库上的原文块：牛顿第二定律。", content_hash="c92051",
+                locator={"page": 1}, char_count=15,
+            )
+        )
+        db.commit()
+
+    def _token(self, db: Session) -> tuple[str, int]:
+        plaintext, row = ai_mcp_tokens.create_token(
+            db, owner_admin_id=ADMIN_ID, scope="proposals:write", expires_at=None
+        )
+        return plaintext, int(row.id)
+
+    def _rpc(
+        self, db: Session, token: str, name: str, arguments: dict, ids: itertools.count
+    ) -> dict:
+        """走完整请求体路径（鉴权/协议/scope/审计都过一遍），返回结构化载荷。"""
+
+        body = {
+            "jsonrpc": "2.0",
+            "id": next(ids),
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }
+        response = mcp_module._handle_payload(db, token, json.dumps(body).encode())
+        self.assertEqual(response.status_code, 200)
+        payload = json.loads(response.body)["result"]
+        return payload["structuredContent"]
+
+    def _start(self, db: Session, token_id: int) -> int:
+        return int(ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"])
+
+    def _item_count(self, run_id: int) -> int:
+        with self.engine.begin() as connection:
+            return int(
+                connection.execute(
+                    text("SELECT count(*) FROM ai_proposal_items WHERE run_id = :r"),
+                    {"r": run_id},
+                ).scalar_one()
+            )
+
+    # -------------------------------------------------------------- 闭环
+
+    def test_full_p4_closure_on_postgres(self) -> None:
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token, token_id = self._token(db)
+            ids = itertools.count(1)
+
+            start = self._rpc(
+                db, token, "start_bank_audit",
+                {"bank_id": BANK, "resume_key": "closure-live"}, ids,
+            )
+            run_id = start["run_id"]
+            self.assertEqual(start["max_question_id"], max(QUESTION_IDS))
+            self.assertEqual(start["source_version_ids"], [92011])
+
+            page1 = self._rpc(
+                db, token, "get_audit_page",
+                {"run_id": run_id, "cursor": 0, "limit": 1}, ids,
+            )
+            self.assertEqual(
+                [i["question_id"] for i in page1["items"]], [QUESTION_IDS[0]]
+            )
+            page2 = self._rpc(
+                db, token, "get_audit_page",
+                {"run_id": run_id, "cursor": page1["next_cursor"]}, ids,
+            )
+            self.assertEqual(
+                [i["question_id"] for i in page2["items"]], [QUESTION_IDS[1]]
+            )
+
+            search = self._rpc(
+                db, token, "search_bank_sources",
+                {"run_id": run_id, "query": "牛顿", "mode": "keyword"}, ids,
+            )
+            self.assertEqual(search["results"][0]["chunk_id"], 92051)
+            read = self._rpc(
+                db, token, "read_source_chunks",
+                {"run_id": run_id, "chunk_ids": [92051]}, ids,
+            )
+            self.assertEqual(read["out_of_scope_chunk_ids"], [])
+
+            question = db.get(Question, QUESTION_IDS[0])
+            good = {
+                "idempotency_key": "live-good", "question_id": QUESTION_IDS[0],
+                "kind": "format_fix",
+                "candidate": {
+                    "base_question_hash": base_question_hash(question),
+                    "after": {"content": question.content + "（修正）"},
+                },
+                "citations": [],
+            }
+            bad = {
+                "idempotency_key": "live-bad", "question_id": OTHER_BANK_QUESTION_ID,
+                "kind": "format_fix",
+                "candidate": {
+                    "base_question_hash": base_question_hash(question),
+                    "after": {"content": "x"},
+                },
+                "citations": [],
+            }
+            validate_bad = self._rpc(
+                db, token, "validate_question_candidate",
+                {
+                    "run_id": run_id, "question_id": QUESTION_IDS[1],
+                    "kind": "format_fix",
+                    "candidate": {
+                        "base_question_hash": base_question_hash(
+                            db.get(Question, QUESTION_IDS[1])
+                        ),
+                        "after": {"content": ""},
+                    },
+                    "citations": [],
+                },
+                ids,
+            )
+            self.assertFalse(validate_bad["can_submit"])
+            self.assertIn(
+                "AFTER_RULE_VIOLATION", {e["code"] for e in validate_bad["errors"]}
+            )
+
+            submitted = self._rpc(
+                db, token, "submit_audit_proposals",
+                {"run_id": run_id, "idempotency_key": "live-mix", "items": [good, bad]},
+                ids,
+            )
+            self.assertEqual(submitted["staged_count"], 1)
+            self.assertEqual(submitted["results"][0]["status"], "staged")
+            self.assertEqual(submitted["results"][1]["status"], "rejected")
+            self.assertEqual(
+                submitted["results"][1]["errors"][0]["code"], "QUESTION_OUT_OF_RUN"
+            )
+
+            status = self._rpc(
+                db, token, "get_audit_status", {"run_id": run_id}, ids,
+            )
+            self.assertEqual(status["checked_count"], 2)
+            self.assertEqual(status["snapshot_question_count"], 2)
+            self.assertEqual(status["candidate_count"], 1)
+
+            done = self._rpc(
+                db, token, "finish_bank_audit",
+                {"run_id": run_id, "cursor": status["cursor"]}, ids,
+            )
+            self.assertEqual(done["status"], "completed")
+            self.assertFalse(done["is_partial"])
+            self.assertEqual(done["candidate_count"], 1)
+
+            replay = self._rpc(
+                db, token, "submit_audit_proposals",
+                {"run_id": run_id, "idempotency_key": "live-mix", "items": [good, bad]},
+                ids,
+            )
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(replay["results"], submitted["results"])
+
+    def test_unread_finish_rejected_on_postgres(self) -> None:
+        """Q77 在真库上：未读页就报上界游标的 finish 被服务端游标核对拒绝。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_audit.finish_run(
+                    db, run_id=run_id, token_id=token_id, cursor=max(QUESTION_IDS)
+                )
+            self.assertEqual(ctx.exception.code, "INVALID_CURSOR")
+
+    # -------------------------------------------------------- Q75 统计
+
+    def test_risk_flag_counts_on_postgres(self) -> None:
+        """Q75：0/1/多种风险标记候选在 PG 上的 status/finish 计数。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+            ai_audit.get_audit_page(db, run_id=run_id, token_id=token_id, cursor=0)
+            ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=token_id, idempotency_key="flags",
+                items=[
+                    {
+                        "idempotency_key": "f0", "question_id": QUESTION_IDS[0],
+                        "kind": "suspected_issue", "citations": [],
+                    },
+                    {
+                        "idempotency_key": "f1", "question_id": QUESTION_IDS[1],
+                        "kind": "suspected_issue", "citations": [],
+                        "risk_flags": ["insufficient_evidence"],
+                    },
+                ],
+            )
+            ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=token_id, idempotency_key="flags2",
+                items=[
+                    {
+                        "idempotency_key": "f2", "question_id": QUESTION_IDS[0],
+                        "kind": "suspected_issue", "citations": [],
+                        "risk_flags": ["insufficient_evidence", "source_conflict"],
+                    },
+                ],
+            )
+            status = ai_audit.audit_status(db, run_id=run_id, token_id=token_id)
+            self.assertEqual(status["candidate_count"], 3)
+            self.assertEqual(status["suspected_count"], 3)
+            self.assertEqual(status["insufficient_evidence_count"], 2)
+            self.assertEqual(status["source_conflict_count"], 1)
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=token_id,
+                cursor=status["cursor"], partial=True,
+            )
+            self.assertEqual(done["candidate_count"], 3)
+            self.assertEqual(done["insufficient_evidence_count"], 2)
+            self.assertEqual(done["source_conflict_count"], 1)
+
+    # ------------------------------------------------- Q77 稀疏 ID 计数
+
+    def test_sparse_ids_counted_on_postgres(self) -> None:
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+            status = ai_audit.audit_status(db, run_id=run_id, token_id=token_id)
+            self.assertEqual(status["max_question_id"], max(QUESTION_IDS))
+            self.assertEqual(status["snapshot_question_count"], 2)
+            self.assertEqual(
+                status["explanations_skipped_source_unavailable"], 0,
+                "ready 资料下没有跳过解析",
+            )
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=token_id, cursor=0, partial=True
+            )
+            self.assertEqual(done["checked_count"], 0)
+            self.assertEqual(done["snapshot_question_count"], 2)
+
+    # --------------------------------------------- Q78 真库并发幂等
+
+    def test_concurrent_same_batch_key_on_postgres(self) -> None:
+        """双连接屏障模拟同批次键并发：唯一索引兜底，输家整体重放。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+            question = db.get(Question, QUESTION_IDS[0])
+            item = {
+                "idempotency_key": "race-item", "question_id": QUESTION_IDS[0],
+                "kind": "format_fix",
+                "candidate": {
+                    "base_question_hash": base_question_hash(question),
+                    "after": {"content": question.content + "（并发）"},
+                },
+                "citations": [],
+            }
+            self._run_race(run_id, token_id, item, ("batch-a", "batch-a"), same_batch=True)
+            self.assertEqual(self._item_count(run_id), 1)
+
+    def test_concurrent_same_item_key_on_postgres(self) -> None:
+        """不同批次键、同条目键并发：冲突条目在 SAVEPOINT 里改报 duplicate，
+        不牵连批次其余部分（批次/条目冲突分别处理）。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+            item = {
+                "idempotency_key": "same-item", "question_id": QUESTION_IDS[0],
+                "kind": "suspected_issue", "summary": "并发同条目键", "citations": [],
+            }
+            outcomes = self._run_race(
+                run_id, token_id, item, ("batch-a", "batch-b"), same_batch=False
+            )
+            statuses = sorted(o["results"][0]["status"] for o in outcomes)
+            self.assertEqual(statuses, ["duplicate", "staged"])
+            duplicate = next(
+                r for o in outcomes for r in o["results"] if r["status"] == "duplicate"
+            )
+            staged = next(
+                r for o in outcomes for r in o["results"] if r["status"] == "staged"
+            )
+            self.assertEqual(duplicate["proposal_id"], staged["proposal_id"])
+            self.assertEqual(self._item_count(run_id), 1)
+
+    def _run_race(
+        self,
+        run_id: int,
+        token_id: int,
+        item: dict,
+        batch_keys: tuple[str, str],
+        *,
+        same_batch: bool,
+    ) -> list[dict]:
+        """双连接 + 线程屏障：两个连接同时提交，返回两份批次结果。"""
+
+        barrier = threading.Barrier(2)
+        outcomes: list[dict] = []
+
+        def worker(batch_key: str) -> None:
+            with Session(self.engine) as session:
+                barrier.wait()
+                outcomes.append(
+                    ai_audit.submit_proposals(
+                        session, run_id=run_id, token_id=token_id,
+                        idempotency_key=batch_key, items=[item],
+                    )
+                )
+
+        threads = [threading.Thread(target=worker, args=(k,)) for k in batch_keys]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        self.assertEqual(len(outcomes), 2)
+        if same_batch:
+            fresh = [o for o in outcomes if not o["replayed"]]
+            replayed = [o for o in outcomes if o["replayed"]]
+            self.assertEqual(len(fresh), 1, "恰好一个赢家真正落库")
+            self.assertEqual(len(replayed), 1, "输家整体重放")
+            self.assertEqual(replayed[0]["results"], fresh[0]["results"])
+        return outcomes
+
+
+if __name__ == "__main__":
+    unittest.main()

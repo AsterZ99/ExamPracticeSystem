@@ -377,6 +377,40 @@ class ValidateSubmitTests(unittest.TestCase):
             )
             self.assertFalse(validated["can_batch_accept"])
 
+    def test_mixed_batch_replay_is_faithful(self) -> None:
+        """Q78：含 staged + rejected 的混合批次，同键重放逐项原样返回
+        （rejected 的错误码也被持久化，而不是只还原 staged 行）。"""
+
+        with sqlite_session() as db:
+            seed_ready(db)
+            run_id = run_id_of(db)
+            good = {
+                "idempotency_key": "i-good", "question_id": 1,
+                "kind": "format_fix",
+                "candidate": fix_candidate(db, run_id), "citations": [],
+            }
+            bad = {
+                "idempotency_key": "i-bad", "question_id": 999,
+                "kind": "format_fix",
+                "candidate": fix_candidate(db, run_id), "citations": [],
+            }
+            first = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="mix",
+                items=[good, bad],
+            )
+            self.assertEqual(first["staged_count"], 1)
+            self.assertEqual(first["results"][1]["status"], "rejected")
+            self.assertEqual(
+                first["results"][1]["errors"][0]["code"], "QUESTION_OUT_OF_RUN"
+            )
+            replay = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="mix",
+                items=[good, bad],
+            )
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(replay["results"], first["results"])
+            self.assertEqual(replay["staged_count"], 1)
+
     def test_batch_and_item_idempotency(self) -> None:
         """AC-AI-28：重复批次键原样重放；重复条目键不产生新行。"""
 
@@ -434,6 +468,45 @@ class StatusFinishTests(unittest.TestCase):
             self.assertEqual(status["insufficient_evidence_count"], 1)
             self.assertEqual(status["explanations_skipped_source_unavailable"], 2)
 
+    def test_status_counts_with_zero_one_and_multiple_flags(self) -> None:
+        """Q75：0/1/多种风险标记组合的计数在统计路径上逐项正确
+        （不再按 json 列 GROUP BY，SQLite 与 PostgreSQL 同一条代码路径）。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=3)
+            run_id = run_id_of(db)
+            ai_audit.get_audit_page(db, run_id=run_id, token_id=TOKEN, cursor=0)
+            ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="flags",
+                items=[
+                    {
+                        "idempotency_key": "f0", "question_id": 1,
+                        "kind": "suspected_issue", "citations": [],
+                    },
+                    {
+                        "idempotency_key": "f1", "question_id": 2,
+                        "kind": "suspected_issue", "citations": [],
+                        "risk_flags": ["insufficient_evidence"],
+                    },
+                    {
+                        "idempotency_key": "f2", "question_id": 3,
+                        "kind": "suspected_issue", "citations": [],
+                        "risk_flags": ["insufficient_evidence", "source_conflict"],
+                    },
+                ],
+            )
+            status = ai_audit.audit_status(db, run_id=run_id, token_id=TOKEN)
+            self.assertEqual(status["candidate_count"], 3)
+            self.assertEqual(status["suspected_count"], 3)
+            self.assertEqual(status["insufficient_evidence_count"], 2)
+            self.assertEqual(status["source_conflict_count"], 1)
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN,
+                cursor=status["cursor"], partial=True,
+            )
+            self.assertEqual(done["candidate_count"], 3)
+            self.assertEqual(done["insufficient_evidence_count"], 2)
+
     def test_none_and_processing_are_distinguishable(self) -> None:
         """AC-AI-25：none 与 processing/failed/stale 在 run 快照里可区分。"""
 
@@ -449,20 +522,25 @@ class StatusFinishTests(unittest.TestCase):
                 view = ai_audit.audit_status(db, run_id=run_id, token_id=TOKEN)
                 self.assertEqual(view["source_status"], expected)
 
-    def test_finish_requires_full_cursor_unless_partial(self) -> None:
+    def test_finish_requires_server_cursor_and_full_read(self) -> None:
+        """Q77：finish 只接受服务端游标；没读完整快照必须显式 partial。"""
+
         with sqlite_session() as db:
             seed_ready(db, questions=2)
             run_id = run_id_of(db)
+            # 未读页就报上界游标：服务端游标还在 0，直接 INVALID_CURSOR。
             with self.assertRaises(ToolInputError) as ctx:
                 ai_audit.finish_run(
                     db, run_id=run_id, token_id=TOKEN, cursor=1
                 )
-            self.assertEqual(ctx.exception.code, "AUDIT_INCOMPLETE")
+            self.assertEqual(ctx.exception.code, "INVALID_CURSOR")
+            # 显式 partial（从游标 0 提前结束）是允许的。
             done = ai_audit.finish_run(
-                db, run_id=run_id, token_id=TOKEN, cursor=1, partial=True,
+                db, run_id=run_id, token_id=TOKEN, cursor=0, partial=True,
                 summary={"note": "提前结束"},
             )
             self.assertTrue(done["is_partial"])
+            self.assertEqual(done["checked_count"], 0)
             with self.assertRaises(ToolInputError) as ctx2:
                 ai_audit.submit_proposals(
                     db, run_id=run_id, token_id=TOKEN, idempotency_key="late",
@@ -477,23 +555,114 @@ class StatusFinishTests(unittest.TestCase):
                 )
             self.assertEqual(ctx2.exception.code, "RUN_CLOSED")
 
-    def test_closed_run_stays_readable(self) -> None:
-        """§5.7：结束的运行只读保留 —— 分页/检索/状态仍可用。"""
+    def test_finish_completes_only_after_full_page_read(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=2)
+            run_id = run_id_of(db)
+            page = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0
+            )
+            self.assertEqual(page["checked_so_far"], 2)
+            self.assertEqual(page["snapshot_question_count"], 2)
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN, cursor=page["next_cursor"]
+            )
+            self.assertFalse(done["is_partial"])
+            self.assertEqual(done["checked_count"], 2)
+
+    def test_cursor_is_server_side_monotonic(self) -> None:
+        """Q77：倒退重读旧页、跳页直取未读位置都被拒。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=3)
+            run_id = run_id_of(db)
+            page1 = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0, limit=1
+            )
+            self.assertEqual(page1["next_cursor"], 1)
+            for bad_cursor in (0, 3):
+                with self.subTest(cursor=bad_cursor):
+                    with self.assertRaises(ToolInputError) as ctx:
+                        ai_audit.get_audit_page(
+                            db, run_id=run_id, token_id=TOKEN, cursor=bad_cursor
+                        )
+                    self.assertEqual(ctx.exception.code, "INVALID_CURSOR")
+            # 下一页只能从服务端游标继续。
+            page2 = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=page1["next_cursor"]
+            )
+            self.assertEqual([i["question_id"] for i in page2["items"]], [2, 3])
+
+    def test_partial_must_be_strict_bool(self) -> None:
+        """Q77：`bool("false")` 是 True —— 字符串/数字一律 INVALID_INPUT。"""
+
+        for bad in ("false", "true", 1, 0):
+            with self.subTest(partial=bad), sqlite_session() as db:
+                seed_ready(db, questions=1)
+                run_id = run_id_of(db)
+                with self.assertRaises(ToolInputError) as ctx:
+                    ai_audit.finish_run(
+                        db, run_id=run_id, token_id=TOKEN, cursor=0, partial=bad
+                    )
+                self.assertEqual(ctx.exception.code, "INVALID_INPUT")
+
+    def test_sparse_question_ids_are_counted_not_max_id(self) -> None:
+        """Q77：题目 ID 有空洞、题库只占全局序列一部分时，
+        checked/快照统计仍是真实题目数，而不是最大 ID。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1, status="none")
+            # 题库 1 只有 id=1 与 id=5（空洞 2~4）；题库 2 占据 id=9。
+            db.add(Question(id=5, bank_id=BANK, type="single",
+                            content="空洞后的题", options={"A": "x"}, answer="A"))
+            db.add(QuestionBank(id=2, name="别的库", sort_order=1, is_default=False))
+            db.flush()
+            db.add(Question(id=9, bank_id=2, type="single",
+                            content="别库的题", options={"A": "x"}, answer="A"))
+            db.commit()
+            run_id = run_id_of(db)
+            status = ai_audit.audit_status(db, run_id=run_id, token_id=TOKEN)
+            self.assertEqual(status["max_question_id"], 5)
+            self.assertEqual(status["snapshot_question_count"], 2)
+            self.assertEqual(status["checked_count"], 0)
+            self.assertEqual(status["explanations_skipped_source_unavailable"], 2)
+            page1 = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0, limit=1
+            )
+            self.assertEqual([i["question_id"] for i in page1["items"]], [1])
+            self.assertEqual(page1["checked_so_far"], 1)
+            page2 = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=page1["next_cursor"]
+            )
+            self.assertEqual([i["question_id"] for i in page2["items"]], [5])
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN, cursor=page2["next_cursor"]
+            )
+            self.assertEqual(done["checked_count"], 2)
+            self.assertFalse(done["is_partial"])
+
+    def test_closed_run_stays_readable_without_rewind(self) -> None:
+        """§5.7：结束的运行只读保留 —— 状态/统计仍可查；
+        Q77 之后不再允许倒退游标重读旧页。"""
 
         with sqlite_session() as db:
             seed_ready(db, questions=1)
             run_id = run_id_of(db)
-            ai_audit.finish_run(db, run_id=run_id, token_id=TOKEN, cursor=1)
             page = ai_audit.get_audit_page(
                 db, run_id=run_id, token_id=TOKEN, cursor=0
             )
-            # 已结束的运行仍可分页/读题（游标被 finish 推到了末尾，
-            # 但从 0 重读照样给出全部范围内的题目）。
-            self.assertEqual(
-                [i["question_id"] for i in page["items"]], [1]
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN, cursor=page["next_cursor"]
             )
+            self.assertEqual(done["status"], "completed")
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_audit.get_audit_page(
+                    db, run_id=run_id, token_id=TOKEN, cursor=0
+                )
+            self.assertEqual(ctx.exception.code, "INVALID_CURSOR")
             status = ai_audit.audit_status(db, run_id=run_id, token_id=TOKEN)
             self.assertEqual(status["status"], "completed")
+            self.assertEqual(status["checked_count"], 1)
 
 
 class RuleIssueTests(unittest.TestCase):
@@ -562,6 +731,212 @@ class ToolLayerTests(unittest.TestCase):
             self.assertEqual(
                 [h["chunk_id"] for h in out["results"]], [101]
             )
+
+    def test_search_scopes_snapshot_before_ranking(self) -> None:
+        """Q76：快照在候选检索与排名前生效 —— 运行启动后新绑定的资料
+        即使得分更高也不占 top_k 名额，旧快照资料的命中不会被挤出。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            # 运行启动后才出现的版本 12：命中词更多，本应排第一。
+            from app.models.source_chunk import SourceChunk
+            from app.models.source_document import SourceDocumentVersion
+
+            db.add(
+                SourceDocumentVersion(
+                    id=12, document_id=1, version_number=2, original_filename="b.pdf",
+                    storage_key="k12", sha256="h12", mime_type="application/pdf",
+                    byte_size=1, status="ready",
+                )
+            )
+            db.add(
+                SourceChunk(
+                    id=201, source_version_id=12, ordinal=0,
+                    content="牛顿与电场", content_hash="c201",
+                    locator={"page": 1}, char_count=5,
+                )
+            )
+            db.commit()
+            out = ai_mcp_tools.search_bank_sources_tool(
+                db, run_id=run_id, token_id=TOKEN,
+                query="牛顿 电场", mode="keyword", top_k=1,
+            )
+            self.assertEqual(len(out["results"]), 1)
+            hit = out["results"][0]
+            self.assertEqual(hit["chunk_id"], 101, "top_k=1 给的是快照内最靠前的命中")
+            self.assertEqual(hit["source_version_id"], 11)
+
+    def test_deactivated_source_keeps_run_access_consistently(self) -> None:
+        """Q76：停用资料只影响新运行 —— 已启动运行的 search 与 read
+        都按快照继续可用（两工具语义一致）；新开运行两者都不可用。"""
+
+        from app.models.bank_source_version import BankSourceVersion
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            binding = db.query(BankSourceVersion).one()
+            binding.is_active = False
+            db.commit()
+
+            old_search = ai_mcp_tools.search_bank_sources_tool(
+                db, run_id=run_id, token_id=TOKEN, query="牛顿", mode="keyword"
+            )
+            self.assertNotIn("unavailable", old_search)
+            self.assertEqual(
+                [h["chunk_id"] for h in old_search["results"]], [101]
+            )
+            old_read = ai_mcp_tools.read_source_chunks(
+                db, run_id=run_id, token_id=TOKEN, chunk_ids=[101]
+            )
+            self.assertEqual(old_read["out_of_scope_chunk_ids"], [])
+            self.assertEqual(len(old_read["chunks"]), 1)
+
+            new_run = run_id_of(db)
+            self.assertEqual(
+                ai_audit.audit_status(db, run_id=new_run, token_id=TOKEN)[
+                    "source_version_ids"
+                ],
+                [],
+            )
+            new_search = ai_mcp_tools.search_bank_sources_tool(
+                db, run_id=new_run, token_id=TOKEN, query="牛顿", mode="keyword"
+            )
+            self.assertEqual(new_search["results"], [])
+            self.assertIn("unavailable", new_search)
+            new_read = ai_mcp_tools.read_source_chunks(
+                db, run_id=new_run, token_id=TOKEN, chunk_ids=[101]
+            )
+            self.assertEqual(new_read["chunks"], [])
+            self.assertIn("unavailable", new_read)
+
+
+class AfterPayloadTests(unittest.TestCase):
+    """Q79：candidate.after 白名单 + 应用后复检；before 由服务端构造。"""
+
+    def test_unknown_field_rejected_at_both_layers(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db)
+            run_id = run_id_of(db)
+            candidate = {**fix_candidate(db, run_id), "after": {"content": "新题干", "type": "judge"}}
+            validated = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix", candidate=candidate, citations=[],
+            )
+            codes = {e["code"] for e in validated["errors"]}
+            self.assertIn("AFTER_UNKNOWN_FIELD", codes)
+            self.assertFalse(validated["can_submit"])
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="unknown",
+                items=[
+                    {
+                        "idempotency_key": "u1", "question_id": 1,
+                        "kind": "format_fix", "candidate": candidate,
+                        "citations": [],
+                    }
+                ],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"], "AFTER_UNKNOWN_FIELD"
+            )
+
+    def test_after_field_type_is_checked(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db)
+            run_id = run_id_of(db)
+            result = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix",
+                candidate={**fix_candidate(db, run_id), "after": {"content": 123}},
+                citations=[],
+            )
+            self.assertIn(
+                "AFTER_FIELD_TYPE_INVALID", {e["code"] for e in result["errors"]}
+            )
+
+    def test_after_introducing_empty_content_is_rejected(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db)
+            run_id = run_id_of(db)
+            for bad_after in (
+                {"content": ""},
+                {"answer": "Z"},
+                {"answer": ""},
+            ):
+                with self.subTest(after=bad_after):
+                    result = ai_audit.validate_candidate(
+                        db, run_id=run_id, token_id=TOKEN, question_id=1,
+                        kind="format_fix",
+                        candidate={**fix_candidate(db, run_id), "after": bad_after},
+                        citations=[],
+                    )
+                    codes = {e["code"] for e in result["errors"]}
+                    self.assertIn("AFTER_RULE_VIOLATION", codes)
+                    self.assertFalse(result["can_submit"])
+                    self.assertFalse(result["can_batch_accept"])
+
+    def test_preexisting_issue_in_after_is_warning_not_error(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            db.get(Question, 1).content = "  原题就有首尾空白  "
+            db.commit()
+            run_id = run_id_of(db)
+            result = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="language_fix",
+                candidate={
+                    "base_question_hash": base_question_hash(db.get(Question, 1)),
+                    "after": {"explanation": "补充解析。"},
+                },
+                citations=[],
+            )
+            self.assertEqual(result["errors"], [])
+            self.assertTrue(result["can_submit"])
+            self.assertIn(
+                "AFTER_PREEXISTING_ISSUE", {w["code"] for w in result["warnings"]}
+            )
+
+    def test_before_snapshot_is_server_built(self) -> None:
+        """客户端伪造的 candidate.before 被忽略；落库的 before 快照
+        由服务端从当前题目构造，且带当前基线哈希。"""
+
+        with sqlite_session() as db:
+            seed_ready(db)
+            run_id = run_id_of(db)
+            question = db.get(Question, 1)
+            current_hash = base_question_hash(question)
+            candidate = {
+                "base_question_hash": current_hash,
+                "after": {"content": question.content + "（修正）"},
+                "before": {"content": "完全伪造的原题"},
+            }
+            validated = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix", candidate=candidate, citations=[],
+            )
+            self.assertEqual(
+                validated["normalized"]["before_snapshot"]["content"],
+                question.content,
+            )
+            ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="before",
+                items=[
+                    {
+                        "idempotency_key": "b1", "question_id": 1,
+                        "kind": "format_fix", "candidate": candidate,
+                        "citations": [],
+                    }
+                ],
+            )
+            item = db.query(AiProposalItem).one()
+            self.assertEqual(item.before_snapshot["content"], question.content)
+            self.assertEqual(item.before_snapshot["answer"], question.answer)
+            self.assertEqual(
+                item.before_snapshot["base_question_hash"], current_hash
+            )
+            self.assertNotEqual(item.before_snapshot["content"], "完全伪造的原题")
 
 
 if __name__ == "__main__":

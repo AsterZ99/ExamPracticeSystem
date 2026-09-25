@@ -426,13 +426,35 @@ def resolve_scope(
     bank_id: int,
     snapshot_version_ids: Iterable[int] | None = None,
     profile_id: int | None = None,
+    snapshot_strict: bool = False,
 ) -> SearchScope:
     """算出这次检索能碰哪些版本。**只做交集，永不并集**。
 
     - 不给 `snapshot_version_ids`（例如 P3 的实时检索）：用该题库当前所有可检索版本。
-    - 给了快照（P4 的审计运行）：快照 ∩ 当前可检索版本。
+    - 给了快照（P4 的审计运行）且 `snapshot_strict=False`：快照 ∩ 当前可检索版本。
       于是"题库后来新绑的资料"进不来，"快照里后来被解绑的资料"也出不去。
+    - 给了快照且 `snapshot_strict=True`（P4 审计运行的 MCP 工具用这份）：
+      **快照即范围**，不回查实时绑定 —— run 是快照不是视图（AC-AI-26），
+      "资料停用只影响新运行"的语义必须与 `read_source_chunks` 一致（Q76）；
+      候选检索与排名都只在快照版本内发生，不存在"排进 top_k 再被过滤掉"。
+      快照为空时仍然抛 `SourceUnavailable`（§8.3 不伪造结果）。
     """
+
+    if snapshot_strict and snapshot_version_ids is not None:
+        requested = sorted({int(value) for value in snapshot_version_ids})
+        if not requested:
+            raise SourceUnavailable(
+                BANK_SOURCE_NOT_CONFIGURED,
+                f"题库 {bank_id} 的本次运行快照里没有可检索资料",
+                status=SOURCE_NONE,
+                context={"bank_id": bank_id, "excluded_version_ids": []},
+            )
+        return SearchScope(
+            bank_id=bank_id,
+            source_version_ids=tuple(requested),
+            profile_id=profile_id,
+            excluded_version_ids=(),
+        )
 
     state = bank_source_state(db, bank_id, profile_id=profile_id)
     allowed = set(state.retrievable_version_ids)
@@ -636,6 +658,7 @@ def search_bank_sources(
     mode: str = MODE_HYBRID,
     limit: int = DEFAULT_LIMIT,
     snapshot_version_ids: Iterable[int] | None = None,
+    snapshot_strict: bool = False,
     query_vector: Sequence[float] | None = None,
     embedder: Callable[[str], tuple[list[float], float]] | None = None,
 ) -> SearchOutcome:
@@ -643,6 +666,7 @@ def search_bank_sources(
 
     `query_vector` 与 `embedder` 是给测试用的注入点：给了 `query_vector` 就完全不碰
     外部模型，检索逻辑可以独立验证。默认走 `ai_embedding.embed_query()`。
+    `snapshot_strict` 的语义见 `resolve_scope()`（Q76：run 快照在候选与排名前生效）。
     """
 
     if mode not in MODES:
@@ -661,6 +685,7 @@ def search_bank_sources(
         bank_id=bank_id,
         snapshot_version_ids=snapshot_version_ids,
         profile_id=profile.id if profile is not None else None,
+        snapshot_strict=snapshot_strict,
     )
 
     vector, embedding_ms, degraded, degraded_reason = _resolve_semantic_leg(

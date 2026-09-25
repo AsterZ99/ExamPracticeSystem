@@ -156,6 +156,9 @@ class AiProposalBatch(Base):
     #: 批次级幂等键（AC-AI-28）：重复提交整个批次返回原结果，不产生新行。
     idempotency_key = Column(String(64), nullable=True)
     item_count = Column(Integer, nullable=False, default=0)
+    #: 首调时的逐项结果存档（含 rejected / duplicate）—— 同键重放时
+    #: 原样返回，而不是只还原 staged 行（Q78）。
+    item_results = Column(JSON, nullable=False, default=list)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (

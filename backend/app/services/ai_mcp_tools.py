@@ -188,11 +188,14 @@ def search_bank_sources_tool(
     mode: object = ai_search.MODE_HYBRID,
     top_k: object = ai_search.DEFAULT_LIMIT,
 ) -> dict[str, object]:
-    """检索工具（P4 起 run 快照限定）。
+    """检索工具（P4 起 run 快照限定，Q76 收口）。
 
-    可检索范围 = 运行启动时冻结的资料版本列表（AC-AI-26）：
-    实时检索仍按题库绑定执行（复用 `ai_search` 的全部打分/降级语义），
-    命中结果**按快照过滤** —— 运行启动后才绑定/启用的版本即使命中也不返回；
+    可检索范围 = 运行启动时冻结的资料版本列表（AC-AI-26），且在**候选检索与
+    排名之前**生效 —— `snapshot_strict=True` 让 `ai_search` 只在快照版本内出候选，
+    运行启动后新绑定的资料即使得分再高也不占 top_k 名额；不存在"排进前 k
+    再被过滤掉"的窗口。快照即范围、不回查实时绑定：旧资料在运行启动后被停用，
+    本次运行照常可检索/可读取（新开运行的快照为空，自然不可访问）——
+    search 与 read_source_chunks 对停用资料语义一致（Q76）。
     快照为空（无资料/处理中/失败/未就绪时启动）直接返回结构化 unavailable，
     绝不用空结果冒充"没有证据"（§8.3）。
     """
@@ -225,6 +228,8 @@ def search_bank_sources_tool(
             query=query,
             mode=str(mode) if mode is not None else ai_search.MODE_HYBRID,
             limit=top_k_value if top_k_value is not None else ai_search.DEFAULT_LIMIT,
+            snapshot_version_ids=sorted(snapshot),
+            snapshot_strict=True,
         )
     except ai_search.SourceUnavailable as exc:
         # 运行启动后有资料、但当前绑定整体不可用：同样结构化上报。
@@ -243,11 +248,8 @@ def search_bank_sources_tool(
             "degraded": True,
         }
     payload = outcome.as_dict()
-    payload["results"] = [
-        hit
-        for hit in payload.get("results", [])
-        if int(hit.get("source_version_id", -1)) in snapshot
-    ]
+    # 快照语义：响应里的资料状态以运行启动时的五态为准，不回显实时绑定状态。
+    payload["source_status"] = run.source_status
     return payload
 
 

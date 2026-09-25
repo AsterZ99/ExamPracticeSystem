@@ -25,8 +25,10 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.ai_audit import (
@@ -447,6 +449,11 @@ def get_audit_page(
 
     只会给出 `(cursor, max_question_id]` 内的题目 —— 运行启动后录入的
     题目永远不在范围内（§5.7 的稳定分页边界，也是 run 快照的一部分）。
+
+    Q77：游标是**服务端状态**，不由客户端任意推进 —— 传入的 cursor 必须
+    等于服务端当前游标（首次读页传 0）。倒退重读旧页、或跳页直接取
+    未读过的位置都会被 `INVALID_CURSOR` 拒绝，"把没读过的运行标成读完了"
+    的路径从游标层面就不存在。
     """
 
     run = _own_run(db, run_id, token_id)
@@ -454,6 +461,12 @@ def get_audit_page(
     if cur < 0 or cur > run.max_question_id:
         raise ToolInputError(
             "INVALID_CURSOR", f"cursor 必须在 0~{run.max_question_id} 之间，收到 {cur}"
+        )
+    if cur != int(run.cursor_question_id):
+        raise ToolInputError(
+            "INVALID_CURSOR",
+            f"cursor {cur} 与服务端分页状态 {int(run.cursor_question_id)} 不一致："
+            "游标由服务端单调推进，请使用上一页响应的 next_cursor（首次读页传 0）",
         )
     size = int(run.page_size)
     if limit is not None:
@@ -493,47 +506,93 @@ def get_audit_page(
         run.cursor_question_id = next_cursor
         run.last_activity_at = _now()
         db.commit()
+    checked = int(
+        db.scalar(
+            select(func.count(Question.id)).where(
+                Question.bank_id == run.bank_id,
+                Question.id <= run.max_question_id,
+                Question.id <= run.cursor_question_id,
+            )
+        )
+        or 0
+    )
     return {
         "run_id": int(run.id),
         "items": items,
         "next_cursor": next_cursor if rows else None,
-        "checked_so_far": int(run.cursor_question_id),
+        "checked_so_far": checked,
+        "snapshot_question_count": _snapshot_question_count(db, run),
         "max_question_id": int(run.max_question_id),
     }
 
 
-def _live_counts(db: Session, run: AiAuditRun) -> dict[str, int]:
-    """服务端自己统计的计数 —— 不信任 Agent 上报（§10.2 finish 的核对语义）。"""
+def _snapshot_question_count(db: Session, run: AiAuditRun) -> int:
+    """运行快照内的题目数：`(bank_id, id <= max_question_id)` 的真实 COUNT。
 
-    rows = (
-        db.query(AiProposalItem.kind, AiProposalItem.risk_flags, func.count(AiProposalItem.id))
-        .filter(AiProposalItem.run_id == run.id)
-        .group_by(AiProposalItem.kind, AiProposalItem.risk_flags)
-        .all()
+    不用 `max_question_id` 冒充题目数 —— 题目 ID 有空洞、且题库只占全局
+    ID 序列的一部分，拿最大 ID 当计数会明显偏大（Q77）。
+    """
+
+    return int(
+        db.scalar(
+            select(func.count(Question.id)).where(
+                Question.bank_id == run.bank_id,
+                Question.id <= run.max_question_id,
+            )
+        )
+        or 0
     )
+
+
+def _live_counts(db: Session, run: AiAuditRun) -> dict[str, int]:
+    """服务端自己统计的计数 —— 不信任 Agent 上报（§10.2 finish 的核对语义）。
+
+    Q75：`risk_flags` 在 PostgreSQL 上是 `json` 列，没有相等比较运算符，
+    不能 `GROUP BY risk_flags` —— 这里按行取回 `(kind, risk_flags)` 在服务层
+    有界计数（每次统计的行数 = 该 run 的候选条数，由 `_MAX_BATCH_ITEMS` 与
+    批次键共同约束），SQLite 与 PostgreSQL 两条车道同一条代码路径。
+    Q77：`checked_count` 是已分页到的**题目数**（COUNT，不是游标 ID）；
+    `explanations_skipped_source_unavailable` 基于快照题目数而非最大 ID。
+    """
+
+    rows = db.execute(
+        select(AiProposalItem.kind, AiProposalItem.risk_flags).where(
+            AiProposalItem.run_id == run.id
+        )
+    ).all()
     candidate_count = 0
     suspected_count = 0
     insufficient_count = 0
     conflict_count = 0
-    for kind, flags, count in rows:
-        candidate_count += int(count)
+    for kind, flags in rows:
+        candidate_count += 1
         if kind == "suspected_issue":
-            suspected_count += int(count)
+            suspected_count += 1
         for flag in flags or []:
             if flag == "insufficient_evidence":
-                insufficient_count += int(count)
+                insufficient_count += 1
             elif flag == "source_conflict":
-                conflict_count += int(count)
+                conflict_count += 1
+    snapshot_total = _snapshot_question_count(db, run)
+    checked = int(
+        db.scalar(
+            select(func.count(Question.id)).where(
+                Question.bank_id == run.bank_id,
+                Question.id <= run.max_question_id,
+                Question.id <= run.cursor_question_id,
+            )
+        )
+        or 0
+    )
     return {
-        "checked_count": int(run.cursor_question_id),
+        "checked_count": checked,
+        "snapshot_question_count": snapshot_total,
         "candidate_count": candidate_count,
         "suspected_count": suspected_count,
         "insufficient_evidence_count": insufficient_count,
         "source_conflict_count": conflict_count,
         "explanations_skipped_source_unavailable": (
-            int(run.max_question_id)
-            if run.source_status != ai_search.SOURCE_READY
-            else 0
+            snapshot_total if run.source_status != ai_search.SOURCE_READY else 0
         ),
     }
 
@@ -554,27 +613,42 @@ def finish_run(
     summary: object = None,
     partial: object = False,
 ) -> dict[str, object]:
-    """收尾：未遍历到题目上界必须显式 partial，否则 AUDIT_INCOMPLETE
-    （§10.2 finish_bank_audit 的核对语义，统计由服务端重算）。"""
+    """收尾：没有读完全部快照题目必须显式 partial，否则 AUDIT_INCOMPLETE
+    （§10.2 finish_bank_audit 的核对语义，统计由服务端重算）。
+
+    Q77 收口的三道判定：
+    1. `partial` 必须是严格布尔值 —— `bool("false")` 是 True，字符串一律拒收；
+    2. cursor 必须与服务端单调游标一致 —— 未读页就 `finish(cursor=上界)`
+       直接 INVALID_CURSOR，"没读却标完整"从入口被堵死；
+    3. 完整性判定基于服务端计数（已读题数 vs 快照题数）而非 ID 对比，
+       题目 ID 有空洞时也不会误判。
+    """
 
     run = _own_run(db, run_id, token_id)
     if run.status != "running":
         raise ToolInputError("RUN_CLOSED", f"运行已结束（{run.status}），不能再收尾")
-    cur = _int_field(cursor, "cursor")
-    if cur < 0 or cur > run.max_question_id:
+    if partial is None:
+        partial = False
+    if not isinstance(partial, bool):
         raise ToolInputError(
-            "INVALID_CURSOR", f"cursor 必须在 0~{run.max_question_id} 之间，收到 {cur}"
+            "INVALID_INPUT", f"partial 必须是布尔值，收到 {partial!r}"
         )
-    is_partial = bool(partial)
-    if cur < run.max_question_id and not is_partial:
+    cur = _int_field(cursor, "cursor")
+    if cur != int(run.cursor_question_id):
+        raise ToolInputError(
+            "INVALID_CURSOR",
+            f"cursor {cur} 与服务端分页状态 {int(run.cursor_question_id)} 不一致："
+            "finish 只接受 get_audit_page 已推进到的游标",
+        )
+    checked = _live_counts(db, run)
+    if checked["checked_count"] < checked["snapshot_question_count"] and not partial:
         raise ToolInputError(
             "AUDIT_INCOMPLETE",
-            f"游标 {cur} 未遍历到题目上界 {run.max_question_id}；"
-            "确要提前结束请显式传 partial=true",
+            f"已读 {checked['checked_count']} 题，运行快照共 "
+            f"{checked['snapshot_question_count']} 题；确要提前结束请显式传 partial=true",
         )
-    run.cursor_question_id = cur
+    run.is_partial = bool(partial) or checked["checked_count"] < checked["snapshot_question_count"]
     run.status = "completed"
-    run.is_partial = is_partial or cur < run.max_question_id
     run.completed_at = _now()
     run.summary = summary if isinstance(summary, dict) else None
     run.last_activity_at = _now()
@@ -591,7 +665,6 @@ class _ItemInput:
     kind: str
     idempotency_key: str
     base_question_hash: str | None
-    before_snapshot: dict | None
     after_payload: dict | None
     summary: str | None
     evidence_type: str | None
@@ -639,9 +712,9 @@ def _parse_item(raw: object, index: int | str) -> _ItemInput:
     after = candidate.get("after")
     if after is not None and not isinstance(after, dict):
         raise ToolInputError("INVALID_INPUT", f"{label}.candidate.after 必须是对象")
-    before = candidate.get("before")
-    if before is not None and not isinstance(before, dict):
-        raise ToolInputError("INVALID_INPUT", f"{label}.candidate.before 必须是对象")
+    # `candidate.before` 不再从客户端读取（Q79）：修改前快照由服务端从当前
+    # 题目构造（见 `_validate_item`），客户端提供的值一律忽略 —— 伪造的
+    # "原题"进不了暂存区，落库的 before 永远可与 base_question_hash 对账。
     summary = raw.get("summary")
     if summary is not None and not isinstance(summary, str):
         raise ToolInputError("INVALID_INPUT", f"{label}.summary 必须是字符串")
@@ -653,13 +726,43 @@ def _parse_item(raw: object, index: int | str) -> _ItemInput:
         kind=str(kind),
         idempotency_key=agent_key.strip()[:64],
         base_question_hash=base_hash,
-        before_snapshot=before,
         after_payload=after,
         summary=summary,
         evidence_type=raw.get("evidence_type") if isinstance(raw.get("evidence_type"), str) else None,
         risk_flags=[str(f) for f in flags_raw],
         citations=citations,
     )
+
+
+#: candidate.after 的可修改字段白名单与各自类型（Q79）。题库结构本身
+#: （题型、题库归属、选项以外的键）不在 Agent 的暂存修改范围内。
+_AFTER_FIELD_TYPES: dict[str, type] = {
+    "content": str,
+    "options": dict,
+    "answer": str,
+    "explanation": str,
+    "tags": list,
+}
+
+
+def _apply_after(question: Question, after: dict) -> SimpleNamespace:
+    """把 `candidate.after` 应用到**原题的字段副本**上，供规则复检。
+
+    返回的是只读替身（不落库、不影响会话里的真实 Question）——
+    确定性规则跑在"修改后"的形状上，`after={"content": ""}` 这类载荷
+    会在这一步被 REQUIRED_EMPTY 抓出来（Q79）。
+    """
+
+    data = {
+        "type": question.type,
+        "content": question.content,
+        "options": question.options,
+        "answer": question.answer,
+        "explanation": question.explanation,
+        "tags": question.tags,
+    }
+    data.update(after)
+    return SimpleNamespace(**data)
 
 
 def _validate_item(
@@ -704,6 +807,53 @@ def _validate_item(
         if not item.after_payload:
             err("PAYLOAD_REQUIRED", "修改类候选必须提供 candidate.after")
 
+    server_before: dict | None = None
+    if item.after_payload is not None:
+        # Q79：after 白名单 + 类型检查 + 应用到原题副本后复检确定性规则。
+        for key, value in item.after_payload.items():
+            expected = _AFTER_FIELD_TYPES.get(key)
+            if expected is None:
+                err(
+                    "AFTER_UNKNOWN_FIELD",
+                    f"candidate.after 含不可修改字段 {key!r}，"
+                    f"允许的字段：{sorted(_AFTER_FIELD_TYPES)}",
+                )
+            elif not isinstance(value, expected):
+                err(
+                    "AFTER_FIELD_TYPE_INVALID",
+                    f"candidate.after.{key} 的类型应为 {expected.__name__}，"
+                    f"收到 {type(value).__name__}",
+                )
+        if not errors:
+            applied = _apply_after(question, item.after_payload)
+            preexisting = {
+                (i.code, i.field, i.message) for i in rule_issues(question)
+            }
+            for issue in rule_issues(applied):
+                if (issue.code, issue.field, issue.message) in preexisting:
+                    # after 没修掉的原有问题：不拦提交，但留给人工复核。
+                    warnings.append(
+                        {**issue.as_dict(), "code": "AFTER_PREEXISTING_ISSUE"}
+                    )
+                else:
+                    errors.append(
+                        {
+                            "code": "AFTER_RULE_VIOLATION",
+                            "message": f"应用 candidate.after 后引入新问题："
+                            f"{issue.code}（{issue.field}）{issue.message}",
+                            "detail": issue.as_dict(),
+                        }
+                    )
+        server_before = {
+            "type": question.type,
+            "content": question.content,
+            "options": question.options,
+            "answer": question.answer,
+            "explanation": question.explanation,
+            "tags": list(question.tags) if question.tags else [],
+            "base_question_hash": current_hash,
+        }
+
     if item.kind in CITATION_REQUIRED_KINDS:
         if run.source_status != ai_search.SOURCE_READY:
             err(
@@ -734,6 +884,7 @@ def _validate_item(
         "kind": item.kind,
         "base_question_hash": item.base_question_hash or current_hash,
         "current_base_question_hash": current_hash,
+        "before_snapshot": server_before,
         "summary": item.summary,
         "risk_flags": item.risk_flags,
         "citations": item.citations,
@@ -800,14 +951,13 @@ def submit_proposals(
     """
 
     run = _own_run(db, run_id, token_id)
-    if run.status != "running":
-        raise ToolInputError(
-            "RUN_CLOSED", f"运行已结束（{run.status}），不接受新候选"
-        )
     if not isinstance(idempotency_key, str) or not idempotency_key.strip():
         raise ToolInputError("INVALID_INPUT", "idempotency_key 必须是非空字符串")
     batch_key = idempotency_key.strip()[:64]
 
+    # 重放检查先于 RUN_CLOSED：运行收尾之后，同键重试（比如响应在网络上
+    # 丢了）仍然要能拿到原批次结果 —— 这才是幂等的本意；新键提交才被
+    # RUN_CLOSED 拒绝。
     replay = (
         db.query(AiProposalBatch)
         .filter(AiProposalBatch.run_id == run.id, AiProposalBatch.idempotency_key == batch_key)
@@ -815,6 +965,11 @@ def submit_proposals(
     )
     if replay is not None:
         return _batch_result(db, replay, replayed=True)
+
+    if run.status != "running":
+        raise ToolInputError(
+            "RUN_CLOSED", f"运行已结束（{run.status}），不接受新候选"
+        )
 
     if not isinstance(items, list) or not items:
         raise ToolInputError("INVALID_INPUT", "items 必须是非空数组")
@@ -831,7 +986,24 @@ def submit_proposals(
         item_count=0,
     )
     db.add(batch)
-    db.flush()
+    # Q78：批次唯一约束可能在 **flush 阶段**就被并发双发触发 —— 必须在
+    # 明确的冲突处理里发生，而不是留给外层兜底变成 INTERNAL_ERROR。
+    try:
+        db.flush()
+    except IntegrityError:
+        # 并发同键双发：批次唯一索引兜底，输家整体重放（AC-AI-28）。
+        db.rollback()
+        replay = (
+            db.query(AiProposalBatch)
+            .filter(
+                AiProposalBatch.run_id == run.id,
+                AiProposalBatch.idempotency_key == batch_key,
+            )
+            .first()
+        )
+        if replay is None:
+            raise
+        return _batch_result(db, replay, replayed=True)
 
     results: list[dict[str, object]] = []
     staged = 0
@@ -872,7 +1044,8 @@ def submit_proposals(
             question_id=item.question_id,
             kind=item.kind,
             base_question_hash=normalized["base_question_hash"],
-            before_snapshot=item.before_snapshot,
+            # Q79：before 快照由服务端构造，客户端提供的值已在解析层忽略。
+            before_snapshot=normalized.get("before_snapshot"),
             after_payload=item.after_payload,
             summary=item.summary,
             evidence_type=item.evidence_type,
@@ -881,8 +1054,35 @@ def submit_proposals(
             status="pending",
             agent_idempotency_key=item.idempotency_key,
         )
-        db.add(row)
-        db.flush()
+        # Q78：条目键的并发冲突同样发生在 flush 阶段。用 SAVEPOINT 隔离
+        # 单条插入 —— 冲突时只回滚这一条（该条改报 duplicate，指向并发
+        # 赢家的 proposal），批次的其余条目照常提交。
+        nested = db.begin_nested()
+        try:
+            db.add(row)
+            db.flush()
+        except IntegrityError:
+            nested.rollback()
+            conflicting = (
+                db.query(AiProposalItem)
+                .filter(
+                    AiProposalItem.run_id == run.id,
+                    AiProposalItem.agent_idempotency_key == item.idempotency_key,
+                )
+                .first()
+            )
+            if conflicting is None:
+                raise
+            results.append(
+                {
+                    "index": index,
+                    "idempotency_key": item.idempotency_key,
+                    "status": "duplicate",
+                    "proposal_id": int(conflicting.id),
+                }
+            )
+            continue
+        nested.commit()
         for citation in item.citations:
             db.add(
                 AiProposalCitation(
@@ -904,11 +1104,15 @@ def submit_proposals(
         )
 
     batch.item_count = staged
+    # Q78：逐项结果（含 rejected / duplicate）持久化在批次行上 ——
+    # 之后同键重放时原样返回，而不是只还原 staged 行。
+    batch.item_results = results
     run.last_activity_at = _now()
     try:
         db.commit()
-    except Exception:
-        # 并发同键双发：批次唯一索引兜底，输家整体重放（AC-AI-28）。
+    except IntegrityError:
+        # 防御性兜底：本事务的批次/条目都在 flush 阶段确认过唯一性，
+        # commit 再撞唯一索引只剩极端竞态。回滚后按批次键重放。
         db.rollback()
         replay = (
             db.query(AiProposalBatch)
@@ -939,22 +1143,29 @@ def _batch_result(
     results: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     if results is None:
-        rows = list(
-            db.scalars(
-                select(AiProposalItem)
-                .where(AiProposalItem.batch_id == batch.id)
-                .order_by(AiProposalItem.id)
+        # Q78：重放使用**首调时持久化在批次行上的逐项结果**（含 rejected /
+        # duplicate），保证"原批次结果原样返回"对任意混合批次都成立；
+        # 没有存档的旧行才退回"从 staged 行推导"的旧口径。
+        saved = batch.item_results or []
+        if saved:
+            results = [dict(entry) for entry in saved]
+        else:
+            rows = list(
+                db.scalars(
+                    select(AiProposalItem)
+                    .where(AiProposalItem.batch_id == batch.id)
+                    .order_by(AiProposalItem.id)
+                )
             )
-        )
-        results = [
-            {
-                "index": no,
-                "idempotency_key": row.agent_idempotency_key,
-                "status": "staged",
-                "proposal_id": int(row.id),
-            }
-            for no, row in enumerate(rows)
-        ]
+            results = [
+                {
+                    "index": no,
+                    "idempotency_key": row.agent_idempotency_key,
+                    "status": "staged",
+                    "proposal_id": int(row.id),
+                }
+                for no, row in enumerate(rows)
+            ]
     return {
         "batch_id": int(batch.id),
         "run_id": int(batch.run_id),
