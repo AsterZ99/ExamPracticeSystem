@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -353,6 +353,7 @@ def _run_view(run: AiAuditRun) -> dict[str, object]:
         "max_question_id": int(run.max_question_id),
         "page_size": int(run.page_size),
         "cursor": int(run.cursor_question_id),
+        "confirmed_cursor": int(run.confirmed_cursor_question_id),
         "is_partial": bool(run.is_partial),
     }
 
@@ -400,7 +401,17 @@ def start_run(
         raise ToolInputError("BANK_NOT_FOUND", f"题库不存在：{bank_id}")
 
     state = ai_search.bank_source_state(db, bank_key)
-    max_qid = db.scalar(select(func.max(Question.id)).where(Question.bank_id == bank_key))
+    max_qid = int(db.scalar(select(func.max(Question.id)).where(Question.bank_id == bank_key)) or 0)
+    # Q87：启动时把快照题目总数**冻结进行里** —— 运行中删除/移库不再
+    # 静默缩小进度分母，消失的题目由 missing_question_count 单独披露。
+    snapshot_count = int(
+        db.scalar(
+            select(func.count(Question.id)).where(
+                Question.bank_id == bank_key, Question.id <= max_qid
+            )
+        )
+        or 0
+    )
     run = AiAuditRun(
         bank_id=bank_key,
         owner_token_id=token_id,
@@ -409,7 +420,8 @@ def start_run(
         source_status=state.status,
         source_version_ids=list(state.retrievable_version_ids),
         capabilities=dict(_capabilities(state.status)),
-        max_question_id=int(max_qid or 0),
+        max_question_id=max_qid,
+        snapshot_question_count=snapshot_count,
         page_size=size,
     )
     db.add(run)
@@ -447,13 +459,24 @@ def get_audit_page(
 ) -> dict[str, object]:
     """分页读取运行范围内的题目：内容、基线哈希与确定性 rule issues。
 
-    只会给出 `(cursor, max_question_id]` 内的题目 —— 运行启动后录入的
+    只会给出 `(0, max_question_id]` 内的题目 —— 运行启动后录入的
     题目永远不在范围内（§5.7 的稳定分页边界，也是 run 快照的一部分）。
 
-    Q77：游标是**服务端状态**，不由客户端任意推进 —— 传入的 cursor 必须
-    等于服务端当前游标（首次读页传 0）。倒退重读旧页、或跳页直接取
-    未读过的位置都会被 `INVALID_CURSOR` 拒绝，"把没读过的运行标成读完了"
-    的路径从游标层面就不存在。
+    Q82 确认制游标：进度只在**可恢复的确认点**推进。两个游标 ——
+    `confirmed`（已确认边界，服务端进度）与 `delivered`（已交付边界，
+    上一页可能有响应丢失）—— 客户端持有的游标必然是二者之一：
+
+    - 传 `cursor == 上一页 next_cursor`（= delivered）：**确认**上一页
+      已处理，服务端推进 confirmed 并交付下一页；
+    - 传 `cursor == 已确认边界`（= confirmed，即响应丢失时手里剩的
+      旧游标）：**幂等重取**已交付未确认的那一页（`redelivered=true`，
+      按 `(confirmed, delivered]` 的确定性 ID 区间重放），不推进任何
+      进度 —— 丢包后从旧游标重试不再跳页；
+    - 其他值（倒退越过确认点、跳到未读位置）一律 `INVALID_CURSOR`，
+      "把没读过的运行标成读完了"的路径仍然不存在。
+
+    `checked_count` / `finish` 完整性都基于 confirmed，响应丢失只会
+    让进度停在上一确认点，永远不会多算或漏算一页。
     """
 
     run = _own_run(db, run_id, token_id)
@@ -462,11 +485,23 @@ def get_audit_page(
         raise ToolInputError(
             "INVALID_CURSOR", f"cursor 必须在 0~{run.max_question_id} 之间，收到 {cur}"
         )
-    if cur != int(run.cursor_question_id):
+    confirmed = int(run.confirmed_cursor_question_id)
+    delivered = int(run.cursor_question_id)
+    if cur == delivered and delivered > confirmed:
+        # 回传上一页 next_cursor = 确认已处理，推进确认点并交付下一页。
+        confirmed = delivered
+        redelivered = False
+    elif cur == confirmed and delivered > confirmed:
+        # 响应丢失重试：幂等重取已交付未确认的同一页，进度不动。
+        redelivered = True
+    elif cur == confirmed:
+        redelivered = False
+    else:
         raise ToolInputError(
             "INVALID_CURSOR",
-            f"cursor {cur} 与服务端分页状态 {int(run.cursor_question_id)} 不一致："
-            "游标由服务端单调推进，请使用上一页响应的 next_cursor（首次读页传 0）",
+            f"cursor {cur} 既不是已确认游标 {confirmed} 也不是已交付游标 "
+            f"{delivered}：请回传上一页响应的 next_cursor 索取下一页；"
+            "响应丢失时重传已知游标会幂等重取同一页",
         )
     size = int(run.page_size)
     if limit is not None:
@@ -476,18 +511,43 @@ def get_audit_page(
                 "INVALID_PAGE_SIZE", f"limit 必须在 1~{size} 之间，收到 {requested}"
             )
         size = requested
-    rows = list(
-        db.scalars(
-            select(Question)
-            .where(
-                Question.bank_id == run.bank_id,
-                Question.id <= run.max_question_id,
-                Question.id > cur,
+    if redelivered:
+        # 确定性重放：已交付的 ID 区间不变，页面内容与首调一致
+        # （区间内题目此后被删除/移库的，由 Q87 的 missing 口径披露）。
+        rows = list(
+            db.scalars(
+                select(Question)
+                .where(
+                    Question.bank_id == run.bank_id,
+                    Question.id <= run.max_question_id,
+                    Question.id > confirmed,
+                    Question.id <= delivered,
+                )
+                .order_by(Question.id)
             )
-            .order_by(Question.id)
-            .limit(size)
         )
-    )
+        next_cursor: int | None = delivered
+        run.last_activity_at = _now()
+        db.commit()
+    else:
+        rows = list(
+            db.scalars(
+                select(Question)
+                .where(
+                    Question.bank_id == run.bank_id,
+                    Question.id <= run.max_question_id,
+                    Question.id > confirmed,
+                )
+                .order_by(Question.id)
+                .limit(size)
+            )
+        )
+        next_cursor = int(rows[-1].id) if rows else None
+        delivered = int(rows[-1].id) if rows else confirmed
+        run.confirmed_cursor_question_id = confirmed
+        run.cursor_question_id = delivered
+        run.last_activity_at = _now()
+        db.commit()
     items = [
         {
             "question_id": int(q.id),
@@ -501,17 +561,12 @@ def get_audit_page(
         }
         for q in rows
     ]
-    next_cursor = int(rows[-1].id) if rows else cur
-    if rows:
-        run.cursor_question_id = next_cursor
-        run.last_activity_at = _now()
-        db.commit()
     checked = int(
         db.scalar(
             select(func.count(Question.id)).where(
                 Question.bank_id == run.bank_id,
                 Question.id <= run.max_question_id,
-                Question.id <= run.cursor_question_id,
+                Question.id <= confirmed,
             )
         )
         or 0
@@ -519,67 +574,102 @@ def get_audit_page(
     return {
         "run_id": int(run.id),
         "items": items,
-        "next_cursor": next_cursor if rows else None,
+        "next_cursor": next_cursor,
         "checked_so_far": checked,
-        "snapshot_question_count": _snapshot_question_count(db, run),
+        "snapshot_question_count": _snapshot_question_count(run),
         "max_question_id": int(run.max_question_id),
+        "confirmed_cursor": confirmed,
+        "redelivered": redelivered,
     }
 
 
-def _snapshot_question_count(db: Session, run: AiAuditRun) -> int:
-    """运行快照内的题目数：`(bank_id, id <= max_question_id)` 的真实 COUNT。
+def _snapshot_question_count(run: AiAuditRun) -> int:
+    """运行快照内的题目数 —— start 时冻结进行里的值（Q87）。
 
-    不用 `max_question_id` 冒充题目数 —— 题目 ID 有空洞、且题库只占全局
-    ID 序列的一部分，拿最大 ID 当计数会明显偏大（Q77）。
+    不用 `max_question_id` 冒充题目数（ID 有空洞），也不再每次实时
+    COUNT：运行中删除/移库不改写分母，消失的题目由
+    `missing_question_count` 在 status/finish 里单独披露。
     """
 
-    return int(
-        db.scalar(
-            select(func.count(Question.id)).where(
-                Question.bank_id == run.bank_id,
-                Question.id <= run.max_question_id,
-            )
-        )
-        or 0
-    )
+    return int(run.snapshot_question_count or 0)
 
 
 def _live_counts(db: Session, run: AiAuditRun) -> dict[str, int]:
     """服务端自己统计的计数 —— 不信任 Agent 上报（§10.2 finish 的核对语义）。
 
+    Q86：候选计数在 PostgreSQL 上是**单条聚合 SQL**（`count(*) FILTER` +
+    `risk_flags::jsonb @>` 包含判断），不把该 run 的候选行装进应用内存
+    —— 批次键没有数量上限，运行越久累计候选越多，逐行物化的内存/时延
+    是无界的。SQLite（测试车道）保留有界流式循环，两条车道共用同一份
+    返回形状。
     Q75：`risk_flags` 在 PostgreSQL 上是 `json` 列，没有相等比较运算符，
-    不能 `GROUP BY risk_flags` —— 这里按行取回 `(kind, risk_flags)` 在服务层
-    有界计数（每次统计的行数 = 该 run 的候选条数，由 `_MAX_BATCH_ITEMS` 与
-    批次键共同约束），SQLite 与 PostgreSQL 两条车道同一条代码路径。
-    Q77：`checked_count` 是已分页到的**题目数**（COUNT，不是游标 ID）；
-    `explanations_skipped_source_unavailable` 基于快照题目数而非最大 ID。
+    聚合里先转 `jsonb` 再用包含运算符。
+    Q77：`checked_count` 是已**确认**的题目数（COUNT，不是游标 ID；
+    Q82 之后进度以确认点为准）。
+    Q87：`snapshot_question_count` 是 start 时冻结的分母；运行中删除/
+    移库的题目以 `missing_question_count` 单独披露，`remaining_question_count`
+    是快照范围内尚未确认读取的现存题目数（finish 完整性的判据）。
     """
 
-    rows = db.execute(
-        select(AiProposalItem.kind, AiProposalItem.risk_flags).where(
-            AiProposalItem.run_id == run.id
-        )
-    ).all()
     candidate_count = 0
     suspected_count = 0
     insufficient_count = 0
     conflict_count = 0
-    for kind, flags in rows:
-        candidate_count += 1
-        if kind == "suspected_issue":
-            suspected_count += 1
-        for flag in flags or []:
-            if flag == "insufficient_evidence":
-                insufficient_count += 1
-            elif flag == "source_conflict":
-                conflict_count += 1
-    snapshot_total = _snapshot_question_count(db, run)
+    if db.get_bind().dialect.name == "postgresql":
+        row = db.execute(
+            text(
+                "SELECT count(*) AS total,"
+                " count(*) FILTER (WHERE kind = 'suspected_issue') AS suspected,"
+                " count(*) FILTER (WHERE risk_flags::jsonb @> :insufficient) AS insufficient,"
+                " count(*) FILTER (WHERE risk_flags::jsonb @> :conflict) AS conflict"
+                " FROM ai_proposal_items WHERE run_id = :run_id"
+            ),
+            {
+                "insufficient": '["insufficient_evidence"]',
+                "conflict": '["source_conflict"]',
+                "run_id": int(run.id),
+            },
+        ).one()
+        candidate_count = int(row.total)
+        suspected_count = int(row.suspected)
+        insufficient_count = int(row.insufficient)
+        conflict_count = int(row.conflict)
+    else:
+        rows = db.execute(
+            select(AiProposalItem.kind, AiProposalItem.risk_flags).where(
+                AiProposalItem.run_id == run.id
+            )
+        ).all()
+        for kind, flags in rows:
+            candidate_count += 1
+            if kind == "suspected_issue":
+                suspected_count += 1
+            for flag in flags or []:
+                if flag == "insufficient_evidence":
+                    insufficient_count += 1
+                elif flag == "source_conflict":
+                    conflict_count += 1
+    snapshot_total = _snapshot_question_count(run)
+    confirmed = int(run.confirmed_cursor_question_id)
+    in_scope = (
+        Question.bank_id == run.bank_id,
+        Question.id <= run.max_question_id,
+    )
+    existing_in_snapshot = int(
+        db.scalar(select(func.count(Question.id)).where(*in_scope)) or 0
+    )
     checked = int(
         db.scalar(
             select(func.count(Question.id)).where(
-                Question.bank_id == run.bank_id,
-                Question.id <= run.max_question_id,
-                Question.id <= run.cursor_question_id,
+                *in_scope, Question.id <= confirmed
+            )
+        )
+        or 0
+    )
+    remaining = int(
+        db.scalar(
+            select(func.count(Question.id)).where(
+                *in_scope, Question.id > confirmed
             )
         )
         or 0
@@ -587,6 +677,8 @@ def _live_counts(db: Session, run: AiAuditRun) -> dict[str, int]:
     return {
         "checked_count": checked,
         "snapshot_question_count": snapshot_total,
+        "missing_question_count": max(0, snapshot_total - existing_in_snapshot),
+        "remaining_question_count": remaining,
         "candidate_count": candidate_count,
         "suspected_count": suspected_count,
         "insufficient_evidence_count": insufficient_count,
@@ -613,20 +705,24 @@ def finish_run(
     summary: object = None,
     partial: object = False,
 ) -> dict[str, object]:
-    """收尾：没有读完全部快照题目必须显式 partial，否则 AUDIT_INCOMPLETE
-    （§10.2 finish_bank_audit 的核对语义，统计由服务端重算）。
+    """收尾：快照内还有未读的现存题目必须显式 partial，否则
+    AUDIT_INCOMPLETE（§10.2 finish_bank_audit 的核对语义，统计由服务端重算）。
 
     Q77 收口的三道判定：
     1. `partial` 必须是严格布尔值 —— `bool("false")` 是 True，字符串一律拒收；
-    2. cursor 必须与服务端单调游标一致 —— 未读页就 `finish(cursor=上界)`
+    2. cursor 必须是已确认游标或最后交付游标 —— 未读页就 `finish(cursor=上界)`
        直接 INVALID_CURSOR，"没读却标完整"从入口被堵死；
-    3. 完整性判定基于服务端计数（已读题数 vs 快照题数）而非 ID 对比，
+    3. 完整性判定基于服务端计数（快照内尚未确认读取的**现存**题目数），
        题目 ID 有空洞时也不会误判。
+
+    Q82 确认制：传最后交付游标（客户端刚收到最后一页时手里持有的
+    next_cursor）会在收尾时**确认**该页 —— 交付响应丢失时客户端凭
+    已确认游标 finish 也成立，只是进度语义按确认点算。运行已完成时，
+    同游标重试幂等返回原终态（`replayed=true`）—— finish 响应丢失后
+    重试不再被 RUN_CLOSED 卡死，与批次重放同一语义。
     """
 
     run = _own_run(db, run_id, token_id)
-    if run.status != "running":
-        raise ToolInputError("RUN_CLOSED", f"运行已结束（{run.status}），不能再收尾")
     if partial is None:
         partial = False
     if not isinstance(partial, bool):
@@ -634,26 +730,42 @@ def finish_run(
             "INVALID_INPUT", f"partial 必须是布尔值，收到 {partial!r}"
         )
     cur = _int_field(cursor, "cursor")
-    if cur != int(run.cursor_question_id):
+    if run.status == "completed":
+        # finish 重放（Q82）：同游标重试返回原终态；换游标仍然是 RUN_CLOSED。
+        if cur == int(run.cursor_question_id) == int(run.confirmed_cursor_question_id):
+            return {**_run_view(run), **_live_counts(db, run), "replayed": True}
+        raise ToolInputError("RUN_CLOSED", f"运行已结束（{run.status}），不能再收尾")
+    if run.status != "running":
+        raise ToolInputError("RUN_CLOSED", f"运行已结束（{run.status}），不能再收尾")
+    confirmed = int(run.confirmed_cursor_question_id)
+    delivered = int(run.cursor_question_id)
+    if cur == delivered and delivered > confirmed:
+        confirmed = delivered  # 终局确认最后一页
+    elif cur != confirmed:
         raise ToolInputError(
             "INVALID_CURSOR",
-            f"cursor {cur} 与服务端分页状态 {int(run.cursor_question_id)} 不一致："
-            "finish 只接受 get_audit_page 已推进到的游标",
+            f"cursor {cur} 既不是已确认游标 {confirmed} 也不是已交付游标 "
+            f"{delivered}：finish 只接受 get_audit_page 已交付/确认到的游标",
         )
-    checked = _live_counts(db, run)
-    if checked["checked_count"] < checked["snapshot_question_count"] and not partial:
+    run.confirmed_cursor_question_id = confirmed
+    run.cursor_question_id = confirmed  # 终态归一：不再有未确认交付
+    counts = _live_counts(db, run)
+    if counts["remaining_question_count"] > 0 and not partial:
         raise ToolInputError(
             "AUDIT_INCOMPLETE",
-            f"已读 {checked['checked_count']} 题，运行快照共 "
-            f"{checked['snapshot_question_count']} 题；确要提前结束请显式传 partial=true",
+            f"快照内还有 {counts['remaining_question_count']} 题未读"
+            f"（快照共 {counts['snapshot_question_count']} 题，已确认 "
+            f"{counts['checked_count']} 题，已消失 "
+            f"{counts['missing_question_count']} 题）；"
+            "确要提前结束请显式传 partial=true",
         )
-    run.is_partial = bool(partial) or checked["checked_count"] < checked["snapshot_question_count"]
+    run.is_partial = bool(partial) or counts["remaining_question_count"] > 0
     run.status = "completed"
     run.completed_at = _now()
     run.summary = summary if isinstance(summary, dict) else None
     run.last_activity_at = _now()
     db.commit()
-    return {**_run_view(run), **_live_counts(db, run)}
+    return {**_run_view(run), **_live_counts(db, run), "replayed": False}
 
 
 # ---------------------------------------------------------------- 候选校验/提交
@@ -745,6 +857,51 @@ _AFTER_FIELD_TYPES: dict[str, type] = {
 }
 
 
+def _after_structure_issues(after: dict) -> list[dict]:
+    """Q85：容器字段的**嵌套结构**校验（顶层类型之外的第二道闸）。
+
+    顶层类型检查挡不住 `{"tags": [1, "x"]}` 或
+    `{"options": {"A": {"nested": "x"}}}` —— 容器类型对但元素形状错，
+    P5 直接接受会把混合类型写进正式题（`base_question_hash` 对 tags
+    做 `sorted()` 也会炸）。与 `rule_issues` 的读取 schema 对齐：
+    options 的键是非空字符串、值是字符串；tags 的每个元素是字符串。
+    validate 与 submit 共用 `_validate_item`，这里天然两层同源。
+    """
+
+    issues: list[dict] = []
+    options = after.get("options")
+    if isinstance(options, dict):
+        for key, value in options.items():
+            if not isinstance(key, str) or not key.strip():
+                issues.append(
+                    {
+                        "code": "AFTER_FIELD_STRUCTURE_INVALID",
+                        "message": f"candidate.after.options 的选项键必须是"
+                        f"非空字符串，收到 {key!r}",
+                    }
+                )
+            elif not isinstance(value, str):
+                issues.append(
+                    {
+                        "code": "AFTER_FIELD_STRUCTURE_INVALID",
+                        "message": f"candidate.after.options.{key} 的选项值"
+                        f"必须是字符串，收到 {type(value).__name__}",
+                    }
+                )
+    tags = after.get("tags")
+    if isinstance(tags, list):
+        for no, tag in enumerate(tags):
+            if not isinstance(tag, str):
+                issues.append(
+                    {
+                        "code": "AFTER_FIELD_STRUCTURE_INVALID",
+                        "message": f"candidate.after.tags[{no}] 的标签必须是"
+                        f"字符串，收到 {type(tag).__name__}",
+                    }
+                )
+    return issues
+
+
 def _apply_after(question: Question, after: dict) -> SimpleNamespace:
     """把 `candidate.after` 应用到**原题的字段副本**上，供规则复检。
 
@@ -824,6 +981,10 @@ def _validate_item(
                     f"candidate.after.{key} 的类型应为 {expected.__name__}，"
                     f"收到 {type(value).__name__}",
                 )
+        # Q85：容器元素的嵌套结构（options 键/值、tags 元素类型）——
+        # 顶层类型对但嵌套值错同样拒绝，嵌套载荷进不了暂存区。
+        for issue in _after_structure_issues(item.after_payload):
+            errors.append(issue)
         if not errors:
             applied = _apply_after(question, item.after_payload)
             preexisting = {

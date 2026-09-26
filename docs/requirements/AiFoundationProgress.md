@@ -19,7 +19,9 @@
 > - 2026-09-24 **P4 开工（§3.29）**：迁移 `037` 四张表 + 工具面扩至 10 个 + scope 层级 + 两层同源校验 + 双幂等；施工门禁已归档，完整判定待复核
 > - 2026-09-24 **第七轮审计（§3.30）**：Q72～Q74 指定整改维持关闭；P4 新发现 Q75～Q79，AC-AI-21～27 完整判定暂缓，生产 AI 开关继续关闭
 > - 2026-09-24 **第七轮整改（§3.31）**：Q75～Q81 按审计指定顺序落地——PG json 统计、排名前快照、服务端单调游标、SAVEPOINT 并发幂等 + 迁移 `038`、after 白名单与服务端 before、文档同步、harness 定向清理；隔离 PG 真实闭环 + 双连接并发 6 项全绿。完整判定待审计复核
-> - 最后更新：2026-09-24
+> - 2026-09-25 **第八轮审计（§3.32）**：复核 `ad2bf66`，新增 Q82～Q87；Ruff 归档有 3 个 F401，P4 整体判定继续暂缓，生产开关保持关闭
+> - 2026-09-25 **第八轮整改（§3.33）**：Q82～Q87 按审计指定顺序落地——确认制游标（丢页可恢复 + finish 重放，迁移 `039`）、Ruff 证据更正（§3.31 更正记录）、harness 清理属主标记 + 候选链先清、after 嵌套结构校验、PG 聚合统计、快照分母冻结；真库故障注入/清理/聚合/删题用例全绿。完整判定待审计复核
+> - 最后更新：2026-09-25
 
 ---
 
@@ -804,7 +806,7 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 
 **改动清单**：
 
-- **Q75（`ai_audit._live_counts`）**：去掉对 `json` 列 `risk_flags` 的 `GROUP BY`，改为按行取回 `(kind, risk_flags)` 后服务层有界计数 —— SQLite 与 PostgreSQL 同一条代码路径。`checked_count` / `explanations_skipped_source_unavailable` 改为真实 COUNT（新增 `_snapshot_question_count`），响应新增 `snapshot_question_count`。
+- **Q75（`ai_audit._live_counts`）**：去掉对 `json` 列 `risk_flags` 的 `GROUP BY`，改为按行取回 `(kind, risk_flags)` 后服务层计数 —— SQLite 与 PostgreSQL 同一条代码路径。`checked_count` / `explanations_skipped_source_unavailable` 改为真实 COUNT（新增 `_snapshot_question_count`），响应新增 `snapshot_question_count`。
 - **Q76（快照检索）**：`ai_search.resolve_scope()` 新增 `snapshot_strict` 语义（快照即范围、候选与排名前生效、不回查实时绑定），`search_bank_sources_tool` 传入 run 快照并删除排序后过滤；响应 `source_status` 固定为运行快照五态。停用后的统一口径：**已启动运行 search/read 都按快照继续可用；停用后新开运行两者都 unavailable**。新增 `top_k=1` 新版本高分不挤占、停用后双工具一致性用例。
 - **Q77（游标与统计）**：`get_audit_page` 的 cursor 必须等于服务端单调游标（倒退/跳页 `INVALID_CURSOR`）；`finish_run` 只接受与服务端一致的游标、完整性判定基于计数而非 ID 对比、`partial` 严格布尔校验（`bool("false")` 陷阱消除）。新增未读页 finish / 重读旧页 / 稀疏 ID（跨题库占位更高 ID）/ 非法 partial 用例。
 - **Q78（并发幂等）**：批次 flush 纳入 `IntegrityError` 处理（冲突→回滚→整体重放）；条目插入用 **SAVEPOINT**（`begin_nested`）隔离，冲突项改报 duplicate（指向并发赢家的 proposal），批次与条目分别处理；逐项结果持久化到 `ai_proposal_batches.item_results`（**迁移 `038`**，expand-only，`server_default '[]'`），`_batch_result` 重放优先取存档。同键重放检查移到 `RUN_CLOSED` 之前 —— 收尾后的同键重试仍能取回原结果。
@@ -819,7 +821,7 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 
 | 车道 | 结果 |
 |---|---|
-| `ruff check app tests ../scripts` / `compileall` | 全绿 / rc 0 |
+| `ruff check app tests ../scripts` / `compileall` | **Ruff 报 3 个 F401（本轮审计按原始日志更正）** / compileall rc 0 |
 | `pytest`（默认，`DATABASE_URL`=不可达 db:5432） | **655 passed / 97 skipped / 183 subtests** |
 | `ai_migration_drill.sh`（自带 reset） | **DRILL PASSED**（head **`038`**，空库 upgrade / downgrade / 再 upgrade） |
 | 迁移车道 `test_postgres_migration_lanes.py` | **4 passed**（`014 → head`、`023 → head`，含 038） |
@@ -827,6 +829,44 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 | `unittest discover` | **Ran 748 — OK (95 skipped)** |
 
 **验收边界**：AC 判定权在审计方；本节不自行宣布 AC-AI-21～28 完整通过。生产三个 AI 开关保持 `false`，AI 分支不合回 `main`。
+
+> **更正与修复记录（2026-09-25，Q83）**：上表 Ruff 行由第八轮审计按原始日志更正（实际 3 个 F401：`test_ai_mcp_audit_live.py` 的 `NullPool`/`create_engine`/`require_ai_test_target` 未使用，原始失败日志保留在 `2026-09-24-ai-seventh-fix/gate-ruff-compileall.log` **不覆盖**）。整改：三个导入已删除，在隔离环境重跑原命令 `ruff check app tests ../scripts` 记**独立退出码 rc=0**，新日志归档 `~/acceptance-archive/exam-system/2026-09-25-ai-eighth-fix/gate-ruff.log`（Ruff 与 compileall 分开记录）。详见 §3.33。
+
+### 3.32 第八轮审计：P4 整改复核（2026-09-25，`ad2bf66`）
+
+[第八轮审计报告](AiFoundationEighthAuditReport.md) 复核 Q75～Q81 整改、迁移 `038`、新增真库测试与施工归档。Q75/Q76/Q78/Q79/Q80 的指定路径已有对应实现；隔离 PG 归档为 `6 passed`、总车道 `729 passed / 23 skipped`，迁移演练 `DRILL PASSED`。这些是施工方证据，本轮未独立重跑。
+
+新增 Q82～Q87：响应丢失后单调游标无法恢复页、Ruff 原始日志有 3 个 F401 却被记录全绿、演练清理仍可误删同名管理员令牌且不处理 proposal 外键、候选嵌套结构未校验、状态统计无界物化、题目总数“快照”实时漂移。Q77 只收口任意跳页与 ID 数量混淆，Q81 只收口全表删除；AC-AI-21～28 保留已测路径而**不判整体通过**，AC-AI-36 受 Q82 阻断。生产三个 AI 开关保持 `false`。
+
+### 3.33 第八轮整改：Q82～Q87 按审计指定顺序落地（2026-09-25）
+
+严格按 [AiFoundationEighthAuditReport.md](AiFoundationEighthAuditReport.md) §3 的推进顺序施工：**先 Q82+Q83 → 再 Q84/Q85/Q87 → Q86 归入容量取证**。判定权仍在审计方，本节只记录改动与证据。
+
+**改动清单**：
+
+- **Q82（确认制游标，`ai_audit.get_audit_page` / `finish_run`）**：`ai_audit_runs` 新增 `confirmed_cursor_question_id`（**迁移 `039`**，expand-only，旧行回填为原 `cursor_question_id`）。协议：回传上一页 `next_cursor` = 确认已处理并交付下一页；响应丢失时重传旧游标（= 已确认边界）**幂等重取同一页**（按 `(confirmed, delivered]` 确定性 ID 区间重放，`redelivered=true`，进度不动）；其他值 `INVALID_CURSOR`。`checked_count` 与 finish 完整性基于已确认游标；finish 接受最后交付游标并自动确认，运行完成后同游标重试幂等返回原终态（`replayed=true`）。`/mcp` 两个工具的 schema 描述同步。
+- **Q83（门禁证据）**：删 `test_ai_mcp_audit_live.py` 三个未用导入；隔离环境重跑原 ruff 命令记**独立退出码 rc=0**（新日志与 compileall 分开归档，原始失败日志不覆盖）；台账 §3.31 追加更正与修复记录（见上）。
+- **Q84（清理属主）**：`purge_script_owned` 令牌清理改「harness 管理员属主 + `mcp_live_` 前缀标记（`TOKEN_OWNER_MARKER`）」双条件 —— 实测令牌由脚本自建（不再走 `ai_mcp_tokens.create_token`），同名管理员的未标记令牌/审计不被误删；候选链 citations → items → batches → runs 按引用依赖**先**于题目/绑定/题库清理（RESTRICT 外键不阻断，旧 run 不残留）。
+- **Q85（嵌套结构）**：`_validate_item` 新增 `_after_structure_issues`（`AFTER_FIELD_STRUCTURE_INVALID`）—— `options` 键非空字符串/值为字符串、`tags` 元素为字符串；validate 与 submit 共用。
+- **Q86（聚合统计）**：`_live_counts` 在 PostgreSQL 上改单条聚合 SQL（`count(*) FILTER` + `risk_flags::jsonb @>`），不物化候选行；SQLite 车道保留有界流式，返回形状一致。容量基线（大量批次时延/内存）归 AC-AI-14。
+- **Q87（冻结分母）**：`start_run` 把快照题目总数冻结进 `ai_audit_runs.snapshot_question_count`（迁移 `039` 同批，旧行确定性回填）；status/finish 新增 `missing_question_count`（消失披露）与 `remaining_question_count`（现存未读），finish 完整性按 remaining 判定 —— 现存未读为 0 即完整，不再静默缩小分母。
+- **测试**：`test_ai_mcp_audit.py` 更新/新增（确认制重取、finish 重放、跳页/倒退拒绝、Q87 披露、Q85 嵌套）；`test_ai_mcp_audit_live.py` 新增 3 项真库（Q82 故障注入闭环、Q86 多批次聚合、Q87 删题披露）+ Q83 导入修正；`test_mcp_agent_live_seed.py` 新增候选链清理用例与 **PG 真库类 `PurgeScriptOwnedPostgresTests`**（属主边界/外键链/run 不残留）。
+- **文档**：`docs/DEVELOPMENT.md` 新增第八轮章节；`FutureImprovements.md` Q82～Q87 状态更新；`AiMcpIntegration.md` §20 变更记录；本节与 §9.13。
+
+**门禁证据**（归档 `~/acceptance-archive/exam-system/2026-09-25-ai-eighth-fix/`）：
+
+| 车道 | 结果 |
+|---|---|
+| `ruff check app tests ../scripts`（独立退出码，Q83） | **rc 0**（`gate-ruff.log`） |
+| `compileall app tests` | rc 0（`gate-compileall.log`） |
+| `pytest`（默认，`DATABASE_URL`=不可达 db:5432） | **661 passed / 101 skipped / 185 subtests** |
+| `unittest discover` | **Ran 758 — OK (99 skipped)** |
+| `ai_migration_drill.sh`（自带 reset） | **DRILL PASSED**（head **`039`**，空库 upgrade / downgrade / 再 upgrade，`gate-migration-drill.log`） |
+| 迁移车道 `test_postgres_migration_lanes.py` | **4 passed**（`014 → head`、`023 → head`，含 039；`gate-migration-lanes.log`） |
+| `pytest`（注入隔离库，真库用例全量） | **739 passed / 23 skipped / 222 subtests**（含 P4 真库 9 项：闭环/丢包重取/finish 重放/Q86 聚合/Q87 删题披露/并发幂等×2/风险标记计数/稀疏 ID） |
+| 全链路演练 + MCP harness 真实 HTTP 实测 | **DRILL PASSED** + **16 项 PASS**（新 `mcp_live_` 标记令牌过真实鉴权链路、定向清理生效；`harness-fullchain-drill.log` / `harness-mcp-live.log`） |
+
+**验收边界**：AC 判定权在审计方；本节不自行宣布 AC-AI-21～28/36 完整通过。生产三个 AI 开关保持 `false`，AI 分支不合回 `main`。
 
 ## 4. AC 映射
 
@@ -1122,6 +1162,23 @@ bash scripts/pg_base_image_ab.sh
 
 ### 8.2 原始日志（仓库外归档）
 
+`~/acceptance-archive/exam-system/2026-09-25-ai-eighth-fix/`（第八轮整改，§3.33）
+
+- `gate-ruff.log`（**独立退出码 rc 0**，Q83 的修复后新证据）/
+  `gate-compileall.log`（rc 0，与 ruff 分开归档）
+- `gate-pytest-default.log`（**661 passed / 101 skipped / 185 subtests**）← 横向比较用这个
+- `gate-unittest.log`（**Ran 758 — OK (99 skipped)**）
+- `gate-migration-drill.log`（**DRILL PASSED**，head `039`）
+- `gate-ai-upgrade.log` / `gate-migration-lanes.log`（**4 passed**）
+- `gate-pytest-ai-live.log`（注入隔离库：**739 passed / 23 skipped / 222 subtests**）
+- `harness-fullchain-drill.log`（全链路演练 **DRILL PASSED**，重建 harness 种子产物）
+- `harness-mcp-live.log` + `mcp-harness/mcp-agent-live-report.json`
+  （MCP harness 真实 HTTP 实测 **16 项 PASS**，Q84 标记令牌与定向清理实证）
+
+> 第七轮的**原始**归档（含 Ruff 3 F401 的失败日志）在
+> `~/acceptance-archive/exam-system/2026-09-24-ai-seventh-fix/`，**未覆盖**；
+> Q83 的对账关系见 §3.31 更正记录。
+
 `~/acceptance-archive/exam-system/2026-09-23-ai-p0/`（预检，§3.1～3.3）
 
 - `ai-p0-precheck.log`（提交版脚本实跑）
@@ -1296,3 +1353,9 @@ AC-AI-08 的双 worker 全链路演练已记录 10 项 PASS（§3.24；完整覆
 ### 9.12 第七轮审计后的 P4 待办（2026-09-24）
 
 依 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md) 先修 Q75 的 PostgreSQL 统计与 Q76 的快照检索，再修 Q77 的服务端游标/真实计数、Q78 的并发幂等与原样重放、Q79 的候选 after/before 校验。用隔离 PostgreSQL 完成完整 P4 写链与真实 HTTP 复验，逐项恢复 AC-AI-21～28 判定。按 Q80 同步更新 `docs/DEVELOPMENT.md` 中 P3 只读/旧 head 的工程说明；按 Q81 限定 MCP 实测驱动的测试库数据清理范围。主线 R11-S3、真实 Embedding、容量、HTTPS 与 pgvector 发布接线仍按既有计划推进；生产 AI 开关继续保持 `false`。
+
+### 9.13 第八轮审计后的 P4 待办（2026-09-25）
+
+依 [AiFoundationEighthAuditReport.md](AiFoundationEighthAuditReport.md) 先修 Q82 的丢页续跑和 Q83 的 Ruff 门禁/证据，再修 Q84 的精确清理、Q85 的嵌套候选结构及 Q87 的题目范围快照；Q86 的有界统计纳入容量基线。用隔离 PostgreSQL 和真实 HTTP 故障注入复验后逐项恢复 AC-AI-21～28/36 的判定。P5 审核开发在候选结构与快照语义收口后继续；R11-S3、真实模型、容量、HTTPS 和 pgvector 发布接线按原计划推进，生产 AI 开关继续关闭。
+
+**（2026-09-25 更新）Q82～Q87 已整改落地（§3.33）**：确认制游标 + finish 重放（真库故障注入）、Ruff 证据更正（§3.31）、属主标记清理（真库用例）、嵌套结构校验、PG 聚合统计、快照分母冻结（真库用例）。判定权在审计方；Q86 的容量基线仍归 AC-AI-14（未执行项）。

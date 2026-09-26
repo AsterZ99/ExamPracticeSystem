@@ -23,7 +23,7 @@ import os
 import threading
 import unittest
 
-from sqlalchemy import NullPool, create_engine, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api import mcp as mcp_module
@@ -31,7 +31,7 @@ from app.models.question import Question
 from app.services import ai_audit, ai_mcp_tokens
 from app.services.ai_audit import ToolInputError, base_question_hash
 
-from .guard import AI_TEST_DATABASE_URL_ENV, require_ai_test_target
+from .guard import AI_TEST_DATABASE_URL_ENV
 from .test_ai_mcp_live import ADMIN_ID, BANK, McpLiveBase
 
 SKIP_REASON = (
@@ -178,6 +178,13 @@ class AuditClosureLiveTests(McpLiveBase):
             self.assertEqual(
                 [i["question_id"] for i in page2["items"]], [QUESTION_IDS[1]]
             )
+            # Q82：确认 page2（交付未确认前进度不计入），空页收尾。
+            page3 = self._rpc(
+                db, token, "get_audit_page",
+                {"run_id": run_id, "cursor": page2["next_cursor"]}, ids,
+            )
+            self.assertEqual(page3["items"], [])
+            self.assertEqual(page3["confirmed_cursor"], 93005)
 
             search = self._rpc(
                 db, token, "search_bank_sources",
@@ -391,6 +398,141 @@ class AuditClosureLiveTests(McpLiveBase):
             )
             self.assertEqual(duplicate["proposal_id"], staged["proposal_id"])
             self.assertEqual(self._item_count(run_id), 1)
+
+    # ------------------------------------------------- Q82 确认制游标
+
+    def test_redelivery_and_finish_replay_on_postgres(self) -> None:
+        """Q82 真库故障注入：提交成功但响应丢失 → 旧游标重试幂等重取
+        同一页（进度不动）→ 正常确认续跑 → finish 重放返回原终态。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token, token_id = self._token(db)
+            ids = itertools.count(1)
+            run_id = self._start(db, token_id)
+
+            page1 = self._rpc(
+                db, token, "get_audit_page",
+                {"run_id": run_id, "cursor": 0, "limit": 1}, ids,
+            )
+            self.assertEqual(
+                [i["question_id"] for i in page1["items"]], [QUESTION_IDS[0]]
+            )
+            # —— 响应丢失：客户端重传已知游标 0 ——
+            retry = self._rpc(
+                db, token, "get_audit_page",
+                {"run_id": run_id, "cursor": 0, "limit": 1}, ids,
+            )
+            self.assertTrue(retry["redelivered"])
+            self.assertEqual(retry["items"], page1["items"])
+            self.assertEqual(retry["checked_so_far"], 0, "重取不推进进度")
+            # status 续跑视角：进度停在确认点。
+            status_mid = self._rpc(
+                db, token, "get_audit_status", {"run_id": run_id}, ids,
+            )
+            self.assertEqual(status_mid["checked_count"], 0)
+            # —— 正常确认 + 续跑到读完 ——
+            page2 = self._rpc(
+                db, token, "get_audit_page",
+                {"run_id": run_id, "cursor": page1["next_cursor"]}, ids,
+            )
+            self.assertEqual(
+                [i["question_id"] for i in page2["items"]], [QUESTION_IDS[1]]
+            )
+            page3 = self._rpc(
+                db, token, "get_audit_page",
+                {"run_id": run_id, "cursor": page2["next_cursor"]}, ids,
+            )
+            self.assertEqual(page3["items"], [])
+            status = self._rpc(
+                db, token, "get_audit_status", {"run_id": run_id}, ids,
+            )
+            self.assertEqual(status["checked_count"], 2)
+            done = self._rpc(
+                db, token, "finish_bank_audit",
+                {"run_id": run_id, "cursor": page3["confirmed_cursor"]}, ids,
+            )
+            self.assertEqual(done["status"], "completed")
+            self.assertFalse(done["is_partial"])
+            # —— finish 响应丢失：同游标重试幂等返回原终态 ——
+            replay = self._rpc(
+                db, token, "finish_bank_audit",
+                {"run_id": run_id, "cursor": page3["confirmed_cursor"]}, ids,
+            )
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(replay["status"], "completed")
+            self.assertEqual(replay["checked_count"], done["checked_count"])
+
+    # --------------------------------------------- Q86 聚合不物化
+
+    def test_aggregate_counts_many_batches_on_postgres(self) -> None:
+        """Q86：多批次累计候选下 status/finish 的计数走 PG 聚合
+        （count(*) FILTER + jsonb @>），与逐行物化口径一致。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+            ai_audit.get_audit_page(db, run_id=run_id, token_id=token_id, cursor=0)
+            for batch_no in range(4):
+                ai_audit.submit_proposals(
+                    db, run_id=run_id, token_id=token_id,
+                    idempotency_key=f"agg-{batch_no}",
+                    items=[
+                        {
+                            "idempotency_key": f"agg-{batch_no}-{slot}",
+                            "question_id": QUESTION_IDS[slot % 2],
+                            "kind": "suspected_issue",
+                            "citations": [],
+                            "risk_flags": (
+                                ["insufficient_evidence"] if slot % 2 else []
+                            ),
+                        }
+                        for slot in range(3)
+                    ],
+                )
+            status = ai_audit.audit_status(db, run_id=run_id, token_id=token_id)
+            self.assertEqual(status["candidate_count"], 12)
+            self.assertEqual(status["suspected_count"], 12)
+            # slot % 2 只在 slot=1 时带 insufficient_evidence → 每批 1 项 × 4 批。
+            self.assertEqual(status["insufficient_evidence_count"], 4)
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=token_id,
+                cursor=status["cursor"], partial=True,
+            )
+            self.assertEqual(done["candidate_count"], 12)
+            self.assertEqual(done["insufficient_evidence_count"], 4)
+
+    # --------------------------------------------- Q87 冻结快照分母
+
+    def test_deleted_question_disclosed_on_postgres(self) -> None:
+        """Q87 真库：运行中删除题目不静默缩小分母 —— 快照总数冻结，
+        missing 单独披露，现存未读为 0 时收尾仍判完整。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+            page = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=token_id, cursor=0
+            )
+            self.assertEqual(page["snapshot_question_count"], 2)
+            question = db.get(Question, QUESTION_IDS[1])
+            db.delete(question)
+            db.commit()
+            status = ai_audit.audit_status(db, run_id=run_id, token_id=token_id)
+            self.assertEqual(
+                status["snapshot_question_count"], 2, "分母不随删除缩水"
+            )
+            self.assertEqual(status["missing_question_count"], 1)
+            # 交付未确认：remaining 按确认点算（Q82），现存 1 题已交付未确认。
+            self.assertEqual(status["remaining_question_count"], 1)
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=token_id, cursor=page["next_cursor"]
+            )
+            self.assertFalse(done["is_partial"])
+            self.assertEqual(done["missing_question_count"], 1)
+            self.assertEqual(done["checked_count"], 1)
 
     def _run_race(
         self,

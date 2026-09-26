@@ -21,8 +21,9 @@
 的查询向量与库内向量的生成方一致。
 
 隔离安全（Q72 同款）：任何连接前强制 `guard.check_database_target`；
-生产库/生产容器零接触。数据范围（Q81）：清理只针对**脚本自有**的数据
-（`purge_script_owned`，按管理员用户名 + 题库名前缀定向删除），
+生产库/生产容器零接触。数据范围（Q81/Q84）：清理只针对**脚本自有**的
+数据（`purge_script_owned`：令牌凭「harness 管理员属主 + `mcp_live_` 前缀
+标记」双条件认领，题库按名称前缀、候选链按引用依赖先清），
 共享测试库上其他运行的令牌/审计/题库不受影响。
 
 用法：
@@ -67,20 +68,32 @@ HARNESS_ADMIN_USERNAME = "mcp-agent-live-admin"
 #: 题库命名前缀。每次实测创建**带随机后缀的新题库**（不再复用固定 ID，
 #: 也就不会覆盖其他运行绑在同一题库上的资料）；清理时按前缀定向删除。
 BANK_NAME_PREFIX = "物理定律 MCP 实测题库"
+#: 脚本自有令牌的**前缀命名空间标记**（Q84）。实测令牌由脚本自建、明文
+#: 固定以 `mcp_live_` 开头；正常签发渠道（`ai_mcp_tokens.generate_token`）
+#: 的明文是 `mcp_` + 随机 base64url，几乎不可能撞上这个前缀。清理时只删
+#: 「属主是 harness 管理员 **且** 前缀命中标记」的令牌 —— 同名管理员
+#: 签发给其他演练的令牌（前缀不带标记）不再被误删。
+TOKEN_OWNER_MARKER = "mcp_live_"
 DOC_TITLE = "演练资料A"  # 全链路演练产物
 
 TERMINAL_PORT_WAIT = 30.0
 
 
 def purge_script_owned(db, *, admin_username: str, bank_name_prefix: str) -> None:
-    """定向清理本脚本的历史数据（Q81 整改）。
+    """定向清理本脚本的历史数据（Q81/Q84 整改）。
 
     旧版 `seed()` 全表删除 `mcp_audit_events` 与 `mcp_access_tokens`，并覆盖
     固定 ID 题库的绑定 —— 共享测试库上其他运行的令牌/审计/绑定会被误伤。
-    现在只清**属主可识别**的数据：
+    现在只清**属主可确认**的数据：
 
-    - 令牌与审计：只删 `admin_username` 这个用户名名下管理员签发的令牌，
-      以及这些令牌前缀对应的审计事件；
+    - 令牌与审计：只删「属主是 `admin_username` 名下管理员 **且** 前缀命中
+      `TOKEN_OWNER_MARKER` 命名空间」的令牌（脚本自建令牌的运行专属标记），
+      以及这些令牌前缀对应的审计事件。同名管理员签发给其他演练的令牌
+      （前缀不带标记）不动；
+    - 候选链：按引用依赖**先**删题库名命中前缀的 run 的
+      citations → items → batches → runs（Q84：`ai_proposal_items.question_id`
+      对 questions 是 RESTRICT，不先清候选链，删题目会被外键阻断；
+      已创建的 run 不再残留为 owner/bank 被置空的孤儿行）；
     - 题库：只删名称命中 `bank_name_prefix` 前缀的题库及其题目/绑定
       （实测题库每次带随机后缀新建，前缀即属主标记）。
 
@@ -88,6 +101,7 @@ def purge_script_owned(db, *, admin_username: str, bank_name_prefix: str) -> Non
     不变性由 `tests/ai/test_mcp_agent_live_seed.py` 钉住。
     """
 
+    from app.models.ai_audit import AiProposalBatch, AiProposalCitation, AiProposalItem, AiAuditRun
     from app.models.bank_source_version import BankSourceVersion
     from app.models.mcp_token import McpAccessToken, McpAuditEvent
     from app.models.question import Question
@@ -103,7 +117,10 @@ def purge_script_owned(db, *, admin_username: str, bank_name_prefix: str) -> Non
     if admin_ids:
         tokens = (
             db.query(McpAccessToken)
-            .filter(McpAccessToken.owner_admin_id.in_(admin_ids))
+            .filter(
+                McpAccessToken.owner_admin_id.in_(admin_ids),
+                McpAccessToken.token_prefix.like(f"{TOKEN_OWNER_MARKER}%"),
+            )
             .all()
         )
         prefixes = [token.token_prefix for token in tokens]
@@ -119,6 +136,31 @@ def purge_script_owned(db, *, admin_username: str, bank_name_prefix: str) -> Non
         .filter(QuestionBank.name.like(f"{bank_name_prefix}%"))
         .all()
     ):
+        # Q84：先清该题库名下的 P4 候选链，再删题目/绑定/题库 ——
+        # 顺序错了会被 RESTRICT 外键阻断，run 也会残留成孤儿行。
+        run_ids = [
+            int(rid)
+            for (rid,) in db.query(AiAuditRun.id)
+            .filter(AiAuditRun.bank_id == bank.id)
+            .all()
+        ]
+        if run_ids:
+            db.query(AiProposalCitation).filter(
+                AiProposalCitation.item_id.in_(
+                    db.query(AiProposalItem.id).filter(
+                        AiProposalItem.run_id.in_(run_ids)
+                    )
+                )
+            ).delete(synchronize_session=False)
+            db.query(AiProposalItem).filter(
+                AiProposalItem.run_id.in_(run_ids)
+            ).delete(synchronize_session=False)
+            db.query(AiProposalBatch).filter(
+                AiProposalBatch.run_id.in_(run_ids)
+            ).delete(synchronize_session=False)
+            db.query(AiAuditRun).filter(AiAuditRun.id.in_(run_ids)).delete(
+                synchronize_session=False
+            )
         db.query(Question).filter(Question.bank_id == bank.id).delete(
             synchronize_session=False
         )
@@ -250,7 +292,6 @@ class AgentLiveTest:
         from app.models.question import Question
         from app.models.question_bank import QuestionBank
         from app.models.user import User
-        from app.services import ai_mcp_tokens
 
         bank_name = f"{BANK_NAME_PREFIX} {uuid.uuid4().hex[:8]}"
         self.bank_name = bank_name
@@ -334,9 +375,22 @@ class AgentLiveTest:
             )
             db.commit()
 
-            plaintext, _row = ai_mcp_tokens.create_token(
-                db, owner_admin_id=ADMIN_ID, scope="sources:read", expires_at=None
+            # Q84：脚本自建带命名空间标记的令牌（明文 `mcp_live_` 开头），
+            # 清理时凭「属主 + 前缀标记」双条件认领 —— 不用通用签发渠道，
+            # 避免和同名管理员签发给其他演练的令牌混在一起。
+            from app.models.mcp_token import McpAccessToken, hash_token
+
+            plaintext = TOKEN_OWNER_MARKER + uuid.uuid4().hex
+            db.add(
+                McpAccessToken(
+                    token_prefix=plaintext[:12],
+                    token_hash=hash_token(plaintext),
+                    owner_admin_id=ADMIN_ID,
+                    scope="sources:read",
+                    expires_at=None,
+                )
             )
+            db.commit()
             self.token = plaintext
         print(
             f"    种子完成：题库 {self.bank_id}（{bank_name}）绑定版本 "

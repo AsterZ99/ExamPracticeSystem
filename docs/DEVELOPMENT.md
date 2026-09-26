@@ -5,6 +5,50 @@
 
 ---
 
+## 2026-09-25 AI P4 第八轮审计整改：确认制游标、冻结分母、聚合统计与清理属主（迁移 039，Q82～Q87）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **分支上的 Alembic head 已前进到 `039`**（`ai_audit_runs` 加
+> `confirmed_cursor_question_id` 与 `snapshot_question_count` 两列，旧行
+> 确定性回填）。`main` 仍是 `f6b47cd`、head 仍 `030`。
+> 施工台账见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.32，
+> 审计结论见 [`requirements/AiFoundationEighthAuditReport.md`](./requirements/AiFoundationEighthAuditReport.md)。
+
+- **游标改确认制**（Q82，AC-AI-36 的丢包恢复）：服务端进度只在**可恢复的
+  确认点**推进。回传上一页 `next_cursor` = 确认已处理并索取下一页；
+  提交成功但响应丢失时，重传手里已有的旧游标（= 已确认边界）会**幂等
+  重取同一页**（`redelivered=true`，按 `(confirmed, delivered]` 的确定性
+  ID 区间重放，进度不动）；倒退越过确认点/跳页仍被 `INVALID_CURSOR` 拒绝。
+  `checked_count`、finish 完整性均基于已确认游标；`finish` 传最后交付
+  游标时自动确认最后一页，运行完成后同游标重试幂等返回原终态
+  （`replayed=true`，与批次重放同一语义）。
+- **快照分母冻结**（Q87）：`start_run` 把快照题目总数冻结进行里
+  （`snapshot_question_count`），运行中删除/移库不再静默缩小分母；
+  消失的题目以 `missing_question_count` 单独披露，finish 完整性改为按
+  「快照范围内尚未确认读取的**现存**题目数（`remaining_question_count`）」
+  判定 —— 现存未读为 0 即完整，消失计数照报。
+- **统计走 PG 聚合**（Q86）：`status`/`finish` 的候选计数在 PostgreSQL 上
+  是单条聚合 SQL（`count(*) FILTER` + `risk_flags::jsonb @>`），不再把该
+  run 的全部候选行物化进应用内存（批次键无数量上限，累计候选无界）；
+  SQLite 测试车道保留有界流式循环，返回形状两车道一致。
+- **after 嵌套结构校验**（Q85）：顶层类型之外，`options` 的键/值与
+  `tags` 元素按题型结构检查（`AFTER_FIELD_STRUCTURE_INVALID`）——
+  `{"tags":[1,"x"]}`、`{"options":{"A":{"nested":"x"}}}` 这类容器类型对
+  但嵌套值错的载荷进不了暂存区；validate 与 submit 共用同一校验。
+- **harness 清理属主边界**（Q84）：`purge_script_owned` 的令牌清理改为
+  「harness 管理员属主 + `mcp_live_` 前缀标记」双条件（实测令牌由脚本
+  自建、明文带标记；同名管理员签发给其他演练的令牌不再被误删）；候选链
+  citations → items → batches → runs 按引用依赖**先**于题目/题库清理，
+  RESTRICT 外键不再阻断、旧 run 不残留；真库用例
+  （含同名管理员外部令牌不变、已有候选后重跑清理）在
+  `tests/ai/test_mcp_agent_live_seed.py` 的 `PurgeScriptOwnedPostgresTests`。
+- **门禁证据更正**（Q83）：第七轮归档 `gate-ruff-compileall.log` 实际含
+  3 个 F401（台账当时误记"全绿"）。已删未用导入，重跑原 ruff 命令并记
+  **独立退出码**（`gate-ruff.log`，rc=0）；原始失败日志保留在
+  `2026-09-24-ai-seventh-fix/` 不覆盖，台账 §3.31 已更正并指向新证据。
+
+---
+
 ## 2026-09-24 AI P4：MCP 审计运行与候选暂存（迁移 037/038，第七轮审计整改 Q75～Q81）
 
 > 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。

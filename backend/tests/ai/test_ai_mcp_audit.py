@@ -450,7 +450,13 @@ class StatusFinishTests(unittest.TestCase):
         with sqlite_session() as db:
             seed_ready(db, questions=2, status="none")
             run_id = run_id_of(db)
-            ai_audit.get_audit_page(db, run_id=run_id, token_id=TOKEN, cursor=0)
+            page = ai_audit.get_audit_page(db, run_id=run_id, token_id=TOKEN, cursor=0)
+            # Q82：交付 ≠ 进度 —— 交付未确认前 checked 不计入。
+            self.assertEqual(page["checked_so_far"], 0)
+            confirmed = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=page["next_cursor"]
+            )
+            self.assertEqual(confirmed["checked_so_far"], 2)
             ai_audit.submit_proposals(
                 db, run_id=run_id, token_id=TOKEN, idempotency_key="b1",
                 items=[
@@ -562,7 +568,8 @@ class StatusFinishTests(unittest.TestCase):
             page = ai_audit.get_audit_page(
                 db, run_id=run_id, token_id=TOKEN, cursor=0
             )
-            self.assertEqual(page["checked_so_far"], 2)
+            # Q82：checked_so_far 是确认制进度 —— 交付未确认前为 0。
+            self.assertEqual(page["checked_so_far"], 0)
             self.assertEqual(page["snapshot_question_count"], 2)
             done = ai_audit.finish_run(
                 db, run_id=run_id, token_id=TOKEN, cursor=page["next_cursor"]
@@ -570,8 +577,120 @@ class StatusFinishTests(unittest.TestCase):
             self.assertFalse(done["is_partial"])
             self.assertEqual(done["checked_count"], 2)
 
+    def test_redelivery_after_response_loss_is_idempotent(self) -> None:
+        """Q82：提交成功但响应丢失（客户端手里只剩已确认游标）时，
+        重传旧游标幂等重取**同一页**，进度不动 —— 不再 INVALID_CURSOR、
+        也不会从新游标续跑跳过该页。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=3)
+            run_id = run_id_of(db)
+            page1 = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0, limit=2
+            )
+            self.assertEqual([i["question_id"] for i in page1["items"]], [1, 2])
+            # —— 模拟 page1 响应在网络上丢失：客户端重传已知游标 0 ——
+            retry = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0, limit=2
+            )
+            self.assertTrue(retry["redelivered"])
+            self.assertEqual(retry["items"], page1["items"])
+            self.assertEqual(retry["next_cursor"], page1["next_cursor"])
+            self.assertEqual(retry["checked_so_far"], 0, "重取不推进进度")
+            # 重取之后正常确认 + 取下一页，链路继续。
+            page2 = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=page1["next_cursor"]
+            )
+            self.assertFalse(page2["redelivered"])
+            self.assertEqual([i["question_id"] for i in page2["items"]], [3])
+            status = ai_audit.audit_status(db, run_id=run_id, token_id=TOKEN)
+            self.assertEqual(status["checked_count"], 2, "只有确认过的页计入进度")
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN,
+                cursor=page2["next_cursor"], partial=True,
+            )
+            self.assertTrue(done["is_partial"])
+
+    def test_jump_ahead_still_rejected_under_confirm_cursor(self) -> None:
+        """Q82 之后跳页仍被拒：既不是已确认游标也不是已交付游标。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=3)
+            run_id = run_id_of(db)
+            page1 = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0, limit=1
+            )
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_audit.get_audit_page(
+                    db, run_id=run_id, token_id=TOKEN, cursor=3
+                )
+            self.assertEqual(ctx.exception.code, "INVALID_CURSOR")
+            self.assertEqual(page1["next_cursor"], 1)
+
+    def test_finish_replay_after_response_loss(self) -> None:
+        """Q82：finish 响应丢失后同游标重试幂等返回原终态（replayed=true），
+        与批次重放同一语义；换游标仍然 RUN_CLOSED。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=2)
+            run_id = run_id_of(db)
+            page = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0
+            )
+            first = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN, cursor=page["next_cursor"]
+            )
+            self.assertFalse(first["replayed"])
+            replay = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN, cursor=page["next_cursor"]
+            )
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(replay["status"], "completed")
+            self.assertEqual(replay["checked_count"], first["checked_count"])
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_audit.finish_run(
+                    db, run_id=run_id, token_id=TOKEN, cursor=0, partial=True
+                )
+            self.assertEqual(ctx.exception.code, "RUN_CLOSED")
+
+    def test_missing_questions_disclosed_not_silent(self) -> None:
+        """Q87：运行中删除/移库不静默缩小分母 —— 快照总数冻结，
+        消失的题目以 missing_question_count 单独披露，收尾按
+        现存未读数判完整性。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=3)
+            db.add(QuestionBank(id=2, name="别的库", sort_order=1, is_default=False))
+            db.commit()
+            run_id = run_id_of(db)
+            page = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0
+            )
+            self.assertEqual(page["snapshot_question_count"], 3)
+            # 运行中：1 题被删除、1 题被移出题库（都不再属于快照范围）。
+            db.get(Question, 2).bank_id = 2
+            db.delete(db.get(Question, 3))
+            db.commit()
+            status = ai_audit.audit_status(db, run_id=run_id, token_id=TOKEN)
+            self.assertEqual(
+                status["snapshot_question_count"], 3,
+                "分母冻结在启动时，不随删除/移库缩水",
+            )
+            self.assertEqual(status["missing_question_count"], 2)
+            self.assertEqual(
+                status["remaining_question_count"], 1,
+                "现存题目已交付但未确认，remaining 按确认点算（Q82）",
+            )
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN, cursor=page["next_cursor"]
+            )
+            self.assertFalse(done["is_partial"], "现存未读为 0 即完整，消失单独披露")
+            self.assertEqual(done["missing_question_count"], 2)
+            self.assertEqual(done["checked_count"], 1)
+
     def test_cursor_is_server_side_monotonic(self) -> None:
-        """Q77：倒退重读旧页、跳页直取未读位置都被拒。"""
+        """Q77/Q82：跳页直取未读位置被拒；传已确认游标且无未确认交付时
+        正常续读；倒退越过确认点（读已确认过的旧位置）被拒。"""
 
         with sqlite_session() as db:
             seed_ready(db, questions=3)
@@ -580,18 +699,31 @@ class StatusFinishTests(unittest.TestCase):
                 db, run_id=run_id, token_id=TOKEN, cursor=0, limit=1
             )
             self.assertEqual(page1["next_cursor"], 1)
-            for bad_cursor in (0, 3):
-                with self.subTest(cursor=bad_cursor):
-                    with self.assertRaises(ToolInputError) as ctx:
-                        ai_audit.get_audit_page(
-                            db, run_id=run_id, token_id=TOKEN, cursor=bad_cursor
-                        )
-                    self.assertEqual(ctx.exception.code, "INVALID_CURSOR")
-            # 下一页只能从服务端游标继续。
+            # 跳到未读过的位置：拒。
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_audit.get_audit_page(
+                    db, run_id=run_id, token_id=TOKEN, cursor=3
+                )
+            self.assertEqual(ctx.exception.code, "INVALID_CURSOR")
+            # 确认 page1（回传 next_cursor）+ 取下一页。
             page2 = ai_audit.get_audit_page(
                 db, run_id=run_id, token_id=TOKEN, cursor=page1["next_cursor"]
             )
             self.assertEqual([i["question_id"] for i in page2["items"]], [2, 3])
+            # page2 交付后，倒退回起点 0（既不是已确认边界 1 也不是已交付
+            # 边界 3）：拒；而重传 1 属于 page2 的"响应丢失重取"，是合法的。
+            with self.assertRaises(ToolInputError) as ctx2:
+                ai_audit.get_audit_page(
+                    db, run_id=run_id, token_id=TOKEN, cursor=0
+                )
+            self.assertEqual(ctx2.exception.code, "INVALID_CURSOR")
+            redelivered = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=page1["next_cursor"]
+            )
+            self.assertTrue(redelivered["redelivered"])
+            self.assertEqual(
+                [i["question_id"] for i in redelivered["items"]], [2, 3]
+            )
 
     def test_partial_must_be_strict_bool(self) -> None:
         """Q77：`bool("false")` 是 True —— 字符串/数字一律 INVALID_INPUT。"""
@@ -630,10 +762,12 @@ class StatusFinishTests(unittest.TestCase):
                 db, run_id=run_id, token_id=TOKEN, cursor=0, limit=1
             )
             self.assertEqual([i["question_id"] for i in page1["items"]], [1])
-            self.assertEqual(page1["checked_so_far"], 1)
+            # Q82：交付未确认前 checked 为 0；确认后再取下一页。
+            self.assertEqual(page1["checked_so_far"], 0)
             page2 = ai_audit.get_audit_page(
                 db, run_id=run_id, token_id=TOKEN, cursor=page1["next_cursor"]
             )
+            self.assertEqual(page2["checked_so_far"], 1)
             self.assertEqual([i["question_id"] for i in page2["items"]], [5])
             done = ai_audit.finish_run(
                 db, run_id=run_id, token_id=TOKEN, cursor=page2["next_cursor"]
@@ -897,6 +1031,63 @@ class AfterPayloadTests(unittest.TestCase):
             self.assertIn(
                 "AFTER_PREEXISTING_ISSUE", {w["code"] for w in result["warnings"]}
             )
+
+    def test_after_nested_structure_is_checked(self) -> None:
+        """Q85：顶层类型对但嵌套值错（对象选项值/混合类型标签）被拒，
+        合法的字符串选项值与字符串标签放行 —— validate 与 submit 同源。"""
+
+        with sqlite_session() as db:
+            seed_ready(db)
+            run_id = run_id_of(db)
+            for bad_after in (
+                {"options": {"A": {"nested": "x"}}},
+                {"options": {"A": ["列表选项"]}},
+                {"tags": [1, "x"]},
+                {"tags": ["力学", None]},
+            ):
+                with self.subTest(after=bad_after):
+                    result = ai_audit.validate_candidate(
+                        db, run_id=run_id, token_id=TOKEN, question_id=1,
+                        kind="format_fix",
+                        candidate={**fix_candidate(db, run_id), "after": bad_after},
+                        citations=[],
+                    )
+                    codes = {e["code"] for e in result["errors"]}
+                    self.assertIn("AFTER_FIELD_STRUCTURE_INVALID", codes)
+                    self.assertFalse(result["can_submit"])
+                    self.assertFalse(result["can_batch_accept"])
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="nested",
+                items=[
+                    {
+                        "idempotency_key": "n1", "question_id": 1,
+                        "kind": "format_fix",
+                        "candidate": {
+                            **fix_candidate(db, run_id),
+                            "after": {"options": {"A": {"nested": "x"}}},
+                        },
+                        "citations": [],
+                    }
+                ],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"],
+                "AFTER_FIELD_STRUCTURE_INVALID",
+            )
+            # 合法值放行：字符串选项值 + 字符串标签。
+            ok = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix",
+                candidate={
+                    **fix_candidate(db, run_id),
+                    "after": {"options": {"A": "F=ma", "B": "E=mc^2"},
+                              "tags": ["力学", "公式"]},
+                },
+                citations=[],
+            )
+            self.assertEqual(ok["errors"], [])
+            self.assertTrue(ok["can_submit"])
 
     def test_before_snapshot_is_server_built(self) -> None:
         """客户端伪造的 candidate.before 被忽略；落库的 before 快照

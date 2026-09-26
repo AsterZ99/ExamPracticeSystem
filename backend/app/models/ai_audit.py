@@ -109,8 +109,16 @@ class AiAuditRun(Base):
     #: 启动时的题目 ID 上界：分页边界稳定，后录入的题目不在本运行内。
     max_question_id = Column(Integer, nullable=False, default=0)
     page_size = Column(Integer, nullable=False, default=20)
-    #: 游标 = 已分页到的最后一个 question id（0 = 尚未开始）。
+    #: 游标 = 已交付到的最后一个 question id（0 = 尚未开始）。Q82 之后
+    #: 这是"已交付未确认"的边界：响应丢失时客户端凭已知游标可幂等重取。
     cursor_question_id = Column(Integer, nullable=False, default=0)
+    #: 已确认游标 = 服务端进度真正推进到的位置（Q82 确认制分页）。进度
+    #: （checked_count / finish 完整性）只在这个可恢复的确认点上推进 ——
+    #: 客户端回传上一页 next_cursor 即确认；重传已知旧游标则幂等重取同页。
+    confirmed_cursor_question_id = Column(Integer, nullable=False, default=0)
+    #: 启动时冻结的快照题目总数（Q87）：进度分母不随运行中的删除/移库
+    #: 缩水；消失的题目用 missing_question_count 单独披露。
+    snapshot_question_count = Column(Integer, nullable=False, default=0)
     is_partial = Column(Boolean, nullable=False, default=False)
     #: Agent 的最终汇总（finish_bank_audit 传入，服务端不信任也不清洗它）。
     summary = Column(JSON, nullable=True)

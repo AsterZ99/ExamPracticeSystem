@@ -117,9 +117,10 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     _tool_schema(
         "get_audit_page",
         "分页读取运行范围内的题目：内容、base hash 与确定性规则问题。"
-        "只能读取运行启动时范围内的题目。游标由服务端单调推进："
-        "首次读页传 0，之后必须使用上一页响应的 next_cursor，"
-        "倒退或跳页会被拒绝。",
+        "只能读取运行启动时范围内的题目。游标为确认制：首次读页传 0；"
+        "之后回传上一页的 next_cursor 表示已处理并索取下一页；响应丢失时"
+        "重传已知游标会幂等重取同一页（redelivered=true，进度不动）；"
+        "倒退越过确认点或跳页会被拒绝。",
         {
             "run_id": {"type": "integer"},
             "cursor": {"type": "integer", "minimum": 0},
@@ -197,9 +198,10 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     ),
     _tool_schema(
         "finish_bank_audit",
-        "收尾运行并返回服务端核对的最终统计。cursor 必须等于服务端"
-        "已分页到的游标（未读完全部快照题目时返回 AUDIT_INCOMPLETE，"
-        "除非显式 partial=true）；partial 必须是布尔值。",
+        "收尾运行并返回服务端核对的最终统计。cursor 接受已确认游标或"
+        "最后交付游标（自动确认最后一页）；快照内仍有未读题目时返回 "
+        "AUDIT_INCOMPLETE，除非显式 partial=true；运行已完成时同游标重试"
+        "幂等返回原终态（replayed=true）。partial 必须是布尔值。",
         {
             "run_id": {"type": "integer"},
             "cursor": {"type": "integer", "minimum": 0},

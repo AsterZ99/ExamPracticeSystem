@@ -537,7 +537,7 @@ MCP 的 `get_bank_ai_context` 必须返回：
 
 输入：`run_id`、cursor、limit。
 
-输出：题目 ID、当前题目内容、base hash、已有解析和确定性 rule issues。只能读取运行启动时范围内的题目。
+输出：题目 ID、当前题目内容、base hash、已有解析和确定性 rule issues。只能读取运行启动时范围内的题目。游标为**确认制**（2026-09-25 Q82）：首次传 0；回传上一页 `next_cursor` 表示已处理并索取下一页；响应丢失时重传已知游标幂等重取同一页（`redelivered=true`，进度不动）；倒退越过确认点或跳页拒绝。服务端进度（检查数）只在确认点推进。
 
 #### `search_bank_sources`
 
@@ -567,13 +567,13 @@ MCP 的 `get_bank_ai_context` 必须返回：
 
 输入：run ID。
 
-输出：游标、检查数、候选数、疑似问题数、证据不足数、跳过解析数和错误数。
+输出：游标与已确认游标、检查数、快照题目数（启动时冻结）、消失题目数与现存未读数、候选数、疑似问题数、证据不足数、跳过解析数和错误数。
 
 #### `finish_bank_audit`
 
-输入：run ID、最终游标和 Agent 汇总。
+输入：run ID、最终游标（已确认游标或最后交付游标，后者自动确认）和 Agent 汇总。
 
-输出：服务端核对后的最终统计。未遍历到题目 ID 上界时返回 `AUDIT_INCOMPLETE`，除非显式以 partial 状态结束。
+输出：服务端核对后的最终统计。快照内仍有未读的现存题目时返回 `AUDIT_INCOMPLETE`，除非显式以 partial 状态结束；运行完成后同游标重试幂等返回原终态（`replayed=true`）。
 
 ### 10.3 禁止工具
 
@@ -937,7 +937,7 @@ pnpm run type-check
 | 数据模型与接口契约 | **P1 已落地（资料库部分）** | 迁移 `031` 建出 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表；`032` 建出 `vector` 扩展（§14.2 要求迁移负责扩展）。§11.1 的资料库接口与 §11.2 的「AI 资料库」页面已实现；MCP 令牌与 AI 审核接口仍为规划 |
 | llama.cpp 与 pgvector | **P2 服务层已实现，等外部服务实测** | 迁移 `033` 建出 `embedding_profiles` / `chunk_embeddings`（`halfvec(2560)` + 余弦 HNSW；实测 `vector(2560)` 建不出 HNSW，`halfvec` 是硬约束）。embedding 客户端、维度探针、keyword/semantic/hybrid 检索、重建与原子切换均已实现并有自动化测试（台账 §3.13）。AC-AI-09～13 代码侧就绪；**AC-AI-09 未判通过**（缺 base URL 与**实测**维度），AC-AI-14 容量基线未执行 |
 | 资料库与文本抽取 | **P1 已实现；AC-AI-08 完整判定通过** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的既有测试记录见台账 §3.11；Q70/Q71 指定路径已整改并经第五轮复核；双 worker 全链路演练 14 项判定全 PASS（台账 §3.24/§3.26，两类冻结分支确定性取证；复评 Q72～Q74 已整改） |
-| MCP 服务 | **P3 只读面已实现；P4 审计运行与候选暂存已开工**（`/mcp` + 令牌 + 审计 + run 快照 + 暂存区），审核页面与正式引用属 P5 | Streamable HTTP（手写最小 JSON-RPC，零新依赖）、`mcp_access_tokens` / `mcp_audit_events`（迁移 `034`）、四个只读工具与五态上下文均实现并有自动化测试（台账 §3.14）。`MCP_ENABLED` 已接闸门（503 + `FEATURE_DISABLED`）。另有 **Agent 实测**（台账 §3.27）与**自由接入实测**（台账 §3.28）。P4：迁移 `037` 四张表、工具面 10 个、scope 层级与两层同源校验已提交；第七轮审计发现 Q75～Q79，**AC-AI-21～27 完整判定暂缓**（台账 §3.30） |
+| MCP 服务 | **P3 只读面已实现；P4 审计运行与候选暂存已开工**（`/mcp` + 令牌 + 审计 + run 快照 + 暂存区），审核页面与正式引用属 P5 | Streamable HTTP（手写最小 JSON-RPC，零新依赖）、`mcp_access_tokens` / `mcp_audit_events`（迁移 `034`）、四个只读工具与五态上下文均实现并有自动化测试（台账 §3.14）。`MCP_ENABLED` 已接闸门（503 + `FEATURE_DISABLED`）。另有 **Agent 实测**（台账 §3.27）与**自由接入实测**（台账 §3.28）。P4：迁移 `037` 四张表、工具面 10 个、scope 层级与两层同源校验已提交；第七轮整改有隔离 PG 用例；第八轮复核新增 Q82～Q87，**AC-AI-21～28 完整判定暂缓**（台账 §3.32） |
 | 管理员审核 | 资料库页面已实现，审核/MCP 页面未施工 | 计划独立资料库、MCP 访问和 AI 审核页面 |
 | 自动化及真实 Agent 验收 | 未施工 | 验收项 AC-AI-01～37 已定义 |
 
@@ -1004,13 +1004,20 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 
 > 2026-09-24 本轮施工复评：复核 `d75b9e3` 的演练脚本与成功归档，10 项实际路径 PASS 证据保留；新增 Q72～Q74，详见 [AiFoundationRoundAssessment.md](AiFoundationRoundAssessment.md)。AC-AI-03 的新入口隔离守卫待补，AC-AI-08 完整覆盖判定暂缓；生产开关保持关闭。
 
+> 2026-09-25 第八轮审计：Q75～Q81 整改复核新增 Q82～Q87；P4 整体判定暂缓，详见 [AiFoundationEighthAuditReport.md](AiFoundationEighthAuditReport.md)。
+
 > 2026-09-24 第七轮审计：Q72～Q74 的指定整改与 14 项演练证据维持关闭；P4 新增 Q75～Q79（PostgreSQL JSON 统计、快照检索、游标与计数、并发幂等、候选有效性），见 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md)。AC-AI-21～27 完整判定暂缓，生产开关保持关闭。
 
 ## 20. 变更记录
 
+### 2026-09-25
+
+- **第八轮审计**：复核 `ad2bf66` 的 Q75～Q81 整改与施工归档，报告见 [AiFoundationEighthAuditReport.md](AiFoundationEighthAuditReport.md)，新登记 Q82～Q87。Q75/Q76/Q78/Q79/Q80 的指定路径有代码与既有证据；Q77 的丢页续跑、Q81 的完整清理仍有缺口。Ruff 原始日志报 3 个 F401，与施工台账原“全绿”记录不符，已在台账 §3.31 更正。AC-AI-21～28 保留已测路径、整体判定暂缓，AC-AI-36 受 Q82 影响。生产三个 AI 开关保持 `false`；本轮未独立运行测试或连接数据库。
+- **第八轮整改（Q82～Q87 代码侧关闭）**：§10.2 游标改**确认制**——服务端进度只在确认点推进，响应丢失时旧游标幂等重取同一页（`redelivered=true`），finish 同游标重试幂等返回原终态（`replayed=true`）；§5.7 运行启动时**冻结**快照题目总数，删除/移库以 `missing_question_count` 单独披露、完整性按现存未读数判定；§10.2 统计在 PostgreSQL 上改单条聚合（`count(*) FILTER` + `jsonb @>`），不物化候选行；§5.8 候选 `after` 增加嵌套结构校验（options 键/值、tags 元素）；§5.9 实测 harness 令牌改 `mcp_live_` 前缀命名空间标记 + 候选链按引用依赖先清。迁移 `038` → **`039`**（`ai_audit_runs` 加 `confirmed_cursor_question_id` 与 `snapshot_question_count`，expand-only）。门禁与证据见台账 §3.33。
+
 ### 2026-09-24
 
-- **Q75～Q81 整改落地**（按第七轮审计 §4 指定顺序，台账 §3.31）：Q75 —— `_live_counts` 去掉对 `json` 列的 GROUP BY，改为服务层有界计数，`checked_count`/跳过解析数改为真实 COUNT（新增 `snapshot_question_count`）；Q76 —— `resolve_scope` 新增 `snapshot_strict`（快照即范围、候选与排名前生效、不回查实时绑定），search/read 对停用资料语义统一（已启动运行按快照可用、新运行两者 unavailable）；Q77 —— 游标服务端单调化（倒退/跳页/伪造 finish 一律 `INVALID_CURSOR`），完整性基于计数、`partial` 严格布尔；Q78 —— 批次/条目 flush 冲突纳入事务处理（条目 SAVEPOINT 化改报 duplicate），逐项结果持久化到 `ai_proposal_batches.item_results`（**迁移 `038`**）后原样重放，同键重放先于 `RUN_CLOSED`；Q79 —— `after` 白名单 + 应用到原题副本复检（新问题 error / 原有问题 warning），`before` 快照由服务端构造、客户端伪造值忽略；Q80 —— `docs/DEVELOPMENT.md` 补 P4 章节；Q81 —— 实测 harness 改 `purge_script_owned()` 定向清理 + 随机后缀题库，外部行不变有测试。**真库闭环复验**：`tests/ai/test_ai_mcp_audit_live.py` 6 项全绿（start→分页→search/read→validate→混合批次→status→finish→重放 + 双连接屏障并发幂等）。生产三个 AI 开关保持 `false`。
+- **Q75～Q81 整改落地**（按第七轮审计 §4 指定顺序，台账 §3.31）：Q75 —— `_live_counts` 去掉对 `json` 列的 GROUP BY，改为服务层计数，`checked_count`/跳过解析数改为真实 COUNT（新增 `snapshot_question_count`）；Q76 —— `resolve_scope` 新增 `snapshot_strict`（快照即范围、候选与排名前生效、不回查实时绑定），search/read 对停用资料语义统一（已启动运行按快照可用、新运行两者 unavailable）；Q77 —— 游标服务端单调化（倒退/跳页/伪造 finish 一律 `INVALID_CURSOR`），完整性基于计数、`partial` 严格布尔；Q78 —— 批次/条目 flush 冲突纳入事务处理（条目 SAVEPOINT 化改报 duplicate），逐项结果持久化到 `ai_proposal_batches.item_results`（**迁移 `038`**）后原样重放，同键重放先于 `RUN_CLOSED`；Q79 —— `after` 白名单 + 应用到原题副本复检（新问题 error / 原有问题 warning），`before` 快照由服务端构造、客户端伪造值忽略；Q80 —— `docs/DEVELOPMENT.md` 补 P4 章节；Q81 —— 实测 harness 改 `purge_script_owned()` 定向清理 + 随机后缀题库，外部行不变有测试。**真库闭环复验**：`tests/ai/test_ai_mcp_audit_live.py` 6 项全绿（start→分页→search/read→validate→混合批次→status→finish→重放 + 双连接屏障并发幂等）。生产三个 AI 开关保持 `false`。
 - **第七轮审计**：新增 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md)，登记 Q75～Q79；Q72～Q74 指定整改维持关闭。P4 的 26 项新增测试在 SQLite，既有真库用例未覆盖候选提交后的 status/finish 及双连接幂等；AC-AI-21～27 完整判定暂缓，AC-AI-28 的已实现部分待复验。本轮仅静态复核代码和施工归档，未独立重跑。工程文档的 P4 API/head 漂移已登记 Q80；MCP 演练的测试库全表清理已登记 Q81。生产三个 AI 开关保持 `false`。
 - **P4 开工：审计运行与候选提交**（迁移 `037`，台账 §3.29）：四张新表（runs/batches/items/citations，expand-only，引用对 chunk 用 RESTRICT）；工具面扩至 10 个——`start_bank_audit`（resume key 幂等 + 三重快照）/`get_audit_page`（稳定分页 + §9.1 确定性规则，围栏代码块不报）/`validate_question_candidate` + `submit_audit_proposals`（**两层同源校验**：无原文时 factual/answer/generate/revise 双层拒绝 `SOURCE_UNAVAILABLE_FOR_KIND`，引用类必须携带快照内 citation `SOURCE_CITATION_REQUIRED`；批次/条目**双幂等**唯一索引兜底）/`get_audit_status` + `finish_bank_audit`（服务端重算统计、未遍历到上界必须显式 partial）；`search_bank_sources`/`read_source_chunks` 按 §10.2 **收紧为 run 快照**（AC-AI-26 成为机制）；scope 层级 `proposals:write ⊃ questions:read ⊃ sources:read`（sources:read 钥匙提不了候选，AC-AI-20 机制基础）；run 属主校验（他人 run 一律 RUN_NOT_FOUND）；惰性过期（7 天无活动 → expired 只读保留）。AC-AI-21～27 自动化测试 SQLite + 真库双车道全绿（新增 26 项），**完整判定待下一轮审计复核**。生产三个 AI 开关保持 `false`。
 - **MCP 自由接入实测**（外部 Agent 场景，台账 §3.28）：独立子代理只获得端点+令牌+自然语言任务（不给工具名/参数/源码），自主完成 initialize → tools/list → resolve_bank → 五态上下文 → hybrid/keyword 检索 → 范围内 chunk 读取 → 报告产出，10 次 RPC 全闭环；试探未知工具得 -32601（负路径属实），审计 ok=6/denied=2 与客户端 trace 对账一致，引用 chunk 全部在绑定版本内、令牌零泄露。归档 `~/acceptance-archive/exam-system/2026-09-24-mcp-agent-free/`。观察记录给 P4：能力矩阵（5 项）与只读工具暴露（4 个）的差距在 `start_bank_audit` 等工具落地后闭合；hybrid 在 keyword 腿 0 命中时退化为纯语义且 `degraded=false`。生产三个 AI 开关保持 `false`。

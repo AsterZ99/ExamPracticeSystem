@@ -28,6 +28,8 @@
 >
 > **2026-09-24 第七轮 AI 审计**：复核 `0cf9c1c`，Q72～Q74 指定整改及 14 项演练证据维持；P4 新发现 Q75～Q79，另有工程文档漂移 Q80、MCP 演练数据隔离 Q81；完整验收暂缓，详见 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md)。施工归档的 pytest/迁移通过不等于 P4 候选写链在 PostgreSQL 已覆盖。生产三个 AI 开关保持关闭。
 
+> **2026-09-25 第八轮 AI 审计**：复核 `ad2bf66` 的 P4 整改，新增 Q82～Q87；原 Ruff 归档报 3 个 F401，AC-AI-21～28 整体判定继续暂缓。详见 [AiFoundationEighthAuditReport.md](AiFoundationEighthAuditReport.md)。生产三个 AI 开关保持关闭。
+
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
 - 撤回“Q41～Q44 已代码侧关闭、只剩 R10-S3”的判断：runner 默认在校验旧镜像后重新 build，构建结果不再比对 manifest image ID，任意目标机源码可被重标正确 commit 后进入 database phase。
@@ -235,6 +237,70 @@
 
 ## 新增待解决问题
 
+### 2026-09-25 AI P4 第八轮审计发现
+
+复核 `ad2bf66` 的 Q75～Q81 整改，详见 [AiFoundationEighthAuditReport.md](AiFoundationEighthAuditReport.md)。Q75/Q76/Q78/Q79/Q80 指定路径有实现与归档证据；Q77 的丢页恢复和 Q81 的完整清理尚未收口。Ruff 归档有 3 个 F401。本轮未独立运行测试或连接数据库。
+
+### Q82: 分页响应丢失后旧游标被拒且题目不可重取（P1）
+
+**现象**：`get_audit_page` 在返回题目之前提交新游标；响应丢失后以旧 cursor 重试得 `INVALID_CURSOR`，status 只给新 cursor，不提供丢失页。
+
+**诊断**：服务端把“已查询”当成“Agent 已收到并检查”；进度随游标前移，AC-AI-36 的续传会跳题。静态高置信度，未故障注入实测。
+
+**建议方案**：幂等重取相同页或增加独立确认检查点；补数据库提交成功但响应丢失后的真实 HTTP 续跑用例。
+
+**状态（2026-09-25）：代码侧关闭。** 游标改**确认制**：`ai_audit_runs` 新增 `confirmed_cursor_question_id`（迁移 `039`，旧行回填为原游标）。回传上一页 `next_cursor` = 确认已处理并交付下一页；响应丢失时重传旧游标（= 已确认边界）**幂等重取同一页**（按 `(confirmed, delivered]` 确定性 ID 区间重放，`redelivered=true`，进度不动）；倒退越过确认点/跳页仍 `INVALID_CURSOR`。`checked_count` 与 finish 完整性均基于已确认游标；finish 传最后交付游标自动确认，运行完成后同游标重试幂等返回原终态（`replayed=true`）。故障注入用例：SQLite `test_redelivery_after_response_loss_is_idempotent` / `test_finish_replay_after_response_loss`，真库 `test_ai_mcp_audit_live.py::test_redelivery_and_finish_replay_on_postgres`（重取同页 → status 续跑 → finish → 重放）。
+
+### Q83: Ruff 原始日志失败但施工台账称门禁全绿（P1）
+
+**现象**：`gate-ruff-compileall.log` 报 3 个 F401：新真库测试文件的两个 SQLAlchemy 导入与一个 guard 导入未使用；台账 §3.31 原记 Ruff 全绿。
+
+**诊断**：日志仅显示后续 compileall 的 `rc0`，不能证明 Ruff 成功；pytest/迁移通过记录可独立保留。
+
+**建议方案**：去掉未用导入，独立重跑 Ruff 并归档退出码；更正原台账结果，追加新日志，不覆盖原始证据。
+
+**状态（2026-09-25）：代码侧关闭。** 三个未用导入已删除；隔离环境重跑原命令 `ruff check app tests ../scripts`，**独立退出码 rc=0**（新日志 `~/acceptance-archive/exam-system/2026-09-25-ai-eighth-fix/gate-ruff.log`，与 compileall 分开归档）。第七轮原始失败日志保留在 `2026-09-24-ai-seventh-fix/gate-ruff-compileall.log` 未覆盖；台账 §3.31 的 Ruff 行已更正为"失败 + 修复记录"。
+
+### Q84: MCP 演练清理未覆盖同属主外部令牌和 P4 暂存外键（P2）
+
+**现象**：`purge_script_owned` 删除固定管理员用户名下全部令牌，且先删题目、未处理其 proposal。相同管理员的其他令牌会误删；已有候选时 `ai_proposal_items.question_id` 的 `RESTRICT` 会阻断清理。无候选时旧 run 也因 token/bank 被删而留无属主记录。
+
+**诊断**：用户名和题库名前缀不是单次脚本创建实体的精确 ID；现有测试只有不同管理员的外部数据，没有 run/proposal。外键阻断为静态推断，未独立真库复现。
+
+**建议方案**：记录脚本创建的 ID 或专属运行标记，按依赖顺序清理 run/候选/引用与题目；补同名管理员令牌、已有候选后重跑、旧 run 不残留的隔离库用例。Q81 的全表删除已消除，完整关闭暂缓。
+
+**状态（2026-09-25）：代码侧关闭。** 令牌清理改「属主 + 前缀标记」双条件：实测令牌由脚本自建、明文以 `mcp_live_` 开头（`TOKEN_OWNER_MARKER` 命名空间，正常签发渠道的随机前缀不会撞上），同名管理员的未标记令牌/审计不再被误删。候选链按引用依赖**先**清 citations → items → batches → runs 再删题目/绑定/题库（RESTRICT 外键不再阻断，旧 run 不残留）。用例：SQLite `test_purge_clears_proposal_chain_before_questions` + 同名管理员未标记令牌幸存断言；真库 `test_mcp_agent_live_seed.py::PurgeScriptOwnedPostgresTests`（RESTRICT 强制下的属主边界、已有候选后重跑清理、旧 run 不残留，幂等预清理可重复执行）。
+
+### Q85: 候选 after 的 options/tags 嵌套值未做结构校验（P2）
+
+**现象**：`after={"tags":[1,"x"]}` 或选项值为嵌套对象时，顶层类型检查可通过；规则层不查标签元素，选项值先转字符串。其余字段有效时候选可得到 `can_submit=true`、`can_batch_accept=true`。
+
+**诊断**：白名单只限定 dict/list 容器；正式读取 schema 使用 `list[str]` 标签，哈希函数会排序标签。P5 尚未实现，当前未写坏正式题目。
+
+**建议方案**：按题型校验 `options` 键/值与 `tags: list[str]`，validate/submit 共用；P5 接受前复核，补非法嵌套与合法结构用例。
+
+**状态（2026-09-25）：代码侧关闭。** `_validate_item` 在顶层白名单/类型检查后增加嵌套结构校验 `_after_structure_issues`（`AFTER_FIELD_STRUCTURE_INVALID`）：`options` 键须为非空字符串、值须为字符串，`tags` 元素须为字符串 —— validate 与 submit 共用同一入口。P5 接受前的复核属 P5 范围（实现时须再校验）。用例：`test_after_nested_structure_is_checked`（对象选项值/列表选项值/混合类型标签/None 标签全部拒绝 + 合法字符串选项与标签放行 + submit 层同样拒绝）。
+
+### Q86: P4 状态统计无界加载运行的全部候选（P2）
+
+**现象**：`_live_counts` 每次 status/finish 用 `.all()` 取回一个 run 的全部候选风险标记。单批有上限，批次数无上限。
+
+**诊断**：Q75 的 PostgreSQL JSON 分组错误已修复；服务层统计成本仍随累计候选线性增长。少量候选真库用例不能证明容量目标。
+
+**建议方案**：改为 PostgreSQL 可用的聚合或持久计数；在 AC-AI-14 容量基线中记录大量批次下的时延和内存。
+
+**状态（2026-09-25）：代码侧关闭（容量取证归 AC-AI-14）。** `_live_counts` 在 PostgreSQL 上改为**单条聚合 SQL**（`count(*) FILTER (WHERE kind=…)` + `risk_flags::jsonb @>` 包含判断），不再把该 run 的候选行物化进应用内存；SQLite 测试车道保留有界流式循环，两车道返回形状一致。真库证据：`test_ai_mcp_audit_live.py::test_aggregate_counts_many_batches_on_postgres`（4 批次 × 3 项累计 12 候选，status/finish 计数与逐行口径一致，含 0/1/双标记组合）。大量批次下的时延/内存基线仍按审计建议归入 AC-AI-14 容量取证（未执行项）。
+
+### Q87: 题目数量快照未持久化，运行中删题会缩小完整性分母（P2）
+
+**现象**：run 只存 `max_question_id`；`snapshot_question_count` 和 `checked_count` 按当前题目重新 COUNT。运行中删题/移库会改写总数与已查数，可在未读取该题时判完整。
+
+**诊断**：ID 上界只排除后来新增题目，不冻结启动时的题目成员/数量；现有用例只检验静态稀疏 ID。
+
+**建议方案**：持久化启动时总数/成员或记录运行中消失的题目；在 status/finish 披露变更，补并发删除/移库用例。
+
+**状态（2026-09-25）：代码侧关闭。** `start_run` 把快照题目总数**冻结**进 `ai_audit_runs.snapshot_question_count`（迁移 `039`，旧行按 `(bank_id, id <= max_question_id)` 回填 COUNT）；status/finish 的分母不再实时 COUNT，运行中删除/移库以 `missing_question_count = 快照总数 - 范围内存存题目数` 单独披露，finish 完整性改按「快照内尚未确认读取的**现存**题目数（`remaining_question_count`）」判定 —— 现存未读为 0 即完整，消失计数照报，不再静默缩小分母。用例：SQLite `test_missing_questions_disclosed_not_silent`（运行中删 1 题 + 移库 1 题 → 分母冻结、missing=2、finish 完整且披露）；真库 `test_deleted_question_disclosed_on_postgres`。
+
 ### 2026-09-24 AI P4 第七轮审计发现
 
 审计基线 `0cf9c1c`，完整证据与整改顺序见 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md)。Q72～Q74 的指定整改维持关闭；Q75～Q81 已按报告 §4 顺序完成代码侧整改（先 Q75/Q76 → 再 Q77～Q79 → 隔离 PG 真实闭环复验 → Q80/Q81），逐项证据见各条状态；AC-AI-21～28 的完整判定权在审计方。
@@ -247,7 +313,7 @@
 
 **建议方案**：改为不按 JSON 列分组的统计 SQL 或可比较的持久化结构；隔离 PostgreSQL 对 0/1/多种风险标记的候选实跑 status/finish 并核对计数。
 
-**状态（2026-09-24）：代码侧关闭。** `_live_counts()` 改为按行取回 `(kind, risk_flags)` 后在服务层有界计数，不再按 `json` 列 GROUP BY（SQLite 与 PG 同一条代码路径）；隔离 PG 上 0/1/多种风险标记组合的 status/finish 计数实跑核对（`test_ai_mcp_audit_live.py::test_risk_flag_counts_on_postgres`），全链闭环含混合批次统计。
+**状态（2026-09-24）：代码侧关闭。** `_live_counts()` 改为按行取回 `(kind, risk_flags)` 后在服务层计数，不再按 `json` 列 GROUP BY（SQLite 与 PG 同一条代码路径）；隔离 PG 上 0/1/多种风险标记组合的 status/finish 计数实跑核对（`test_ai_mcp_audit_live.py::test_risk_flag_counts_on_postgres`），全链闭环含混合批次统计。累计候选的无界物化另见 Q86。
 
 ### Q76: run 快照检索在排序后过滤且停用语义不一致（P1）
 
@@ -267,7 +333,7 @@
 
 **建议方案**：服务端维护单调游标与真实已遍历数量，finish 只认服务端分页记录；严格校验 partial 的布尔类型，使用题库快照真实题目数统计跳过解析。补稀疏 ID、未读页直接 finish、重复页和非法 partial 用例。
 
-**状态（2026-09-24）：代码侧关闭。** `get_audit_page` 的 cursor 必须等于服务端单调游标（倒退/跳页 `INVALID_CURSOR`）；`finish_run` 只接受与服务端一致的游标、完整性判定基于 `checked_count` vs `snapshot_question_count`（真实 COUNT）、`partial` 严格布尔校验；无原文跳过数与已读数均基于快照题目计数。补未读页 finish、重读旧页、稀疏 ID（含另一题库占位更高 ID）、非法 partial 四组用例，并在隔离 PG 复验。
+**状态（2026-09-24）：代码侧关闭。** `get_audit_page` 的 cursor 必须等于服务端单调游标（倒退/跳页 `INVALID_CURSOR`）；`finish_run` 只接受与服务端一致的游标、完整性判定基于 `checked_count` vs `snapshot_question_count`（真实 COUNT）、`partial` 严格布尔校验；无原文跳过数与已读数均基于快照题目计数。补未读页 finish、重读旧页、稀疏 ID（含另一题库占位更高 ID）、非法 partial 四组用例，并在隔离 PG 复验。响应丢失后的续跑和题目数量快照漂移另见 Q82/Q87。
 
 ### Q78: 候选提交并发幂等未覆盖 flush 冲突且重放丢逐项结果（P1）
 
@@ -287,7 +353,7 @@
 
 **建议方案**：定义可修改字段白名单与题型结构，组合 after 后运行确定性校验；before 快照由服务端生成。补空题干、非法答案、未知字段和伪造 before 的 validate/submit 双层用例，P5 不直接信任现有 `can_batch_accept`。
 
-**状态（2026-09-24）：代码侧关闭。** `candidate.after` 白名单（`content/options/answer/explanation/tags`）+ 逐字段类型检查（`AFTER_UNKNOWN_FIELD` / `AFTER_FIELD_TYPE_INVALID`）；after 应用到原题副本后复检确定性规则 —— 引入新问题为 error（`AFTER_RULE_VIOLATION`），未修掉的原有问题降为 `AFTER_PREEXISTING_ISSUE` 警告；`candidate.before` 由服务端从当前题目构造（含当前基线哈希），客户端伪造值被忽略。空题干/答案不在选项/未知字段/伪造 before 的 validate/submit 双层用例已补。
+**状态（2026-09-24）：代码侧关闭。** `candidate.after` 白名单（`content/options/answer/explanation/tags`）+ 逐字段类型检查（`AFTER_UNKNOWN_FIELD` / `AFTER_FIELD_TYPE_INVALID`）；after 应用到原题副本后复检确定性规则 —— 引入新问题为 error（`AFTER_RULE_VIOLATION`），未修掉的原有问题降为 `AFTER_PREEXISTING_ISSUE` 警告；`candidate.before` 由服务端从当前题目构造（含当前基线哈希），客户端伪造值被忽略。空题干/答案不在选项/未知字段/伪造 before 的 validate/submit 双层用例已补。嵌套结构校验缺口另见 Q85。
 
 ### Q80: P4 API 与迁移变更未同步工程文档（P2）
 
@@ -307,7 +373,7 @@
 
 **建议方案**：运行前要求专用空库或专用 namespace，并在脚本层强制检测；更稳妥的是只清理本次脚本创建的 token、audit、题库绑定等实体，不使用全表删除。增加“预置外部令牌与审计行后运行，外部行不变”的隔离库用例。
 
-**状态（2026-09-24）：代码侧关闭。** `seed()` 改为 `purge_script_owned()` 定向清理：只删 harness 管理员用户名（`mcp-agent-live-admin`）名下的令牌及其前缀对应的审计事件、名称命中前缀的实测题库及其题目/绑定；每轮创建带随机后缀的新题库，不再全表删除、不再覆盖固定 ID 题库。「预置外部令牌/审计/题库后清理，外部行不变」用例落在 `tests/ai/test_mcp_agent_live_seed.py`（含无脚本数据时的空操作用例）。
+**状态（2026-09-24）：代码侧关闭。** `seed()` 改为 `purge_script_owned()` 定向清理：只删 harness 管理员用户名（`mcp-agent-live-admin`）名下的令牌及其前缀对应的审计事件、名称命中前缀的实测题库及其题目/绑定；每轮创建带随机后缀的新题库，不再全表删除、不再覆盖固定 ID 题库。「预置外部令牌/审计/题库后清理，外部行不变」用例落在 `tests/ai/test_mcp_agent_live_seed.py`（含无脚本数据时的空操作用例）。同名属主与 P4 暂存外键缺口另见 Q84。
 
 ### 2026-09-24 AI 双 worker 演练复评发现
 
