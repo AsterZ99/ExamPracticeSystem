@@ -30,6 +30,8 @@
 
 > **2026-09-25 第八轮 AI 审计**：复核 `ad2bf66` 的 P4 整改，新增 Q82～Q87；原 Ruff 归档报 3 个 F401，AC-AI-21～28 整体判定继续暂缓。详见 [AiFoundationEighthAuditReport.md](AiFoundationEighthAuditReport.md)。生产三个 AI 开关保持关闭。
 
+> **2026-09-26 第九轮 AI 审计**：复核 `23a4801` 的 Q82～Q87 整改，新增 Q88～Q92；P4 整体及真实 Agent 续跑判定暂缓。详见 [AiFoundationNinthAuditReport.md](AiFoundationNinthAuditReport.md)。生产 AI 开关保持关闭。
+
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
 - 撤回“Q41～Q44 已代码侧关闭、只剩 R10-S3”的判断：runner 默认在校验旧镜像后重新 build，构建结果不再比对 manifest image ID，任意目标机源码可被重标正确 commit 后进入 database phase。
@@ -237,6 +239,62 @@
 
 ## 新增待解决问题
 
+### 2026-09-26 AI P4 第九轮审计发现
+
+复核 `23a4801` 的 Q82～Q87 整改，详见 [AiFoundationNinthAuditReport.md](AiFoundationNinthAuditReport.md)。指定修复及归档门禁有对应实现/日志；新增 Q88～Q92。AC-AI-21～28 整体判定与 AC-AI-36 真实续跑验收仍暂缓。本轮未独立运行测试或连接数据库。
+
+**整改（2026-09-26 施工方）**：Q88～Q92 已全部代码侧关闭（迁移 `040` 成员快照；终态门控、并发行锁、失败事务回滚、真实 HTTP 断线续跑取证，见下各条状态）。门禁归档 `~/acceptance-archive/exam-system/2026-09-26-ai-ninth-fix/`：ruff/compileall rc0、pytest 默认 **666 passed / 104 skipped / 185 subtests**、注入隔离库 **747 passed / 23 skipped / 222 subtests**、unittest **OK (skipped=102)**、迁移演练 **DRILL PASSED（head 040）**、迁移车道 4 passed、全链路演练 rc0、MCP harness **22 项 PASS**（含 T11 真实 HTTP 断线续跑）。AC 判定权在审计方：P4 整体判定、AC-AI-36 真实 Agent 续跑与 Q86 容量基线（归 AC-AI-14）仍待审计方复验。
+
+### Q88: 已完成或过期的 run 仍可取页并改写游标（P1）
+
+**现象**：`get_audit_page` 没有 run.status 门控；completed/expired run 仍可取页并更新交付/确认游标和活动时间。部分收尾后继续取页还可能破坏 finish 同游标重放条件。
+
+**诊断**：`_own_run` 只校验属主并执行惰性过期；取页直接进入游标分支和 `db.commit()`。现有用例没有终态后取页的负向断言。静态高置信度，未独立复现。
+
+**建议方案**：取页只接受 running；completed/expired 只读保留 status/既有结果，不能推进状态。补部分收尾、过期后取页及重放稳定性用例。
+
+**状态（2026-09-26）：代码侧关闭。** `get_audit_page` 开头强制 `run.status == "running"` 门控：completed/expired（含惰性过期转出的 expired）取页一律 `RUN_CLOSED`，结束的运行经 get_audit_status 只读查看进度与统计，不再交付题目、推进游标或刷新活动时间。用例：SQLite `test_terminal_run_page_gated_and_finish_replay_stable`（部分收尾后取页 RUN_CLOSED、两游标与 status 不变、同游标 finish 重放 `replayed=true`）、`test_expired_run_page_gated`（超期转 expired 后取页 RUN_CLOSED）；原 `test_closed_run_stays_readable_without_rewind` 的期望由 INVALID_CURSOR 改为 RUN_CLOSED。
+
+### Q89: 同一 run 并发取页可互相覆盖交付游标（P1）
+
+**现象**：两个会话同时从 cursor=0 分别以 limit=1/2 取页，可各自返回不同 next_cursor；最后提交者覆盖交付游标，另一客户端回传已收到的 next_cursor 会得 INVALID_CURSOR。
+
+**诊断**：`_own_run` 普通读取，`get_audit_page` 判读状态后无条件写回，没有 run 行锁或条件更新。当前真库 Q82 用例仅顺序重试，无同 run 双连接并发。静态高置信度，未独立并发复现。
+
+**建议方案**：同一事务锁住 run 或用版本比较交换；并发相同 cursor 应返回同一页或可恢复结果。补不同 limit、乱序应答和超时重试的双连接用例。
+
+**状态（2026-09-26）：代码侧关闭。** `get_audit_page` 在游标判定前对 run 行 `SELECT … FOR UPDATE` 并 `db.refresh`（SQLite 车道忽略 FOR UPDATE，行为退化为顺序执行、语义不变）：后到者在锁上等待，读到的 confirmed/delivered 已包含先到者的交付，未确认页的幂等重取语义保证**任一成功响应的 cursor 都不失效**。用例：真库 `test_concurrent_page_fetch_same_cursor_on_postgres`（双连接 Barrier 同 cursor=0、不同 limit=1/2 → 同一已交付页、其一 redelivered=true、next_cursor 一致；回传后按剩余成员推进直至空页，全程无 INVALID_CURSOR；断言以实际交付页为基准、不依赖线程调度顺序）。
+
+### Q90: 收尾失败后的游标变更会随 MCP 审计提交（P2）
+
+**现象**：`finish_run` 在检测未读题目前已改写两个游标，随后抛 `AUDIT_INCOMPLETE`；MCP 分发层捕获业务错误后写审计并 `db.commit()`，可能把失败收尾的状态改动一并持久化。
+
+**诊断**：完整性检查晚于 run 字段赋值；工具错误路径没有回滚，`record_audit` 使用同一 Session 提交。静态高置信度，未独立连库复现。
+
+**建议方案**：先完成只读校验再改状态，或业务错误后回滚再写审计；补真实 MCP 请求错误前后游标及 status 不变的断言。
+
+**状态（2026-09-26）：代码侧关闭。** 双保险：① `finish_run` 重排为「先 prospective 只读校验（完整性判定发生在会话尚无任何 run 变更时）、后赋值游标并 completed」；② MCP 分发层 `except ToolInputError` 分支在写审计前 `db.rollback()`，失败工具留下的状态改动不再被审计提交夹带落库。用例：SQLite `test_failed_finish_keeps_cursors_unchanged`（AUDIT_INCOMPLETE 后 `db.expire_all()` 验证两游标与 status 不变）；真库 `test_incomplete_finish_via_mcp_keeps_cursors_on_postgres`（经 `_handle_payload` 请求入口断言 isError 信封 `error.code=AUDIT_INCOMPLETE`，全新 Session 核对 confirmed=0、delivered=首页 next_cursor、status=running）。
+
+### Q91: 冻结题目总数但未冻结成员，移入低 ID 题可进入旧 run（P2）
+
+**现象**：run 只存最大 ID 与启动时 COUNT。运行中把别库的低 ID 题移入本库，旧 run 会分页到新成员；已查数可超过冻结总数，`missing_question_count` 的 `max(0, ...)` 掩盖变化。
+
+**诊断**：分页、进度与完整性仍按当前 `bank_id` + ID 上界过滤，数量快照不能识别成员交换。Q87 用例仅覆盖删除/移出，不覆盖移入。
+
+**建议方案**：明确题目成员的快照语义；持久化成员或归属版本并据此分页/统计。补低 ID 移入、移出与移入同时发生、总数不变但成员替换用例。
+
+**状态（2026-09-26）：代码侧关闭。** 新增**成员快照**：迁移 `040` 建 `ai_audit_run_questions`（`(run_id, question_id)` 复合 PK；question_id 无题目外键——删除/移库后成员行保留供 missing 披露；随 run CASCADE 删除），`start_run` 以 `INSERT … SELECT` 一次性冻结启动时成员（旧行回填）；取页、`checked_count` 与 `_live_counts` 全部改按「成员快照 ∩ 现存题目」查询——移入者（无论 ID 高低）不在成员内，永远进不了旧 run。用例：SQLite `test_move_in_low_id_never_enters_run`、`test_move_out_and_move_in_together`（移出+移入同时发生：missing=1、remaining=1、checked=1）；真库 `test_membership_freezes_scope_on_postgres`（成员 93001 移出 + 别库 93999 移入 → 重取页只显 93005、missing=1、remaining=1、finish 完整且 checked=1）。
+
+### Q92: Q82 丢包用例未经过真实 HTTP 传输（P2）
+
+**现象**：`test_redelivery_and_finish_replay_on_postgres` 通过同进程 `_handle_payload` 直接调用并忽略第一次返回，随后顺序重调；真实 HTTP harness 16 项没有取页丢包/续跑。
+
+**诊断**：现有用例证明协议/数据库层可按旧 cursor 重取，但没有连接断开、客户端重连和真实 Agent 恢复证据。第八轮审计要求的真实 HTTP 故障注入尚未满足。
+
+**建议方案**：在隔离 PostgreSQL + 回环 uvicorn 下做提交后断线、重连、status 与旧 cursor 重取的端到端演练，归档请求/审计/题目 ID 集合；AC-AI-36 另需真实 Agent 续跑。
+
+**状态（2026-09-26）：代码侧关闭（真实 Agent 续跑仍待 AC-AI-36 验收）。** `scripts/mcp_agent_live_test.py` 新增 `phase_audit_resume`（T11a～T11f）：回环 uvicorn + 隔离 PostgreSQL 上，`_send_and_drop` 以原始 socket 发送 get_audit_page 后**不读响应即断开**（发送后短暂等待，确保服务端读完请求体并提交——立即关闭会让 uvicorn 在读 body 阶段撞 ClientDisconnect、工具从未执行，注入失真）；随后新连接按 status 轮询确认点前移 → 旧 cursor 幂等重取丢失页（`redelivered=true`）→ 确认后取空页 → finish completed 且 checked=交付题目数；各步 cursor 与最终题目 ID 集合写入报告 JSON `audit_resume` 证据。harness 配套升级：seed 改双令牌（`sources:read` 供 T6/T7 资料检索、`proposals:write` 供审计链——取页要求 ≥ questions:read，单一令牌会被 SCOPE_NOT_ALLOWED 拒绝）；工具级错误负载直接打到 stdout 便于取证排障。实测 22 项全 PASS（含 T11 六步断线续跑）。
+
 ### 2026-09-25 AI P4 第八轮审计发现
 
 复核 `ad2bf66` 的 Q75～Q81 整改，详见 [AiFoundationEighthAuditReport.md](AiFoundationEighthAuditReport.md)。Q75/Q76/Q78/Q79/Q80 指定路径有实现与归档证据；Q77 的丢页恢复和 Q81 的完整清理尚未收口。Ruff 归档有 3 个 F401。本轮未独立运行测试或连接数据库。
@@ -249,7 +307,7 @@
 
 **建议方案**：幂等重取相同页或增加独立确认检查点；补数据库提交成功但响应丢失后的真实 HTTP 续跑用例。
 
-**状态（2026-09-25）：代码侧关闭。** 游标改**确认制**：`ai_audit_runs` 新增 `confirmed_cursor_question_id`（迁移 `039`，旧行回填为原游标）。回传上一页 `next_cursor` = 确认已处理并交付下一页；响应丢失时重传旧游标（= 已确认边界）**幂等重取同一页**（按 `(confirmed, delivered]` 确定性 ID 区间重放，`redelivered=true`，进度不动）；倒退越过确认点/跳页仍 `INVALID_CURSOR`。`checked_count` 与 finish 完整性均基于已确认游标；finish 传最后交付游标自动确认，运行完成后同游标重试幂等返回原终态（`replayed=true`）。故障注入用例：SQLite `test_redelivery_after_response_loss_is_idempotent` / `test_finish_replay_after_response_loss`，真库 `test_ai_mcp_audit_live.py::test_redelivery_and_finish_replay_on_postgres`（重取同页 → status 续跑 → finish → 重放）。
+**状态（2026-09-25）：代码侧关闭。** 游标改**确认制**：`ai_audit_runs` 新增 `confirmed_cursor_question_id`（迁移 `039`，旧行回填为原游标）。回传上一页 `next_cursor` = 确认已处理并交付下一页；响应丢失时重传旧游标（= 已确认边界）**幂等重取同一页**（按 `(confirmed, delivered]` 确定性 ID 区间重放，`redelivered=true`，进度不动）；倒退越过确认点/跳页仍 `INVALID_CURSOR`。`checked_count` 与 finish 完整性均基于已确认游标；finish 传最后交付游标自动确认，运行完成后同游标重试幂等返回原终态（`replayed=true`）。故障注入用例：SQLite `test_redelivery_after_response_loss_is_idempotent` / `test_finish_replay_after_response_loss`，真库 `test_ai_mcp_audit_live.py::test_redelivery_and_finish_replay_on_postgres`（重取同页 → status 续跑 → finish → 重放）。终态/并发/失败事务及真实 HTTP 取证边界另见 Q88～Q90、Q92。
 
 ### Q83: Ruff 原始日志失败但施工台账称门禁全绿（P1）
 
@@ -299,7 +357,7 @@
 
 **建议方案**：持久化启动时总数/成员或记录运行中消失的题目；在 status/finish 披露变更，补并发删除/移库用例。
 
-**状态（2026-09-25）：代码侧关闭。** `start_run` 把快照题目总数**冻结**进 `ai_audit_runs.snapshot_question_count`（迁移 `039`，旧行按 `(bank_id, id <= max_question_id)` 回填 COUNT）；status/finish 的分母不再实时 COUNT，运行中删除/移库以 `missing_question_count = 快照总数 - 范围内存存题目数` 单独披露，finish 完整性改按「快照内尚未确认读取的**现存**题目数（`remaining_question_count`）」判定 —— 现存未读为 0 即完整，消失计数照报，不再静默缩小分母。用例：SQLite `test_missing_questions_disclosed_not_silent`（运行中删 1 题 + 移库 1 题 → 分母冻结、missing=2、finish 完整且披露）；真库 `test_deleted_question_disclosed_on_postgres`。
+**状态（2026-09-25）：代码侧关闭。** `start_run` 把快照题目总数**冻结**进 `ai_audit_runs.snapshot_question_count`（迁移 `039`，旧行按 `(bank_id, id <= max_question_id)` 回填 COUNT）；status/finish 的分母不再实时 COUNT，运行中删除/移库以 `missing_question_count = 快照总数 - 范围内存存题目数` 单独披露，finish 完整性改按「快照内尚未确认读取的**现存**题目数（`remaining_question_count`）」判定 —— 现存未读为 0 即完整，消失计数照报，不再静默缩小分母。用例：SQLite `test_missing_questions_disclosed_not_silent`（运行中删 1 题 + 移库 1 题 → 分母冻结、missing=2、finish 完整且披露）；真库 `test_deleted_question_disclosed_on_postgres`。题目成员未冻结的移入边界另见 Q91。
 
 ### 2026-09-24 AI P4 第七轮审计发现
 

@@ -34,6 +34,7 @@
 
 from __future__ import annotations
 
+import socket
 import argparse
 import hashlib
 import json
@@ -267,12 +268,18 @@ class AgentLiveTest:
         self.stub = StubEmbeddingServer()
         self.tmp = Path(tempfile.mkdtemp(prefix="mcp-agent-live-"))
         self.token = ""
+        # Q92 断线续跑阶段专用令牌：get_audit_page/submit/finish 要求
+        # ≥ questions:read（提交/收尾实际要求 proposals:write），而
+        # T6/T7 的资料检索令牌只有 sources:read，调取页会被
+        # SCOPE_NOT_ALLOWED 拒绝 —— 两枚令牌各司其职。
+        self.audit_token = ""
         self.run_id: int | None = None
         self.bank_id = 0
         self.bank_name = ""
         self.bound_version_id = 0
         self.bound_chunk_ids: list[int] = []
         self.out_of_scope_chunk_id = 0
+        self.audit_resume_evidence: dict = {"steps": []}
 
     def check(self, name: str, ok: bool, detail: str = "") -> bool:
         self.results.append((name, ok, detail))
@@ -354,6 +361,8 @@ class AgentLiveTest:
             db.add(bank)
             db.flush()
             self.bank_id = int(bank.id)
+            # Q92：种子题库放**两道**题 —— 断线续跑阶段需要"第一页已确认、
+            # 第二页响应丢失"的真实两页时序。
             db.add(
                 Question(
                     bank_id=self.bank_id,
@@ -361,6 +370,14 @@ class AgentLiveTest:
                     content="牛顿第二定律的公式是什么？（MCP 实测占位题）",
                     options={"A": "F=ma", "B": "E=mc^2"},
                     answer="A",
+                )
+            )
+            db.add(
+                Question(
+                    bank_id=self.bank_id,
+                    type="judge",
+                    content="光在真空中的速度约为每秒 30 万公里。（MCP 实测占位题）",
+                    answer="对",
                 )
             )
             from app.models.bank_source_version import BankSourceVersion
@@ -392,10 +409,24 @@ class AgentLiveTest:
             )
             db.commit()
             self.token = plaintext
+
+            plaintext_audit = TOKEN_OWNER_MARKER + uuid.uuid4().hex
+            db.add(
+                McpAccessToken(
+                    token_prefix=plaintext_audit[:12],
+                    token_hash=hash_token(plaintext_audit),
+                    owner_admin_id=ADMIN_ID,
+                    scope="proposals:write",
+                    expires_at=None,
+                )
+            )
+            db.commit()
+            self.audit_token = plaintext_audit
         print(
             f"    种子完成：题库 {self.bank_id}（{bank_name}）绑定版本 "
             f"{self.bound_version_id}（chunks 示例 {self.bound_chunk_ids[:2]}…）；"
-            "令牌已签发（scope=sources:read）；历史自有数据已定向清理",
+            "令牌已签发（scope=sources:read + proposals:write 各一枚）；"
+            "历史自有数据已定向清理",
             flush=True,
         )
         return True
@@ -723,6 +754,167 @@ class AgentLiveTest:
         )
 
     # -- 主流程 ------------------------------------------------------------
+    # -- Q92：真实 HTTP 断线续跑 --------------------------------------------
+    def _send_and_drop(self, port: int, body: dict, token: str | None = None) -> None:
+        """原始 socket 发送 JSON-RPC 请求后**不读响应立即断开** ——
+        模拟「服务端已提交、客户端未收到响应」的真实传输层丢包。"""
+
+        payload = json.dumps(body).encode()
+        request = (
+            f"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Authorization: Bearer {token or self.token}\r\n"
+            "Content-Type: application/json\r\n"
+            "Accept: application/json\r\n"
+            f"Content-Length: {len(payload)}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode() + payload
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(request)
+            # 发送后短暂等待：让服务端读完请求体、执行工具并提交。
+            # 立即关闭会让 uvicorn 在读 body 阶段就撞 ClientDisconnect
+            #（工具从未执行，「服务端已提交」的前提不成立，注入失真）。
+            # 等待期间客户端不读响应 —— 这正是要模拟的「响应丢失」。
+            time.sleep(0.5)
+        # 传出函数即关闭连接：响应（如果有）永远不会被客户端读到。
+
+    def _tool_payload(
+        self, port: int, name: str, arguments: dict, request_id: int,
+        token: str | None = None,
+    ) -> dict:
+        """正常 JSON-RPC 请求（每次新连接），返回结构化载荷。"""
+
+        status, body = post_json(
+            f"http://127.0.0.1:{port}/mcp",
+            rpc("tools/call", {"name": name, "arguments": arguments}, request_id),
+            token=token or self.token,
+        )
+        payload = (((body or {}).get("result", {}) or {}).get("content", [{}])[0].get("text"))
+        parsed = json.loads(payload) if isinstance(payload, str) else {}
+        if parsed.get("isError") or parsed.get("error"):
+            # 工具级失败（含业务错误）直接打到 stdout，方便断线/取证阶段排障。
+            print(
+                f"    [tool-error] id={request_id} {name} http={status} "
+                f"payload={json.dumps(parsed, ensure_ascii=False)}",
+                flush=True,
+            )
+        return parsed
+
+    def phase_audit_resume(self, port: int) -> None:
+        """Q92 / AC-AI-36：对 get_audit_page 注入「服务端提交、客户端
+        未收到响应」的真实断线，然后用**新连接**按 status 与旧 cursor
+        重取同一页、继续确认并收尾。证据（各步 cursor 与最终题目 ID
+        集合）写入结果，供 AC-AI-36 的传输层取证。"""
+
+        print("== Q92：get_audit_page 真实 HTTP 断线与续跑 ==", flush=True)
+        evidence: dict = {"steps": []}
+        out = self._tool_payload(
+            port, "start_bank_audit",
+            {"bank_id": self.bank_id, "resume_key": "harness-resume"}, 40,
+            token=self.audit_token,
+        )
+        run_id = out.get("run_id")
+        self.check(
+            "T11a start_bank_audit（断线续跑用运行）",
+            isinstance(run_id, int),
+            f"run_id={run_id}",
+        )
+
+        page1 = self._tool_payload(
+            port, "get_audit_page", {"run_id": run_id, "cursor": 0, "limit": 1}, 41,
+            token=self.audit_token,
+        )
+        page1_ids = [i["question_id"] for i in page1.get("items", [])]
+        known_cursor = page1.get("next_cursor")
+        evidence["steps"].append(
+            {"step": "page1_received", "cursor": 0, "next_cursor": known_cursor,
+             "question_ids": page1_ids}
+        )
+        self.check(
+            "T11b 第一页正常收到（limit=1）",
+            len(page1_ids) == 1 and known_cursor is not None,
+            f"ids={page1_ids} next_cursor={known_cursor}",
+        )
+
+        # —— 断线：这一页的响应客户端永远收不到 ——
+        self._send_and_drop(
+            port,
+            rpc(
+                "tools/call",
+                {"name": "get_audit_page",
+                 "arguments": {"run_id": run_id, "cursor": known_cursor}},
+                42,
+            ),
+            token=self.audit_token,
+        )
+        # 新连接按 status 轮询：等服务端提交完成的证据（confirmed 前移）。
+        confirmed_seen = None
+        for _ in range(25):
+            status_payload = self._tool_payload(
+                port, "get_audit_status", {"run_id": run_id}, 43,
+                token=self.audit_token,
+            )
+            confirmed_seen = status_payload.get("confirmed_cursor")
+            if confirmed_seen == known_cursor:
+                break
+            time.sleep(0.2)
+        evidence["steps"].append(
+            {"step": "response_lost_server_committed",
+             "client_cursor": known_cursor, "server_confirmed": confirmed_seen}
+        )
+        self.check(
+            "T11c 断线请求在服务端提交成功（status 显示确认点前移）",
+            confirmed_seen == known_cursor,
+            f"client_cursor={known_cursor} server_confirmed={confirmed_seen}",
+        )
+
+        retry = self._tool_payload(
+            port, "get_audit_page", {"run_id": run_id, "cursor": known_cursor}, 44,
+            token=self.audit_token,
+        )
+        retry_ids = [i["question_id"] for i in retry.get("items", [])]
+        evidence["steps"].append(
+            {"step": "redelivered_after_loss", "cursor": known_cursor,
+             "redelivered": retry.get("redelivered"), "question_ids": retry_ids}
+        )
+        self.check(
+            "T11d 旧 cursor（新连接）幂等重取丢失页",
+            retry.get("redelivered") is True and len(retry_ids) == 1,
+            f"redelivered={retry.get('redelivered')} ids={retry_ids}",
+        )
+
+        page3 = self._tool_payload(
+            port, "get_audit_page",
+            {"run_id": run_id, "cursor": retry.get("next_cursor")}, 45,
+            token=self.audit_token,
+        )
+        self.check(
+            "T11e 确认重取页后取到空页（读完全部成员）",
+            page3.get("items") == [] and page3.get("next_cursor") is None,
+            f"items={page3.get('items')} next_cursor={page3.get('next_cursor')}",
+        )
+
+        final_cursor = page3.get("confirmed_cursor")
+        done = self._tool_payload(
+            port, "finish_bank_audit",
+            {"run_id": run_id, "cursor": final_cursor}, 46,
+            token=self.audit_token,
+        )
+        delivered_ids = sorted(page1_ids + retry_ids)
+        evidence["steps"].append(
+            {"step": "finished", "final_cursor": final_cursor,
+             "delivered_question_ids": delivered_ids,
+             "status": done.get("status"), "checked_count": done.get("checked_count")}
+        )
+        self.check(
+            "T11f 收尾完成且最终题目 ID 集合完整",
+            done.get("status") == "completed"
+            and done.get("checked_count") == len(delivered_ids)
+            and done.get("is_partial") is False,
+            f"status={done.get('status')} checked={done.get('checked_count')} "
+            f"ids={delivered_ids}",
+        )
+        self.audit_resume_evidence = evidence
+
     def run(self) -> int:
         self.stub.start()
         aborted = False
@@ -732,6 +924,7 @@ class AgentLiveTest:
                 self.start_uvicorn(self.base_port + 1, mcp_enabled=False, name="disabled")
                 self.phase_positive(self.base_port)
                 self.phase_negative(self.base_port, self.base_port + 1)
+                self.phase_audit_resume(self.base_port)
             else:
                 aborted = True  # seed 失败（如演练产物缺失）必须判 FAIL，不得走成功分支
         except BaseException:  # noqa: BLE001 - 演练顶层兜底
@@ -764,6 +957,7 @@ class AgentLiveTest:
             "bound_version_id": self.bound_version_id,
             "run_id": self.run_id,
             "bank_id": self.bank_id,
+            "audit_resume": self.audit_resume_evidence,
         }
         (self.archive_dir / "mcp-agent-live-report.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"

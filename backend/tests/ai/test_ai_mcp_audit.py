@@ -725,6 +725,93 @@ class StatusFinishTests(unittest.TestCase):
                 [i["question_id"] for i in redelivered["items"]], [2, 3]
             )
 
+    def test_move_in_low_id_never_enters_run(self) -> None:
+        """Q91：冻结总数也冻结成员 —— 运行中移入的低 ID 题目不在成员
+        快照里，永远进不了旧 run 的分页与计数。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            db.add(
+                Question(id=3, bank_id=BANK, type="single",
+                         content="空洞后的题", options={"A": "x"}, answer="A")
+            )
+            db.add(QuestionBank(id=2, name="别的库", sort_order=1, is_default=False))
+            db.flush()
+            db.add(
+                Question(id=2, bank_id=2, type="single",
+                         content="别的库的题", options={"A": "x"}, answer="A")
+            )
+            db.commit()
+            run_id = run_id_of(db)
+            page = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0
+            )
+            self.assertEqual(
+                sorted(i["question_id"] for i in page["items"]), [1, 3]
+            )
+            # 运行中：低 ID 题目移入题库（成员快照不含它）。
+            db.get(Question, 2).bank_id = BANK
+            db.commit()
+            status = ai_audit.audit_status(db, run_id=run_id, token_id=TOKEN)
+            self.assertEqual(status["snapshot_question_count"], 2)
+            self.assertEqual(status["missing_question_count"], 0)
+            # 重取未确认页：只有成员快照内的现存题目，移入的 id=2 不出现。
+            again = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0
+            )
+            self.assertTrue(again["redelivered"])
+            self.assertEqual(
+                sorted(i["question_id"] for i in again["items"]), [1, 3]
+            )
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN, cursor=page["next_cursor"]
+            )
+            self.assertFalse(done["is_partial"])
+            self.assertEqual(done["checked_count"], 2, "移入题不计入已读")
+
+    def test_move_out_and_move_in_together(self) -> None:
+        """Q91：移出与移入同时发生、总数看似不变 —— 成员快照下
+        missing 只反映真正的移出成员，移入者不可见。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            db.add(
+                Question(id=3, bank_id=BANK, type="single",
+                         content="空洞后的题", options={"A": "x"}, answer="A")
+            )
+            db.add(QuestionBank(id=2, name="别的库", sort_order=1, is_default=False))
+            db.flush()
+            db.add(
+                Question(id=2, bank_id=2, type="single",
+                         content="别的库的题", options={"A": "x"}, answer="A")
+            )
+            db.commit()
+            run_id = run_id_of(db)
+            page = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0
+            )
+            self.assertEqual(
+                sorted(i["question_id"] for i in page["items"]), [1, 3]
+            )
+            # 成员 3 移出、外部低 ID 2 移入：bank 内现存题目数不变。
+            db.get(Question, 3).bank_id = 2
+            db.get(Question, 2).bank_id = BANK
+            db.commit()
+            status = ai_audit.audit_status(db, run_id=run_id, token_id=TOKEN)
+            self.assertEqual(
+                status["snapshot_question_count"], 2, "分母冻结"
+            )
+            self.assertEqual(
+                status["missing_question_count"], 1, "只有移出的成员算消失"
+            )
+            self.assertEqual(status["remaining_question_count"], 1, "只剩成员 1")
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN, cursor=page["next_cursor"]
+            )
+            self.assertFalse(done["is_partial"])
+            self.assertEqual(done["missing_question_count"], 1)
+            self.assertEqual(done["checked_count"], 1, "移入题从未计数")
+
     def test_partial_must_be_strict_bool(self) -> None:
         """Q77：`bool("false")` 是 True —— 字符串/数字一律 INVALID_INPUT。"""
 
@@ -777,7 +864,7 @@ class StatusFinishTests(unittest.TestCase):
 
     def test_closed_run_stays_readable_without_rewind(self) -> None:
         """§5.7：结束的运行只读保留 —— 状态/统计仍可查；
-        Q77 之后不再允许倒退游标重读旧页。"""
+        Q88 之后取页被终态门控直接拒绝（RUN_CLOSED）。"""
 
         with sqlite_session() as db:
             seed_ready(db, questions=1)
@@ -793,10 +880,93 @@ class StatusFinishTests(unittest.TestCase):
                 ai_audit.get_audit_page(
                     db, run_id=run_id, token_id=TOKEN, cursor=0
                 )
-            self.assertEqual(ctx.exception.code, "INVALID_CURSOR")
+            self.assertEqual(ctx.exception.code, "RUN_CLOSED")
             status = ai_audit.audit_status(db, run_id=run_id, token_id=TOKEN)
             self.assertEqual(status["status"], "completed")
             self.assertEqual(status["checked_count"], 1)
+
+    def test_terminal_run_page_gated_and_finish_replay_stable(self) -> None:
+        """Q88：部分收尾后 run 已 completed，再取页被 RUN_CLOSED 拒绝，
+        游标与活动时间不再被改写；过期运行同样拒绝；
+        已完成运行的同游标 finish 重放结果保持稳定。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=3)
+            run_id = run_id_of(db)
+            page = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0, limit=2
+            )
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN,
+                cursor=page["next_cursor"], partial=True,
+            )
+            self.assertTrue(done["is_partial"])
+            # 部分收尾后再取页：终态门控拒绝，游标不被推进。
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_audit.get_audit_page(
+                    db, run_id=run_id, token_id=TOKEN, cursor=page["next_cursor"]
+                )
+            self.assertEqual(ctx.exception.code, "RUN_CLOSED")
+            run = db.get(AiAuditRun, run_id)
+            self.assertEqual(int(run.cursor_question_id), page["next_cursor"])
+            self.assertEqual(int(run.confirmed_cursor_question_id), page["next_cursor"])
+            # finish 重放结果稳定：同游标重试仍是原终态（replayed=true）。
+            replay = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN,
+                cursor=page["next_cursor"], partial=True,
+            )
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(replay["status"], "completed")
+            self.assertTrue(replay["is_partial"])
+
+    def test_expired_run_page_gated(self) -> None:
+        """Q88：过期是惰性转换 —— 转成 expired 后取页被 RUN_CLOSED 拒绝，
+        「只读保留」不被取页的游标写入突破。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            run = db.get(AiAuditRun, run_id)
+            run.last_activity_at = datetime.now(timezone.utc) - timedelta(days=8)
+            db.commit()
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_audit.get_audit_page(
+                    db, run_id=run_id, token_id=TOKEN, cursor=0
+                )
+            self.assertEqual(ctx.exception.code, "RUN_CLOSED")
+            self.assertEqual(
+                ai_audit.audit_status(db, run_id=run_id, token_id=TOKEN)["status"],
+                "expired",
+            )
+
+    def test_failed_finish_keeps_cursors_unchanged(self) -> None:
+        """Q90：AUDIT_INCOMPLETE 抛出前不做任何状态赋值 —— 失败收尾后
+        两个游标与 status 都保持原值，后续正常收尾不被破坏。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=3)
+            run_id = run_id_of(db)
+            page = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=TOKEN, cursor=0, limit=1
+            )
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_audit.finish_run(
+                    db, run_id=run_id, token_id=TOKEN,
+                    cursor=page["next_cursor"],
+                )
+            self.assertEqual(ctx.exception.code, "AUDIT_INCOMPLETE")
+            db.expire_all()
+            run = db.get(AiAuditRun, run_id)
+            self.assertEqual(int(run.confirmed_cursor_question_id), 0)
+            self.assertEqual(int(run.cursor_question_id), page["next_cursor"])
+            self.assertEqual(run.status, "running")
+            # 游标未被失败收尾破坏：之后正常收尾成功且计数正确。
+            ok = ai_audit.finish_run(
+                db, run_id=run_id, token_id=TOKEN,
+                cursor=page["next_cursor"], partial=True,
+            )
+            self.assertTrue(ok["is_partial"])
+            self.assertEqual(ok["checked_count"], 1)
 
 
 class RuleIssueTests(unittest.TestCase):

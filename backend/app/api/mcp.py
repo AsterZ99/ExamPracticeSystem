@@ -117,10 +117,11 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     _tool_schema(
         "get_audit_page",
         "分页读取运行范围内的题目：内容、base hash 与确定性规则问题。"
-        "只能读取运行启动时范围内的题目。游标为确认制：首次读页传 0；"
-        "之后回传上一页的 next_cursor 表示已处理并索取下一页；响应丢失时"
-        "重传已知游标会幂等重取同一页（redelivered=true，进度不动）；"
-        "倒退越过确认点或跳页会被拒绝。",
+        "只能读取运行启动时冻结成员范围内的题目。游标为确认制：首次读页"
+        "传 0；之后回传上一页的 next_cursor 表示已处理并索取下一页；响应"
+        "丢失时重传已知游标会幂等重取同一页（redelivered=true，进度不动）；"
+        "倒退越过确认点或跳页会被拒绝。取页只对 running 运行开放，"
+        "已结束的运行返回 RUN_CLOSED。",
         {
             "run_id": {"type": "integer"},
             "cursor": {"type": "integer", "minimum": 0},
@@ -356,6 +357,9 @@ def _call_tool(
         else:  # 分发表与白名单脱节时的保险丝，正常到不了
             payload = {"error": {"code": "UNKNOWN_TOOL", "message": name}}
     except ai_mcp_tools.ToolInputError as exc:
+        # Q90：业务错误路径先丢弃本次会话的任何未提交改动（例如失败
+        # 收尾留下的游标赋值），审计事件提交不再夹带工具侧的状态变更。
+        db.rollback()
         payload = {"error": exc.as_dict()}
     return {"isError": "error" in payload, "payload": payload}
 

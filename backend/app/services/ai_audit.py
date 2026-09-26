@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, insert, literal, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -37,6 +37,7 @@ from app.models.ai_audit import (
     RISK_FLAGS,
     RUN_EXPIRY_DAYS,
     AiAuditRun,
+    AiAuditRunQuestion,
     AiProposalBatch,
     AiProposalCitation,
     AiProposalItem,
@@ -426,6 +427,19 @@ def start_run(
     )
     db.add(run)
     try:
+        db.flush()
+        # Q91：用 `INSERT … SELECT` 一次性冻结**题目成员** —— 成员按 ID
+        # 记在 `ai_audit_run_questions`，不物化到应用内存（Q86 同款纪律）。
+        # 之后运行中移入的低 ID 题目不在成员里，永远进不了旧 run。
+        db.execute(
+            insert(AiAuditRunQuestion).from_select(
+                ["run_id", "question_id"],
+                select(
+                    literal(int(run.id)).label("run_id"),
+                    Question.id.label("question_id"),
+                ).where(Question.bank_id == bank_key, Question.id <= max_qid),
+            )
+        )
         db.commit()
     except Exception:
         # 并发下同一 resume key 双发：唯一索引兜底，输家回读重放（AC-AI-28）。
@@ -447,6 +461,33 @@ def start_run(
 
 def get_run(db: Session, *, run_id: object, token_id: int | None) -> AiAuditRun:
     return _own_run(db, run_id, token_id)
+
+
+def _member_question_select(run: AiAuditRun):
+    """Q91：以**成员快照**为取页/计数的范围 —— `(成员表) JOIN (现存题目
+    且 bank 归属未变)`。移入的低 ID 题目不在成员里（进不了旧 run），
+    移出/删除的成员没有现存行（由 missing 披露），两个方向都不会漂移。"""
+
+    return (
+        select(Question)
+        .join(AiAuditRunQuestion, AiAuditRunQuestion.question_id == Question.id)
+        .where(
+            AiAuditRunQuestion.run_id == run.id,
+            Question.bank_id == run.bank_id,
+            Question.id <= run.max_question_id,
+        )
+    )
+
+
+def _member_count(db: Session, run: AiAuditRun, *, below: int | None = None, above: int | None = None) -> int:
+    """成员 ∩ 现存题目（bank 归属未变）的计数，可按确认点上下界截断。"""
+
+    stmt = _member_question_select(run).with_only_columns(func.count(Question.id))
+    if below is not None:
+        stmt = stmt.where(Question.id <= below)
+    if above is not None:
+        stmt = stmt.where(Question.id > above)
+    return int(db.scalar(stmt) or 0)
 
 
 def get_audit_page(
@@ -477,9 +518,28 @@ def get_audit_page(
 
     `checked_count` / `finish` 完整性都基于 confirmed，响应丢失只会
     让进度停在上一确认点，永远不会多算或漏算一页。
+
+    Q88：取页只对 running 运行开放 —— 已结束的运行只读保留，不再
+    交付题目、推进游标或刷新活动时间。
+    Q91：分页范围以启动时冻结的成员快照为准 —— 运行中移入的低 ID
+    题目不在成员里，永远进不了旧 run；移出/删除的成员由 missing 披露。
     """
 
     run = _own_run(db, run_id, token_id)
+    # Q88：取页只对 running 运行开放 —— completed/expired/abandoned 只读
+    # 保留，不再交付题目、推进游标或刷新活动时间；进度查询走 get_audit_status。
+    if run.status != "running":
+        raise ToolInputError(
+            "RUN_CLOSED",
+            f"运行已结束（{run.status}），不能再取页；"
+            "结束的运行可通过 get_audit_status 查看进度与统计",
+        )
+    # Q89：行锁串行化同 run 的并发取页 —— 后到者在锁上等待，读到的
+    # confirmed/delivered 已包含先到者的交付；未确认页的重取语义保证
+    # 任一成功响应的 cursor 都不会失效（SQLite 车道忽略 FOR UPDATE，
+    # 行为退化为顺序执行，语义不变）。
+    db.execute(select(AiAuditRun.id).where(AiAuditRun.id == run.id).with_for_update())
+    db.refresh(run)
     cur = _int_field(cursor, "cursor")
     if cur < 0 or cur > run.max_question_id:
         raise ToolInputError(
@@ -516,13 +576,8 @@ def get_audit_page(
         # （区间内题目此后被删除/移库的，由 Q87 的 missing 口径披露）。
         rows = list(
             db.scalars(
-                select(Question)
-                .where(
-                    Question.bank_id == run.bank_id,
-                    Question.id <= run.max_question_id,
-                    Question.id > confirmed,
-                    Question.id <= delivered,
-                )
+                _member_question_select(run)
+                .where(Question.id > confirmed, Question.id <= delivered)
                 .order_by(Question.id)
             )
         )
@@ -532,12 +587,8 @@ def get_audit_page(
     else:
         rows = list(
             db.scalars(
-                select(Question)
-                .where(
-                    Question.bank_id == run.bank_id,
-                    Question.id <= run.max_question_id,
-                    Question.id > confirmed,
-                )
+                _member_question_select(run)
+                .where(Question.id > confirmed)
                 .order_by(Question.id)
                 .limit(size)
             )
@@ -561,16 +612,7 @@ def get_audit_page(
         }
         for q in rows
     ]
-    checked = int(
-        db.scalar(
-            select(func.count(Question.id)).where(
-                Question.bank_id == run.bank_id,
-                Question.id <= run.max_question_id,
-                Question.id <= confirmed,
-            )
-        )
-        or 0
-    )
+    checked = _member_count(db, run, below=confirmed)
     return {
         "run_id": int(run.id),
         "items": items,
@@ -594,8 +636,14 @@ def _snapshot_question_count(run: AiAuditRun) -> int:
     return int(run.snapshot_question_count or 0)
 
 
-def _live_counts(db: Session, run: AiAuditRun) -> dict[str, int]:
+def _live_counts(
+    db: Session, run: AiAuditRun, *, confirmed: int | None = None
+) -> dict[str, int]:
     """服务端自己统计的计数 —— 不信任 Agent 上报（§10.2 finish 的核对语义）。
+
+    `confirmed` 覆盖参数（Q90）：finish 在**赋值之前**用"即将确认到的
+    位置"先算完整性，任何状态改动都发生在检查通过之后 —— 业务错误
+    （AUDIT_INCOMPLETE）抛出时会话里不再有 run 的未提交变更。
 
     Q86：候选计数在 PostgreSQL 上是**单条聚合 SQL**（`count(*) FILTER` +
     `risk_flags::jsonb @>` 包含判断），不把该 run 的候选行装进应用内存
@@ -606,9 +654,11 @@ def _live_counts(db: Session, run: AiAuditRun) -> dict[str, int]:
     聚合里先转 `jsonb` 再用包含运算符。
     Q77：`checked_count` 是已**确认**的题目数（COUNT，不是游标 ID；
     Q82 之后进度以确认点为准）。
-    Q87：`snapshot_question_count` 是 start 时冻结的分母；运行中删除/
-    移库的题目以 `missing_question_count` 单独披露，`remaining_question_count`
-    是快照范围内尚未确认读取的现存题目数（finish 完整性的判据）。
+    Q87/Q91：`snapshot_question_count` 是 start 时冻结的分母；成员以
+    `ai_audit_run_questions` 快照为准 —— 移入的低 ID 题目不在成员里，
+    移出/删除的成员由 `missing_question_count` 单独披露；
+    `remaining_question_count` 是成员范围内尚未确认读取的现存题目数
+    （finish 完整性的判据）。
     """
 
     candidate_count = 0
@@ -650,30 +700,12 @@ def _live_counts(db: Session, run: AiAuditRun) -> dict[str, int]:
                 elif flag == "source_conflict":
                     conflict_count += 1
     snapshot_total = _snapshot_question_count(run)
-    confirmed = int(run.confirmed_cursor_question_id)
-    in_scope = (
-        Question.bank_id == run.bank_id,
-        Question.id <= run.max_question_id,
+    confirmed_edge = (
+        int(run.confirmed_cursor_question_id) if confirmed is None else int(confirmed)
     )
-    existing_in_snapshot = int(
-        db.scalar(select(func.count(Question.id)).where(*in_scope)) or 0
-    )
-    checked = int(
-        db.scalar(
-            select(func.count(Question.id)).where(
-                *in_scope, Question.id <= confirmed
-            )
-        )
-        or 0
-    )
-    remaining = int(
-        db.scalar(
-            select(func.count(Question.id)).where(
-                *in_scope, Question.id > confirmed
-            )
-        )
-        or 0
-    )
+    existing_in_snapshot = _member_count(db, run)
+    checked = _member_count(db, run, below=confirmed_edge)
+    remaining = _member_count(db, run, above=confirmed_edge)
     return {
         "checked_count": checked,
         "snapshot_question_count": snapshot_total,
@@ -740,16 +772,19 @@ def finish_run(
     confirmed = int(run.confirmed_cursor_question_id)
     delivered = int(run.cursor_question_id)
     if cur == delivered and delivered > confirmed:
-        confirmed = delivered  # 终局确认最后一页
-    elif cur != confirmed:
+        prospective = delivered  # 终局确认最后一页
+    elif cur == confirmed:
+        prospective = confirmed
+    else:
         raise ToolInputError(
             "INVALID_CURSOR",
             f"cursor {cur} 既不是已确认游标 {confirmed} 也不是已交付游标 "
             f"{delivered}：finish 只接受 get_audit_page 已交付/确认到的游标",
         )
-    run.confirmed_cursor_question_id = confirmed
-    run.cursor_question_id = confirmed  # 终态归一：不再有未确认交付
-    counts = _live_counts(db, run)
+    # Q90：完整性检查**先于任何状态赋值** —— counts 用"即将确认到的
+    # 位置"计算，此时会话里没有任何 run 变更，AUDIT_INCOMPLETE 抛出后
+    # 不会残留待提交的游标改动（MCP 层审计提交不再夹带）。
+    counts = _live_counts(db, run, confirmed=prospective)
     if counts["remaining_question_count"] > 0 and not partial:
         raise ToolInputError(
             "AUDIT_INCOMPLETE",
@@ -759,6 +794,8 @@ def finish_run(
             f"{counts['missing_question_count']} 题）；"
             "确要提前结束请显式传 partial=true",
         )
+    run.confirmed_cursor_question_id = prospective
+    run.cursor_question_id = prospective  # 终态归一：不再有未确认交付
     run.is_partial = bool(partial) or counts["remaining_question_count"] > 0
     run.status = "completed"
     run.completed_at = _now()

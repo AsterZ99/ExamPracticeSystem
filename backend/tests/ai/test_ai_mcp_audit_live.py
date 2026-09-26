@@ -27,6 +27,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api import mcp as mcp_module
+from app.models.ai_audit import AiAuditRun
 from app.models.question import Question
 from app.services import ai_audit, ai_mcp_tokens
 from app.services.ai_audit import ToolInputError, base_question_hash
@@ -527,6 +528,165 @@ class AuditClosureLiveTests(McpLiveBase):
             self.assertEqual(status["missing_question_count"], 1)
             # 交付未确认：remaining 按确认点算（Q82），现存 1 题已交付未确认。
             self.assertEqual(status["remaining_question_count"], 1)
+            done = ai_audit.finish_run(
+                db, run_id=run_id, token_id=token_id, cursor=page["next_cursor"]
+            )
+            self.assertFalse(done["is_partial"])
+            self.assertEqual(done["missing_question_count"], 1)
+            self.assertEqual(done["checked_count"], 1)
+
+    # --------------------------------------------- Q89 并发取页游标
+
+    def test_concurrent_page_fetch_same_cursor_on_postgres(self) -> None:
+        """Q89：双连接屏障同时以 cursor=0 取页（不同 limit）——行锁
+        串行化后两者拿到**同一已交付页**（其一为 redelivered），任一成功
+        响应的 next_cursor 都可以被下一个请求使用，不会 INVALID_CURSOR。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+
+        barrier = threading.Barrier(2)
+        outcomes: list[dict] = []
+
+        def worker(limit: int) -> None:
+            with Session(self.engine) as session:
+                barrier.wait()
+                outcomes.append(
+                    ai_audit.get_audit_page(
+                        session, run_id=run_id, token_id=token_id,
+                        cursor=0, limit=limit,
+                    )
+                )
+
+        threads = [
+            threading.Thread(target=worker, args=(limit,))
+            for limit in (1, 2)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        self.assertEqual(len(outcomes), 2)
+        first, second = outcomes
+        self.assertEqual(
+            [i["question_id"] for i in first["items"]],
+            [i["question_id"] for i in second["items"]],
+            "并发同 cursor 请求返回同一已交付页",
+        )
+        self.assertEqual(first["next_cursor"], second["next_cursor"])
+        self.assertEqual(
+            sorted(o["redelivered"] for o in outcomes), [False, True],
+            "一个是首次交付、一个是未确认页重取",
+        )
+        # 任一成功响应的 cursor 都能继续：不出现 INVALID_CURSOR。
+        # 交付页内容取决于哪个线程先拿到行锁（limit=1 交付 [93001]、
+        # limit=2 交付全部成员），因此后续断言以实际交付页为基准，
+        # 不依赖线程调度顺序。
+        first_items = [i["question_id"] for i in first["items"]]
+        with Session(self.engine) as follow:
+            nxt = ai_audit.get_audit_page(
+                follow, run_id=run_id, token_id=token_id,
+                cursor=first["next_cursor"],
+            )
+            self.assertFalse(nxt["redelivered"], "新游标取页是推进不是重放")
+            self.assertEqual(
+                sorted(i["question_id"] for i in nxt["items"]),
+                sorted(set(QUESTION_IDS) - set(first_items)),
+                "回传 next_cursor 确认已交付页后，交付剩余未读成员",
+            )
+            # 继续推进直到取空：cursor 链上任何一环都不 INVALID_CURSOR。
+            follow_up_cursor = nxt["next_cursor"]
+            if follow_up_cursor is None:
+                # 交付页已覆盖全部成员（limit=2 先到）：确认点即上界。
+                follow_up_cursor = first["next_cursor"]
+            again = ai_audit.get_audit_page(
+                follow, run_id=run_id, token_id=token_id,
+                cursor=follow_up_cursor,
+            )
+            self.assertEqual(
+                [i["question_id"] for i in again["items"]], [],
+                "交付/确认全部成员后取页为空",
+            )
+
+    # --------------------------------- Q90 失败收尾经 MCP 入口不改游标
+
+    def test_incomplete_finish_via_mcp_keeps_cursors_on_postgres(self) -> None:
+        """Q90：从 MCP 请求入口（_handle_payload）发起的失败收尾 ——
+        AUDIT_INCOMPLETE 返回前后两个游标与 status 都不变，
+        工具业务错误不被审计提交夹带落库。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token, token_id = self._token(db)
+            ids = itertools.count(1)
+            run_id = self._start(db, token_id)
+            page = self._rpc(
+                db, token, "get_audit_page",
+                {"run_id": run_id, "cursor": 0, "limit": 1}, ids,
+            )
+            self.assertEqual(
+                [i["question_id"] for i in page["items"]], [QUESTION_IDS[0]]
+            )
+            body = {
+                "jsonrpc": "2.0", "id": next(ids), "method": "tools/call",
+                "params": {
+                    "name": "finish_bank_audit",
+                    "arguments": {"run_id": run_id, "cursor": page["next_cursor"]},
+                },
+            }
+            response = mcp_module._handle_payload(
+                db, token, json.dumps(body).encode()
+            )
+            self.assertEqual(response.status_code, 200)
+            structured = json.loads(response.body)["result"]["structuredContent"]
+            self.assertTrue(structured.get("isError"))
+            # 分发层把错误负载打平进 structuredContent：{"isError": true,
+            # "error": {...}}（成功负载之外没有 payload 包裹层）。
+            self.assertEqual(structured["error"]["code"], "AUDIT_INCOMPLETE")
+        # 全新会话核对持久状态：失败收尾没有改写任何游标。
+        with Session(self.engine) as fresh:
+            run = fresh.get(AiAuditRun, run_id)
+            self.assertEqual(int(run.confirmed_cursor_question_id), 0)
+            self.assertEqual(int(run.cursor_question_id), page["next_cursor"])
+            self.assertEqual(run.status, "running")
+
+    # -------------------------------------- Q91 成员快照（真库）
+
+    def test_membership_freezes_scope_on_postgres(self) -> None:
+        """Q91 真库：运行中移入的外部题不进旧 run、移出成员计入
+        missing —— 取页与计数都以成员快照为准（与 ID 高低无关）。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            # 复用 OTHER_BANK 的既有题 93999 作为"外部库成员"。
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+            page = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=token_id, cursor=0
+            )
+            self.assertEqual(
+                sorted(i["question_id"] for i in page["items"]),
+                sorted(QUESTION_IDS),
+            )
+            # 运行中：成员 93001 移出到 OTHER_BANK；把 OTHER_BANK 的
+            # 93999 移入 BANK —— 无论 ID 高低，成员快照外一律不可见。
+            db.get(Question, QUESTION_IDS[0]).bank_id = OTHER_BANK
+            db.get(Question, OTHER_BANK_QUESTION_ID).bank_id = BANK
+            db.commit()
+            status = ai_audit.audit_status(db, run_id=run_id, token_id=token_id)
+            self.assertEqual(status["snapshot_question_count"], 2)
+            self.assertEqual(status["missing_question_count"], 1)
+            self.assertEqual(status["remaining_question_count"], 1)
+            # 重取未确认页：只剩现存成员 93005，93999 不可见。
+            again = ai_audit.get_audit_page(
+                db, run_id=run_id, token_id=token_id, cursor=0
+            )
+            self.assertTrue(again["redelivered"])
+            self.assertEqual(
+                [i["question_id"] for i in again["items"]], [QUESTION_IDS[1]]
+            )
             done = ai_audit.finish_run(
                 db, run_id=run_id, token_id=token_id, cursor=page["next_cursor"]
             )

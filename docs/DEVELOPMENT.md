@@ -5,6 +5,60 @@
 
 ---
 
+## 2026-09-26 AI P4 第九轮审计整改：终态门控、并发行锁、失败事务、成员快照与真实 HTTP 断线（迁移 040，Q88～Q92）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **分支上的 Alembic head 已前进到 `040`**（新增 `ai_audit_run_questions`
+> 成员快照表：`(run_id, question_id)` 复合 PK、旧行确定性回填、expand-only）。
+> `main` 仍是 `f6b47cd`、head 仍 `030`。
+> 施工台账见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.34，
+> 审计结论见 [`requirements/AiFoundationNinthAuditReport.md`](./requirements/AiFoundationNinthAuditReport.md)。
+
+- **终态取页门控**（Q88）：`get_audit_page` 开头强制 `run.status == "running"`，
+  completed/expired（含惰性过期）取页一律 `RUN_CLOSED`——结束的运行只读保留，
+  进度与统计走 `get_audit_status`，不再交付题目、推进游标或刷新活动时间；
+  部分收尾后取页不再破坏 finish 同游标幂等重放。
+- **同 run 并发取页行锁**（Q89）：游标判定前 `SELECT … FOR UPDATE` +
+  `db.refresh`（SQLite 车道忽略 FOR UPDATE，行为退化为顺序执行、语义不变）。
+  后到者在锁上等待，读到的 confirmed/delivered 已含先到者的交付；配合
+  未确认页的幂等重取语义，**任一成功响应的 cursor 都不失效**。真库用例：
+  双连接 Barrier 同 `cursor=0`、不同 `limit=1/2` → 同一已交付页、其一
+  `redelivered=true`，回传后按剩余成员推进直至空页，全程无 `INVALID_CURSOR`
+  （断言以实际交付页为基准，不依赖线程调度顺序）。
+- **失败收尾不改状态**（Q90）：`finish_run` 重排为「prospective **只读**
+  完整性校验 → 之后才赋值游标并 completed」，校验发生在会话尚无任何 run
+  变更时；MCP 分发层 `except ToolInputError` 分支补 `db.rollback()`，失败
+  工具的残留状态不再被审计提交夹带落库。SQLite 用 `db.expire_all()` 断言
+  错误前后两游标与 status 不变；真库用例经 `_handle_payload` 请求入口断言
+  isError 信封 `error.code=AUDIT_INCOMPLETE`，再开全新 Session 核对持久状态。
+- **快照从冻结总数升级为冻结成员**（Q91）：迁移 `040` 建
+  `ai_audit_run_questions`（`question_id` 无题目外键——删除/移库后成员行
+  保留供 missing 披露；随 run CASCADE）。`start_run` 以 `INSERT … SELECT`
+  一次性冻结启动时成员；取页、`checked_count`、`_live_counts` 全部改按
+  「成员快照 ∩ 现存题目」查询——运行中移入的题目（无论 ID 高低）不在
+  成员内，永远进不了旧 run；SQLite 低 ID 移入、移出+移入同时发生两用例，
+  真库用例验证 missing/remaining 与 finish 完整性。
+- **真实 HTTP 断线续跑取证**（Q92）：实测 harness `mcp_agent_live_test.py`
+  新增 `phase_audit_resume`（T11a～T11f）：`_send_and_drop` 以原始 socket
+  发送 `get_audit_page` 后**不读响应即断开**（发送后等待 0.5s 确保服务端
+  读完 body 并提交——立即关闭会让 uvicorn 在读 body 阶段撞
+  `ClientDisconnect`，工具从未执行，注入失真）；随后新连接按 status 轮询
+  确认点前移 → 旧 cursor 幂等重取丢失页（`redelivered=true`）→ 确认后取
+  空页 → finish completed 且 `checked=2`；各步 cursor 与最终题目 ID 集合
+  写入报告 JSON `audit_resume`。harness 配套：seed 改**双令牌**
+  （`sources:read` 供资料检索、`proposals:write` 供审计链——取页要求
+  ≥ `questions:read`，单一令牌被 `SCOPE_NOT_ALLOWED` 拒绝）；工具级错误
+  负载直接打到 stdout 便于取证排障。
+- **门禁归档** `~/acceptance-archive/exam-system/2026-09-26-ai-ninth-fix/`：
+  ruff/compileall rc0、pytest 默认 **666 passed / 104 skipped / 185 subtests**、
+  注入隔离库 **747 passed / 23 skipped / 222 subtests**、unittest **OK
+  (skipped=102)**、迁移演练 **DRILL PASSED（head 040）**、迁移车道
+  **4 passed**（`014→head`、`023→head`）、全链路演练 rc0、MCP harness
+  **22 项 PASS**。首轮归档保留三处失败现场不覆盖（注入车道 2 failed、
+  harness 守卫拒生产库目标 rc=3），修因见台账 §3.34 与 §8。
+
+---
+
 ## 2026-09-25 AI P4 第八轮审计整改：确认制游标、冻结分母、聚合统计与清理属主（迁移 039，Q82～Q87）
 
 > 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。

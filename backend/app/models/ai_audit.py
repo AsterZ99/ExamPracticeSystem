@@ -142,6 +142,30 @@ class AiAuditRun(Base):
     )
 
 
+class AiAuditRunQuestion(Base):
+    """运行启动时的**题目成员快照**（Q91）。
+
+    只按 ID 记录成员，`question_id` **不带题目外键** —— 题目此后被删除
+    或移出题库时成员行必须保留，由 `missing_question_count` 单独披露
+    （外键会让删除被 RESTRICT 卡住或级联抹掉披露依据）。成员在
+    `start_run` 用 `INSERT … SELECT` 一次性冻结，之后取页、计数与
+    完整性判定都以本表为准：运行中途移入的低 ID 题目不在成员里，
+    永远进不了旧 run（Q91）。
+    """
+
+    __tablename__ = "ai_audit_run_questions"
+
+    run_id = Column(
+        BigInteger,
+        ForeignKey(
+            "ai_audit_runs.id", name="fk_ai_audit_run_questions_run_id", ondelete="CASCADE"
+        ),
+        nullable=False,
+        primary_key=True,
+    )
+    question_id = Column(Integer, nullable=False, primary_key=True)
+
+
 class AiProposalBatch(Base):
     __tablename__ = "ai_proposal_batches"
 
