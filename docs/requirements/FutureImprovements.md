@@ -34,6 +34,8 @@
 
 > **2026-09-28 第十轮 AI 审计**：复核 `35124c9` 的 Q88～Q92 整改，新增 Q93～Q95；P4 整体与真实 Agent 续跑判定暂缓。详见 [AiFoundationTenthAuditReport.md](AiFoundationTenthAuditReport.md)。生产 AI 开关保持关闭。
 
+> **2026-09-28 第十一轮 AI 审计**：复核 `5135c79` 的 Q93～Q95 整改，新增 Q96～Q97；P4 运行终态一致性仍未收口。详见 [AiFoundationEleventhAuditReport.md](AiFoundationEleventhAuditReport.md)。生产 AI 开关保持关闭。
+
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
 - 撤回“Q41～Q44 已代码侧关闭、只剩 R10-S3”的判断：runner 默认在校验旧镜像后重新 build，构建结果不再比对 manifest image ID，任意目标机源码可被重标正确 commit 后进入 database phase。
@@ -240,6 +242,32 @@
 上传统一采用分块读取、MIME/ZIP 元数据、解压大小/条目和行数上限；直连后端及 Nginx 代理对超过 10 MiB 返回结构化 413，伪造 MIME/损坏 XLSX 返回 422，ZIP 炸弹和超行 CSV 在解析前拒绝。并发上传内存峰值建议在生产副本复测。
 
 ## 新增待解决问题
+
+### 2026-09-28 AI P4 第十一轮审计发现
+
+复核 `5135c79` 的 Q93～Q95 整改，详见 [AiFoundationEleventhAuditReport.md](AiFoundationEleventhAuditReport.md)。三项指定代码路径均有实现；施工归档最终门禁为默认 pytest 666 passed / 108 skipped、隔离库 751 passed / 23 skipped、MCP harness 22 项 PASS。本轮未独立运行测试或连接数据库。新增 Q96～Q97，AC-AI-21～28 整体与 AC-AI-36 真实 Agent 自主恢复判定继续暂缓。
+
+**整改（2026-09-28 施工方）**：Q96 代码侧关闭（惰性过期改条件 UPDATE，锁外路径不再可能覆盖并发终态/活动更新，真库三分支用例取证）；Q97 已补证（并发用例全部改为事件 + `pg_blocking_pids` 锁等待观测的确定性交错、两种获锁顺序覆盖、工作线程异常显式收集、移库账目记录，见下条状态）。无新迁移（head 保持 `040`）。门禁归档 `~/acceptance-archive/exam-system/2026-09-28-ai-eleventh-fix/`：tests/ai 真库 **17 项全绿**（新增 Q96 用例），其余车道见台账 §3.36。判定权在审计方：P4 逐条判定、AC-AI-36 真实 Agent 续跑、AC-AI-14 容量基线仍待复验/取证。
+
+### Q96: 惰性过期在 run 行锁外写入并提交，可覆盖并发终态或活动更新（P1）
+
+**现象**：`_own_run` 先通过 `_refresh_run` 判断并提交 expired，取页/收尾/候选提交随后才调用 `_lock_run`。并发完成或活动刷新可先提交，而旧请求再依据过期的 running/活动时间把 run 错误写成 expired。
+
+**诊断**：`_refresh_run` 用普通读取判断，`run.status = "expired"; db.commit()` 没有当前状态和活动时间条件。新共享行锁只覆盖后续业务路径，不覆盖惰性过期；status、同键重放也可触发。静态高置信度，未独立双连接复现。
+
+**建议方案**：在同一 run 行锁内按最新状态/活动时间判过期，或改条件 UPDATE 并在冲突后刷新；补 completed 不被覆盖、活跃 run 不误过期及同键重放/status 的双连接屏障用例。
+
+**状态（2026-09-28）：代码侧关闭。** `_refresh_run` 的盲写改为**条件 UPDATE**：`UPDATE ai_audit_runs SET status='expired' WHERE id=:id AND status='running' AND last_activity_at=:读到的值`——并发收尾已提交 completed/expired 或并发取页/提交刚推进活动时间时 WHERE 不再匹配（rowcount=0），提交后 `db.refresh` 按**最新状态**判断。锁外的这条路径（取页/收尾/提交/status/同键重放全部经由 `_own_run`）从此不可能把并发写入的终态覆盖回 expired，也不会误过期刚恢复活跃的运行。真库用例 `test_stale_expiry_never_overwrites_concurrent_writer_on_postgres` 三分支：① 旧 running 快照 + 另一会话终态提交 → 过期路径返回 completed、落库仍 completed；② 旧 running 快照 + 另一会话活动时间提交 → 保持 running 不误杀；③ 无并发时真过期仍落 expired（功能不回退）。
+
+### Q97: 新增并发用例未证明全部预期交错与获锁顺序（P2）
+
+**现象**：收尾先持锁用例仅通过事件确认 finisher 持锁，再睡眠 0.3 秒；没有确认请求方已进入锁等待。反向顺序是普通顺序调用。并发移库用例靠时间碰撞，未记录实际穿插或收集线程异常。
+
+**诊断**：顺序执行也可满足现有断言，因此施工方隔离库绿灯不能单独证明 Q93～Q95 所声明的所有竞态场景都被确定性验证。此项是证据覆盖缺口，当前实现不因此被判为错误。
+
+**建议方案**：以事件/屏障或锁等待观测证明双方进入临界点，逐一覆盖两种提交顺序；记录实际移库交错与成员集合，显式断言工作线程无异常。
+
+**状态（2026-09-28）：已补证。** 三项取证改造（`test_ai_mcp_audit_live.py`）：① 新增 `_wait_for_blocked_session`（轮询 `pg_stat_activity` 的 `pg_blocking_pids`）——两个"后到者"用例都先观测到另一方**真实阻塞在 run 行锁上**（即已读旧状态并进入锁等待）才释放先持锁者，替换原先的 `sleep(0.3)` 碰时间；② Q93 时序 B（取页先提交、收尾后获锁）与 Q94 的"提交先完成"分支改为同样的确定性并发构造（持锁方等待观测信号、后到者锁后按最新状态行动，真实客户端重试模式：旧 cursor 收尾得 `AUDIT_INCOMPLETE` 后重读再收尾）；③ 工作线程全部经 `_run_in_thread` 包装，join 后统一断言零异常；Q95 移库线程记录每次已提交的归属变更（`moves` 账目）并断言 `len(moves)>0`、成员 ID 集合 ⊆ 已知题集、93001（从未移动）恒在成员内。
 
 ### 2026-09-28 AI P4 第十轮审计发现
 

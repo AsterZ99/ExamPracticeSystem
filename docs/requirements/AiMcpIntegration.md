@@ -1004,6 +1004,8 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 
 > 2026-09-24 本轮施工复评：复核 `d75b9e3` 的演练脚本与成功归档，10 项实际路径 PASS 证据保留；新增 Q72～Q74，详见 [AiFoundationRoundAssessment.md](AiFoundationRoundAssessment.md)。AC-AI-03 的新入口隔离守卫待补，AC-AI-08 完整覆盖判定暂缓；生产开关保持关闭。
 
+> 2026-09-28 第十一轮审计：Q93～Q95 整改复核新增 Q96～Q97；P4 与 AC-AI-36 真实 Agent 判定暂缓，详见 [AiFoundationEleventhAuditReport.md](AiFoundationEleventhAuditReport.md)。
+
 > 2026-09-28 第十轮审计：Q88～Q92 整改复核新增 Q93～Q95；P4 与 AC-AI-36 真实 Agent 判定暂缓，详见 [AiFoundationTenthAuditReport.md](AiFoundationTenthAuditReport.md)。
 
 > 2026-09-26 第九轮审计：Q82～Q87 整改复核新增 Q88～Q92；P4 与 AC-AI-36 真实续跑判定暂缓，详见 [AiFoundationNinthAuditReport.md](AiFoundationNinthAuditReport.md)。
@@ -1015,6 +1017,9 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 ## 20. 变更记录
 
 ### 2026-09-28
+
+- **第十一轮审计**：复核 `5135c79` 的 Q93～Q95 整改及隔离库归档，报告见 [AiFoundationEleventhAuditReport.md](AiFoundationEleventhAuditReport.md)。正常运行路径共用 run 锁、启动总数从成员表派生均有实现；新增 Q96（惰性过期在锁前基于旧状态提交，可能覆盖并发终态/活动时间）与 Q97（新增并发用例缺少确定性交错取证）。AC-AI-21～28 整体及 AC-AI-36 真实 Agent 自主恢复判定暂缓，生产 AI 开关保持 `false`。本轮未独立运行测试或连接数据库。
+- **第十一轮整改（Q96 代码侧关闭、Q97 已补证）**：惰性过期（§5.7 的 7 天无活动 → expired）改**条件 UPDATE**——`WHERE status='running' AND last_activity_at=:读到的值`，冲突后刷新按最新状态判断：取页/收尾/候选提交/status/同键重放全部经由的锁外 `_own_run` 路径从此不可能把并发提交的终态覆盖回 expired，也不会误过期刚恢复活跃的运行（Q96）。并发用例全部改确定性交错：`pg_blocking_pids` 锁等待观测替代 sleep 碰时间、两种获锁顺序均覆盖并核对响应与最终行、工作线程异常显式收集、移库账目记录（Q97）。真库新增 Q96 三分支用例（tests/ai 真库 **17 项全绿**）。无新迁移（head 保持 `040`）。门禁归档 `~/acceptance-archive/exam-system/2026-09-28-ai-eleventh-fix/` 全绿（含 T11 断线续跑复跑不回退）。AC-AI-21～28 整体与 AC-AI-36 真实 Agent 续跑判定权在审计方；Q86 容量基线仍归 AC-AI-14。生产三个 AI 开关保持 `false`。
 
 - **第十轮审计**：复核 `35124c9` 的 Q88～Q92 整改、迁移 `040`、真库并发用例和 T11 真实 HTTP 断线归档，报告见 [AiFoundationTenthAuditReport.md](AiFoundationTenthAuditReport.md)，新增 Q93～Q95。取页锁前状态判定、候选提交与收尾的跨接口互斥、启动成员/总数快照一致性仍需整改。AC-AI-21～28 整体及 AC-AI-36 真实 Agent 自主恢复判定暂缓，生产 AI 开关保持 `false`。本轮未独立运行测试或连接数据库。
 - **第十轮整改（Q93～Q95 代码侧关闭）**：§10.2 取页/收尾/候选提交统一到 `_lock_run`（run 行 `FOR UPDATE` + 刷新）事务边界——`get_audit_page` 状态判定移到**锁后**（等锁期间被并发收尾的运行同样 `RUN_CLOSED`，Q93）；`submit_proposals` 在重放检查前取同一行锁（收尾先提交时新键 `RUN_CLOSED` 且零落库、提交先完成时收尾统计必然包含它、同键重放在 closed 后仍可用，Q94）；`start_run` 启动快照**单语句化**——上界子查询与成员行同语句取得，`snapshot_question_count`/`max_question_id` 从实际插入的成员行派生，冻结总数恒等于成员行数（Q95）。无新迁移（head 保持 `040`）。真库新增 4 项用例（收尾/取页两种获锁顺序、提交-收尾串行化 + 同键重放、并发移库快照一致性）。门禁归档 `~/acceptance-archive/exam-system/2026-09-28-ai-tenth-fix/`：pytest 默认 666+/104、注入隔离库 747+/23（tests/ai 真库 16 项全绿）、DRILL PASSED（head 040）、迁移车道 4 passed、MCP harness 22 项 PASS（T11 不回退）。AC-AI-21～28 整体与 AC-AI-36 真实 Agent 续跑判定权在审计方；Q86 容量基线仍归 AC-AI-14。生产三个 AI 开关保持 `false`。

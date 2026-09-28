@@ -5,6 +5,48 @@
 
 ---
 
+## 2026-09-28 AI P4 第十一轮审计整改：惰性过期条件化与并发取证补强（无新迁移，Q96～Q97）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **无新迁移——Alembic head 保持 `040`**（Q96 是代码级过期写入语义修复、
+> Q97 是测试取证补强）。`main` 仍是 `f6b47cd`、head 仍 `030`。
+> 施工台账见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.36，
+> 审计结论见 [`requirements/AiFoundationEleventhAuditReport.md`](./requirements/AiFoundationEleventhAuditReport.md)。
+
+- **惰性过期改条件 UPDATE**（Q96）：`_refresh_run` 原先基于普通读取的
+  旧快照盲写 `status='expired'` 并提交——这条路径在 `_own_run` 内、
+  **run 行锁之前**，取页/收尾/候选提交/status/同键重放全部会经过，
+  在 READ COMMITTED 下可能把并发提交的 completed 覆盖回 expired、
+  或误过期刚恢复活跃的运行。现改为
+  `UPDATE … WHERE id=:id AND status='running' AND last_activity_at=:读到的值`
+  ——并发写入使 WHERE 不再匹配（rowcount=0），提交后 `db.refresh`
+  按最新状态判断；锁外路径从此不可能覆盖并发终态或活动更新。
+  真库用例三分支：① 旧 running 快照 + 并发终态提交 → 过期路径返回
+  completed、落库仍 completed；② 旧 running 快照 + 并发活动时间提交 →
+  保持 running 不误杀；③ 无并发时真过期仍落 expired（功能不回退）。
+  用例注记：finish_run 自身的 `_own_run` 在活动时间越限后调用会先行
+  过期——那是另一条正确路径（真过期优先于收尾），不属本竞态。
+- **并发取证改为确定性交错**（Q97）：
+  - 新增 `_wait_for_blocked_session`：轮询 `pg_stat_activity` 的
+    `pg_blocking_pids`，确认当前库存在**真实阻塞在行锁上**的会话——
+    Q93 时序 A 与 Q94 时序 1 的"后到者"都先被观测到已读旧状态并进入
+    锁等待，主线程才释放先持锁者（替换原先 `sleep(0.3)` 碰时间）。
+  - Q93 时序 B 与 Q94 时序 2（"先完成"分支）改为同样的构造：持锁方
+    等待观测信号再提交，后到者锁后按最新状态行动；Q93 时序 B 用真实
+    客户端重试模式——旧 cursor 收尾锁后得 `AUDIT_INCOMPLETE`（Q90
+    语义顺带取证），重读 status 后按新 delivered 完整收尾（checked=2）。
+  - 全部工作线程经 `_run_in_thread` 包装，join 后统一断言零异常。
+  - Q95 移库线程记录每次已提交的归属变更（`moves` 账目），断言实际
+    发生过移入/移出、成员 ID 集合 ⊆ 已知题集、从未移动的 93001 恒在
+    成员内。
+- **门禁归档** `~/acceptance-archive/exam-system/2026-09-28-ai-eleventh-fix/`：
+  ruff/compileall rc0、pytest 默认、注入隔离库（tests/ai 真库 **17 项
+  全绿**——新增 Q96 三分支用例）、unittest、迁移演练 **DRILL PASSED
+  （head 040）**、迁移车道 **4 passed**、全链路演练 rc0、MCP harness
+  **22 项 PASS**（T11 真实 HTTP 断线续跑复跑不回退）。
+
+---
+
 ## 2026-09-28 AI P4 第十轮审计整改：run 事务边界统一与启动快照原子性（无新迁移，Q93～Q95）
 
 > 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。

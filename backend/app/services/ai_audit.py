@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import func, insert, literal, select, text
+from sqlalchemy import func, insert, literal, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -319,16 +319,34 @@ def _int_field(value: object, name: str) -> int:
 
 
 def _refresh_run(db: Session, run: AiAuditRun) -> AiAuditRun:
-    """惰性过期（§5.7）：running 超过 7 天无活动 → expired，只读保留。"""
+    """惰性过期（§5.7）：running 超过 7 天无活动 → expired，只读保留。
+
+    Q96：过期写入用**条件 UPDATE** —— 只有行仍是「running 且活动时间
+    与读到的一致」时才落 expired；并发收尾已提交 completed/expired、
+    或并发取页/提交刚推进过活动时间时，WHERE 不再匹配（rowcount=0），
+    刷新后按**最新状态**判断。锁外的这条路径因此不可能把并发写入的
+    终态覆盖回 expired，也不会误过期刚恢复活跃的运行（READ COMMITTED
+    下普通读不加锁，盲写 `status='expired'` 会按旧快照覆盖并发提交）。
+    """
 
     if run.status != "running":
         return run
     last = run.last_activity_at
     if last.tzinfo is None:
         last = last.replace(tzinfo=timezone.utc)
-    if _now() >= last + timedelta(days=RUN_EXPIRY_DAYS):
-        run.status = "expired"
-        db.commit()
+    if _now() < last + timedelta(days=RUN_EXPIRY_DAYS):
+        return run
+    db.execute(
+        update(AiAuditRun)
+        .where(
+            AiAuditRun.id == run.id,
+            AiAuditRun.status == "running",
+            AiAuditRun.last_activity_at == run.last_activity_at,
+        )
+        .values(status="expired")
+    )
+    db.commit()
+    db.refresh(run)
     return run
 
 
