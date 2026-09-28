@@ -3,7 +3,7 @@
 > - 文档版本：1.0
 > - 文档状态：P0/P1 已实现，P2 服务层与 P3 只读面已实现；发布前置和后续阶段待完成（独立分支 `feature/ai-foundation`）
 > - 任务等级：L3（跨后端、前端、数据库、部署与外部 Agent）
-> - 最后更新：2026-09-26
+> - 最后更新：2026-09-28
 > - 适用范围：`backend/`、`frontend/`、`docker-compose.yml`、`docs/`
 > - 关联规范：`AGENTS.md`、`docs/DEVELOPMENT.md`、`docs/requirements/ExamPracticeSystem.md`
 
@@ -531,13 +531,13 @@ MCP 的 `get_bank_ai_context` 必须返回：
 
 输入：`bank_id`、检查范围、默认 page size（20，最大 50）和可选客户端 resume key。
 
-输出：run ID、题目 ID 上界、资料版本快照、能力及首个游标。相同 resume key 幂等返回原运行。启动时**冻结题目成员快照**（2026-09-26 Q91，迁移 `040` `ai_audit_run_questions`）：此后移入的题目（无论 ID 高低）不在运行范围内，移出/删除的成员由 missing 披露。
+输出：run ID、题目 ID 上界、资料版本快照、能力及首个游标。相同 resume key 幂等返回原运行。启动时**冻结题目成员快照**（2026-09-26 Q91，迁移 `040` `ai_audit_run_questions`）：此后移入的题目（无论 ID 高低）不在运行范围内，移出/删除的成员由 missing 披露。上界与成员在**同一语句**内取得、总数与上界从成员行派生（2026-09-28 Q95）——冻结总数恒等于成员行数，启动过程不被并发移库穿插出不一致。
 
 #### `get_audit_page`
 
 输入：`run_id`、cursor、limit。
 
-输出：题目 ID、当前题目内容、base hash、已有解析和确定性 rule issues。只能读取运行启动时**成员快照**内的题目。游标为**确认制**（2026-09-25 Q82）：首次传 0；回传上一页 `next_cursor` 表示已处理并索取下一页；响应丢失时重传已知游标幂等重取同一页（`redelivered=true`，进度不动）；倒退越过确认点或跳页拒绝。服务端进度（检查数）只在确认点推进。取页仅对 `running` 状态开放（2026-09-26 Q88）：completed/expired 一律 `RUN_CLOSED`，只读进度走 get_audit_status；同 run 并发取页以 run 行锁串行化（2026-09-26 Q89），后到者重读已含先到者交付的状态，任一成功响应的 cursor 都不失效。
+输出：题目 ID、当前题目内容、base hash、已有解析和确定性 rule issues。只能读取运行启动时**成员快照**内的题目。游标为**确认制**（2026-09-25 Q82）：首次传 0；回传上一页 `next_cursor` 表示已处理并索取下一页；响应丢失时重传已知游标幂等重取同一页（`redelivered=true`，进度不动）；倒退越过确认点或跳页拒绝。服务端进度（检查数）只在确认点推进。取页仅对 `running` 状态开放（2026-09-26 Q88）：completed/expired 一律 `RUN_CLOSED`，只读进度走 get_audit_status；取页/收尾/候选提交在**同一 run 行锁**下串行化（2026-09-26 Q89、2026-09-28 Q93），状态判定在**锁后**进行——等锁期间被并发收尾的运行同样 `RUN_CLOSED`；后到者重读已含先到者交付的状态，任一成功响应的 cursor 都不失效。
 
 #### `search_bank_sources`
 
@@ -561,7 +561,7 @@ MCP 的 `get_bank_ai_context` 必须返回：
 
 输入：run ID、客户端幂等键、候选数组（一次最多 50）。
 
-输出：逐项 proposal ID、状态和拒绝原因。只写审核暂存表。
+输出：逐项 proposal ID、状态和拒绝原因。只写审核暂存表。与取页/收尾共用同一 run 行锁（2026-09-28 Q94）：收尾先提交时新键 `RUN_CLOSED` 且零落库，提交先完成时收尾的最终统计必然包含它；同键幂等重放在运行关闭后仍然可用。
 
 #### `get_audit_status`
 
@@ -573,7 +573,7 @@ MCP 的 `get_bank_ai_context` 必须返回：
 
 输入：run ID、最终游标（已确认游标或最后交付游标，后者自动确认）和 Agent 汇总。
 
-输出：服务端核对后的最终统计。快照内仍有未读的现存题目时返回 `AUDIT_INCOMPLETE`，除非显式以 partial 状态结束；运行完成后同游标重试幂等返回原终态（`replayed=true`）。完整性判定先于任何状态赋值（2026-09-26 Q90），工具业务错误路径先回滚再写审计——失败收尾不会改变游标或进度。
+输出：服务端核对后的最终统计。快照内仍有未读的现存题目时返回 `AUDIT_INCOMPLETE`，除非显式以 partial 状态结束；运行完成后同游标重试幂等返回原终态（`replayed=true`）。完整性判定先于任何状态赋值（2026-09-26 Q90），工具业务错误路径先回滚再写审计——失败收尾不会改变游标或进度。收尾与取页/候选提交共用同一 run 行锁（2026-09-28 Q93/Q94），状态判定与终态写入全部在锁后进行。
 
 ### 10.3 禁止工具
 
@@ -937,7 +937,7 @@ pnpm run type-check
 | 数据模型与接口契约 | **P1 已落地（资料库部分）** | 迁移 `031` 建出 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表；`032` 建出 `vector` 扩展（§14.2 要求迁移负责扩展）。§11.1 的资料库接口与 §11.2 的「AI 资料库」页面已实现；MCP 令牌与 AI 审核接口仍为规划 |
 | llama.cpp 与 pgvector | **P2 服务层已实现，等外部服务实测** | 迁移 `033` 建出 `embedding_profiles` / `chunk_embeddings`（`halfvec(2560)` + 余弦 HNSW；实测 `vector(2560)` 建不出 HNSW，`halfvec` 是硬约束）。embedding 客户端、维度探针、keyword/semantic/hybrid 检索、重建与原子切换均已实现并有自动化测试（台账 §3.13）。AC-AI-09～13 代码侧就绪；**AC-AI-09 未判通过**（缺 base URL 与**实测**维度），AC-AI-14 容量基线未执行 |
 | 资料库与文本抽取 | **P1 已实现；AC-AI-08 完整判定通过** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的既有测试记录见台账 §3.11；Q70/Q71 指定路径已整改并经第五轮复核；双 worker 全链路演练 14 项判定全 PASS（台账 §3.24/§3.26，两类冻结分支确定性取证；复评 Q72～Q74 已整改） |
-| MCP 服务 | **P3 只读面已实现；P4 审计运行与候选暂存已开工**（`/mcp` + 令牌 + 审计 + run 快照 + 暂存区），审核页面与正式引用属 P5 | Streamable HTTP（手写最小 JSON-RPC，零新依赖）、`mcp_access_tokens` / `mcp_audit_events`（迁移 `034`）、四个只读工具与五态上下文均实现并有自动化测试（台账 §3.14）。`MCP_ENABLED` 已接闸门（503 + `FEATURE_DISABLED`）。另有 **Agent 实测**（台账 §3.27）与**自由接入实测**（台账 §3.28）。P4：迁移 `037` 四张表、工具面 10 个、scope 层级与两层同源校验已提交；第七轮整改有隔离 PG 用例；第八轮整改有隔离 PG 证据；第九轮复核新增 Q88～Q92，**AC-AI-21～28 完整判定暂缓**（台账 §3.34） |
+| MCP 服务 | **P3 只读面已实现；P4 审计运行与候选暂存已开工**（`/mcp` + 令牌 + 审计 + run 快照 + 暂存区），审核页面与正式引用属 P5 | Streamable HTTP（手写最小 JSON-RPC，零新依赖）、`mcp_access_tokens` / `mcp_audit_events`（迁移 `034`）、四个只读工具与五态上下文均实现并有自动化测试（台账 §3.14）。`MCP_ENABLED` 已接闸门（503 + `FEATURE_DISABLED`）。另有 **Agent 实测**（台账 §3.27）与**自由接入实测**（台账 §3.28）。P4：迁移 `037` 四张表、工具面 10 个、scope 层级与两层同源校验已提交；第七轮整改有隔离 PG 用例；第八轮整改有隔离 PG 证据；第九轮整改有隔离 PG 与 HTTP 断线证据；第十轮复核新增 Q93～Q95，**AC-AI-21～28 完整判定暂缓**（台账 §3.35） |
 | 管理员审核 | 资料库页面已实现，审核/MCP 页面未施工 | 计划独立资料库、MCP 访问和 AI 审核页面 |
 | 自动化及真实 Agent 验收 | 未施工 | 验收项 AC-AI-01～37 已定义 |
 
@@ -1004,6 +1004,8 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 
 > 2026-09-24 本轮施工复评：复核 `d75b9e3` 的演练脚本与成功归档，10 项实际路径 PASS 证据保留；新增 Q72～Q74，详见 [AiFoundationRoundAssessment.md](AiFoundationRoundAssessment.md)。AC-AI-03 的新入口隔离守卫待补，AC-AI-08 完整覆盖判定暂缓；生产开关保持关闭。
 
+> 2026-09-28 第十轮审计：Q88～Q92 整改复核新增 Q93～Q95；P4 与 AC-AI-36 真实 Agent 判定暂缓，详见 [AiFoundationTenthAuditReport.md](AiFoundationTenthAuditReport.md)。
+
 > 2026-09-26 第九轮审计：Q82～Q87 整改复核新增 Q88～Q92；P4 与 AC-AI-36 真实续跑判定暂缓，详见 [AiFoundationNinthAuditReport.md](AiFoundationNinthAuditReport.md)。
 
 > 2026-09-25 第八轮审计：Q75～Q81 整改复核新增 Q82～Q87；P4 整体判定暂缓，详见 [AiFoundationEighthAuditReport.md](AiFoundationEighthAuditReport.md)。
@@ -1011,6 +1013,11 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 > 2026-09-24 第七轮审计：Q72～Q74 的指定整改与 14 项演练证据维持关闭；P4 新增 Q75～Q79（PostgreSQL JSON 统计、快照检索、游标与计数、并发幂等、候选有效性），见 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md)。AC-AI-21～27 完整判定暂缓，生产开关保持关闭。
 
 ## 20. 变更记录
+
+### 2026-09-28
+
+- **第十轮审计**：复核 `35124c9` 的 Q88～Q92 整改、迁移 `040`、真库并发用例和 T11 真实 HTTP 断线归档，报告见 [AiFoundationTenthAuditReport.md](AiFoundationTenthAuditReport.md)，新增 Q93～Q95。取页锁前状态判定、候选提交与收尾的跨接口互斥、启动成员/总数快照一致性仍需整改。AC-AI-21～28 整体及 AC-AI-36 真实 Agent 自主恢复判定暂缓，生产 AI 开关保持 `false`。本轮未独立运行测试或连接数据库。
+- **第十轮整改（Q93～Q95 代码侧关闭）**：§10.2 取页/收尾/候选提交统一到 `_lock_run`（run 行 `FOR UPDATE` + 刷新）事务边界——`get_audit_page` 状态判定移到**锁后**（等锁期间被并发收尾的运行同样 `RUN_CLOSED`，Q93）；`submit_proposals` 在重放检查前取同一行锁（收尾先提交时新键 `RUN_CLOSED` 且零落库、提交先完成时收尾统计必然包含它、同键重放在 closed 后仍可用，Q94）；`start_run` 启动快照**单语句化**——上界子查询与成员行同语句取得，`snapshot_question_count`/`max_question_id` 从实际插入的成员行派生，冻结总数恒等于成员行数（Q95）。无新迁移（head 保持 `040`）。真库新增 4 项用例（收尾/取页两种获锁顺序、提交-收尾串行化 + 同键重放、并发移库快照一致性）。门禁归档 `~/acceptance-archive/exam-system/2026-09-28-ai-tenth-fix/`：pytest 默认 666+/104、注入隔离库 747+/23（tests/ai 真库 16 项全绿）、DRILL PASSED（head 040）、迁移车道 4 passed、MCP harness 22 项 PASS（T11 不回退）。AC-AI-21～28 整体与 AC-AI-36 真实 Agent 续跑判定权在审计方；Q86 容量基线仍归 AC-AI-14。生产三个 AI 开关保持 `false`。
 
 ### 2026-09-26
 

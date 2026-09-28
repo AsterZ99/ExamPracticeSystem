@@ -23,7 +23,9 @@
 > - 2026-09-25 **第八轮整改（§3.33）**：Q82～Q87 按审计指定顺序落地——确认制游标（丢页可恢复 + finish 重放，迁移 `039`）、Ruff 证据更正（§3.31 更正记录）、harness 清理属主标记 + 候选链先清、after 嵌套结构校验、PG 聚合统计、快照分母冻结；真库故障注入/清理/聚合/删题用例全绿。完整判定待审计复核
 > - 2026-09-26 **第九轮审计（§3.34）**：复核 `23a4801` 的 Q82～Q87 整改，新增 Q88～Q92；P4 整体与 AC-AI-36 真实续跑判定暂缓，生产开关保持关闭
 > - 2026-09-26 **第九轮整改（§3.34）**：Q88～Q92 按审计指定顺序落地——终态取页门控（RUN_CLOSED）、同 run 并发取页 `FOR UPDATE` 行锁、finish 只读校验先于赋值 + MCP 错误路径回滚、成员快照表（迁移 `040`）、harness T11 真实 HTTP 断线续跑六步取证（22 项 PASS）。完整判定待审计复核
-> - 最后更新：2026-09-26
+> - 2026-09-28 **第十轮审计（§3.35）**：复核 `35124c9` 的 Q88～Q92 整改，新增 Q93～Q95；P4 整体与 AC-AI-36 真实 Agent 判定暂缓，生产开关保持关闭
+> - 2026-09-28 **第十轮整改（§3.35）**：Q93～Q95 按审计指定顺序落地——取页/收尾/候选提交统一到 `_lock_run`（run 行 FOR UPDATE）事务边界、锁后重检状态；启动快照单语句化、总数从成员行派生（无新迁移，head 保持 040）；真库新增 4 项双连接/并发用例。完整判定待审计复核
+> - 最后更新：2026-09-28
 
 ---
 
@@ -886,6 +888,21 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 
 **门禁归档 `~/acceptance-archive/exam-system/2026-09-26-ai-ninth-fix/`**：ruff/compileall rc0、pytest 默认 **666 passed / 104 skipped / 185 subtests**、注入隔离库 **747 passed / 23 skipped / 222 subtests**（tests/ai 真库 12 项全绿）、unittest **OK (skipped=102)**、迁移演练 **DRILL PASSED（head 040：空库 upgrade / downgrade -1 / 再 upgrade）**、迁移车道 4 passed（`014→head`、`023→head` 含 031/032/039/040）、全链路演练 rc0、MCP harness **22 项 PASS**。判定权在审计方：P4 整体判定与 AC-AI-36 真实 Agent 续跑待复验；Q86 容量基线仍归 AC-AI-14。
 
+### 3.35 第十轮审计：P4 运行事务边界（2026-09-28，`35124c9`）
+
+[第十轮审计报告](AiFoundationTenthAuditReport.md) 静态复核 Q88～Q92 整改、迁移 `040`、并发用例及 T11 真实 HTTP 断线续跑。指定路径有对应实现；施工归档的最终门禁为默认 pytest `666 passed / 104 skipped`、隔离 PG 重跑 `747 passed / 23 skipped`、迁移演练 `DRILL PASSED`，MCP harness 22 项 PASS。首次真库车道两项失败及其修复后重跑均有日志保留。本轮未独立重跑。
+
+新增 Q93～Q95：取页的终态检查在行锁前，收尾并发提交后未重检；候选提交与收尾没有共用 run 事务边界，可在 completed 后落新 pending 候选；启动 run 的 COUNT 与成员 `INSERT … SELECT` 分多次读取，题库并发移库可令冻结总数与成员不一致。AC-AI-21～28 保留已测路径但整体判定暂缓；AC-AI-36 的预设客户端 HTTP 断线有证据，真实 Agent 自主恢复仍未验收。生产 AI 开关继续关闭。
+
+**整改（同日，按审计 §3 指定顺序）**：
+
+- **Q93（取页/收尾互斥）**：新增 `_lock_run`（run 行 `FOR UPDATE` + `db.refresh`）作为取页/收尾/提交共用的串行化原语；`get_audit_page` 改**先锁后判**（锁后重检 running，等锁期间被并发收尾的运行同样 RUN_CLOSED）；`finish_run` 也在 `_own_run` 后先取同一行锁，状态判定与终态写入全部锁后进行（并发双 finish 恰有一个写终态，另一个走重放）。真库用例：时序 A（收尾先持锁并 partial 收尾提交 → 取页锁后重检 `RUN_CLOSED`、游标不变）、时序 B（取页先提交 → 收尾确认整库交付，checked=2）。
+- **Q94（提交/收尾互斥）**：`submit_proposals` 在重放检查前取同一 run 行锁：收尾先提交 → 提交侧锁后重检 completed，新键 `RUN_CLOSED` 且零落库（连批次行都不留）；提交先完成 → finish 锁后统计必然包含先落库批次；锁后重放查询可见并发提交者的批次——同键重放在 closed 后仍可用。真库用例：收尾持锁 → 提交 `RUN_CLOSED` 且 `ai_proposal_batches` 无该键；先提交后收尾 `candidate_count=1`；completed 后同键重放 `replayed=true`。
+- **Q95（启动快照原子性）**：`start_run` 重构——run 先占位 flush，随后**单条** `INSERT … SELECT` 同时定上界（`id <= (SELECT max(id)…)` 子查询同语句）并冻结成员；`snapshot_question_count`/`max_question_id` 从**实际插入的成员行**派生（count/max）——冻结总数恒等于成员行数，COUNT 与成员间无穿插窗口，进度永不超分母。真库用例：并发移库线程反复移动边界题 93005，6 次 start_run 逐一断言总数==成员行数、上界==成员上界，取页交付 ≤ 分母。
+- 无新迁移（head 保持 `040`）；Q92 的 T11 真实 HTTP 断线链在门禁中复跑核对不回退（harness 22 项 PASS）。
+
+**门禁归档 `~/acceptance-archive/exam-system/2026-09-28-ai-tenth-fix/`**：ruff/compileall rc0、pytest 默认、注入隔离库（tests/ai 真库 16 项全绿）、unittest、迁移演练 DRILL PASSED（head 040）、迁移车道 4 passed、全链路演练 rc0、MCP harness 22 项 PASS。判定权在审计方：P4 逐条判定与 AC-AI-36 真实 Agent 续跑待复验；Q86 容量基线仍归 AC-AI-14。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -1266,6 +1283,19 @@ bash scripts/pg_base_image_ab.sh
 - `mcp-harness/mcp-agent-live-report.json`（T1～T11f 22 项机读报告，全 `ok:true`；`audit_resume` 为 Q92 六步断线续跑证据）
 - `mcp-harness/uvicorn-main.log`（首轮失败现场保留：harness 守卫拒绝 + 一次 ClientDisconnect 500）
 
+`~/acceptance-archive/exam-system/2026-09-28-ai-tenth-fix/`（第十轮审计整改，§3.35）
+
+- `gate-ruff.log` / `gate-compileall.log`（均 rc0，compileall 含 scripts）
+- `gate-pytest-default.log`（**666 passed / 108 skipped / 185 subtests**）← 横向比较用这个
+- `gate-unittest.log`（**OK (skipped=106)**）
+- `gate-migration-drill.log`（**DRILL PASSED**，head `040`）
+- `gate-ai-upgrade.log`（隔离测试库 `upgrade head` → 040）
+- `gate-pytest-ai-live.log`（注入隔离库：**751 passed / 23 skipped / 222 subtests**，tests/ai 真库 16 项全绿——含 Q93/Q94/Q95 新增 4 项）
+- `gate-migration-lanes.log`（**4 passed**：`014→head`、`023→head`）
+- `harness-fullchain-drill.log`（DRILL PASSED，rc0）
+- `harness-mcp-live.log`（**22 项 PASS**，T11 真实 HTTP 断线续跑复跑不回退）
+- `mcp-harness/mcp-agent-live-report.json`（T1～T11f 22 项机读报告，全 `ok:true`）
+
 **仓库内文档为权威口径**；归档日志用于追溯原始输出。
 
 ---
@@ -1397,3 +1427,9 @@ AC-AI-08 的双 worker 全链路演练已记录 10 项 PASS（§3.24；完整覆
 依 [AiFoundationNinthAuditReport.md](AiFoundationNinthAuditReport.md) 先修 Q88/Q89 的终态门控和同 run 并发游标，再修 Q90 的失败事务、Q91 的题目成员范围；最后按 Q92 做真实 HTTP 断线重连与 AC-AI-36 Agent 续跑。隔离 PostgreSQL 应补终态取页、双连接不同 limit、错误收尾游标不变和低 ID 题移入用例。Q86 的大量批次容量基线仍归 AC-AI-14；P5 审核在 P4 边界收口后衔接。生产 AI 开关保持关闭，主线 R11-S3 前置不变。
 
 **（2026-09-26 更新）Q88～Q92 已按指定顺序整改落地（§3.34）**：终态取页门控（RUN_CLOSED）、`FOR UPDATE` 并发行锁、finish 只读校验先于赋值 + MCP 错误路径回滚、成员快照（迁移 `040`）、harness T11 真实 HTTP 断线续跑六步取证（22 项 PASS）。门禁归档 `2026-09-26-ai-ninth-fix` 全绿（pytest 666/104/185、注入 747/23/222、head 040）。判定权在审计方：P4 整体判定、AC-AI-36 真实 Agent 续跑待复验；Q86 容量基线仍归 AC-AI-14；下一步 P5 审核衔接。生产 AI 开关保持关闭，主线 R11-S3 前置不变。
+
+### 9.15 第十轮审计后的 P4 待办（2026-09-28）
+
+依 [AiFoundationTenthAuditReport.md](AiFoundationTenthAuditReport.md) 先修 Q93/Q94，让取页、候选提交与收尾共用 run 状态的事务边界，并以双连接屏障覆盖两种提交顺序；再修 Q95 的启动成员/总数同一快照，补 COUNT 与成员插入间移库用例。复核 T11 HTTP 断线链后逐项判定 P4；AC-AI-36 的真实 Agent 自主恢复、AC-AI-14 的容量基线及 P5 审核仍按既有阶段推进。生产 AI 开关继续关闭，R11-S3 前置不变。
+
+**（2026-09-28 更新）Q93～Q95 已按指定顺序整改落地（§3.35）**：取页/收尾/候选提交统一到 `_lock_run`（run 行 FOR UPDATE）事务边界、锁后重检状态；启动快照单语句化、总数从成员行派生（无新迁移，head 保持 040）；真库新增 4 项双连接/并发用例（时序 A/B、提交-收尾串行化、并发移库快照一致性）。T11 断线链复跑不回退（harness 22 项 PASS）。判定权在审计方：P4 逐条判定、AC-AI-36 真实 Agent 续跑待复验；Q86 容量基线仍归 AC-AI-14；下一步 P5 审核衔接。生产 AI 开关保持关闭，主线 R11-S3 前置不变。

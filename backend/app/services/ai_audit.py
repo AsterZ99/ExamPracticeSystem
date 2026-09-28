@@ -402,17 +402,6 @@ def start_run(
         raise ToolInputError("BANK_NOT_FOUND", f"题库不存在：{bank_id}")
 
     state = ai_search.bank_source_state(db, bank_key)
-    max_qid = int(db.scalar(select(func.max(Question.id)).where(Question.bank_id == bank_key)) or 0)
-    # Q87：启动时把快照题目总数**冻结进行里** —— 运行中删除/移库不再
-    # 静默缩小进度分母，消失的题目由 missing_question_count 单独披露。
-    snapshot_count = int(
-        db.scalar(
-            select(func.count(Question.id)).where(
-                Question.bank_id == bank_key, Question.id <= max_qid
-            )
-        )
-        or 0
-    )
     run = AiAuditRun(
         bank_id=bank_key,
         owner_token_id=token_id,
@@ -421,25 +410,45 @@ def start_run(
         source_status=state.status,
         source_version_ids=list(state.retrievable_version_ids),
         capabilities=dict(_capabilities(state.status)),
-        max_question_id=max_qid,
-        snapshot_question_count=snapshot_count,
+        # Q95：先占位，flush 后从成员表实际行数派生（见下）。
+        max_question_id=0,
+        snapshot_question_count=0,
         page_size=size,
     )
     db.add(run)
     try:
         db.flush()
-        # Q91：用 `INSERT … SELECT` 一次性冻结**题目成员** —— 成员按 ID
-        # 记在 `ai_audit_run_questions`，不物化到应用内存（Q86 同款纪律）。
-        # 之后运行中移入的低 ID 题目不在成员里，永远进不了旧 run。
+        # Q91/Q95：用**单条** `INSERT … SELECT` 同时定上界与冻结成员 ——
+        # 上界 `(SELECT max(id) …)` 与成员行在同一条语句里取得（PG 语句级
+        # 快照），COUNT 与成员之间不再有可被并发移库穿插的窗口（Q95）。
+        # 之后运行中移入的题目不在成员里，永远进不了旧 run（Q91）。
         db.execute(
             insert(AiAuditRunQuestion).from_select(
                 ["run_id", "question_id"],
                 select(
                     literal(int(run.id)).label("run_id"),
                     Question.id.label("question_id"),
-                ).where(Question.bank_id == bank_key, Question.id <= max_qid),
+                ).where(
+                    Question.bank_id == bank_key,
+                    Question.id
+                    <= select(func.max(Question.id))
+                    .where(Question.bank_id == bank_key)
+                    .scalar_subquery(),
+                ),
             )
         )
+        # Q87/Q95：快照题目总数从**实际插入的成员行**派生（不再单独
+        # COUNT 题库）—— 冻结总数恒等于成员行数，进度永不超分母；
+        # 运行中删除/移库不缩分母，消失的题目由 missing_question_count
+        # 单独披露。
+        member_count, member_max = db.execute(
+            select(
+                func.count(AiAuditRunQuestion.question_id),
+                func.max(AiAuditRunQuestion.question_id),
+            ).where(AiAuditRunQuestion.run_id == run.id)
+        ).one()
+        run.snapshot_question_count = int(member_count or 0)
+        run.max_question_id = int(member_max or 0)
         db.commit()
     except Exception:
         # 并发下同一 resume key 双发：唯一索引兜底，输家回读重放（AC-AI-28）。
@@ -490,6 +499,16 @@ def _member_count(db: Session, run: AiAuditRun, *, below: int | None = None, abo
     return int(db.scalar(stmt) or 0)
 
 
+def _lock_run(db: Session, run: AiAuditRun) -> None:
+    """Q89/Q93/Q94：对 run 行取 `FOR UPDATE` 锁并刷新 —— 取页、收尾、
+    候选提交在**同一个 run 行锁**下串行化：后到者等锁，拿到的
+    status/游标已包含先到者的提交（SQLite 车道忽略 FOR UPDATE，
+    行为退化为顺序执行、语义不变）。调用方锁后必须重检 run.status。"""
+
+    db.execute(select(AiAuditRun.id).where(AiAuditRun.id == run.id).with_for_update())
+    db.refresh(run)
+
+
 def get_audit_page(
     db: Session,
     *,
@@ -519,27 +538,29 @@ def get_audit_page(
     `checked_count` / `finish` 完整性都基于 confirmed，响应丢失只会
     让进度停在上一确认点，永远不会多算或漏算一页。
 
-    Q88：取页只对 running 运行开放 —— 已结束的运行只读保留，不再
-    交付题目、推进游标或刷新活动时间。
+    Q88/Q93：取页只对 running 运行开放 —— 已结束的运行只读保留，不再
+    交付题目、推进游标或刷新活动时间；状态判定在 run 行锁**之后**进行，
+    等锁期间被并发收尾的运行同样被 RUN_CLOSED 拒绝。
     Q91：分页范围以启动时冻结的成员快照为准 —— 运行中移入的低 ID
     题目不在成员里，永远进不了旧 run；移出/删除的成员由 missing 披露。
     """
 
     run = _own_run(db, run_id, token_id)
-    # Q88：取页只对 running 运行开放 —— completed/expired/abandoned 只读
-    # 保留，不再交付题目、推进游标或刷新活动时间；进度查询走 get_audit_status。
+    # Q89/Q93：先对 run 行取 `FOR UPDATE` 锁并刷新，**再**做状态判定 ——
+    # 等锁期间 run 可能已被并发收尾（completed/expired），只检查锁前
+    # 快照会保留"已结束运行仍交付/改写游标"的并发窗口。锁后重检 +
+    # 未确认页的重取语义保证任一成功响应的 cursor 都不会失效
+    # （SQLite 车道忽略 FOR UPDATE，行为退化为顺序执行，语义不变）。
+    _lock_run(db, run)
+    # Q88/Q93：取页只对 running 运行开放（锁后判定）—— completed/
+    # expired/abandoned 只读保留，不再交付题目、推进游标或刷新活动
+    # 时间；进度查询走 get_audit_status。
     if run.status != "running":
         raise ToolInputError(
             "RUN_CLOSED",
             f"运行已结束（{run.status}），不能再取页；"
             "结束的运行可通过 get_audit_status 查看进度与统计",
         )
-    # Q89：行锁串行化同 run 的并发取页 —— 后到者在锁上等待，读到的
-    # confirmed/delivered 已包含先到者的交付；未确认页的重取语义保证
-    # 任一成功响应的 cursor 都不会失效（SQLite 车道忽略 FOR UPDATE，
-    # 行为退化为顺序执行，语义不变）。
-    db.execute(select(AiAuditRun.id).where(AiAuditRun.id == run.id).with_for_update())
-    db.refresh(run)
     cur = _int_field(cursor, "cursor")
     if cur < 0 or cur > run.max_question_id:
         raise ToolInputError(
@@ -755,6 +776,11 @@ def finish_run(
     """
 
     run = _own_run(db, run_id, token_id)
+    # Q93/Q94：与取页/候选提交共用同一 run 行锁 —— 等锁期间 run 可能
+    # 已被并发收尾或交付，锁后刷新到的状态才是可据以写入终态的状态。
+    # 重放判定（completed + 同游标）也在锁后进行，并发双 finish 只有一个
+    # 真正写终态，另一个看到 completed 走重放。
+    _lock_run(db, run)
     if partial is None:
         partial = False
     if not isinstance(partial, bool):
@@ -1149,6 +1175,12 @@ def submit_proposals(
     """
 
     run = _own_run(db, run_id, token_id)
+    # Q94：与取页/收尾共用同一 run 行锁 —— 并发下"finish 先提交、
+    # submit 后获锁"时锁后重检会看到 completed，新键被 RUN_CLOSED 拒绝、
+    # 已落库候选不会被关闭后新增；"submit 先提交、finish 后获锁"时
+    # finish 的最终统计必然包含先落库的批次。锁后重放查询能看到并发
+    # 提交者的批次，同键幂等重放在 closed 后仍然可用。
+    _lock_run(db, run)
     if not isinstance(idempotency_key, str) or not idempotency_key.strip():
         raise ToolInputError("INVALID_INPUT", "idempotency_key 必须是非空字符串")
     batch_key = idempotency_key.strip()[:64]

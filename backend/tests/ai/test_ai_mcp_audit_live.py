@@ -21,13 +21,14 @@ import itertools
 import json
 import os
 import threading
+import time
 import unittest
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.api import mcp as mcp_module
-from app.models.ai_audit import AiAuditRun
+from app.models.ai_audit import AiAuditRun, AiProposalBatch
 from app.models.question import Question
 from app.services import ai_audit, ai_mcp_tokens
 from app.services.ai_audit import ToolInputError, base_question_hash
@@ -731,6 +732,226 @@ class AuditClosureLiveTests(McpLiveBase):
             self.assertEqual(len(replayed), 1, "输家整体重放")
             self.assertEqual(replayed[0]["results"], fresh[0]["results"])
         return outcomes
+
+    # ------------------------- Q93/Q94 run 事务边界（取页/收尾/提交互斥）
+
+    def test_page_after_concurrent_finish_is_closed_on_postgres(self) -> None:
+        """Q93 时序 A：收尾先提交、取页后获锁 —— 取页在锁后重检到
+        completed，必须 RUN_CLOSED，且不交付题目、不改写任何游标。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+
+        def finisher() -> None:
+            with Session(self.engine) as session:
+                session.execute(
+                    select(AiAuditRun.id)
+                    .where(AiAuditRun.id == run_id)
+                    .with_for_update()
+                )
+                lock_held.set()
+                time.sleep(0.3)
+                # partial 收尾真正落终态：status=completed，游标不动（0）。
+                ai_audit.finish_run(
+                    session, run_id=run_id, token_id=token_id,
+                    cursor=0, partial=True,
+                )
+
+        lock_held = threading.Event()
+        worker = threading.Thread(target=finisher)
+        worker.start()
+        self.assertTrue(lock_held.wait(timeout=5), "收尾线程应先持有 run 行锁")
+        with self.assertRaises(ToolInputError) as ctx:
+            with Session(self.engine) as blocked:
+                # _own_run 读到 running，随后阻塞在 run 行锁上；
+                # 收尾提交后锁释放，锁后重检必须看到 completed。
+                ai_audit.get_audit_page(
+                    blocked, run_id=run_id, token_id=token_id, cursor=0
+                )
+        self.assertEqual(ctx.exception.code, "RUN_CLOSED")
+        worker.join(timeout=30)
+        with Session(self.engine) as verify:
+            run = verify.get(AiAuditRun, run_id)
+            self.assertEqual(run.status, "completed")
+            self.assertEqual(int(run.confirmed_cursor_question_id), 0)
+            self.assertEqual(int(run.cursor_question_id), 0)
+
+    def test_finish_after_page_delivery_includes_page_on_postgres(self) -> None:
+        """Q93 时序 B：取页先提交、收尾后获锁 —— 收尾在锁后读到的
+        delivered 包含先提交的交付页，确认后最终统计包含它（整库
+        交付后收尾完整，checked = 全部成员）。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+        with Session(self.engine) as session:
+            page = ai_audit.get_audit_page(
+                session, run_id=run_id, token_id=token_id, cursor=0
+            )
+            self.assertEqual(len(page["items"]), 2)
+        with Session(self.engine) as session:
+            done = ai_audit.finish_run(
+                session, run_id=run_id, token_id=token_id,
+                cursor=page["next_cursor"],
+            )
+        self.assertFalse(done["is_partial"])
+        self.assertEqual(done["status"], "completed")
+        self.assertEqual(done["checked_count"], 2, "先交付的页被收尾确认")
+
+    def test_submit_and_finish_race_serialized_on_postgres(self) -> None:
+        """Q94：候选提交与收尾共用 run 行锁 —— 收尾先提交时新键被
+        RUN_CLOSED 拒绝且不落库；提交先完成时 finish 的最终统计包含它；
+        同键幂等重放在 closed 后仍然可用。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+            run_id = self._start(db, token_id)
+
+        def finisher() -> None:
+            with Session(self.engine) as session:
+                session.execute(
+                    select(AiAuditRun.id)
+                    .where(AiAuditRun.id == run_id)
+                    .with_for_update()
+                )
+                lock_held.set()
+                time.sleep(0.3)
+                ai_audit.finish_run(
+                    session, run_id=run_id, token_id=token_id,
+                    cursor=0, partial=True,
+                )
+
+        lock_held = threading.Event()
+        worker = threading.Thread(target=finisher)
+        worker.start()
+        self.assertTrue(lock_held.wait(timeout=5))
+        with self.assertRaises(ToolInputError) as ctx:
+            with Session(self.engine) as blocked:
+                # 提交侧阻塞在锁上；收尾提交后锁后重检到 completed，
+                # 新键必须 RUN_CLOSED（不是先建批次再被拒）。
+                ai_audit.submit_proposals(
+                    blocked, run_id=run_id, token_id=token_id,
+                    idempotency_key="race-new-key",
+                    items=[{
+                        "idempotency_key": "race-item-1",
+                        "question_id": QUESTION_IDS[0],
+                        "kind": "suspected_issue",
+                        "citations": [],
+                    }],
+                )
+        self.assertEqual(ctx.exception.code, "RUN_CLOSED")
+        worker.join(timeout=30)
+        with Session(self.engine) as verify:
+            leftover = (
+                verify.query(AiProposalBatch)
+                .filter(
+                    AiProposalBatch.run_id == run_id,
+                    AiProposalBatch.idempotency_key == "race-new-key",
+                )
+                .first()
+            )
+            self.assertIsNone(leftover, "关闭后的新键不得留下任何批次")
+
+        # —— 提交先完成：finish 的最终统计包含先落库的批次 ——
+        with Session(self.engine) as db:
+            run_id2 = self._start(db, token_id)
+        with Session(self.engine) as session:
+            ai_audit.submit_proposals(
+                session, run_id=run_id2, token_id=token_id,
+                idempotency_key="race-batch-1",
+                items=[{
+                    "idempotency_key": "race-item-2",
+                    "question_id": QUESTION_IDS[0],
+                    "kind": "suspected_issue",
+                    "citations": [],
+                }],
+            )
+        with Session(self.engine) as session:
+            done = ai_audit.finish_run(
+                session, run_id=run_id2, token_id=token_id,
+                cursor=0, partial=True,
+            )
+        self.assertEqual(done["candidate_count"], 1, "最终统计包含先落库的候选")
+        # 同键幂等重放在 closed 后仍然可用（AC-AI-28）。
+        with Session(self.engine) as session:
+            replay = ai_audit.submit_proposals(
+                session, run_id=run_id2, token_id=token_id,
+                idempotency_key="race-batch-1",
+                items=[{
+                    "idempotency_key": "race-item-2",
+                    "question_id": QUESTION_IDS[0],
+                    "kind": "suspected_issue",
+                    "citations": [],
+                }],
+            )
+        self.assertTrue(replay["replayed"])
+
+    # ----------------------------- Q95 启动快照原子性（真库）
+
+    def test_start_snapshot_matches_member_rows_on_postgres(self) -> None:
+        """Q95：启动的上界与成员在**同一语句**内取得、总数从成员行
+        派生 —— 并发移库穿插下，冻结总数恒等于成员行数、
+        max_question_id 恒等于成员行上界，进度永不超分母。"""
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+
+        stop = threading.Event()
+
+        def mover() -> None:
+            # 反复把边界题 93005 在两个库之间移动，制造「COUNT 与
+            # 成员 INSERT 之间被并发写入穿插」的窗口压力。
+            with Session(self.engine) as session:
+                while not stop.is_set():
+                    question = session.get(Question, QUESTION_IDS[1])
+                    if question is not None:
+                        question.bank_id = (
+                            OTHER_BANK if question.bank_id == BANK else BANK
+                        )
+                        session.commit()
+                    time.sleep(0.005)
+
+        mover_thread = threading.Thread(target=mover)
+        mover_thread.start()
+        try:
+            for _ in range(6):
+                with Session(self.engine) as session:
+                    run_id = self._start(session, token_id)
+                    rows, top = session.execute(
+                        text(
+                            "SELECT count(*), max(question_id)"
+                            " FROM ai_audit_run_questions WHERE run_id = :r"
+                        ),
+                        {"r": run_id},
+                    ).one()
+                    run = session.get(AiAuditRun, run_id)
+                    self.assertEqual(
+                        int(run.snapshot_question_count), int(rows or 0),
+                        "冻结总数恒等于成员行数",
+                    )
+                    self.assertEqual(
+                        int(run.max_question_id), int(top or 0),
+                        "上界恒等于成员行上界",
+                    )
+        finally:
+            stop.set()
+            mover_thread.join(timeout=30)
+        # 收尾核对：任取一个 run，取页交付数不超过冻结分母。
+        with Session(self.engine) as session:
+            run_id = self._start(session, token_id)
+            page = ai_audit.get_audit_page(
+                session, run_id=run_id, token_id=token_id, cursor=0
+            )
+            run = session.get(AiAuditRun, run_id)
+            self.assertLessEqual(
+                len(page["items"]), int(run.snapshot_question_count),
+                "交付数不超过冻结分母",
+            )
 
 
 if __name__ == "__main__":

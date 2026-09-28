@@ -5,6 +5,56 @@
 
 ---
 
+## 2026-09-28 AI P4 第十轮审计整改：run 事务边界统一与启动快照原子性（无新迁移，Q93～Q95）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **无新迁移——Alembic head 保持 `040`**（Q93～Q95 全部是代码级事务边界/快照语义修复）。
+> `main` 仍是 `f6b47cd`、head 仍 `030`。
+> 施工台账见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.35，
+> 审计结论见 [`requirements/AiFoundationTenthAuditReport.md`](./requirements/AiFoundationTenthAuditReport.md)。
+
+- **run 事务边界统一**（Q93/Q94）：新增 `_lock_run`（run 行
+  `SELECT … FOR UPDATE` + `db.refresh`）作为取页/收尾/候选提交共用的
+  串行化原语（SQLite 车道忽略 FOR UPDATE，退化为顺序执行、语义不变）。
+  - `get_audit_page` 改**先锁后判**：状态判定移到锁后——等锁期间被
+    并发收尾的运行在锁后重检到 completed/expired，同样 `RUN_CLOSED`，
+    不再交付题目、改写游标或刷新活动时间（Q88 的门控从只覆盖顺序
+    调用升级为覆盖并发语义）。
+  - `finish_run` 在 `_own_run` 后先取同一行锁：并发双 finish 恰有一个
+    真正写终态，另一个锁后看到 completed 走幂等重放。
+  - `submit_proposals` 在重放检查之前取同一行锁：收尾先提交时新键
+    `RUN_CLOSED` 且**零落库**（批次行也不留）；提交先完成时收尾锁后
+    统计必然包含先落库的批次；锁后重放查询可见并发提交者的批次，
+    同键幂等重放在 closed 后仍然可用（AC-AI-28）。
+- **启动快照原子化**（Q95）：`start_run` 重构——run 先以
+  `max_question_id=0`/`snapshot_question_count=0` 占位 flush，随后
+  **单条** `INSERT … SELECT` 同时定上界（`id <= (SELECT max(id) …)`
+  子查询与成员行同一条语句、PG 语句级快照）并冻结成员；
+  `snapshot_question_count` 与 `max_question_id` 从**实际插入的成员行**
+  派生（`count(*)`/`max(question_id)`）——冻结总数恒等于成员行数，
+  原先「COUNT → INSERT」之间可被并发移库穿插出不一致的窗口不复存在，
+  进度永不超分母。
+- **真库新增 4 项双连接/并发用例**（`test_ai_mcp_audit_live.py`，
+  tests/ai 真库 16 项全绿）：
+  `test_page_after_concurrent_finish_is_closed_on_postgres`（收尾线程
+  先持锁并 partial 收尾提交 → 取页锁后重检 `RUN_CLOSED`、两游标不变）、
+  `test_finish_after_page_delivery_includes_page_on_postgres`（取页先
+  提交 → 收尾确认整库交付 checked=2）、
+  `test_submit_and_finish_race_serialized_on_postgres`（收尾持锁 →
+  提交 `RUN_CLOSED` 且无批次行；先提交后收尾 `candidate_count=1`；
+  completed 后同键重放 `replayed=true`）、
+  `test_start_snapshot_matches_member_rows_on_postgres`（并发移库线程
+  反复移动边界题 93005 制造穿插窗口，6 次 start_run 逐一断言
+  总数==成员行数、上界==成员上界、交付 ≤ 分母）。
+- **门禁归档** `~/acceptance-archive/exam-system/2026-09-28-ai-tenth-fix/`：
+  ruff/compileall rc0、pytest 默认 **666 passed / 108 skipped / 185
+  subtests**（新增 4 项在默认车道 skip）、注入隔离库 **751 passed /
+  23 skipped / 222 subtests**、unittest **OK (skipped=106)**、迁移演练
+  **DRILL PASSED（head 040）**、迁移车道 **4 passed**、全链路演练 rc0、
+  MCP harness **22 项 PASS**（T11 真实 HTTP 断线续跑复跑不回退）。
+
+---
+
 ## 2026-09-26 AI P4 第九轮审计整改：终态门控、并发行锁、失败事务、成员快照与真实 HTTP 断线（迁移 040，Q88～Q92）
 
 > 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。

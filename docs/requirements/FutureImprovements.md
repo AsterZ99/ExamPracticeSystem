@@ -32,6 +32,8 @@
 
 > **2026-09-26 第九轮 AI 审计**：复核 `23a4801` 的 Q82～Q87 整改，新增 Q88～Q92；P4 整体及真实 Agent 续跑判定暂缓。详见 [AiFoundationNinthAuditReport.md](AiFoundationNinthAuditReport.md)。生产 AI 开关保持关闭。
 
+> **2026-09-28 第十轮 AI 审计**：复核 `35124c9` 的 Q88～Q92 整改，新增 Q93～Q95；P4 整体与真实 Agent 续跑判定暂缓。详见 [AiFoundationTenthAuditReport.md](AiFoundationTenthAuditReport.md)。生产 AI 开关保持关闭。
+
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
 - 撤回“Q41～Q44 已代码侧关闭、只剩 R10-S3”的判断：runner 默认在校验旧镜像后重新 build，构建结果不再比对 manifest image ID，任意目标机源码可被重标正确 commit 后进入 database phase。
@@ -238,6 +240,42 @@
 上传统一采用分块读取、MIME/ZIP 元数据、解压大小/条目和行数上限；直连后端及 Nginx 代理对超过 10 MiB 返回结构化 413，伪造 MIME/损坏 XLSX 返回 422，ZIP 炸弹和超行 CSV 在解析前拒绝。并发上传内存峰值建议在生产副本复测。
 
 ## 新增待解决问题
+
+### 2026-09-28 AI P4 第十轮审计发现
+
+复核 `35124c9` 的 Q88～Q92 整改，详见 [AiFoundationTenthAuditReport.md](AiFoundationTenthAuditReport.md)。终态门控、取页行锁、失败事务回滚、迁移 `040` 成员快照和预设客户端真实 HTTP 断线取证均有实现与施工归档；新增 Q93～Q95。AC-AI-21～28 整体及 AC-AI-36 真实 Agent 自主恢复仍暂缓。本轮未独立运行测试或连接数据库。
+
+**整改（2026-09-28 施工方）**：Q93～Q95 已全部代码侧关闭——取页/收尾/候选提交统一到 `_lock_run`（run 行 `FOR UPDATE`）事务边界下、锁后重检状态；启动快照单语句化、总数从成员行派生（无新迁移，head 保持 `040`）。门禁归档 `~/acceptance-archive/exam-system/2026-09-28-ai-tenth-fix/`：ruff/compileall rc0、pytest 默认 666+、注入隔离库 747+（tests/ai 真库 16 项全绿，新增 Q93/Q94/Q95 共 4 项）、unittest OK、DRILL PASSED（head 040）、迁移车道 4 passed、MCP harness 22 项 PASS（T11 断线续跑不回退）。AC 判定权在审计方：P4 逐条判定、AC-AI-36 真实 Agent 续跑与 AC-AI-14 容量基线仍待审计方/外部取证。
+
+### Q93: 取页加锁前检查运行状态，收尾并发后仍可能交付页（P1）
+
+**现象**：取页先读 run.status 并确认 running，之后才等待 `FOR UPDATE`；获锁刷新 run 后没有重检状态。并发 finish 在此期间提交 completed，取页仍继续交付并改游标。
+
+**诊断**：Q88 门控与 Q89 行锁分属锁前、锁后，`finish_run` 也未与取页共用锁。现有真库用例只并发两个取页，不覆盖取页/收尾竞态。静态高置信度，未独立双连接复现。
+
+**建议方案**：在同一 run 行锁下完成取页和收尾的状态判定、游标及状态写入；锁后重检 running。补两种获锁顺序的双连接屏障和最终状态核对。
+
+**状态（2026-09-28）：代码侧关闭。** 新增 `_lock_run`（run 行 `FOR UPDATE` + `db.refresh`）作为取页/收尾/提交共用的串行化原语：`get_audit_page` 改为**先锁后判**——锁后重检 `running`，等锁期间被并发收尾的运行同样 `RUN_CLOSED`，不再交付题目、改写游标或刷新活动时间；`finish_run` 也在 `_own_run` 之后先取同一 run 行锁，状态判定与终态写入全部在锁后进行（并发双 finish 恰有一个真正写终态，另一个看到 completed 走重放）。真库用例：`test_page_after_concurrent_finish_is_closed_on_postgres`（收尾线程先持锁并 partial 收尾提交，取页阻塞在锁上、锁后重检到 completed → `RUN_CLOSED`，全新会话核对 status=completed 且两游标不变）与 `test_finish_after_page_delivery_includes_page_on_postgres`（取页先提交、收尾后获锁 → 整库交付被确认，completed 且 checked=2）。
+
+### Q94: 候选提交与收尾无互斥，已关闭运行可能落入新 pending 候选（P1）
+
+**现象**：submit 与 finish 均先读 running，随后独立执行；finish 可先提交 completed，较慢的 submit 仍将新 batch/item 暂存并返回 staged，最终统计可能漏掉它。
+
+**诊断**：`submit_proposals` 仅入口检查 run.status，写候选前后没有与 finish 共用 run 锁/版本条件。现有并发用例只覆盖双 submit，不覆盖 submit/finish。静态高置信度，未独立双连接复现。
+
+**建议方案**：让新批次提交与 finish 在同一 run 锁或条件版本下串行；收尾先完成时新键 RUN_CLOSED，提交先完成时最终汇总包含新候选。补双顺序真库用例，并保留关闭后的同键重放。
+
+**状态（2026-09-28）：代码侧关闭。** `submit_proposals` 在 `_own_run` 之后、重放检查之前取**同一 run 行锁**并刷新：收尾先提交时，提交侧锁后重检看到 completed，新键 `RUN_CLOSED` 且**零落库**（批次行也不留）；提交先完成时，收尾锁后读到的统计必然包含先落库的批次；锁后重放查询能看到并发提交者的批次——同键幂等重放在 closed 后仍然可用（AC-AI-28）。真库用例 `test_submit_and_finish_race_serialized_on_postgres`：收尾线程持锁 partial 收尾 → 提交侧锁后 `RUN_CLOSED` 且 `ai_proposal_batches` 无该键行；另一 run 先提交（1 候选）后收尾 → `candidate_count=1`；completed 后同键重放 `replayed=true`。
+
+### Q95: 启动时总数与成员表读取不同快照，并发移库会造成不一致（P2）
+
+**现象**：`start_run` 分别执行 max ID 查询、COUNT，再执行 `INSERT … SELECT` 写成员。若在 COUNT 后、INSERT 前有低 ID 题移入/移出，保存的 `snapshot_question_count` 与实际成员行数可不同；进度可超过分母或 missing 被掩盖。
+
+**诊断**：迁移 `040` 固定了启动后成员范围，但多语句启动过程没有统一快照/锁。现有移库用例都在 start 返回后修改题库，没有覆盖启动中的并发写入。静态高置信度，未独立并发复现。
+
+**建议方案**：从实际插入成员行数计算冻结总数，并明确 max ID/成员的同一快照时点，或在可证明的隔离/锁边界内完成；补 COUNT 与 INSERT 之间移入/移出的双连接用例。
+
+**状态（2026-09-28）：代码侧关闭。** `start_run` 重构为：run 先以 `max_question_id=0`/`snapshot_question_count=0` 占位 flush，随后**单条** `INSERT … SELECT` 同时定上界（`id <= (SELECT max(id) …)` 子查询与成员行在同一条语句、PG 语句级快照）并冻结成员；`snapshot_question_count` 与 `max_question_id` 改从**实际插入的成员行**派生（`count(*)`/`max(question_id)`）——冻结总数恒等于成员行数，COUNT 与成员之间不再有可被并发移库穿插的窗口，进度永不超分母。真库用例 `test_start_snapshot_matches_member_rows_on_postgres`：并发移库线程反复在两库间移动边界题 93005 制造穿插窗口，6 次 `start_run` 逐一断言 `snapshot_question_count == 成员行数`、`max_question_id == 成员行上界`，收尾取页交付数 ≤ 冻结分母。
 
 ### 2026-09-26 AI P4 第九轮审计发现
 
