@@ -614,7 +614,7 @@ OpenAI 官方 MCP 文档建议限制可用工具、为敏感操作保留审批�
   **（P3 已实现；DELETE 是撤销留痕，不物理删除）**
 - `GET /api/v1/ai-review/runs`：审计运行列表（含 pending 计数排序）。**（P5 已实现）**
 - `GET /api/v1/ai-review/proposals`：候选列表（run/status/question + Q103 的 bank/kind/风险筛选，
-  limit/offset 服务端分页，风险过滤按 JSON cast 文本匹配）。**（P5 已实现；Q103 已补齐）**
+  limit/offset 服务端分页，风险过滤按 JSON cast 文本匹配）。**（P5 已补 run/bank/kind/风险筛选与分页；batch 筛选仍缺，Q103 部分关闭）**
 - `GET /api/v1/ai-review/proposals/{id}`：候选详情（当前值 vs 拟改为 diff、`question_current` 与当前 base hash）。**（P5 已实现）**
 - `GET /api/v1/ai-review/citations?question_id=`：题目**正式引用**受控读取（chunk locator/预览），
   区别于候选的暂存引用。**（Q102 整改新增）**
@@ -622,7 +622,7 @@ OpenAI 官方 MCP 文档建议限制可用工具、为敏感操作保留审批�
   编辑后接受带 `edited_after`，驳回带 `review_comment`）。**（P5 已实现；与原计划的 accept/reject
   两端点合并为一个 decision 端点，语义由 `decision` 字段承载）**
 - `POST /api/v1/ai-review/runs/{run_id}/batch-decision`：批量决策（逐项结果数组，部分成功）。
-  **（P5 已实现；原计划的 `batches/{id}/items` 分页未单列 —— 候选列表已带 run/batch 筛选）**
+  **（P5 已实现；原计划的 `batches/{id}/items` 分页未单列 —— 候选列表已带 run 筛选，batch 筛选仍缺（Q103））**
 - 冲突语义（AC-AI-30）：单项决策遇到 `QUESTION_CHANGED` / `CITATION_STALE`（Q99 引用失效）返回 **409**
   且不覆盖当前题目内容、不写正式引用；`NOT_FOUND` → 404；其余输入错误 → 422。
   **（P5 已实现；`CITATION_STALE` 为 Q99 整改新增）**
@@ -653,6 +653,7 @@ ZIP 炸弹、非受支持类型、损坏文件、PDF 页数超限都在**上传�
 ### 11.3 审批事务
 
 > **2026-09-29 独立验收修正**：P5 整体不签收，详见 [P5 验收报告](AiFoundationP5AcceptanceReport.md)。§11.2/§11.3 下方标注的「P5 已实现」是施工记录，不代表验收通过：题目锁定与引用有效性复核缺失（Q98/Q99），跨 run 批量决策、数组编辑、正式引用读取及筛选分页存在 Q100～Q103。合成容量阈值与预设 HTTP 客户端恢复路径通过；真实模型延迟及真实外部 Agent 续跑待补证。生产 AI 开关维持 `false`。
+> **2026-09-29 第十三轮独立审计**：Q98/Q99 上一轮指定复现场景关闭，Q100～Q102 已测路径通过；新增 Q104～Q106，Q103 的批次与页面题库筛选仍缺。P5 整体不签收，见 [第十三轮审计报告](AiFoundationThirteenthAuditReport.md)。
 > **2026-09-29 第十三轮整改**：Q98～Q103 已全部落地（行锁固定锁序、引用有效性前置复核、批量 run 归属、数组编辑、正式引用读取、筛选分页），SQLite 22 项 + 真库 9 项 + Vitest 94 项全绿（台账 §3.41）；验收判定权在审计方。
 
 - 接受前重新加载并锁定题目，比较 base hash。**（Q98 已于第十三轮整改落地：题目行
@@ -967,7 +968,7 @@ pnpm run type-check
 | llama.cpp 与 pgvector | **P2 服务层已实现；AC-AI-14 容量基线已实测（§3.39）** | 迁移 `033` 建出 `embedding_profiles` / `chunk_embeddings`（`halfvec(2560)` + 余弦 HNSW；实测 `vector(2560)` 建不出 HNSW，`halfvec` 是硬约束）。embedding 客户端、维度探针、keyword/semantic/hybrid 检索、重建与原子切换均已实现并有自动化测试（台账 §3.13）。AC-AI-09～13 代码侧就绪；**AC-AI-09 未判通过**（缺 base URL 与**实测**维度）；AC-AI-14 于 2026-09-29 在隔离库 10,000 资料 / 100,000 chunks 上实测 semantic P95 15.93ms < 500ms（台账 §3.39） |
 | 资料库与文本抽取 | **P1 已实现；AC-AI-08 完整判定通过** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的既有测试记录见台账 §3.11；Q70/Q71 指定路径已整改并经第五轮复核；双 worker 全链路演练 14 项判定全 PASS（台账 §3.24/§3.26，两类冻结分支确定性取证；复评 Q72～Q74 已整改） |
 | MCP 服务 | **P3 只读面已实现；P4 审计运行与候选暂存已开工**（`/mcp` + 令牌 + 审计 + run 快照 + 暂存区），审核页面与正式引用属 P5 | Streamable HTTP（手写最小 JSON-RPC，零新依赖）、`mcp_access_tokens` / `mcp_audit_events`（迁移 `034`）、四个只读工具与五态上下文均实现并有自动化测试（台账 §3.14）。`MCP_ENABLED` 已接闸门（503 + `FEATURE_DISABLED`）。另有 **Agent 实测**（台账 §3.27）与**自由接入实测**（台账 §3.28）。P4：迁移 `037` 四张表、工具面 10 个、scope 层级与两层同源校验已提交；第七轮整改有隔离 PG 用例；第八轮整改有隔离 PG 证据；第九轮整改有隔离 PG 与 HTTP 断线证据；第十轮复核新增 Q93～Q95，**AC-AI-21～28 完整判定暂缓**（台账 §3.35） |
-| 管理员审核 | **P5 代码侧已提交，独立验收不通过（Q98～Q103）** | 迁移 `041` 正式引用表 `question_source_citations`；服务层 `ai_review.py`（单项决策 / 编辑后接受 / 驳回、base hash 冲突 409、批量 SAVEPOINT 部分成功、统计缓存失效）+ REST `/api/v1/ai-review/*` + 前端 `AdminAiReview.vue`（`/admin/ai-review`）。测试：SQLite 13 项 + 隔离库真库 3 项全绿（台账 §3.39） |
+| 管理员审核 | **第十三轮独立审计仍不签收（Q103～Q106）** | 迁移 `041` 正式引用表 `question_source_citations`；服务层 `ai_review.py`（单项决策 / 编辑后接受 / 驳回、base hash 冲突 409、批量 SAVEPOINT 部分成功、统计缓存失效）+ REST `/api/v1/ai-review/*` + 前端 `AdminAiReview.vue`（`/admin/ai-review`）。测试：SQLite 13 项 + 隔离库真库 3 项全绿（台账 §3.39） |
 | 自动化及真实 Agent 验收 | 未施工 | 验收项 AC-AI-01～37 已定义 |
 
 > 2026-09-22：P0 已在独立分支 `feature/ai-foundation` 上开工（授权与边界见 §1.1）。
@@ -1050,6 +1051,8 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 ## 20. 变更记录
 
 ### 2026-09-29
+
+- **第十三轮整改独立审计（`a0708ea`）**：专用隔离库全量 782 passed / 23 skipped，前端 94 passed，Ruff/compileall/vue-tsc 通过。Q98/Q99 原指定场景与 Q100～Q102 已测路径有改善；真库另复现 Q104（同候选双管理员把 accepted 覆写为 conflict）、Q105（chunk 在引用校验后改变仍写旧正式引用），SQLite 复现 Q106（重复 item ID 导致已成功写入被报为全失败且跳过缓存失效）。Q103 批次/页面题库筛选仍缺，P5 整体不签收。见 [第十三轮审计报告](AiFoundationThirteenthAuditReport.md)。
 
 - **第十三轮整改（Q98～Q103，判定权在审计方）**：Q98——`decide_proposal` 题目行 `FOR UPDATE`
   固定锁序 + 锁内重读候选与重算哈希，批量按题目 ID 排序处理（加锁全序防死锁），真库双会话双顺序

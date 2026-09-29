@@ -36,6 +36,8 @@
 
 ## 2026-09-29 AI P5 审核链 + 自主恢复演练 + 容量基线（迁移 041，head 040→041）
 
+> **2026-09-29 第十三轮整改独立审计**：本轮 P5 整改仍未整体签收。真库复现同一候选并发终态覆写 Q104、引用检查后的 chunk 变更窗口 Q105；重复批量 ID 使成功写入漏报并跳过缓存失效 Q106；批次/题库筛选 Q103 仍不完整。全量回归 782 passed / 23 skipped、前端 94 passed。详见 [第十三轮审计报告](./requirements/AiFoundationThirteenthAuditReport.md)。
+
 > **2026-09-29 独立验收**：上述 P5 施工结果未获整体签收。真库双会话复现同题审批双成功并覆盖（Q98），资料解绑后仍可接受引用（Q99），批量跨 run 误接受（Q100）；前端数组编辑、正式引用读取和筛选分页另有 Q101～Q103。合成容量阈值与预设 HTTP 客户端恢复演练通过，真实模型/真实外部 Agent 证据待补。完整记录见 [P5 验收报告](./requirements/AiFoundationP5AcceptanceReport.md)。
 
 > 分支 `feature/ai-foundation`，不进入发布候选。生产三个 AI 开关保持 `false`。

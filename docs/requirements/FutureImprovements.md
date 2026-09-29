@@ -313,6 +313,32 @@
 
 **整改（2026-09-29 施工方）**：服务端 `list_proposals` 增加 `bank_id`/`kind`/`risk_flag` 参数（风险过滤用 JSON cast 文本后按带引号元素子串匹配，PG/SQLite 双方言一致；kind/风险值非法报 `INVALID_KIND`/`INVALID_RISK_FLAG`），REST 层同步暴露；前端补 kind/风险下拉筛选（组合状态筛选，变化回第一页）与 runs（20/页）、proposals（50/页）两处 `el-pagination`，全部由服务端 total 驱动。SQLite 用例覆盖 kind/风险/题库单独与组合过滤及非法值拒绝。
 
+**审计复核（2026-09-29）**：第十三轮整改的指定用例已落地，但 [独立审计报告](AiFoundationThirteenthAuditReport.md) 真库复现 Q104/Q105，SQLite 复现 Q106；Q103 的批次和页面题库筛选仍缺。Q98/Q99 原复现场景代码侧关闭，AC-AI-30～32 与 P5 整体仍不签收。全量 782 passed / 23 skipped、前端 94 passed 不能覆盖这些边界。
+
+### Q104: 同一候选并发审批可把 accepted 终态覆盖为 conflict（P1）
+
+**现象**：专用 PostgreSQL 双会话交错：首会话接受并提交题目修改，第二会话随后报 QUESTION_CHANGED，候选最终为 conflict；首会话的成功结果甚至可能读取到 conflict 状态。
+
+**诊断**：decide_proposal() 在题目锁之前把 item 的 pending 状态载入 Session；锁后 db.get(item, with_for_update=True) 没有强制刷新 identity map 已载对象。现有 Q98 用例只竞争不同 item。
+
+**建议方案**：锁后强制刷新候选状态再判定；用确定性双连接屏障覆盖同 item 的接受/接受、接受/驳回和单项/批量双顺序，断言首次终态不被覆盖。
+
+### Q105: 引用校验后至审批提交前 chunk 可变化（P1）
+
+**现象**：真库双会话把审批停在引用检查后，另一会话原地修改 chunk 正文或重挂版本并提交；审批仍成功，正式引用指向已变化的 chunk，保留旧摘录/版本。
+
+**诊断**：_ensure_citations_current() 普通读取 chunk，只锁题库绑定；source_documents.store_chunks() 可原地更新 chunk 正文与定位。引用校验和正式写入不处于对 chunk 的同一锁保护中，也未比对提交候选时的内容哈希。
+
+**建议方案**：按 ID 稳定顺序锁定引用 chunk，在锁内核对版本与内容快照；与绑定锁共同持有至审批提交，补重抽取、重挂版本及解绑双顺序用例。
+
+### Q106: 批量重复 item ID 使响应漏报成功并跳过缓存失效（P1）
+
+**现象**：批量 item_ids=[id,id] 返回 accepted_count=0、两项 PROPOSAL_ALREADY_REVIEWED，但库内 item 已 accepted，题目/引用已写入；统计缓存失效条件未触发。
+
+**诊断**：batch_decide() 的 results_by_id 以 item ID 为键，第二次处理覆盖第一次成功结果，accepted_count 从错误的返回数组计算；API 未禁止重复 ID。
+
+**建议方案**：入口拒绝重复 ID，或按输入位置保留独立结果；缓存失效依据真实成功写入，补重复/混合 ID 与缓存 spy 用例。
+
 ### 2026-09-29 AI P4 第十二轮审计复核
 
 [第十二轮审计报告](AiFoundationTwelfthAuditReport.md) 复核 `c470269`：Q96 的条件 UPDATE 与刷新机制已阻止旧过期判定覆盖并发终态/活动更新；Q97 的取页/提交/收尾双顺序锁竞争已通过事件与锁等待观测补证，但 Q95 移库线程 `len(moves)>0` 不证明移库提交穿插在任一次 `start_run` 中。**后续验收（2026-09-29）**：`ff1d0aa` 的 Q97 补证通过，见 [验收报告](AiFoundationTwelfthFixAcceptanceReport.md)；本次在隔离库独立运行 18 项 P4 真库用例及全量 753 项通过。P4 其他 AC 与 AC-AI-36 真实 Agent 自主恢复仍单独验收。
