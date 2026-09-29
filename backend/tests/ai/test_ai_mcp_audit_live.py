@@ -1287,9 +1287,11 @@ class AuditClosureLiveTests(McpLiveBase):
         - 场景 3（提交落在成员插入**语句中**）：屏障会话以
           `LOCK TABLE ai_audit_run_questions IN SHARE MODE` 挡住成员
           INSERT…SELECT 本身（等待者的未授予锁用 blocked_table 绑定
-          在成员表上、阻塞方绑定屏障会话），移库在该窗口内提交 →
-          成员集合必须是**某一个完整快照**（语句级快照原子性，绝不
-          混杂前后两态），总数/上界从成员行派生并逐项相等。
+          在成员表上、阻塞方绑定屏障会话），**两道边界题反向移库**并
+          在该窗口内同一事务提交（93005 移出 BANK、93999 移入 BANK
+          成为新上界）→ 成员集合必须精确等于**两个完整快照之一**
+          （语句级快照原子性，任何混杂形态直接失败——第十二轮整改
+          验收 §3 的多题收口），总数/上界从成员行派生并逐项相等。
         """
 
         with Session(self.engine) as db:
@@ -1298,7 +1300,6 @@ class AuditClosureLiveTests(McpLiveBase):
 
         pre_move = {QUESTION_IDS[0], QUESTION_IDS[1]}
         post_move = {QUESTION_IDS[0]}
-        allowed = {frozenset(pre_move), frozenset(post_move)}
 
         def members_of(run_id: int) -> tuple[set[int], int, int]:
             with self.engine.begin() as conn:
@@ -1337,6 +1338,11 @@ class AuditClosureLiveTests(McpLiveBase):
                 conn.execute(
                     text("UPDATE questions SET bank_id = :b WHERE id = :q"),
                     {"b": BANK, "q": QUESTION_IDS[1]},
+                )
+                # 场景 3 会把 93999 移进 BANK，统一恢复回 OTHER_BANK。
+                conn.execute(
+                    text("UPDATE questions SET bank_id = :b WHERE id = :q"),
+                    {"b": OTHER_BANK, "q": OTHER_BANK_QUESTION_ID},
                 )
 
         def move_boundary_out(conn) -> None:
@@ -1450,14 +1456,30 @@ class AuditClosureLiveTests(McpLiveBase):
                 ),
                 "start_run 应阻塞在成员表 INSERT 上（屏障会话持有 SHARE）",
             )
-            move_boundary_out(barrier2)
+            # 第十二轮整改验收 §3 的收口建议：**两道边界题反向移库**且
+            # 同一屏障事务内提交 —— 93005 移出 BANK、93999（id 更大，
+            # 移入后成为新上界）移入 BANK。语句级快照取在这次提交之前
+            # 或之后，成员必须精确等于两个完整快照之一；任何混杂形态
+            # （如 {93001,93005,93999} 或 {93001}）都直接失败。
+            barrier2.execute(
+                text("UPDATE questions SET bank_id = :b WHERE id = :q"),
+                {"b": OTHER_BANK, "q": QUESTION_IDS[1]},
+            )
+            barrier2.execute(
+                text("UPDATE questions SET bank_id = :b WHERE id = :q"),
+                {"b": BANK, "q": OTHER_BANK_QUESTION_ID},
+            )
             barrier2.commit()
             starter3_t.join(timeout=30)
             self.assertFalse(starter3_t.is_alive(), "start_run 线程不得卡死")
             self.assertEqual(start_errors3, [], "start_run 线程不得有未预期异常")
-            # 语句级快照：成员集合必然是某一个完整快照（PG 在语句执行
+            # 语句级快照：成员集合必然是两个完整快照之一（PG 在语句执行
             # 入口取快照，通常为移库前形态），绝不出现前后两态混杂。
-            assert_complete_snapshot(run_ids3["mid"], allowed)
+            two_way_allowed = {
+                frozenset(pre_move),
+                frozenset({QUESTION_IDS[0], OTHER_BANK_QUESTION_ID}),
+            }
+            assert_complete_snapshot(run_ids3["mid"], two_way_allowed)
         finally:
             barrier2.rollback()
             barrier2.close()

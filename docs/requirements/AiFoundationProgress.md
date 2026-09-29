@@ -29,6 +29,8 @@
 > - 2026-09-28 **第十一轮整改（§3.36）**：Q96——惰性过期改条件 UPDATE（status='running' 且活动时间等于读到值），锁外路径不再可能覆盖并发终态/活动更新，真库三分支用例取证；Q97——并发用例全部改确定性交错（事件 + pg_blocking_pids 锁等待观测 + 线程异常收集 + 移库账目），两种获锁顺序覆盖。无新迁移（head 保持 040）。完整判定待审计复核
 > - 2026-09-29 **第十二轮审计（§3.37）**：复核 `c470269` 的 Q96～Q97 整改；Q96 原缺陷收口、Q97 锁竞争补证有效，启动移库交错仍待确定性取证；P4 整体判定暂缓
 > - 2026-09-29 **第十二轮整改（§3.37）**：Q97 启动快照缺口补证——锁等待观测升级双身份绑定（阻塞方 PID + 目标表未授予锁），Q93/Q94 四处调用点绑定持锁方 PID；新增三场景确定性双连接屏障用例（移库提交在成员 INSERT…SELECT 前 / 后 / 语句中），成员集合与总数/上界逐场景断言完整快照。无新迁移（head 保持 040）。完整判定待审计复核
+> - 2026-09-29 **第十二轮整改验收（§3.38）**：`ff1d0aa` 的 Q97 补证按判据通过；独立隔离库 P4 真库 18 passed、全量 753 passed / 23 skipped，Ruff/compileall/vue-tsc 通过；P4 其他 AC 继续逐条签收
+> - 2026-09-29 **验收证据限度收口（§3.38）**：按验收 §3 建议把场景 3 升级为**双题反向移库**精确断言（93005 移出 + 93999 移入成为新上界），多题并发变动下的「无混合快照」有独立确定性证据。无新迁移（head 保持 040）
 > - 最后更新：2026-09-29
 
 ---
@@ -935,6 +937,14 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 
 **门禁归档 `~/acceptance-archive/exam-system/2026-09-29-ai-twelfth-fix/`**：ruff/compileall rc0、pytest 默认 **666 passed / 110 skipped / 185 subtests**（新增屏障用例在默认车道 skip：110 = 109 + 1）、unittest **OK (skipped=108)**、迁移演练 DRILL PASSED（head 040）、迁移车道 4 passed、注入隔离库 **753 passed / 23 skipped / 222 subtests**（tests/ai 真库 **18 项全绿**——新增 Q97 三场景屏障用例）、全链路演练 rc0、MCP harness 22 项 PASS（T11 断线续跑复跑不回退）。判定权在审计方：AC-AI-21～28 逐条签收与 AC-AI-36 真实 Agent 续跑待复验；Q86 容量基线仍归 AC-AI-14。
 
+### 3.38 第十二轮整改验收：Q97 启动快照证据（2026-09-29，`ff1d0aa`）
+
+[第十二轮整改验收报告](AiFoundationTwelfthFixAcceptanceReport.md) 按 §3.37 与第十二轮审计的补证判据独立验收。锁等待观测已绑定持锁方 PID，成员插入场景还核对目标表；双连接屏障分别证明移库提交在成员插入前、后时的精确成员集合与冻结总数/上界。Q97 **本轮整改验收通过**。语句中场景只有一题变动，不能单靠该断言证明多题并发变动绝无混合快照；该语义仍由 PostgreSQL 单语句快照与服务层实现支撑。
+
+验收前用受保护脚本只重置 `epcs-ai-test` 测试卷并迁移到 `040 (head)`；本轮**独立执行** P4 真库文件 **18 passed**、全量后端 **753 passed / 23 skipped / 222 subtests**、Ruff/后端 compileall/前端 type-check 全通过。首次全量运行因应用库与测试库 URL 相同、代理影响 `.invalid` 域名及非空测试数据产生三项失败；修正隔离配置、禁代理并重置专用测试卷后重跑全绿，失败过程及证据限度均保留在验收报告。P4 其他 AC 继续逐条签收；生产 AI 开关保持关闭。
+
+**证据限度收口（同日，施工记录）**：按验收 §3 的建议把场景 3 升级为**双题反向移库**——屏障事务在成员 `INSERT … SELECT` 等待窗口内同一事务提交 93005 移出 BANK、93999（id 更大）移入 BANK（成为新上界），成员集合**精确断言**为 {93001, 93005}（启动快照）与 {93001, 93999}（移库后快照）二者之一，任何混杂形态（如 {93001, 93005, 93999} 或 {93001}）直接失败。「多题并发变动下无混合快照」由此获得独立确定性证据，不再只由 PG 语句快照语义背书。门禁归档 `~/acceptance-archive/exam-system/2026-09-29-ai-twelfth-fix2/` 全绿（各项结果与 §3.37 归档一致）。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -1354,6 +1364,19 @@ bash scripts/pg_base_image_ab.sh
 - `harness-mcp-live.log`（**22 项 PASS**，T11 真实 HTTP 断线续跑复跑不回退）
 - `mcp-harness/mcp-agent-live-report.json`（T1～T11f 22 项机读报告，全 `ok:true`）
 
+`~/acceptance-archive/exam-system/2026-09-29-ai-twelfth-fix2/`（验收证据限度收口，§3.38）
+
+- `gate-ruff.log` / `gate-compileall.log`（均 rc0，compileall 含 scripts）
+- `gate-pytest-default.log` ← 横向比较用这个
+- `gate-unittest.log`
+- `gate-migration-drill.log`（**DRILL PASSED**，head `040`）
+- `gate-ai-upgrade.log`（隔离测试库 `upgrade head` → 040）
+- `gate-pytest-ai-live.log`（注入隔离库：tests/ai 真库 **18 项全绿**——场景 3 升级双题反向移库精确断言）
+- `gate-migration-lanes.log`（**4 passed**：`014→head`、`023→head`）
+- `harness-fullchain-drill.log`（DRILL PASSED，rc0）
+- `harness-mcp-live.log`（**22 项 PASS**，T11 真实 HTTP 断线续跑复跑不回退）
+- `mcp-harness/mcp-agent-live-report.json`（T1～T11f 22 项机读报告，全 `ok:true`）
+
 **仓库内文档为权威口径**；归档日志用于追溯原始输出。
 
 ---
@@ -1503,3 +1526,9 @@ AC-AI-08 的双 worker 全链路演练已记录 10 项 PASS（§3.24；完整覆
 依 [AiFoundationTwelfthAuditReport.md](AiFoundationTwelfthAuditReport.md) 补 Q97 的启动快照双连接可控时序：分别让移库提交落在成员 `INSERT … SELECT` 前、后，逐次核对精确成员 ID、冻结总数与上界；将锁等待观测绑定预期会话 PID。完成后对 AC-AI-21～28 逐条签收。AC-AI-36 真实 Agent 自主续跑、AC-AI-14 容量基线、P5 审核及 R11-S3 外部发布验收继续独立推进；生产 AI 开关保持关闭。
 
 **（2026-09-29 更新）Q97 启动快照缺口已按补证判据补齐（§3.37）**：锁等待观测升级双身份绑定（`expected_blocker_pid` 持锁方 PID + `blocked_table` 目标表未授予锁），Q93/Q94 四处调用点全部绑定持锁方 PID；新增三场景确定性双连接屏障用例——移库提交分别落在成员 INSERT…SELECT **前**（精确等于移库后快照 {93001}）、**后**（并发事务横跨 start_run，成员保持启动快照 {93001,93005}）、**语句中**（成员必为某一个完整快照，语句级快照原子性），总数/上界从成员行派生逐项相等，线程零异常且不卡死。门禁归档 `2026-09-29-ai-twelfth-fix` 全绿。判定权在审计方：对 AC-AI-21～28 逐条签收、AC-AI-36 真实 Agent 续跑待复验；Q86 容量基线仍归 AC-AI-14。生产 AI 开关保持关闭，主线 R11-S3 前置不变。
+
+### 9.18 第十二轮整改验收后续（2026-09-29）
+
+Q97 验收结论及独立门禁见 [AiFoundationTwelfthFixAcceptanceReport.md](AiFoundationTwelfthFixAcceptanceReport.md)。下一步按 `AiMcpIntegration.md` 的 AC-AI-21～28 对 P4 能力逐条签收；AC-AI-36 真实 Agent 自主恢复、AC-AI-14 容量基线与 P5 审核另行取证。生产 AI 开关保持关闭，R11-S3 外部发布验收独立推进。
+
+**（2026-09-29 更新）验收证据限度已收口（§3.38）**：场景 3 按验收 §3 建议升级为双题反向移库精确断言（93005 移出 + 93999 移入），多题并发变动下的无混合快照有独立确定性证据，门禁归档 `2026-09-29-ai-twelfth-fix2` 全绿。判定权在审计方：AC-AI-21～28 逐条签收、AC-AI-36 真实 Agent 续跑待复验；Q86 容量基线仍归 AC-AI-14。生产 AI 开关保持关闭，主线 R11-S3 前置不变。

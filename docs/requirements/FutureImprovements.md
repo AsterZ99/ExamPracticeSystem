@@ -38,6 +38,8 @@
 
 > **2026-09-29 第十二轮 AI 审计**：复核 `c470269` 的 Q96～Q97 整改；Q96 原缺陷代码侧关闭，Q97 的启动移库交错仍未确定性取证。详见 [AiFoundationTwelfthAuditReport.md](AiFoundationTwelfthAuditReport.md)。P4 整体判定暂缓，生产 AI 开关保持关闭。
 
+> **2026-09-29 第十二轮整改验收**：`ff1d0aa` 的 Q97 补证按上一轮判据通过；独立隔离库回归 753 passed / 23 skipped，详见 [AiFoundationTwelfthFixAcceptanceReport.md](AiFoundationTwelfthFixAcceptanceReport.md)。P4 其他 AC 仍逐条签收，生产 AI 开关保持关闭。
+
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
 - 撤回“Q41～Q44 已代码侧关闭、只剩 R10-S3”的判断：runner 默认在校验旧镜像后重新 build，构建结果不再比对 manifest image ID，任意目标机源码可被重标正确 commit 后进入 database phase。
@@ -247,7 +249,7 @@
 
 ### 2026-09-29 AI P4 第十二轮审计复核
 
-[第十二轮审计报告](AiFoundationTwelfthAuditReport.md) 复核 `c470269`：Q96 的条件 UPDATE 与刷新机制已阻止旧过期判定覆盖并发终态/活动更新；Q97 的取页/提交/收尾双顺序锁竞争已通过事件与锁等待观测补证，但 Q95 移库线程 `len(moves)>0` 不证明移库提交穿插在任一次 `start_run` 中，Q97 仍有启动快照取证缺口。本轮未独立运行测试或连接数据库。P4 整体及 AC-AI-36 真实 Agent 自主恢复判定暂缓。
+[第十二轮审计报告](AiFoundationTwelfthAuditReport.md) 复核 `c470269`：Q96 的条件 UPDATE 与刷新机制已阻止旧过期判定覆盖并发终态/活动更新；Q97 的取页/提交/收尾双顺序锁竞争已通过事件与锁等待观测补证，但 Q95 移库线程 `len(moves)>0` 不证明移库提交穿插在任一次 `start_run` 中。**后续验收（2026-09-29）**：`ff1d0aa` 的 Q97 补证通过，见 [验收报告](AiFoundationTwelfthFixAcceptanceReport.md)；本次在隔离库独立运行 18 项 P4 真库用例及全量 753 项通过。P4 其他 AC 与 AC-AI-36 真实 Agent 自主恢复仍单独验收。
 
 ### 2026-09-28 AI P4 第十一轮审计发现
 
@@ -278,6 +280,10 @@
 **复核（2026-09-29）：部分补证，启动快照场景仍待解决。** 四个取页/提交/收尾分支已实际观测阻塞并覆盖两种获锁顺序；阻塞查询尚未绑定目标会话 PID。Q95 用例仅要求至少一次移库提交，未证明提交与六次 `start_run` 中任一次的成员插入相交，也未逐次核对边界题成员归属或要求移入/移出两个方向都发生。建议以双连接屏障控制提交在成员插入前、后，断言精确成员集合与冻结总数/上界；锁等待观测绑定目标 PID。详见 [第十二轮审计报告](AiFoundationTwelfthAuditReport.md)。
 
 **整改（2026-09-29，施工记录）：启动快照缺口已补证。** 两项（`test_ai_mcp_audit_live.py`）：① `_wait_for_blocked_session` 升级为返回等待者 PID 并支持**双身份绑定**——`expected_blocker_pid` 要求 `pg_blocking_pids` 包含持锁方连接的 `pg_backend_pid()`（证明阻塞方/持锁方确实是这一对会话），`blocked_table` 要求等待者的未授予锁落在目标表上（证明阻塞点即预期临界资源）；Q93 两个时序与 Q94 两个分支的四处调用点全部改为绑定持锁方 PID。② 新增 `test_start_snapshot_move_commit_barriers_on_postgres`（三场景确定性双连接屏障，替换 `len(moves)>0` 时间碰撞取证）：场景 1 以 `LOCK TABLE ai_audit_runs IN SHARE MODE` 挡住 start_run 首条写语句（阻塞方 PID 绑定），移库在该窗口内提交 → 成员精确等于**移库后**完整快照 {93001}；场景 2 以非成员题 93999 的行锁开启并发事务（独立连接核实 `idle in transaction`，事务横跨 start_run 全程），start_run 完整落库后才提交移库 → 成员保持启动快照 {93001, 93005}，移库不回溯改写成员；场景 3 以 `LOCK TABLE ai_audit_run_questions IN SHARE MODE` 挡住成员 INSERT…SELECT 本身（`blocked_table` 绑定等待落点），移库在语句执行中提交 → 成员集合必为**某一个完整快照**（语句级快照原子性，绝不混杂前后两态），总数/上界从成员行派生逐项相等。工作线程经 `_run_in_thread` 收集异常、join 后断言零异常且不卡死。
+
+**验收（2026-09-29）：Q97 按第十二轮补证判据通过。** 独立复核 `ff1d0aa` 并在重置、迁移到 head `040` 的隔离 PostgreSQL 上运行 P4 真库文件 **18 passed**、全量回归 **753 passed / 23 skipped**；Ruff、后端编译、前端类型检查通过。移库在插入前/后的精确成员集合、总数、上界及锁等待 PID 绑定均满足判据。语句中场景只有一题变动，不能单凭该测试证明一般多题情况下无混合快照；此限度见 [验收报告](AiFoundationTwelfthFixAcceptanceReport.md)。
+
+**证据限度收口（2026-09-29，施工记录）**：按验收 §3 建议把场景 3 升级为**双题反向移库**——屏障事务在成员 `INSERT … SELECT` 等待窗口内同一事务提交 93005 移出 BANK、93999（id 更大）移入 BANK（成为新上界），成员集合**精确断言**为 {93001, 93005}（启动快照）与 {93001, 93999}（移库后快照）二者之一，任何混杂形态（如 {93001, 93005, 93999} 或 {93001}）直接失败——多题并发变动下的「无混合快照」不再只靠 PG 语句快照语义背书，有了独立的确定性证据。
 
 ### 2026-09-28 AI P4 第十轮审计发现
 

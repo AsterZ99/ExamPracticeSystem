@@ -47,3 +47,7 @@
 - 本轮文档：本报告、`FutureImprovements.md`、`AiFoundationProgress.md`、`AiMcpIntegration.md`、`docs/DEVELOPMENT.md`；无业务代码改动。
 - 已核对：`5135c79..c470269` 的服务层、真库用例与文档差异，施工最终归档；文档链接及补丁格式。
 - 未执行：自动化测试、迁移、演练或数据库连接。本轮结论基于静态复核及施工归档。
+
+## 5. 后续验收（2026-09-29）
+
+本报告指出的 Q97 补证缺口由 `ff1d0aa` 的测试改动处理，并在 [第十二轮整改验收报告](AiFoundationTwelfthFixAcceptanceReport.md) 中独立执行隔离 PostgreSQL 验收：P4 真库文件 18 passed、全量后端 753 passed / 23 skipped，Q97 按本报告 §2 的补证判据通过。上文保留对 `c470269` 的原始审计结论；本段记录其后的验收结果与证据限度。

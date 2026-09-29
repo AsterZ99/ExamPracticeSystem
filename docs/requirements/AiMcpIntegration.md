@@ -1004,6 +1004,8 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 
 > 2026-09-24 本轮施工复评：复核 `d75b9e3` 的演练脚本与成功归档，10 项实际路径 PASS 证据保留；新增 Q72～Q74，详见 [AiFoundationRoundAssessment.md](AiFoundationRoundAssessment.md)。AC-AI-03 的新入口隔离守卫待补，AC-AI-08 完整覆盖判定暂缓；生产开关保持关闭。
 
+> 2026-09-29 第十二轮整改验收：`ff1d0aa` 的 Q97 补证按审计判据通过，独立隔离库全量回归 753 passed / 23 skipped；P4 其他 AC 仍逐条签收，详见 [AiFoundationTwelfthFixAcceptanceReport.md](AiFoundationTwelfthFixAcceptanceReport.md)。
+
 > 2026-09-29 第十二轮审计：Q96 原缺陷代码侧收口；Q97 的锁竞争取证已补强，启动移库交错仍待确定性验证。P4 整体判定暂缓，详见 [AiFoundationTwelfthAuditReport.md](AiFoundationTwelfthAuditReport.md)。
 
 > 2026-09-28 第十一轮审计：Q93～Q95 整改复核新增 Q96～Q97；P4 与 AC-AI-36 真实 Agent 判定暂缓，详见 [AiFoundationEleventhAuditReport.md](AiFoundationEleventhAuditReport.md)。
@@ -1019,6 +1021,9 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 ## 20. 变更记录
 
 ### 2026-09-29
+
+- **第十二轮整改验收**：对 `ff1d0aa` 的 Q97 双连接屏障及 PID 绑定独立复核并在隔离 PostgreSQL 上执行 P4 真库文件 18 passed、全量回归 753 passed / 23 skipped，Ruff/compileall/vue-tsc 通过。Q97 按第十二轮补证判据验收通过；语句中场景只有一题变动，不能单独证明一般多题情况下无混合快照，见 [验收报告](AiFoundationTwelfthFixAcceptanceReport.md)。AC-AI-21～28 其他能力与 AC-AI-36 真实 Agent 自主恢复继续分别验收，生产 AI 开关保持 `false`。
+- **验收证据限度收口（双题反向移库）**：按验收 §3 建议把场景 3 升级——屏障事务在成员 `INSERT … SELECT` 等待窗口内同一事务提交 93005 移出 BANK、93999（id 更大）移入 BANK（成为新上界），成员集合**精确断言**为 {93001, 93005}（启动快照）与 {93001, 93999}（移库后快照）二者之一，任何混杂形态直接失败。多题并发变动下的「无混合快照」由此获得独立确定性证据。无新迁移（head 保持 `040`），门禁归档 `~/acceptance-archive/exam-system/2026-09-29-ai-twelfth-fix2/` 全绿。生产三个 AI 开关保持 `false`。
 
 - **第十二轮审计**：复核 `c470269` 的 Q96～Q97 整改，报告见 [AiFoundationTwelfthAuditReport.md](AiFoundationTwelfthAuditReport.md)。条件过期更新及真库三分支证据支持 Q96 原缺陷代码侧关闭；取页/提交/收尾的双顺序锁竞争取证已补强，Q95 启动移库交错尚未确定性证明，Q97 仅部分补证。P4 整体与 AC-AI-36 真实 Agent 自主恢复判定暂缓，生产 AI 开关保持 `false`。本轮未独立运行测试或连接数据库。
 - **第十二轮整改（Q97 启动快照缺口补证）**：锁等待观测 `_wait_for_blocked_session` 升级**双身份绑定**——`expected_blocker_pid`（等待者的 `pg_blocking_pids` 必须包含持锁方连接 `pg_backend_pid()`）+ `blocked_table`（等待者的未授予锁必须落在目标表上），Q93 时序 A/B 与 Q94 两个分支的四处调用点全部绑定持锁方 PID。新增 `test_start_snapshot_move_commit_barriers_on_postgres` 三场景确定性双连接屏障（替换 `len(moves)>0` 时间碰撞取证）：移库提交分别落在成员 `INSERT … SELECT` **前**（`LOCK TABLE ai_audit_runs IN SHARE MODE` 挡 run 行 INSERT，成员精确等于移库后快照 {93001}）、**后**（非成员题行锁事务横跨 start_run，成员保持启动快照 {93001,93005}）、**语句中**（`LOCK TABLE ai_audit_run_questions IN SHARE MODE` 挡成员插入本身，成员必为某一个完整快照——语句级快照原子性），总数/上界从成员行派生逐项相等，线程零异常且不卡死。无新迁移（head 保持 `040`）。tests/ai 真库 **18 项全绿**。AC-AI-21～28 逐条签收与 AC-AI-36 真实 Agent 续跑判定权在审计方；Q86 容量基线仍归 AC-AI-14。生产三个 AI 开关保持 `false`。
