@@ -32,6 +32,7 @@
 > - 2026-09-29 **第十二轮整改验收（§3.38）**：`ff1d0aa` 的 Q97 补证按判据通过；独立隔离库 P4 真库 18 passed、全量 753 passed / 23 skipped，Ruff/compileall/vue-tsc 通过；P4 其他 AC 继续逐条签收
 > - 2026-09-29 **验收证据限度收口（§3.38）**：按验收 §3 建议把场景 3 升级为**双题反向移库**精确断言（93005 移出 + 93999 移入成为新上界），多题并发变动下的「无混合快照」有独立确定性证据。无新迁移（head 保持 040）
 > - 2026-09-29 **P5 审核链开工 + AC-AI-36 自主恢复演练（§3.39）**：迁移 `041` 正式引用表、`ai_review` 服务/REST/前端页、SQLite 13 项 + 真库 3 项全绿；`mcp_agent_recovery_drill.py` 六步取证 J1～J6 全 PASS（工具自发现、两处真实断线、status+cursor 自主恢复、幂等重放、收尾完整、DB 级无重复候选）。AC-AI-14 容量基线脚本同日落地并实测（§3.39）
+> - 2026-09-29 **P5 独立验收（§3.40）**：全量 769 passed / 23 skipped、容量 2/2、HTTP 恢复 6/6；独立复现 Q98～Q100 并确认 Q101～Q103，**P5 整体不签收**。AC-AI-14/36 仅已测合成基线/预设客户端路径通过，真实模型/外部 Agent 证据待补。
 > - 最后更新：2026-09-29
 
 ---
@@ -1029,6 +1030,12 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 - 报告归档 `~/acceptance-archive/exam-system/2026-09-29-ai-capacity-baseline/`
   （capacity-report.json：数据集、四组统计、Q86、判定全量留档）。
 
+### 3.40 P5 独立验收与判定修正（2026-09-29）
+
+验收报告：[AiFoundationP5AcceptanceReport.md](AiFoundationP5AcceptanceReport.md)。独立重置专用测试卷后空库升级到 `041 (head)`；P5/P4 真库定向 34 passed、全量 769 passed / 23 skipped / 222 subtests passed，Ruff、compileall、vue-tsc 通过。隔离库默认容量脚本 2/2 PASS：100,000 chunks 的 semantic `search_ms` P95 14.028ms；Q86 1,000 候选 status P95 13.559ms。全链路种子 DRILL PASSED，预设 HTTP 客户端两处断线恢复 6/6 PASS。独立证据在 `/tmp/epcs-acceptance-*-20260929/`。
+
+真库双会话屏障复现 Q98：同题不同 run 两次审批均 accepted，后者覆盖前者；真库复现 Q99：解绑资料后仍复制正式引用；SQLite 复现 Q100：run B 地址可接受 run A item。Q101～Q103 为前端数组编辑、正式引用读取和审核筛选分页的确定缺口。**P5 整体不签收**；旧台账 §3.39 的施工 PASS 仅代表当时覆盖的路径。AC-AI-14 的合成数据阈值通过，真实模型端到端延迟未测；AC-AI-36 的预设客户端恢复通过，Codex/OpenCode 本体中断续跑未测。生产开关维持关闭。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -1046,13 +1053,13 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 | AC-AI-11 | keyword、semantic、hybrid 均只能返回题库绑定版本 | **测试绿（含真库车道）**：`test_ai_search_live.py` 实测 90201 绝不进 BANK_A、快照交集同样作用于向量腿；MCP 侧的调用口径属 P3/P4 |
 | AC-AI-12 | Embedding 不可用时 keyword 可用并返回 `degraded=true` | **测试绿**：hybrid 降级带原因码；semantic 明确抛错、不静默变 keyword（不对称性已文档化并断言）；生产开关仍 `false` |
 | AC-AI-13 | 更换 profile 可重建并原子切换，旧索引在验收前保留 | **测试绿（含真库）**：`activate_profile` 先清后设 + 部分唯一索引兜底；切换后旧 profile 的向量行实测仍在（SQLite 与真库双车道断言）。**Q57 增加启用闸门**：目标 profile 必须对每个可检索版本的**全部**当前 chunk 都有向量且 `text_hash` 与当前模板一致，否则 `EMBEDDING_PROFILE_INCOMPLETE` 拒绝启用 —— §5.5 的「重建 → 验收 → 切换」顺序由此被机制强制（§3.16） |
-| AC-AI-14 | 10,000 资料 / ≥100,000 chunks 上数据库检索 P95 < 500ms 并记录端到端延迟 | **基线实测通过（2026-09-29，§3.39；判定权在审计方）**：10,000 资料 / 100,000 chunks / 2560 维 halfvec + 余弦 HNSW（隔离库），semantic `search_ms` P50 13.98ms / **P95 15.93ms**（阈值余量 31 倍）；keyword P95 353ms、hybrid P95 401ms 如实记录（ILIKE 全表扫描，无 trgm 索引）；stub 模型延迟下界 P50 5.0ms。施工中发现并修复 `_semantic_candidates` 的两个规划器坑（范围过滤同 SQL 退化为全表 + tie-break 排序键破坏索引序匹配），  修复后语义腿 30 倍提速。工具 `scripts/ai_capacity_baseline.py` 可复跑 |
-| AC-AI-29 | 管理员可接受、编辑后接受、驳回，并看到字段 diff 和原文定位 | **代码侧完成（§3.39；判定权在审计方）**：decision 单端点（accept / accept_edited / reject）+ 详情接口带 diff 与 chunk 定位预览 + `AdminAiReview.vue` 页面；SQLite 13 项 + 真库 3 项全绿 |
-| AC-AI-30 | 题目在 Agent 读取后被修改，审批返回 409 且不覆盖当前内容 | **代码侧完成（§3.39）**：base hash 冲突 → 单项决策 REST 层 409 且候选落 `conflict`、批量折算 conflict；当前内容零覆盖（冲突路径不改题目行），有专项用例 |
-| AC-AI-31 | 批量接受逐项事务处理，失败项不回滚其他成功项 | **代码侧完成（§3.39）**：`begin_nested()` SAVEPOINT 逐项包裹，单项失败只回滚自身；风险标记候选批量接受整体拒绝；部分成功折算逐项结果，有用例 |
-| AC-AI-32 | 接受后正式题目和结构化 citation 同事务一致，缓存及时失效 | **代码侧完成（§3.39）**：迁移 `041` 正式引用表，接受路径同事务写题目 + citations + 状态；提交后 `invalidate_statistics_cache()` 失效（monkeypatch 断言打在 `ai_review` 命名空间） |
-| AC-AI-33 | 未来练习读取新题目内容，既有考试会话和历史成绩快照保持不变 | **代码侧完成（§3.39）**：接受只写 questions 与新增表，Attempt.question_snapshot 历史快照不回写；用例验证历史不变 |
-| AC-AI-36 | Agent 中断后可从 audit status 和 cursor 继续，不重复提交候选 | **演练 6/6 PASS（§3.39；判定权在审计方）**：真实 HTTP 客户端两处断线注入（取页 + 提交响应丢失），status + 客户端已知游标自主恢复 ×2、页面 redelivered 幂等重放、批次原样重放、DB 级 (question_id, kind) 零重复；报告归档 `2026-09-29-ai-recovery-drill/` |
+| AC-AI-14 | 10,000 资料 / ≥100,000 chunks 上数据库检索 P95 < 500ms 并记录端到端延迟 | **合成隔离库阈值通过，完整判定暂缓（§3.40）**：独立 10,000 资料/100,000 chunks、semantic P95 14.028ms；stub 模型延迟仅下界，真实模型端到端口径待测。 |
+| AC-AI-29 | 管理员可接受、编辑后接受、驳回，并看到字段 diff 和原文定位 | **部分通过（§3.40）**：服务单项决策与详情测试通过；页面数组字段编辑失败 Q101，筛选分页缺口 Q103。 |
+| AC-AI-30 | 题目在 Agent 读取后被修改，审批返回 409 且不覆盖当前内容 | **不通过（Q98，§3.40）**：顺序修改 409 用例通过；并发同题审批可双双成功且后者覆盖前者。 |
+| AC-AI-31 | 批量接受逐项事务处理，失败项不回滚其他成功项 | **部分通过（Q100，§3.40）**：真库 SAVEPOINT 部分成功通过；run URL 可处理其他 run 的 item。 |
+| AC-AI-32 | 接受后正式题目和结构化 citation 同事务一致，缓存及时失效 | **部分通过（Q99/Q102，§3.40）**：正式引用同事务落库与缓存失效测试通过；解绑后仍可接受，正式引用无读取面。 |
+| AC-AI-33 | 未来练习读取新题目内容，既有考试会话和历史成绩快照保持不变 | **代码路径通过，完整场景待验（§3.40）**：接受只改当前题目，既有 Attempt 快照用例通过；实际考试会话与未来练习端到端未独立跑。 |
+| AC-AI-36 | Agent 中断后可从 audit status 和 cursor 继续，不重复提交候选 | **预设 HTTP 客户端恢复 6/6 通过，真实 Agent 判定暂缓（§3.40）**：两处真实丢响应与幂等续跑复现；尚无 Codex/OpenCode 本体中断续跑证据。 |
 | AC-AI-15 | 无令牌、错误 scope、过期或撤销令牌访问 MCP 均被拒绝 | **测试绿（SQLite + 真库双车道；Q62 收口后）**：四种 reason（`MALFORMED`/`UNKNOWN`/`REVOKED`/`EXPIRED`）+ `SCOPE_NOT_ALLOWED`；闸门 503；审计记 `denied`。**Q62 收口**：鉴权提前到**一切协议分类之前** —— 无令牌的 `notifications/initialized`、非法 JSON、非法 JSON-RPC 现在都是 401 + 匿名 `denied` 审计，不再存在拿到 202/400 的旁路。**Q68 收紧匿名审计内容**：未认证路径的审计 `tool` 只可能是白名单协议方法名或 `(unparsed)`，匿名调用者不再有往审计表写自选内容的通道 |
 | AC-AI-16 | 题库重名时 `resolve_bank` 返回 ambiguous，不自动选择 | **测试绿**：重名返回 `ambiguous` + 候选列表，语义由 status 单一字段承载，连"精确匹配唯一就自动选"都不做 |
 | AC-AI-17 | MCP 工具列表不存在正式题目写入、删除和审批工具 | **P4 暂存工具已加入，正式写题边界仍成立**：tools/list 现有 10 个工具，包含 `submit_audit_proposals`，只写审核暂存；未知工具在分发层拒绝，仍无正式题目写入、删除、审批工具。Q75～Q79 整改已落地（§3.31），完整判定待审计复核。 |
