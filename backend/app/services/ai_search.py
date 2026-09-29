@@ -580,6 +580,25 @@ def _semantic_candidates(
     **刻意不设相似度阈值**：阈值要靠一批标注好的"相关/不相关"样例调出来，
     P2 没有这样的集合，随便定一个数只会让"为什么这条没搜到"变成玄学。
     语义腿因此永远返回最近的若干条，相关性由调用方（Agent）结合关键词分数判断。
+
+    **范围过滤走「单表索引序前缀 + 版本归属过滤 + 单调加宽」（AC-AI-14，隔离库
+    10 万 chunks 实测）**：把版本范围过滤与距离排序放进同一条 SQL —— 无论是宽
+    `IN` 列表、`IN (子查询)` 还是 `EXISTS + ANY(数组)` —— 规划器都会放弃 HNSW
+    索引路径、退回全表距离计算（语义腿 P95 从毫秒级涨到 435~642ms，EXPLAIN
+    取证）；而且 `ORDER BY distance` 里**多出一个 tie-break 排序键（chunk_id）
+    时，索引序匹配直接失效**，即使纯单表查询也会全表 Seq Scan（10 万行实测
+    550~640ms）。因此改为两步：第一步**单表**查 `chunk_embeddings` 只按
+    `distance` 排序取前 B 行（规划器稳定走 HNSW 索引，隔离库实测 ~2ms/80 行），
+    并把 `hnsw.ef_search` 提到与 B 同档（pgvector 默认 40，取页数超过它时索引
+    只会返回截断的前缀）；第二步按 PK 批量取回这些 chunk 的版本归属，在应用层
+    按 scope 过滤；不足 limit 且向量未穷尽时把 B 单调加宽重取。正确性：前缀按
+    distance 单调扩展，凑满 limit 或穷尽时的过滤结果与「先过滤再排序取 top-k」
+    语义一致（Q76 的「快照即范围、过滤先于排名」不变）；**余弦距离完全相等的
+    平距候选**（如内容完全相同的重复块）在截断边界处的取舍不保证稳定 —— 任何
+    一者都是「按距离最近的 k 条」的合法结果，与单条 SQL 的 tie 行为一致。
+
+    事务语义：`SET LOCAL hnsw.ef_search` 作用于当前事务，结束即恢复，不污染
+    连接池里的其他会话。
     """
 
     if scope.profile_id is None:
@@ -588,15 +607,35 @@ def _semantic_candidates(
     distance = ChunkEmbedding.embedding.op("<=>", return_type=Float())(
         literal(to_pgvector_literal(normalized), HalfVector(EMBEDDING_DIMENSION))
     )
-    stmt = (
-        select(ChunkEmbedding.chunk_id, distance.label("distance"))
-        .join(SourceChunk, SourceChunk.id == ChunkEmbedding.chunk_id)
-        .where(ChunkEmbedding.profile_id == scope.profile_id)
-        .where(SourceChunk.source_version_id.in_(list(scope.source_version_ids)))
-        .order_by(text("distance"), ChunkEmbedding.chunk_id)
-        .limit(limit)
-    )
-    return [(int(row[0]), 1.0 - float(row[1])) for row in db.execute(stmt).all()]
+    scope_versions = frozenset(scope.source_version_ids)
+    batch = max(limit * 4, 40)
+    while True:
+        # ef_search 必须覆盖本批取页数，否则索引只返回截断前缀、
+        # 「len(nearest) < batch」会被误判成向量穷尽。
+        db.execute(text(f"SET LOCAL hnsw.ef_search = {int(batch)}"))
+        nearest = db.execute(
+            select(ChunkEmbedding.chunk_id, distance.label("distance"))
+            .where(ChunkEmbedding.profile_id == scope.profile_id)
+            .order_by(text("distance"))
+            .limit(batch)
+        ).all()
+        # 版本归属按 PK 批量取回（IN 列表 ≤ batch，走 source_chunks 主键索引）。
+        ids = [int(row[0]) for row in nearest]
+        owner = dict(
+            db.execute(
+                select(SourceChunk.id, SourceChunk.source_version_id).where(
+                    SourceChunk.id.in_(ids)
+                )
+            ).all()
+        ) if ids else {}
+        filtered = [
+            (int(cid), 1.0 - float(dist))
+            for cid, dist in nearest
+            if owner.get(int(cid)) in scope_versions
+        ]
+        if len(filtered) >= limit or len(nearest) < batch:
+            return filtered[:limit]
+        batch *= 8
 
 
 # ----------------------------------------------------------------------------- RRF

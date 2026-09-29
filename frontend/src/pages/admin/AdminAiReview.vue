@@ -1,0 +1,521 @@
+<template>
+  <div class="ai-review-page">
+    <el-card class="toolbar-card">
+      <template #header>
+        <div class="card-header">
+          <span>AI 审核候选</span>
+          <el-button @click="loadRuns">刷新</el-button>
+        </div>
+      </template>
+
+      <el-table
+        :data="runs"
+        v-loading="runsLoading"
+        highlight-current-row
+        empty-text="还没有审计运行"
+        @current-change="selectRun"
+      >
+        <el-table-column prop="run_id" label="运行 ID" width="110" />
+        <el-table-column prop="bank_id" label="题库 ID" width="110" />
+        <el-table-column label="运行状态" width="120">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'running' ? 'primary' : 'info'">
+              {{ row.status }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="source_status" label="资料状态" width="120" />
+        <el-table-column label="待审候选" width="110">
+          <template #default="{ row }">
+            <el-badge :value="row.pending_count" type="warning">
+              <span>{{ row.pending_count }}</span>
+            </el-badge>
+          </template>
+        </el-table-column>
+        <el-table-column prop="snapshot_question_count" label="快照题数" width="110" />
+        <el-table-column label="创建时间">
+          <template #default="{ row }">
+            {{ row.created_at ? formatBeijingDateTime(row.created_at) : '—' }}
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
+    <el-card v-if="activeRun" class="proposals-card">
+      <template #header>
+        <div class="card-header">
+          <span>运行 #{{ activeRun.run_id }} 的候选</span>
+          <div class="toolbar">
+            <el-select v-model="statusFilter" style="width: 140px" @change="loadProposals">
+              <el-option label="待审" value="pending" />
+              <el-option label="已接受" value="accepted" />
+              <el-option label="已驳回" value="rejected" />
+              <el-option label="冲突" value="conflict" />
+              <el-option label="全部" value="all" />
+            </el-select>
+            <el-button
+              type="primary"
+              :disabled="!selectedIds.length"
+              :loading="batchLoading"
+              @click="batchAccept"
+            >
+              批量接受（{{ selectedIds.length }}）
+            </el-button>
+            <el-button
+              type="danger"
+              plain
+              :disabled="!selectedIds.length"
+              :loading="batchLoading"
+              @click="batchReject"
+            >
+              批量驳回
+            </el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-table
+        :data="proposals"
+        v-loading="proposalsLoading"
+        empty-text="该筛选下没有候选"
+        @selection-change="(rows: ProposalRow[]) => (selected = rows)"
+      >
+        <el-table-column type="selection" width="45" :selectable="(row: ProposalRow) => row.status === 'pending'" />
+        <el-table-column prop="item_id" label="ID" width="90" />
+        <el-table-column prop="question_id" label="题目" width="90" />
+        <el-table-column prop="kind" label="类型" width="160">
+          <template #default="{ row }">
+            <el-tag size="small">{{ kindLabel(row.kind) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="summary" label="摘要" min-width="180" show-overflow-tooltip />
+        <el-table-column label="风险" width="150">
+          <template #default="{ row }">
+            <el-tag v-for="flag in row.risk_flags" :key="flag" size="small" type="danger" class="risk-tag">
+              {{ riskLabel(flag) }}
+            </el-tag>
+            <span v-if="!row.risk_flags?.length">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="260" fixed="right">
+          <template #default="{ row }">
+            <template v-if="row.status === 'pending'">
+              <el-button size="small" type="primary" @click="openDetail(row, 'accept')">接受</el-button>
+              <el-button size="small" @click="openDetail(row, 'accept_edited')">编辑后接受</el-button>
+              <el-button size="small" type="danger" plain @click="reject(row)">驳回</el-button>
+            </template>
+            <el-button v-else size="small" @click="openDetail(row, 'accept')">查看</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
+    <!-- 详情与决策：字段 diff + 原文定位 + 载荷编辑 -->
+    <el-dialog
+      v-model="detailVisible"
+      :title="detailTitle"
+      width="760px"
+      :close-on-click-modal="false"
+    >
+      <div v-if="detail" v-loading="detailLoading">
+        <el-descriptions :column="2" size="small" border>
+          <el-descriptions-item label="候选 ID">{{ detail.item_id }}</el-descriptions-item>
+          <el-descriptions-item label="题目 ID">{{ detail.question_id }}</el-descriptions-item>
+          <el-descriptions-item label="类型">{{ kindLabel(detail.kind) }}</el-descriptions-item>
+          <el-descriptions-item label="状态">{{ statusLabel(detail.status) }}</el-descriptions-item>
+        </el-descriptions>
+
+        <p class="summary-line">{{ detail.summary || '（无摘要）' }}</p>
+
+        <h4>字段 diff（当前 → 拟改为）</h4>
+        <el-table :data="diffRows" size="small" border>
+          <el-table-column prop="field" label="字段" width="110" />
+          <el-table-column label="当前值">
+            <template #default="{ row }">
+              <pre class="diff-pre">{{ row.current }}</pre>
+            </template>
+          </el-table-column>
+          <el-table-column label="拟改为">
+            <template #default="{ row }">
+              <el-input
+                v-if="editable && row.editable"
+                v-model="editedPayload[row.field]"
+                type="textarea"
+                :rows="2"
+              />
+              <pre v-else class="diff-pre">{{ row.proposed }}</pre>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <h4>原文定位（{{ detail.citations.length }} 条引用）</h4>
+        <el-table :data="detail.citations" size="small" border empty-text="该候选没有原文引用">
+          <el-table-column prop="source_version_id" label="版本" width="90" />
+          <el-table-column label="定位" width="120">
+            <template #default="{ row }">
+              <code>{{ row.chunk_locator ? JSON.stringify(row.chunk_locator) : '（块已消失）' }}</code>
+            </template>
+          </el-table-column>
+          <el-table-column prop="excerpt" label="摘录" min-width="260" show-overflow-tooltip />
+        </el-table>
+
+        <el-input
+          v-model="reviewComment"
+          class="comment-input"
+          type="textarea"
+          :rows="2"
+          placeholder="审核意见（可选）"
+        />
+      </div>
+      <template #footer>
+        <template v-if="editable">
+          <el-button type="primary" :loading="decideLoading" @click="decide('accept')">按载荷接受</el-button>
+          <el-button
+            v-if="detailMode === 'accept_edited'"
+            type="primary"
+            plain
+            :loading="decideLoading"
+            @click="decide('accept_edited')"
+          >
+            按编辑后接受
+          </el-button>
+          <el-button type="danger" plain :loading="decideLoading" @click="decide('reject')">驳回</el-button>
+        </template>
+        <el-button @click="detailVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import http from '../../services/http'
+import { formatBeijingDateTime } from '../../utils/time'
+
+interface RunRow {
+  run_id: number
+  bank_id: number | null
+  status: string
+  source_status: string
+  snapshot_question_count: number
+  pending_count: number
+  created_at: string | null
+}
+
+interface CitationRow {
+  citation_id: number
+  chunk_id: number
+  source_version_id: number
+  ordinal: number
+  excerpt: string | null
+  chunk_locator: unknown
+  chunk_preview: string | null
+}
+
+interface ProposalRow {
+  item_id: number
+  run_id: number
+  question_id: number
+  kind: string
+  status: string
+  summary: string | null
+  risk_flags: string[]
+  before_snapshot: Record<string, unknown> | null
+  after_payload: Record<string, unknown> | null
+  citations: CitationRow[]
+}
+
+interface DetailRow extends ProposalRow {
+  question_current: {
+    content: string
+    options: unknown
+    answer: string
+    explanation: string | null
+    tags: string[]
+    base_question_hash: string
+  } | null
+}
+
+const runs = ref<RunRow[]>([])
+const runsLoading = ref(false)
+const activeRun = ref<RunRow | null>(null)
+const proposals = ref<ProposalRow[]>([])
+const proposalsLoading = ref(false)
+const statusFilter = ref('pending')
+const selected = ref<ProposalRow[]>([])
+const selectedIds = computed(() => selected.value.map((r) => r.item_id))
+
+const detailVisible = ref(false)
+const detailLoading = ref(false)
+const decideLoading = ref(false)
+const batchLoading = ref(false)
+const detail = ref<DetailRow | null>(null)
+const detailMode = ref<'accept' | 'accept_edited'>('accept')
+const reviewComment = ref('')
+const editedPayload = reactive<Record<string, string>>({})
+
+const editable = computed(
+  () => !!detail.value && detail.value.status === 'pending',
+)
+const detailTitle = computed(() =>
+  detailMode.value === 'accept_edited' ? '编辑后接受候选' : '候选详情',
+)
+
+// after 只含出现的字段；diff 行 = 当前题目内容 vs 拟改字段。
+const diffRows = computed(() => {
+  if (!detail.value) return []
+  const after = detail.value.after_payload ?? {}
+  const current = detail.value.question_current
+  return Object.keys(after).map((field) => ({
+    field,
+    current: current ? formatValue((current as Record<string, unknown>)[field]) : '（题目已不存在）',
+    proposed: formatValue(after[field]),
+    editable: current !== null,
+  }))
+})
+
+function formatValue(value: unknown): string {
+  if (value === null || value === undefined) return '（空）'
+  if (typeof value === 'string') return value
+  return JSON.stringify(value, null, 2)
+}
+
+const KIND_LABELS: Record<string, string> = {
+  format_fix: '格式修正',
+  structural_fix: '结构修正',
+  language_fix: '语言修正',
+  factual_fix: '事实纠错',
+  answer_fix: '答案纠错',
+  generate_explanation: '生成解析',
+  revise_explanation: '修订解析',
+  suspected_issue: '疑似问题',
+}
+const kindLabel = (kind: string) => KIND_LABELS[kind] ?? kind
+
+const RISK_LABELS: Record<string, string> = {
+  insufficient_evidence: '证据不足',
+  source_conflict: '资料冲突',
+}
+const riskLabel = (flag: string) => RISK_LABELS[flag] ?? flag
+
+const statusLabel = (status: string) =>
+  ({ pending: '待审', accepted: '已接受', rejected: '已驳回', conflict: '冲突', invalid: '无效' })[status] ?? status
+const statusType = (status: string) =>
+  ({ pending: 'warning', accepted: 'success', rejected: 'info', conflict: 'danger', invalid: 'info' })[status] ?? 'info'
+
+async function loadRuns() {
+  runsLoading.value = true
+  try {
+    const res = await http.get('/ai-review/runs')
+    runs.value = res.data.runs ?? []
+  } catch {
+    /* 错误提示由 http 拦截器统一处理 */
+  } finally {
+    runsLoading.value = false
+  }
+}
+
+async function selectRun(row: RunRow | null) {
+  activeRun.value = row
+  if (row) await loadProposals()
+}
+
+async function loadProposals() {
+  if (!activeRun.value) return
+  proposalsLoading.value = true
+  try {
+    const res = await http.get('/ai-review/proposals', {
+      params: { run_id: activeRun.value.run_id, status: statusFilter.value, limit: 200 },
+    })
+    proposals.value = res.data.proposals ?? []
+    selected.value = []
+  } catch {
+    /* 拦截器统一提示 */
+  } finally {
+    proposalsLoading.value = false
+  }
+}
+
+function openDetail(row: ProposalRow, mode: 'accept' | 'accept_edited') {
+  detailMode.value = mode
+  reviewComment.value = ''
+  detailVisible.value = true
+  detailLoading.value = true
+  http
+    .get(`/ai-review/proposals/${row.item_id}`)
+    .then((res) => {
+      detail.value = res.data
+      Object.keys(editedPayload).forEach((k) => delete editedPayload[k])
+      const after = (res.data.after_payload ?? {}) as Record<string, unknown>
+      Object.keys(after).forEach((field) => {
+        editedPayload[field] = typeof after[field] === 'string' ? (after[field] as string) : JSON.stringify(after[field])
+      })
+    })
+    .catch(() => {
+      detailVisible.value = false
+    })
+    .finally(() => {
+      detailLoading.value = false
+    })
+}
+
+async function decide(decision: 'accept' | 'accept_edited' | 'reject') {
+  if (!detail.value) return
+  decideLoading.value = true
+  try {
+    const body: Record<string, unknown> = { decision, review_comment: reviewComment.value || null }
+    if (decision === 'accept_edited') {
+      body.edited_after = parseEdited()
+      if (body.edited_after === null) return
+    }
+    const res = await http.post(`/ai-review/proposals/${detail.value.item_id}/decision`, body)
+    if (res.data.ok) {
+      ElMessage.success(`已${decision === 'reject' ? '驳回' : '接受'}候选 #${res.data.item_id}`)
+    }
+    detailVisible.value = false
+    await refreshAll()
+  } catch (err: unknown) {
+    handleApiError(err)
+  } finally {
+    decideLoading.value = false
+  }
+}
+
+function parseEdited(): Record<string, unknown> | null {
+  const out: Record<string, unknown> = {}
+  for (const [field, raw] of Object.entries(editedPayload)) {
+    try {
+      out[field] = raw.trim().startsWith('{') ? JSON.parse(raw) : raw
+    } catch {
+      ElMessage.error(`字段 ${field} 不是合法的 JSON`)
+      return null
+    }
+  }
+  return out
+}
+
+async function batchAccept() {
+  batchLoading.value = true
+  try {
+    const res = await http.post(`/ai-review/runs/${activeRun.value?.run_id}/batch-decision`, {
+      item_ids: selectedIds.value,
+      decision: 'accept',
+    })
+    ElMessage.success(`批量接受完成：成功 ${res.data.accepted_count}，失败 ${res.data.failed_count}`)
+    const failures = (res.data.results ?? []).filter((r: { ok: boolean }) => !r.ok)
+    failures.forEach((f: { item_id: number; code: string; message: string }) => {
+      ElMessage.warning(`候选 #${f.item_id}：${f.code} —— ${f.message}`)
+    })
+    await refreshAll()
+  } catch (err: unknown) {
+    handleApiError(err)
+  } finally {
+    batchLoading.value = false
+  }
+}
+
+async function batchReject() {
+  batchLoading.value = true
+  try {
+    const res = await http.post(`/ai-review/runs/${activeRun.value?.run_id}/batch-decision`, {
+      item_ids: selectedIds.value,
+      decision: 'reject',
+    })
+    ElMessage.success(`批量驳回完成：${res.data.accepted_count} 项`)
+    await refreshAll()
+  } catch (err: unknown) {
+    handleApiError(err)
+  } finally {
+    batchLoading.value = false
+  }
+}
+
+async function reject(row: ProposalRow) {
+  try {
+    const { value } = await ElMessageBox.prompt(`驳回候选 #${row.item_id}？`, '驳回', {
+      inputPlaceholder: '驳回理由（可选）',
+      confirmButtonText: '驳回',
+      cancelButtonText: '取消',
+    })
+    await http.post(`/ai-review/proposals/${row.item_id}/decision`, {
+      decision: 'reject',
+      review_comment: value || null,
+    })
+    ElMessage.success(`已驳回候选 #${row.item_id}`)
+    await refreshAll()
+  } catch (err: unknown) {
+    if ((err as { action?: string })?.action === 'cancel') return
+    handleApiError(err)
+  }
+}
+
+function handleApiError(err: unknown) {
+  const detail = (err as { response?: { data?: { detail?: { code?: string; message?: string } } } })
+    ?.response?.data?.detail
+  if (detail?.code === 'QUESTION_CHANGED') {
+    ElMessage.error(`冲突（409）：${detail.message ?? '题目已被修改'} —— 列表已刷新`)
+    void refreshAll()
+    return
+  }
+  if (detail?.code === 'BATCH_RISK_FLAG_BLOCKED') {
+    ElMessage.warning(detail.message ?? '该候选带风险标记，不能批量接受')
+    return
+  }
+  if (detail?.message) {
+    ElMessage.error(detail.message)
+    return
+  }
+  // 非结构化错误交给拦截器/默认提示。
+  ElMessage.error('操作失败，请稍后重试')
+}
+
+async function refreshAll() {
+  await loadRuns()
+  await loadProposals()
+}
+
+onMounted(loadRuns)
+</script>
+
+<style scoped>
+.ai-review-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.risk-tag {
+  margin-right: 4px;
+}
+.summary-line {
+  color: var(--el-text-color-secondary);
+  margin: 12px 0 4px;
+}
+.diff-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 12px;
+}
+.comment-input {
+  margin-top: 12px;
+}
+h4 {
+  margin: 14px 0 6px;
+}
+</style>

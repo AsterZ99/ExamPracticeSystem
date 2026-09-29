@@ -79,6 +79,12 @@ const router = createRouter({
       component: () => import('../pages/admin/AdminMcpAccess.vue'),
       meta: { requiresAuth: true, requiresAdmin: true, title: 'MCP 访问' },
     },
+    {
+      path: '/admin/ai-review',
+      name: 'AdminAiReview',
+      component: () => import('../pages/admin/AdminAiReview.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true, title: 'AI 审核候选' },
+    },
     { path: '/analysis', name: 'Analysis', component: () => import('../pages/admin/Analysis.vue'), meta: { requiresAuth: true, title: '学情分析' } },
     { path: '/changelog', name: 'Changelog', component: () => import('../pages/Changelog.vue'), meta: { requiresAuth: true, title: '更新日志' } },
     { path: '/feedback', name: 'Feedback', component: () => import('../pages/Feedback.vue'), meta: { requiresAuth: true, title: '需求与反馈' } },

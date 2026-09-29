@@ -5,6 +5,46 @@
 
 ---
 
+## 2026-09-29 AI P5 审核链 + 自主恢复演练 + 容量基线（迁移 041，head 040→041）
+
+> 分支 `feature/ai-foundation`，不进入发布候选。生产三个 AI 开关保持 `false`。
+
+**P5 审核链（代码侧完成）**：
+
+- 迁移 `041`：正式引用表 `question_source_citations`（题目/分块双 CASCADE，
+  `(question_id, chunk_id, ordinal)` 唯一）——与暂存引用（RESTRICT）语义相反。
+- 服务层 `ai_review.py` + REST `/api/v1/ai-review/*`（runs / proposals / decision /
+  batch-decision；`QUESTION_CHANGED`→409；不挂 AI 开关）+ 前端 `AdminAiReview.vue`
+  （路由 `/admin/ai-review`，后台菜单已加「AI 审核」）。
+- 语义：base hash 冲突→409/conflict 不覆盖现题；批量 SAVEPOINT 逐项部分成功；
+  风险标记候选拒绝批量接受；接受后同事务写题目+citations+状态，提交后失效统计缓存。
+- 测试：SQLite 13 项 + 隔离库真库 3 项全绿。
+
+**AC-AI-36 自主恢复演练**（`scripts/mcp_agent_recovery_drill.py`，6/6 PASS）：真实 HTTP
+客户端两处断线注入（取页/提交响应丢失），仅凭 status + 客户端已知游标自主恢复 ×2，
+页面 redelivered 幂等重放 + 丢失批次原样重放，DB 级 (question_id, kind) 零重复。
+注意：`submit_audit_proposals` 的逐项 rejection **不是**工具级错误，客户端必须检查
+`results[].status`（首跑静默吞掉全部 BASE_HASH_REQUIRED 的教训，已加留痕）。
+
+**AC-AI-14 容量基线**（`scripts/ai_capacity_baseline.py`，2/2 PASS）：隔离库 10,000 资料 /
+100,000 chunks / halfvec(2560) + HNSW，semantic 检索部分 **P95 15.93ms**（阈值 500ms），
+keyword P95 353ms、hybrid P95 401ms；Q86 大批次（1,000 候选）status P95 15.9ms、
+tracemalloc 峰值 ≤0.057MB、finish 34.5ms。
+
+**性能坑（查询规划器，半精度向量检索通用）**：
+
+1. `ORDER BY distance` 里加**任何第二排序键（tie-break）都会让 HNSW 索引序匹配失效**
+   —— 纯单表查询也会退回全表 Seq Scan（10 万行 × 2560 维实测 550~640ms）。
+   需要确定 tie 顺序时在应用层处理，不要写进 SQL。
+2. 范围过滤与距离排序同条 SQL（宽 IN 列表 / IN 子查询 / EXISTS+ANY 均试过）同样会
+   放弃索引路径。解法：单表索引序前缀 + PK 批量取归属 + 应用层过滤 + 单调加宽，
+   并把 `hnsw.ef_search` 提到与批大小同档（默认 40，超过它索引只返回截断前缀）。
+
+门禁与归档：`~/acceptance-archive/exam-system/2026-09-29-ai-capacity-baseline/`、
+`2026-09-29-ai-recovery-drill/`。Alembic head 分支上为 `041`（`main` 仍 030）。
+
+---
+
 ## 2026-09-29 AI P4 场景 3 双题反向移库加强（验收证据限度收口，无新迁移）
 
 [第十二轮整改验收报告](./requirements/AiFoundationTwelfthFixAcceptanceReport.md) §3 指出：语句中场景只移动一道边界题，允许集合恰好覆盖其在库/不在库两种结果，单靠该测试不能证明多题并发变动下绝无混合快照。本段按其建议收口：

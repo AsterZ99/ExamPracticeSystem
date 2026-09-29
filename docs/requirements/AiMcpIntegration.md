@@ -612,11 +612,17 @@ OpenAI 官方 MCP 文档建议限制可用工具、为敏感操作保留审批�
 - `POST /api/v1/mcp-tokens`：创建令牌并仅返回一次明文。**（P3 已实现）**
 - `GET /api/v1/mcp-tokens`、`DELETE /api/v1/mcp-tokens/{id}`：查看和撤销。
   **（P3 已实现；DELETE 是撤销留痕，不物理删除）**
-- `GET /api/v1/ai-review/batches`：审核批次分页。
-- `GET /api/v1/ai-review/batches/{id}/items`：候选分页及筛选。
-- `POST /api/v1/ai-review/items/{id}/accept`：接受或编辑后接受。
-- `POST /api/v1/ai-review/items/{id}/reject`：驳回并记录意见。
-- `POST /api/v1/ai-review/items/bulk-accept`：一次最多 100 项，逐项返回结果。
+- `GET /api/v1/ai-review/runs`：审计运行列表（含 pending 计数排序）。**（P5 已实现）**
+- `GET /api/v1/ai-review/proposals`：候选列表（run/batch/status 筛选，带 chunk 定位与摘录预览）。**（P5 已实现）**
+- `GET /api/v1/ai-review/proposals/{id}`：候选详情（当前值 vs 拟改为 diff、`question_current` 与当前 base hash）。**（P5 已实现）**
+- `POST /api/v1/ai-review/proposals/{id}/decision`：单项决策（decision = accept / accept_edited / reject，
+  编辑后接受带 `edited_after`，驳回带 `review_comment`）。**（P5 已实现；与原计划的 accept/reject
+  两端点合并为一个 decision 端点，语义由 `decision` 字段承载）**
+- `POST /api/v1/ai-review/runs/{run_id}/batch-decision`：批量决策（逐项结果数组，部分成功）。
+  **（P5 已实现；原计划的 `batches/{id}/items` 分页未单列 —— 候选列表已带 run/batch 筛选）**
+- 冲突语义（AC-AI-30）：单项决策遇到 `QUESTION_CHANGED` 返回 **409** 且不覆盖当前题目内容，
+  该候选落 `conflict` 状态；`NOT_FOUND` → 404；其余输入错误 → 422。**（P5 已实现）**
+- 审核接口**不挂 AI 开关**：历史暂存数据在开关关闭后仍可审核（与 P4「关闭开关只挡新增」口径一致）。**（P5 已实现）**
 
 **上传期与处理期的校验分工**（AC-AI-05 的判定点，P1 实现口径）：超限字节、伪造 MIME、
 ZIP 炸弹、非受支持类型、损坏文件、PDF 页数超限都在**上传期**判定并返回 413/422，
@@ -631,18 +637,28 @@ ZIP 炸弹、非受支持类型、损坏文件、PDF 页数超限都在**上传�
   `frontend/src/pages/admin/AdminSourceLibrary.vue`，路由 `/admin/source-library`；
   进度百分比只由服务端真实计数计算，分母为 0 时显示"准备中"而不是编一个进度）**
 - **AI 审核**：按题库、批次、kind、风险和状态筛选；字段 diff、原文引用、单项编辑/接受/驳回和安全批量接受。
+  **（P5 已实现：`frontend/src/pages/admin/AdminAiReview.vue`，路由 `/admin/ai-review`；
+  runs 表 + proposals 表（多选批量）+ 详情对话框（当前值 vs 拟改为 diff、可编辑字段 textarea）+
+  citations 表 + 单项决策 + 驳回意见弹窗；409 `QUESTION_CHANGED` 明确提示并刷新列表）**
 - **MCP 访问**：创建、复制一次、查看最后使用和撤销令牌。
 
 题库无原文时在页面明确显示：“可进行格式和结构纠错，不能生成基于原文的解析”。
 
 ### 11.3 审批事务
 
-- 接受前重新加载并锁定题目，比较 base hash。
-- 重新执行现有 QuestionCreate/答案完整性校验。
-- 校验所有 citation 仍属于 proposal 的运行快照且资料未被禁用。
+- 接受前重新加载并锁定题目，比较 base hash。**（P5 已实现：`base_question_hash` 不一致 →
+  单项模式抛 `QUESTION_CHANGED`、批量模式该项折算 conflict）**
+- 重新执行现有 QuestionCreate/答案完整性校验。**（P5 已实现：编辑后载荷复用 after 白名单 +
+  嵌套结构校验 + 确定性规则复检，新引入问题拒绝写入）**
+- 校验所有 citation 仍属于 proposal 的运行快照且资料未被禁用。**（P5 部分实现：正式引用写入
+  `question_source_citations`（迁移 `041`）并按唯一键去重；「资料被禁用后拒绝接受」的时间窗校验未做 —— 待审计判定是否属于 P5 范围）**
 - 更新 Question、保存 question citations、更新 proposal 状态并写审计记录，处于同一事务。
+  **（P5 已实现）**
 - 每个 item 独立事务；批量操作允许部分成功，冲突项保持待处理或标记 conflict。
-- 提交后再执行统计/题目缓存失效。
+  **（P5 已实现：批量模式每项 `SAVEPOINT` 包裹，单项失败只回滚自身；带
+  `insufficient_evidence`/`source_conflict` 风险标记的候选被批量接受整体拒绝）**
+- 提交后再执行统计/题目缓存失效。**（P5 已实现：批量统一提交后失效统计缓存；单项接受路径
+  提交后同样失效）**
 
 ---
 
@@ -935,10 +951,10 @@ pnpm run type-check
 | 产品与架构决策 | 已完成 | 确定外部 Agent、系统 Embedding、MCP 暂存建议和人工审核 |
 | 有/无原文能力边界 | 已完成 | 无原文可纠错但禁止事实性修改和解析生成 |
 | 数据模型与接口契约 | **P1 已落地（资料库部分）** | 迁移 `031` 建出 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表；`032` 建出 `vector` 扩展（§14.2 要求迁移负责扩展）。§11.1 的资料库接口与 §11.2 的「AI 资料库」页面已实现；MCP 令牌与 AI 审核接口仍为规划 |
-| llama.cpp 与 pgvector | **P2 服务层已实现，等外部服务实测** | 迁移 `033` 建出 `embedding_profiles` / `chunk_embeddings`（`halfvec(2560)` + 余弦 HNSW；实测 `vector(2560)` 建不出 HNSW，`halfvec` 是硬约束）。embedding 客户端、维度探针、keyword/semantic/hybrid 检索、重建与原子切换均已实现并有自动化测试（台账 §3.13）。AC-AI-09～13 代码侧就绪；**AC-AI-09 未判通过**（缺 base URL 与**实测**维度），AC-AI-14 容量基线未执行 |
+| llama.cpp 与 pgvector | **P2 服务层已实现；AC-AI-14 容量基线已实测（§3.39）** | 迁移 `033` 建出 `embedding_profiles` / `chunk_embeddings`（`halfvec(2560)` + 余弦 HNSW；实测 `vector(2560)` 建不出 HNSW，`halfvec` 是硬约束）。embedding 客户端、维度探针、keyword/semantic/hybrid 检索、重建与原子切换均已实现并有自动化测试（台账 §3.13）。AC-AI-09～13 代码侧就绪；**AC-AI-09 未判通过**（缺 base URL 与**实测**维度）；AC-AI-14 于 2026-09-29 在隔离库 10,000 资料 / 100,000 chunks 上实测 semantic P95 15.93ms < 500ms（台账 §3.39） |
 | 资料库与文本抽取 | **P1 已实现；AC-AI-08 完整判定通过** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的既有测试记录见台账 §3.11；Q70/Q71 指定路径已整改并经第五轮复核；双 worker 全链路演练 14 项判定全 PASS（台账 §3.24/§3.26，两类冻结分支确定性取证；复评 Q72～Q74 已整改） |
 | MCP 服务 | **P3 只读面已实现；P4 审计运行与候选暂存已开工**（`/mcp` + 令牌 + 审计 + run 快照 + 暂存区），审核页面与正式引用属 P5 | Streamable HTTP（手写最小 JSON-RPC，零新依赖）、`mcp_access_tokens` / `mcp_audit_events`（迁移 `034`）、四个只读工具与五态上下文均实现并有自动化测试（台账 §3.14）。`MCP_ENABLED` 已接闸门（503 + `FEATURE_DISABLED`）。另有 **Agent 实测**（台账 §3.27）与**自由接入实测**（台账 §3.28）。P4：迁移 `037` 四张表、工具面 10 个、scope 层级与两层同源校验已提交；第七轮整改有隔离 PG 用例；第八轮整改有隔离 PG 证据；第九轮整改有隔离 PG 与 HTTP 断线证据；第十轮复核新增 Q93～Q95，**AC-AI-21～28 完整判定暂缓**（台账 §3.35） |
-| 管理员审核 | 资料库页面已实现，审核/MCP 页面未施工 | 计划独立资料库、MCP 访问和 AI 审核页面 |
+| 管理员审核 | **P5 已实现（代码侧，待审计复核）** | 迁移 `041` 正式引用表 `question_source_citations`；服务层 `ai_review.py`（单项决策 / 编辑后接受 / 驳回、base hash 冲突 409、批量 SAVEPOINT 部分成功、统计缓存失效）+ REST `/api/v1/ai-review/*` + 前端 `AdminAiReview.vue`（`/admin/ai-review`）。测试：SQLite 13 项 + 隔离库真库 3 项全绿（台账 §3.39） |
 | 自动化及真实 Agent 验收 | 未施工 | 验收项 AC-AI-01～37 已定义 |
 
 > 2026-09-22：P0 已在独立分支 `feature/ai-foundation` 上开工（授权与边界见 §1.1）。
@@ -1021,6 +1037,42 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 ## 20. 变更记录
 
 ### 2026-09-29
+
+- **P5 审核链开工（代码侧完成，判定权在审计方）**：迁移 `041` 新增正式引用表
+  `question_source_citations`（question_id/chunk_id 均 CASCADE、`(question_id, chunk_id, ordinal)`
+  唯一、`source_version_id` 快照值；与暂存引用的 RESTRICT 语义相反 —— 正式引用随题/随 chunk 删除，
+  暂存引用反过来挡删除）。服务层 `ai_review.py`：列表/详情（当前值 vs 拟改为 diff + chunk 定位预览）、
+  单项决策（accept / accept_edited / reject；base hash 冲突 → 单项抛 `QUESTION_CHANGED` 且候选落
+  `conflict`、批量折算 conflict）、编辑后载荷复用 after 白名单 + 嵌套结构校验 + 规则复检、
+  批量决策逐项 `SAVEPOINT` 部分成功 + 风险标记候选拒绝批量接受 + 统一提交后失效统计缓存。
+  REST `api/v1/ai_review.py`（§11.1 已更新为实际形状：decision 单端点 + run 级批量端点；
+  `QUESTION_CHANGED`→409；不挂 AI 开关）。前端 `AdminAiReview.vue` + 路由 `/admin/ai-review`。
+  测试：SQLite 13 项 + 隔离库真库 3 项全绿；vue-tsc 通过。AC-AI-29～33 代码侧就绪，待审计复核。
+  生产三个 AI 开关保持 `false`。
+
+- **AC-AI-36 真实 Agent 自主恢复演练通过（判定权在审计方）**：`scripts/mcp_agent_recovery_drill.py`
+  —— 真实 uvicorn 子进程 + 独立 HTTP 客户端（每调用新连接），J1 工具面自发现（不内置 RPC 序列）、
+  J2 两处真实断线注入（取页响应丢失 + 提交响应丢失：原始 socket 发送后不读响应）、
+  J3 断线后仅凭 audit status + 客户端已知游标自主恢复（两次）、J4 恢复后重取为幂等重放
+  （页面 redelivered + 丢失批次原样重放）、J5 收尾完整、J6 DB 级 `(question_id, kind)` 无重复候选。
+  6/6 PASS，报告归档 `~/acceptance-archive/exam-system/2026-09-29-ai-recovery-drill/`。
+  演练首跑暴露的三个客户端缺陷已修：漏传 `candidate.base_question_hash`（服务端逐项
+  `BASE_HASH_REQUIRED` 拒绝，客户端静默继续 —— 已修并加逐项结果留痕防再犯）、
+  幂等重放标记误取逐项层（`replayed` 在批次层）、种子题数不足使提交断线注入无落点（4→8 题）。
+
+- **AC-AI-14 容量基线实测通过（Q86 容量取证；判定权在审计方）**：`scripts/ai_capacity_baseline.py`
+  在隔离测试库上服务端造数 10,000 资料 / 100,000 chunks / 2560 维 halfvec（1000 条随机向量池）
+  + 余弦 HNSW 重建。检索基线（`search_ms`，n=50）：**semantic P50 13.98ms / P95 15.93ms**
+  （AC 阈值 500ms 的 3%）、keyword P95 353ms、hybrid P95 401ms（ILIKE 全表扫描，如实记录）；
+  stub 模型延迟下界 P50 5.0ms / P95 6.2ms（真实模型实测仍归 AC-AI-09）。Q86：单 run 累计
+  200 批 × 5 项 = 1,000 候选，`get_audit_status` P50 13.3ms / P95 15.9ms、tracemalloc 峰值
+  ≤0.057MB（单条聚合路径证据）、`finish` 34.5ms completed。施工中发现并修复
+  `_semantic_candidates` 两个规划器坑（范围过滤与距离排序同 SQL 退化为全表距离计算；
+  `ORDER BY distance` 带 tie-break 排序键使索引序匹配失效——纯单表也 Seq Scan），改为
+  「单表索引序前缀 + PK 批量版本归属 + 应用层 scope 过滤 + 单调加宽（`hnsw.ef_search`
+  随批提升）」，语义与先过滤再排序一致（Q76 不变），30 倍提速；回归 67+20 passed。
+  报告归档 `~/acceptance-archive/exam-system/2026-09-29-ai-capacity-baseline/`。
+  ⚠️ 合成随机向量 + 单机隔离库口径；真实生产数据量与真实模型延迟待外部输入后复测。
 
 - **第十二轮整改验收**：对 `ff1d0aa` 的 Q97 双连接屏障及 PID 绑定独立复核并在隔离 PostgreSQL 上执行 P4 真库文件 18 passed、全量回归 753 passed / 23 skipped，Ruff/compileall/vue-tsc 通过。Q97 按第十二轮补证判据验收通过；语句中场景只有一题变动，不能单独证明一般多题情况下无混合快照，见 [验收报告](AiFoundationTwelfthFixAcceptanceReport.md)。AC-AI-21～28 其他能力与 AC-AI-36 真实 Agent 自主恢复继续分别验收，生产 AI 开关保持 `false`。
 - **验收证据限度收口（双题反向移库）**：按验收 §3 建议把场景 3 升级——屏障事务在成员 `INSERT … SELECT` 等待窗口内同一事务提交 93005 移出 BANK、93999（id 更大）移入 BANK（成为新上界），成员集合**精确断言**为 {93001, 93005}（启动快照）与 {93001, 93999}（移库后快照）二者之一，任何混杂形态直接失败。多题并发变动下的「无混合快照」由此获得独立确定性证据。无新迁移（head 保持 `040`），门禁归档 `~/acceptance-archive/exam-system/2026-09-29-ai-twelfth-fix2/` 全绿。生产三个 AI 开关保持 `false`。

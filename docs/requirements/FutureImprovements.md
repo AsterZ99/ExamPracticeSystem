@@ -431,6 +431,8 @@
 
 **状态（2026-09-25）：代码侧关闭（容量取证归 AC-AI-14）。** `_live_counts` 在 PostgreSQL 上改为**单条聚合 SQL**（`count(*) FILTER (WHERE kind=…)` + `risk_flags::jsonb @>` 包含判断），不再把该 run 的候选行物化进应用内存；SQLite 测试车道保留有界流式循环，两车道返回形状一致。真库证据：`test_ai_mcp_audit_live.py::test_aggregate_counts_many_batches_on_postgres`（4 批次 × 3 项累计 12 候选，status/finish 计数与逐行口径一致，含 0/1/双标记组合）。大量批次下的时延/内存基线仍按审计建议归入 AC-AI-14 容量取证（未执行项）。
 
+**补充（2026-09-29）：容量取证已执行（AC-AI-14，§3.39）。** 隔离库单 run 累计 200 批 × 5 项 = 1,000 候选：`get_audit_status` 30 次 P50 13.31ms / P95 15.92ms / max 20.62ms，**tracemalloc 峰值 ≤0.057MB、RSS 增量 ≤0.31MB**（单条聚合路径、无逐行物化的直接证据）；`finish_bank_audit` 34.5ms、completed、candidate_count=1000。工具 `scripts/ai_capacity_baseline.py` 可复跑，报告归档 `~/acceptance-archive/exam-system/2026-09-29-ai-capacity-baseline/`。同轮顺带实测并修复了 `_semantic_candidates` 的两个查询规划器坑（见台账 §3.39），语义腿 30 倍提速。
+
 ### Q87: 题目数量快照未持久化，运行中删题会缩小完整性分母（P2）
 
 **现象**：run 只存 `max_question_id`；`snapshot_question_count` 和 `checked_count` 按当前题目重新 COUNT。运行中删题/移库会改写总数与已查数，可在未读取该题时判完整。

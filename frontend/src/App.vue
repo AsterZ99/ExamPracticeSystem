@@ -26,6 +26,7 @@
                 </el-menu-item>
                 <el-menu-item index="/admin/announcements">系统公告</el-menu-item>
                 <el-menu-item index="/admin/source-library">AI 资料库</el-menu-item>
+                <el-menu-item index="/admin/ai-review">AI 审核</el-menu-item>
                 <el-menu-item index="/admin/mcp-access">MCP 访问</el-menu-item>
                 <el-menu-item index="/admin/feedback">
                   <span class="admin-menu-item-label">反馈处理</span>
