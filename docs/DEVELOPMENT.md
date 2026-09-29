@@ -5,6 +5,46 @@
 
 ---
 
+## 2026-09-29 AI P4 第十二轮审计复核（无新迁移）
+
+[第十二轮审计报告](./requirements/AiFoundationTwelfthAuditReport.md) 确认 Q96 的条件过期更新收口原竞态；Q97 的 Q93/Q94 锁竞争证据有效，Q95 的移库账目仅证明线程曾提交，未证明提交穿插在某次启动的成员插入前后。下文第十一轮整改段保留施工记录；其“全部确定性交错”“实际发生过移入/移出”是当时施工判断，最新验收以本段及第十二轮报告为准。AI 开关继续关闭，Alembic head 保持 `040`。
+
+---
+
+## 2026-09-29 AI P4 第十二轮审计整改：启动快照确定性屏障与锁等待身份绑定（无新迁移，Q97）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。生产三个 AI 开关保持 `false`，
+> Alembic head 保持 `040`（本轮无新迁移，全部改动在 `backend/tests/ai/test_ai_mcp_audit_live.py`）。
+
+第十二轮审计（§ 上方复核段）接受 Q96 收口与 Q93/Q94 锁竞争补证，指出 Q97 的两个证据缺口：
+锁等待观测只按数据库筛选、未绑定目标会话；Q95 启动快照用例的移库账目只证明线程曾提交，
+未证明提交穿插在任一次 `start_run` 的成员 `INSERT … SELECT` 前后。本轮整改：
+
+1. **锁等待观测双身份绑定**：`_wait_for_blocked_session` 返回等待者 PID（超时 `None`），
+   新增 `expected_blocker_pid`（等待者的 `pg_blocking_pids` 必须包含持锁方连接的
+   `pg_backend_pid()`，测试里持锁线程先记 PID 再取 `FOR UPDATE`）与 `blocked_table`
+   （等待者的**未授予锁**必须落在目标表上）。Q93 时序 A/B 与 Q94 两个分支的四处调用点
+   全部绑定持锁方 PID——阻塞方/持锁方与阻塞点都有身份证据，不再可能是库里其他阻塞。
+2. **启动快照三场景确定性屏障**（`test_start_snapshot_move_commit_barriers_on_postgres`，
+   替换 `len(moves)>0` 时间碰撞取证）：
+   - **提交在成员插入前**：屏障会话 `LOCK TABLE ai_audit_runs IN SHARE MODE` 挡住
+     start_run 首条写语句（run 行 INSERT 需 RowExclusive），阻塞方 PID 绑定后移库提交
+     → 成员精确等于移库后完整快照 `{93001}`，总数/上界从成员行派生逐项相等；
+   - **提交在成员插入后**：屏障会话以非成员题 93999 的行锁开启并发事务（独立连接核实
+     `idle in transaction`，事务横跨 start_run 全程），start_run 完整落库后才提交移库
+     → 成员保持启动快照 `{93001, 93005}`，移库不回溯改写成员；
+   - **提交落在成员插入语句中**：屏障会话 `LOCK TABLE ai_audit_run_questions IN SHARE MODE`
+     挡住成员 INSERT…SELECT 本身（`blocked_table` 绑定等待落点，证明 run 行已插入），
+     移库在该窗口内提交 → 成员集合必为**某一个完整快照**（语句级快照原子性，绝不混杂
+     前后两态）。
+   三场景工作线程经 `_run_in_thread` 收集异常，join 后断言零异常且 `is_alive` 为假。
+3. 原 Q95 持续移库压力用例保留为不变量抽查（docstring 注明确定性取证已由屏障用例承担）。
+
+**教训**：在一条连接上查询自己的 `pg_stat_activity.state` 恒为 `active`
+（查询执行中）——要核实某会话的事务状态，必须用**另一条连接**探测。
+
+---
+
 ## 2026-09-28 AI P4 第十一轮审计整改：惰性过期条件化与并发取证补强（无新迁移，Q96～Q97）
 
 > 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
@@ -1838,4 +1878,4 @@ UPDATE attempts SET session_id = NULL WHERE id = <冗余 attempt id>;  -- 保留
 
 **本机脚本经验**：PowerShell 脚本里不要用 `Remove-Item` 清理输出文件——该命令在本机会被拦截，且**被拦截后其后的语句会静默不执行**，表现为"脚本 exit 1 且输出文件根本没生成"。改用 `Out-File`（不加 `-Append` 即为覆盖）直接写。
 
-最后更新：2026-09-16
+最后更新：2026-09-29

@@ -36,6 +36,8 @@
 
 > **2026-09-28 第十一轮 AI 审计**：复核 `5135c79` 的 Q93～Q95 整改，新增 Q96～Q97；P4 运行终态一致性仍未收口。详见 [AiFoundationEleventhAuditReport.md](AiFoundationEleventhAuditReport.md)。生产 AI 开关保持关闭。
 
+> **2026-09-29 第十二轮 AI 审计**：复核 `c470269` 的 Q96～Q97 整改；Q96 原缺陷代码侧关闭，Q97 的启动移库交错仍未确定性取证。详见 [AiFoundationTwelfthAuditReport.md](AiFoundationTwelfthAuditReport.md)。P4 整体判定暂缓，生产 AI 开关保持关闭。
+
 ## 2026-09-16 第十一轮发布不可变性纠偏
 
 - 撤回“Q41～Q44 已代码侧关闭、只剩 R10-S3”的判断：runner 默认在校验旧镜像后重新 build，构建结果不再比对 manifest image ID，任意目标机源码可被重标正确 commit 后进入 database phase。
@@ -243,6 +245,10 @@
 
 ## 新增待解决问题
 
+### 2026-09-29 AI P4 第十二轮审计复核
+
+[第十二轮审计报告](AiFoundationTwelfthAuditReport.md) 复核 `c470269`：Q96 的条件 UPDATE 与刷新机制已阻止旧过期判定覆盖并发终态/活动更新；Q97 的取页/提交/收尾双顺序锁竞争已通过事件与锁等待观测补证，但 Q95 移库线程 `len(moves)>0` 不证明移库提交穿插在任一次 `start_run` 中，Q97 仍有启动快照取证缺口。本轮未独立运行测试或连接数据库。P4 整体及 AC-AI-36 真实 Agent 自主恢复判定暂缓。
+
 ### 2026-09-28 AI P4 第十一轮审计发现
 
 复核 `5135c79` 的 Q93～Q95 整改，详见 [AiFoundationEleventhAuditReport.md](AiFoundationEleventhAuditReport.md)。三项指定代码路径均有实现；施工归档最终门禁为默认 pytest 666 passed / 108 skipped、隔离库 751 passed / 23 skipped、MCP harness 22 项 PASS。本轮未独立运行测试或连接数据库。新增 Q96～Q97，AC-AI-21～28 整体与 AC-AI-36 真实 Agent 自主恢复判定继续暂缓。
@@ -267,7 +273,11 @@
 
 **建议方案**：以事件/屏障或锁等待观测证明双方进入临界点，逐一覆盖两种提交顺序；记录实际移库交错与成员集合，显式断言工作线程无异常。
 
-**状态（2026-09-28）：已补证。** 三项取证改造（`test_ai_mcp_audit_live.py`）：① 新增 `_wait_for_blocked_session`（轮询 `pg_stat_activity` 的 `pg_blocking_pids`）——两个"后到者"用例都先观测到另一方**真实阻塞在 run 行锁上**（即已读旧状态并进入锁等待）才释放先持锁者，替换原先的 `sleep(0.3)` 碰时间；② Q93 时序 B（取页先提交、收尾后获锁）与 Q94 的"提交先完成"分支改为同样的确定性并发构造（持锁方等待观测信号、后到者锁后按最新状态行动，真实客户端重试模式：旧 cursor 收尾得 `AUDIT_INCOMPLETE` 后重读再收尾）；③ 工作线程全部经 `_run_in_thread` 包装，join 后统一断言零异常；Q95 移库线程记录每次已提交的归属变更（`moves` 账目）并断言 `len(moves)>0`、成员 ID 集合 ⊆ 已知题集、93001（从未移动）恒在成员内。
+**状态（2026-09-28，施工记录）：已补证。** 三项取证改造（`test_ai_mcp_audit_live.py`）：① 新增 `_wait_for_blocked_session`（轮询 `pg_stat_activity` 的 `pg_blocking_pids`）——两个"后到者"用例都先观测到另一方**真实阻塞在 run 行锁上**（即已读旧状态并进入锁等待）才释放先持锁者，替换原先的 `sleep(0.3)` 碰时间；② Q93 时序 B（取页先提交、收尾后获锁）与 Q94 的"提交先完成"分支改为同样的确定性并发构造（持锁方等待观测信号、后到者锁后按最新状态行动，真实客户端重试模式：旧 cursor 收尾得 `AUDIT_INCOMPLETE` 后重读再收尾）；③ 工作线程全部经 `_run_in_thread` 包装，join 后统一断言零异常；Q95 移库线程记录每次已提交的归属变更（`moves` 账目）并断言 `len(moves)>0`、成员 ID 集合 ⊆ 已知题集、93001（从未移动）恒在成员内。
+
+**复核（2026-09-29）：部分补证，启动快照场景仍待解决。** 四个取页/提交/收尾分支已实际观测阻塞并覆盖两种获锁顺序；阻塞查询尚未绑定目标会话 PID。Q95 用例仅要求至少一次移库提交，未证明提交与六次 `start_run` 中任一次的成员插入相交，也未逐次核对边界题成员归属或要求移入/移出两个方向都发生。建议以双连接屏障控制提交在成员插入前、后，断言精确成员集合与冻结总数/上界；锁等待观测绑定目标 PID。详见 [第十二轮审计报告](AiFoundationTwelfthAuditReport.md)。
+
+**整改（2026-09-29，施工记录）：启动快照缺口已补证。** 两项（`test_ai_mcp_audit_live.py`）：① `_wait_for_blocked_session` 升级为返回等待者 PID 并支持**双身份绑定**——`expected_blocker_pid` 要求 `pg_blocking_pids` 包含持锁方连接的 `pg_backend_pid()`（证明阻塞方/持锁方确实是这一对会话），`blocked_table` 要求等待者的未授予锁落在目标表上（证明阻塞点即预期临界资源）；Q93 两个时序与 Q94 两个分支的四处调用点全部改为绑定持锁方 PID。② 新增 `test_start_snapshot_move_commit_barriers_on_postgres`（三场景确定性双连接屏障，替换 `len(moves)>0` 时间碰撞取证）：场景 1 以 `LOCK TABLE ai_audit_runs IN SHARE MODE` 挡住 start_run 首条写语句（阻塞方 PID 绑定），移库在该窗口内提交 → 成员精确等于**移库后**完整快照 {93001}；场景 2 以非成员题 93999 的行锁开启并发事务（独立连接核实 `idle in transaction`，事务横跨 start_run 全程），start_run 完整落库后才提交移库 → 成员保持启动快照 {93001, 93005}，移库不回溯改写成员；场景 3 以 `LOCK TABLE ai_audit_run_questions IN SHARE MODE` 挡住成员 INSERT…SELECT 本身（`blocked_table` 绑定等待落点），移库在语句执行中提交 → 成员集合必为**某一个完整快照**（语句级快照原子性，绝不混杂前后两态），总数/上界从成员行派生逐项相等。工作线程经 `_run_in_thread` 收集异常、join 后断言零异常且不卡死。
 
 ### 2026-09-28 AI P4 第十轮审计发现
 

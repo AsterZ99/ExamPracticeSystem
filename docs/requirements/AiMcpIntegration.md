@@ -3,7 +3,7 @@
 > - 文档版本：1.0
 > - 文档状态：P0/P1 已实现，P2 服务层与 P3 只读面已实现；发布前置和后续阶段待完成（独立分支 `feature/ai-foundation`）
 > - 任务等级：L3（跨后端、前端、数据库、部署与外部 Agent）
-> - 最后更新：2026-09-28
+> - 最后更新：2026-09-29
 > - 适用范围：`backend/`、`frontend/`、`docker-compose.yml`、`docs/`
 > - 关联规范：`AGENTS.md`、`docs/DEVELOPMENT.md`、`docs/requirements/ExamPracticeSystem.md`
 
@@ -1004,6 +1004,8 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 
 > 2026-09-24 本轮施工复评：复核 `d75b9e3` 的演练脚本与成功归档，10 项实际路径 PASS 证据保留；新增 Q72～Q74，详见 [AiFoundationRoundAssessment.md](AiFoundationRoundAssessment.md)。AC-AI-03 的新入口隔离守卫待补，AC-AI-08 完整覆盖判定暂缓；生产开关保持关闭。
 
+> 2026-09-29 第十二轮审计：Q96 原缺陷代码侧收口；Q97 的锁竞争取证已补强，启动移库交错仍待确定性验证。P4 整体判定暂缓，详见 [AiFoundationTwelfthAuditReport.md](AiFoundationTwelfthAuditReport.md)。
+
 > 2026-09-28 第十一轮审计：Q93～Q95 整改复核新增 Q96～Q97；P4 与 AC-AI-36 真实 Agent 判定暂缓，详见 [AiFoundationEleventhAuditReport.md](AiFoundationEleventhAuditReport.md)。
 
 > 2026-09-28 第十轮审计：Q88～Q92 整改复核新增 Q93～Q95；P4 与 AC-AI-36 真实 Agent 判定暂缓，详见 [AiFoundationTenthAuditReport.md](AiFoundationTenthAuditReport.md)。
@@ -1015,6 +1017,11 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 > 2026-09-24 第七轮审计：Q72～Q74 的指定整改与 14 项演练证据维持关闭；P4 新增 Q75～Q79（PostgreSQL JSON 统计、快照检索、游标与计数、并发幂等、候选有效性），见 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md)。AC-AI-21～27 完整判定暂缓，生产开关保持关闭。
 
 ## 20. 变更记录
+
+### 2026-09-29
+
+- **第十二轮审计**：复核 `c470269` 的 Q96～Q97 整改，报告见 [AiFoundationTwelfthAuditReport.md](AiFoundationTwelfthAuditReport.md)。条件过期更新及真库三分支证据支持 Q96 原缺陷代码侧关闭；取页/提交/收尾的双顺序锁竞争取证已补强，Q95 启动移库交错尚未确定性证明，Q97 仅部分补证。P4 整体与 AC-AI-36 真实 Agent 自主恢复判定暂缓，生产 AI 开关保持 `false`。本轮未独立运行测试或连接数据库。
+- **第十二轮整改（Q97 启动快照缺口补证）**：锁等待观测 `_wait_for_blocked_session` 升级**双身份绑定**——`expected_blocker_pid`（等待者的 `pg_blocking_pids` 必须包含持锁方连接 `pg_backend_pid()`）+ `blocked_table`（等待者的未授予锁必须落在目标表上），Q93 时序 A/B 与 Q94 两个分支的四处调用点全部绑定持锁方 PID。新增 `test_start_snapshot_move_commit_barriers_on_postgres` 三场景确定性双连接屏障（替换 `len(moves)>0` 时间碰撞取证）：移库提交分别落在成员 `INSERT … SELECT` **前**（`LOCK TABLE ai_audit_runs IN SHARE MODE` 挡 run 行 INSERT，成员精确等于移库后快照 {93001}）、**后**（非成员题行锁事务横跨 start_run，成员保持启动快照 {93001,93005}）、**语句中**（`LOCK TABLE ai_audit_run_questions IN SHARE MODE` 挡成员插入本身，成员必为某一个完整快照——语句级快照原子性），总数/上界从成员行派生逐项相等，线程零异常且不卡死。无新迁移（head 保持 `040`）。tests/ai 真库 **18 项全绿**。AC-AI-21～28 逐条签收与 AC-AI-36 真实 Agent 续跑判定权在审计方；Q86 容量基线仍归 AC-AI-14。生产三个 AI 开关保持 `false`。
 
 ### 2026-09-28
 

@@ -750,26 +750,53 @@ class AuditClosureLiveTests(McpLiveBase):
 
         return threading.Thread(target=wrapper), errors
 
-    def _wait_for_blocked_session(self, timeout: float = 10.0) -> bool:
-        """Q97：轮询 pg_stat_activity，确认当前库里存在**真实阻塞在行锁
-        上**的会话（pg_blocking_pids 非空）—— 证明「另一方已读过旧状态
-        并进入锁等待」这一前提确实发生，而不是靠 sleep 碰时间。"""
+    def _wait_for_blocked_session(
+        self,
+        timeout: float = 10.0,
+        *,
+        expected_blocker_pid: int | None = None,
+        blocked_table: str | None = None,
+    ) -> int | None:
+        """Q97（第十二轮审计补证）：轮询 pg_stat_activity，确认当前库里
+        存在**真实阻塞在锁上**的会话并返回其 PID（超时返回 None）。
 
+        相比第十二轮之前「只按数据库筛选」的版本，这里补上两条身份绑定：
+
+        - `expected_blocker_pid`：持锁方连接的 `pg_backend_pid()`（测试里
+          提前记录），阻塞者的 `pg_blocking_pids` 必须**包含该 PID** ——
+          证明「阻塞方与持锁方」确实是这一对会话，而不是库里恰好有
+          别的阻塞；
+        - `blocked_table`：等待者的**未授予锁**必须落在这张表上 ——
+          证明阻塞点就是预期的临界资源（如成员 INSERT…SELECT 的目标表），
+          而不是同库中其他无关锁。"""
+
+        conditions = [
+            "a.datname = current_database()",
+            "cardinality(pg_blocking_pids(a.pid)) > 0",
+        ]
+        params: dict[str, int] = {}
+        if expected_blocker_pid is not None:
+            conditions.append(":blocker = ANY(pg_blocking_pids(a.pid))")
+            params["blocker"] = expected_blocker_pid
+        join = "JOIN pg_locks l ON l.pid = a.pid AND NOT l.granted" if blocked_table else ""
+        if blocked_table:
+            # 表名是测试内常量，直接内联（绑定参数 + ::regclass 转型在
+            # text() 里易被误拆）。
+            conditions.append(f"l.relation = '{blocked_table}'::regclass")
+        statement = text(
+            "SELECT a.pid FROM pg_stat_activity a "
+            + join
+            + " WHERE " + " AND ".join(conditions) +
+            " ORDER BY a.pid LIMIT 1"
+        )
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             with self.engine.connect() as conn:
-                row = conn.execute(
-                    text(
-                        "SELECT 1 FROM pg_stat_activity"
-                        " WHERE datname = current_database()"
-                        " AND cardinality(pg_blocking_pids(pid)) > 0"
-                        " LIMIT 1"
-                    )
-                ).first()
+                row = conn.execute(statement, params).first()
             if row is not None:
-                return True
+                return int(row[0])
             time.sleep(0.02)
-        return False
+        return None
 
     def test_page_after_concurrent_finish_is_closed_on_postgres(self) -> None:
         """Q93 时序 A（Q97 可证明交错）：收尾先提交、取页后获锁 ——
@@ -785,9 +812,13 @@ class AuditClosureLiveTests(McpLiveBase):
         lock_held = threading.Event()
         release = threading.Event()
         outcome: dict = {}
+        holder: dict = {}  # 第十二轮审计：持锁方连接 PID，用于阻塞方身份绑定
 
         def finisher() -> None:
             with Session(self.engine) as session:
+                holder["pid"] = int(
+                    session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                )
                 session.execute(
                     select(AiAuditRun.id)
                     .where(AiAuditRun.id == run_id)
@@ -817,9 +848,9 @@ class AuditClosureLiveTests(McpLiveBase):
         self.assertTrue(lock_held.wait(timeout=5), "收尾线程应先持有 run 行锁")
         pager_t, pager_errors = self._run_in_thread(pager)
         pager_t.start()
-        self.assertTrue(
-            self._wait_for_blocked_session(),
-            "取页会话应真实阻塞在 run 行锁上（已读旧状态并进入锁等待）",
+        self.assertIsNotNone(
+            self._wait_for_blocked_session(expected_blocker_pid=holder["pid"]),
+            "取页会话应真实阻塞在收尾方的 run 行锁上（PID 已绑定持锁方）",
         )
         release.set()
         pager_t.join(timeout=30)
@@ -846,9 +877,13 @@ class AuditClosureLiveTests(McpLiveBase):
 
         lock_held = threading.Event()
         release = threading.Event()
+        holder: dict = {}  # 第十二轮审计：持锁方连接 PID，用于阻塞方身份绑定
 
         def pager() -> None:
             with Session(self.engine) as session:
+                holder["pid"] = int(
+                    session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                )
                 session.execute(
                     select(AiAuditRun.id)
                     .where(AiAuditRun.id == run_id)
@@ -892,9 +927,9 @@ class AuditClosureLiveTests(McpLiveBase):
         self.assertTrue(lock_held.wait(timeout=5), "取页线程应先持有 run 行锁")
         finisher_t, finisher_errors = self._run_in_thread(finisher)
         finisher_t.start()
-        self.assertTrue(
-            self._wait_for_blocked_session(),
-            "收尾会话应真实阻塞在 run 行锁上（后到者等待先持锁者）",
+        self.assertIsNotNone(
+            self._wait_for_blocked_session(expected_blocker_pid=holder["pid"]),
+            "收尾会话应真实阻塞在取页方的 run 行锁上（PID 已绑定持锁方）",
         )
         release.set()
         pager_t.join(timeout=30)
@@ -916,8 +951,13 @@ class AuditClosureLiveTests(McpLiveBase):
             token_id = self._token(db)[1]
             run_id = self._start(db, token_id)
 
+        holder: dict = {}  # 第十二轮审计：持锁方连接 PID，用于阻塞方身份绑定
+
         def finisher() -> None:
             with Session(self.engine) as session:
+                holder["pid"] = int(
+                    session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                )
                 session.execute(
                     select(AiAuditRun.id)
                     .where(AiAuditRun.id == run_id)
@@ -958,9 +998,9 @@ class AuditClosureLiveTests(McpLiveBase):
         self.assertTrue(lock_held.wait(timeout=5))
         submitter_t, submitter_errors = self._run_in_thread(submitter)
         submitter_t.start()
-        self.assertTrue(
-            self._wait_for_blocked_session(),
-            "提交会话应真实阻塞在 run 行锁上（已读旧状态并进入锁等待）",
+        self.assertIsNotNone(
+            self._wait_for_blocked_session(expected_blocker_pid=holder["pid"]),
+            "提交会话应真实阻塞在收尾方的 run 行锁上（PID 已绑定持锁方）",
         )
         release.set()
         submitter_t.join(timeout=30)
@@ -987,9 +1027,13 @@ class AuditClosureLiveTests(McpLiveBase):
 
         submit_held = threading.Event()
         submit_release = threading.Event()
+        submitter_pid: dict = {}  # 第十二轮审计：持锁方连接 PID，用于阻塞方身份绑定
 
         def submitter2() -> None:
             with Session(self.engine) as session:
+                submitter_pid["pid"] = int(
+                    session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                )
                 session.execute(
                     select(AiAuditRun.id)
                     .where(AiAuditRun.id == run_id2)
@@ -1023,9 +1067,9 @@ class AuditClosureLiveTests(McpLiveBase):
         self.assertTrue(submit_held.wait(timeout=5))
         finisher2_t, finisher2_errors = self._run_in_thread(finisher2)
         finisher2_t.start()
-        self.assertTrue(
-            self._wait_for_blocked_session(),
-            "收尾会话应真实阻塞在 run 行锁上（等待提交先完成）",
+        self.assertIsNotNone(
+            self._wait_for_blocked_session(expected_blocker_pid=submitter_pid["pid"]),
+            "收尾会话应真实阻塞在提交方的 run 行锁上（PID 已绑定持锁方）",
         )
         submit_release.set()
         submitter2_t.join(timeout=30)
@@ -1136,7 +1180,12 @@ class AuditClosureLiveTests(McpLiveBase):
     def test_start_snapshot_matches_member_rows_on_postgres(self) -> None:
         """Q95：启动的上界与成员在**同一语句**内取得、总数从成员行
         派生 —— 并发移库穿插下，冻结总数恒等于成员行数、
-        max_question_id 恒等于成员行上界，进度永不超分母。"""
+        max_question_id 恒等于成员行上界，进度永不超分母。
+
+        第十二轮审计：确定性的移库/成员插入交错取证由
+        `test_start_snapshot_move_commit_barriers_on_postgres` 承担
+        （双连接屏障 + PID 绑定）；本用例保留为持续移库压力下的
+        不变量抽查（移库线程与 start_run 自由竞争）。"""
 
         with Session(self.engine) as db:
             self._seed_p4_bank(db)
@@ -1218,6 +1267,201 @@ class AuditClosureLiveTests(McpLiveBase):
                 len(page["items"]), int(run.snapshot_question_count),
                 "交付数不超过冻结分母",
             )
+
+    def test_start_snapshot_move_commit_barriers_on_postgres(self) -> None:
+        """Q95/Q97（第十二轮审计补证判据）：移库提交与成员
+        `INSERT … SELECT` 的**确定性双连接屏障** —— 三个场景各自用
+        「PID 绑定的锁等待观测」证明交错位置，成员集合与总数/上界
+        逐场景断言（替换上一轮 `len(moves)>0` 的时间碰撞式取证）：
+
+        - 场景 1（提交在成员插入**前**）：屏障会话以 `LOCK TABLE
+          ai_audit_runs IN SHARE MODE` 挡住 start_run 的首条写语句
+          （run 行 INSERT 需 RowExclusive，与 SHARE 冲突），start_run
+          真实阻塞且阻塞方绑定为屏障会话；移库在该窗口内提交 →
+          成员必然是**移库后**的完整快照（93005 已移出，只剩 93001）。
+        - 场景 2（提交在成员插入**后**）：屏障会话先以非成员题
+          （93999，不在任何 run 成员里）的行锁开启并发事务并核实其
+          `idle in transaction` 状态，该事务横跨 start_run 全程；
+          start_run 完整落库后才提交移库 → 成员保持启动时快照，
+          运行中的移库不回溯改写成员。
+        - 场景 3（提交落在成员插入**语句中**）：屏障会话以
+          `LOCK TABLE ai_audit_run_questions IN SHARE MODE` 挡住成员
+          INSERT…SELECT 本身（等待者的未授予锁用 blocked_table 绑定
+          在成员表上、阻塞方绑定屏障会话），移库在该窗口内提交 →
+          成员集合必须是**某一个完整快照**（语句级快照原子性，绝不
+          混杂前后两态），总数/上界从成员行派生并逐项相等。
+        """
+
+        with Session(self.engine) as db:
+            self._seed_p4_bank(db)
+            token_id = self._token(db)[1]
+
+        pre_move = {QUESTION_IDS[0], QUESTION_IDS[1]}
+        post_move = {QUESTION_IDS[0]}
+        allowed = {frozenset(pre_move), frozenset(post_move)}
+
+        def members_of(run_id: int) -> tuple[set[int], int, int]:
+            with self.engine.begin() as conn:
+                ids = {
+                    int(row[0])
+                    for row in conn.execute(
+                        text(
+                            "SELECT question_id FROM ai_audit_run_questions"
+                            " WHERE run_id = :r"
+                        ),
+                        {"r": run_id},
+                    )
+                }
+                count, top = conn.execute(
+                    text(
+                        "SELECT snapshot_question_count, max_question_id"
+                        " FROM ai_audit_runs WHERE id = :r"
+                    ),
+                    {"r": run_id},
+                ).one()
+            return ids, int(count), int(top)
+
+        def assert_complete_snapshot(
+            run_id: int, allowed_sets: set[frozenset[int]]
+        ) -> set[int]:
+            ids, count, top = members_of(run_id)
+            self.assertIn(
+                frozenset(ids), allowed_sets, "成员集合必须是一个完整快照"
+            )
+            self.assertEqual(count, len(ids), "冻结总数恒等于成员行数")
+            self.assertEqual(top, max(ids), "上界恒等于成员行上界")
+            return ids
+
+        def restore_boundary_question() -> None:
+            with self.engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE questions SET bank_id = :b WHERE id = :q"),
+                    {"b": BANK, "q": QUESTION_IDS[1]},
+                )
+
+        def move_boundary_out(conn) -> None:
+            conn.execute(
+                text("UPDATE questions SET bank_id = :b WHERE id = :q"),
+                {"b": OTHER_BANK, "q": QUESTION_IDS[1]},
+            )
+
+        # ---- 场景 1：移库提交在成员插入之前（ai_audit_runs 表锁屏障）----
+        barrier = self.engine.connect()
+        run_ids: dict = {}
+        start_errors: list[BaseException] = []
+        try:
+            barrier.execute(text("LOCK TABLE ai_audit_runs IN SHARE MODE"))
+            holder_pid = int(
+                barrier.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            )
+
+            def starter() -> None:
+                try:
+                    with Session(self.engine) as session:
+                        run_ids["first"] = self._start(session, token_id)
+                except BaseException as exc:  # noqa: BLE001 - 测试取证用
+                    start_errors.append(exc)
+
+            starter_t, _ = self._run_in_thread(starter)
+            starter_t.start()
+            self.assertIsNotNone(
+                self._wait_for_blocked_session(expected_blocker_pid=holder_pid),
+                "start_run 应阻塞在 ai_audit_runs 表锁上（阻塞方=屏障会话）",
+            )
+            move_boundary_out(barrier)
+            barrier.commit()
+            starter_t.join(timeout=30)
+            self.assertFalse(starter_t.is_alive(), "start_run 线程不得卡死")
+            self.assertEqual(start_errors, [], "start_run 线程不得有未预期异常")
+            self.assertEqual(
+                assert_complete_snapshot(run_ids["first"], {frozenset(post_move)}),
+                post_move,
+                "移库先提交：成员是移库后的完整快照（93005 已移出）",
+            )
+        finally:
+            barrier.rollback()
+            barrier.close()
+        restore_boundary_question()
+
+        # ---- 场景 2：移库提交在成员插入之后（并发事务横跨 start_run）----
+        late = self.engine.connect()
+        try:
+            # 非成员题 93999 的行锁：证明该事务真实开启且与 start_run
+            # 无锁冲突（成员 FK 只指向 ai_audit_runs）。
+            late.execute(
+                text("SELECT id FROM questions WHERE id = :q FOR UPDATE"),
+                {"q": OTHER_BANK_QUESTION_ID},
+            )
+            late_pid = int(
+                late.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            )
+            # 状态探测必须用**另一条连接**（在 late 上查自己恒为 active）。
+            with self.engine.connect() as probe:
+                state = probe.execute(
+                    text("SELECT state FROM pg_stat_activity WHERE pid = :p"),
+                    {"p": late_pid},
+                ).scalar_one()
+            self.assertEqual(
+                state, "idle in transaction", "屏障事务已开启并保持"
+            )
+            with Session(self.engine) as session:
+                run_id2 = self._start(session, token_id)
+            # start_run 已完整落库提交（members_of 读到提交行）后，
+            # 同一屏障事务才执行移库并提交 —— 交错位置由顺序保证。
+            move_boundary_out(late)
+            late.commit()
+            self.assertEqual(
+                assert_complete_snapshot(run_id2, {frozenset(pre_move)}),
+                pre_move,
+                "移库后提交：成员保持启动时快照，移库不回溯改写成员",
+            )
+        finally:
+            late.rollback()
+            late.close()
+        restore_boundary_question()
+
+        # ---- 场景 3：移库提交落在成员 INSERT…SELECT 语句执行中 ----
+        barrier2 = self.engine.connect()
+        run_ids3: dict = {}
+        start_errors3: list[BaseException] = []
+        try:
+            barrier2.execute(
+                text("LOCK TABLE ai_audit_run_questions IN SHARE MODE")
+            )
+            holder2_pid = int(
+                barrier2.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            )
+
+            def starter3() -> None:
+                try:
+                    with Session(self.engine) as session:
+                        run_ids3["mid"] = self._start(session, token_id)
+                except BaseException as exc:  # noqa: BLE001 - 测试取证用
+                    start_errors3.append(exc)
+
+            starter3_t, _ = self._run_in_thread(starter3)
+            starter3_t.start()
+            # 等待者的未授予锁必须落在成员表上 + 阻塞方绑定屏障会话：
+            # 证明交错点就在成员 INSERT…SELECT 本身（run 行已插入）。
+            self.assertIsNotNone(
+                self._wait_for_blocked_session(
+                    expected_blocker_pid=holder2_pid,
+                    blocked_table="ai_audit_run_questions",
+                ),
+                "start_run 应阻塞在成员表 INSERT 上（屏障会话持有 SHARE）",
+            )
+            move_boundary_out(barrier2)
+            barrier2.commit()
+            starter3_t.join(timeout=30)
+            self.assertFalse(starter3_t.is_alive(), "start_run 线程不得卡死")
+            self.assertEqual(start_errors3, [], "start_run 线程不得有未预期异常")
+            # 语句级快照：成员集合必然是某一个完整快照（PG 在语句执行
+            # 入口取快照，通常为移库前形态），绝不出现前后两态混杂。
+            assert_complete_snapshot(run_ids3["mid"], allowed)
+        finally:
+            barrier2.rollback()
+            barrier2.close()
+        restore_boundary_question()
 
 
 if __name__ == "__main__":
