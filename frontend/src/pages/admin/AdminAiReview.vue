@@ -39,6 +39,14 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        class="table-pagination"
+        layout="total, prev, pager, next"
+        :total="runsTotal"
+        :page-size="runsPageSize"
+        :current-page="runsPage"
+        @current-change="onRunsPageChange"
+      />
     </el-card>
 
     <el-card v-if="activeRun" class="proposals-card">
@@ -46,12 +54,18 @@
         <div class="card-header">
           <span>运行 #{{ activeRun.run_id }} 的候选</span>
           <div class="toolbar">
-            <el-select v-model="statusFilter" style="width: 140px" @change="loadProposals">
+            <el-select v-model="statusFilter" style="width: 130px" @change="onFilterChange">
               <el-option label="待审" value="pending" />
               <el-option label="已接受" value="accepted" />
               <el-option label="已驳回" value="rejected" />
               <el-option label="冲突" value="conflict" />
               <el-option label="全部" value="all" />
+            </el-select>
+            <el-select v-model="kindFilter" style="width: 150px" clearable placeholder="类型筛选" @change="onFilterChange">
+              <el-option v-for="(label, key) in KIND_LABELS" :key="key" :label="label" :value="key" />
+            </el-select>
+            <el-select v-model="riskFilter" style="width: 150px" clearable placeholder="风险筛选" @change="onFilterChange">
+              <el-option v-for="(label, key) in RISK_LABELS" :key="key" :label="label" :value="key" />
             </el-select>
             <el-button
               type="primary"
@@ -113,6 +127,14 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination
+        class="table-pagination"
+        layout="total, prev, pager, next"
+        :total="proposalsTotal"
+        :page-size="proposalsPageSize"
+        :current-page="proposalsPage"
+        @current-change="onProposalsPageChange"
+      />
     </el-card>
 
     <!-- 详情与决策：字段 diff + 原文定位 + 载荷编辑 -->
@@ -164,6 +186,25 @@
           <el-table-column prop="excerpt" label="摘录" min-width="260" show-overflow-tooltip />
         </el-table>
 
+        <h4>当前正式引用（{{ formalCitations.length }} 条）</h4>
+        <p class="citation-note">
+          正式引用随历史接受落库，与上方候选的暂存引用相互独立（Q102）。
+        </p>
+        <el-table
+          :data="formalCitations"
+          size="small"
+          border
+          empty-text="该题目还没有正式引用"
+        >
+          <el-table-column prop="source_version_id" label="版本" width="90" />
+          <el-table-column label="定位" width="120">
+            <template #default="{ row }">
+              <code>{{ row.chunk_locator ? JSON.stringify(row.chunk_locator) : '（块已消失）' }}</code>
+            </template>
+          </el-table-column>
+          <el-table-column prop="excerpt" label="摘录" min-width="260" show-overflow-tooltip />
+        </el-table>
+
         <el-input
           v-model="reviewComment"
           class="comment-input"
@@ -197,6 +238,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '../../services/http'
 import { formatBeijingDateTime } from '../../utils/time'
+import { parseEditedPayload } from '../../utils/proposalEdit'
 
 interface RunRow {
   run_id: number
@@ -244,10 +286,19 @@ interface DetailRow extends ProposalRow {
 
 const runs = ref<RunRow[]>([])
 const runsLoading = ref(false)
+const runsTotal = ref(0)
+const runsPage = ref(1)
+const runsPageSize = 20
 const activeRun = ref<RunRow | null>(null)
 const proposals = ref<ProposalRow[]>([])
 const proposalsLoading = ref(false)
+const proposalsTotal = ref(0)
+const proposalsPage = ref(1)
+const proposalsPageSize = 50
 const statusFilter = ref('pending')
+// Q103：§11.2 要求的 kind/风险筛选（与状态、run 组合，服务端过滤）。
+const kindFilter = ref<string | null>(null)
+const riskFilter = ref<string | null>(null)
 const selected = ref<ProposalRow[]>([])
 const selectedIds = computed(() => selected.value.map((r) => r.item_id))
 
@@ -259,6 +310,8 @@ const detail = ref<DetailRow | null>(null)
 const detailMode = ref<'accept' | 'accept_edited'>('accept')
 const reviewComment = ref('')
 const editedPayload = reactive<Record<string, string>>({})
+// Q102：题目当前正式引用（与候选的暂存引用分开展示）。
+const formalCitations = ref<CitationRow[]>([])
 
 const editable = computed(
   () => !!detail.value && detail.value.status === 'pending',
@@ -312,8 +365,14 @@ const statusType = (status: string) =>
 async function loadRuns() {
   runsLoading.value = true
   try {
-    const res = await http.get('/ai-review/runs')
+    const res = await http.get('/ai-review/runs', {
+      params: {
+        limit: runsPageSize,
+        offset: (runsPage.value - 1) * runsPageSize,
+      },
+    })
     runs.value = res.data.runs ?? []
+    runsTotal.value = res.data.total ?? 0
   } catch {
     /* 错误提示由 http 拦截器统一处理 */
   } finally {
@@ -321,9 +380,21 @@ async function loadRuns() {
   }
 }
 
+function onRunsPageChange(page: number) {
+  runsPage.value = page
+  void loadRuns()
+}
+
 async function selectRun(row: RunRow | null) {
   activeRun.value = row
+  proposalsPage.value = 1
   if (row) await loadProposals()
+}
+
+function onFilterChange() {
+  // 筛选变化回到第一页（Q103 分页语义）。
+  proposalsPage.value = 1
+  void loadProposals()
 }
 
 async function loadProposals() {
@@ -331,9 +402,17 @@ async function loadProposals() {
   proposalsLoading.value = true
   try {
     const res = await http.get('/ai-review/proposals', {
-      params: { run_id: activeRun.value.run_id, status: statusFilter.value, limit: 200 },
+      params: {
+        run_id: activeRun.value.run_id,
+        status: statusFilter.value,
+        kind: kindFilter.value || undefined,
+        risk_flag: riskFilter.value || undefined,
+        limit: proposalsPageSize,
+        offset: (proposalsPage.value - 1) * proposalsPageSize,
+      },
     })
     proposals.value = res.data.proposals ?? []
+    proposalsTotal.value = res.data.total ?? 0
     selected.value = []
   } catch {
     /* 拦截器统一提示 */
@@ -342,11 +421,17 @@ async function loadProposals() {
   }
 }
 
+function onProposalsPageChange(page: number) {
+  proposalsPage.value = page
+  void loadProposals()
+}
+
 function openDetail(row: ProposalRow, mode: 'accept' | 'accept_edited') {
   detailMode.value = mode
   reviewComment.value = ''
   detailVisible.value = true
   detailLoading.value = true
+  formalCitations.value = []
   http
     .get(`/ai-review/proposals/${row.item_id}`)
     .then((res) => {
@@ -356,6 +441,13 @@ function openDetail(row: ProposalRow, mode: 'accept' | 'accept_edited') {
       Object.keys(after).forEach((field) => {
         editedPayload[field] = typeof after[field] === 'string' ? (after[field] as string) : JSON.stringify(after[field])
       })
+      // Q102：题目当前正式引用（独立于候选的暂存引用）。
+      return http.get('/ai-review/citations', {
+        params: { question_id: res.data.question_id },
+      })
+    })
+    .then((res) => {
+      if (res?.data?.citations) formalCitations.value = res.data.citations
     })
     .catch(() => {
       detailVisible.value = false
@@ -388,16 +480,13 @@ async function decide(decision: 'accept' | 'accept_edited' | 'reject') {
 }
 
 function parseEdited(): Record<string, unknown> | null {
-  const out: Record<string, unknown> = {}
-  for (const [field, raw] of Object.entries(editedPayload)) {
-    try {
-      out[field] = raw.trim().startsWith('{') ? JSON.parse(raw) : raw
-    } catch {
-      ElMessage.error(`字段 ${field} 不是合法的 JSON`)
-      return null
-    }
+  // Q101：容器字段（options/tags）按 JSON 解析、字符串字段原样提交。
+  const result = parseEditedPayload({ ...editedPayload })
+  if (!result.ok) {
+    ElMessage.error(`字段 ${result.field} 不是合法的 JSON`)
+    return null
   }
-  return out
+  return result.payload
 }
 
 async function batchAccept() {
@@ -463,6 +552,11 @@ function handleApiError(err: unknown) {
     void refreshAll()
     return
   }
+  if (detail?.code === 'CITATION_STALE') {
+    ElMessage.error(`引用失效：${detail.message ?? '引用资料已变动'} —— 列表已刷新`)
+    void refreshAll()
+    return
+  }
   if (detail?.code === 'BATCH_RISK_FLAG_BLOCKED') {
     ElMessage.warning(detail.message ?? '该候选带风险标记，不能批量接受')
     return
@@ -514,6 +608,15 @@ onMounted(loadRuns)
 }
 .comment-input {
   margin-top: 12px;
+}
+.table-pagination {
+  margin-top: 12px;
+  justify-content: flex-end;
+}
+.citation-note {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 h4 {
   margin: 14px 0 6px;

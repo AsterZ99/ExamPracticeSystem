@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import unittest
 
-from app.models.ai_audit import AiProposalItem
+from app.models.ai_audit import AiAuditRun, AiProposalItem
 from app.models.attempt import Attempt
+from app.models.bank_source_version import BankSourceVersion
 from app.models.question import Question
 from app.models.question_citation import QuestionSourceCitation
+from app.models.source_chunk import SourceChunk
 from app.services import ai_audit, ai_review
 from app.services.ai_audit import ToolInputError, base_question_hash
 
@@ -390,6 +392,175 @@ class HistorySnapshotTests(unittest.TestCase):
                 "历史成绩的题目快照保持不变",
             )
             self.assertIn("（已修正）", db.get(Question, 1).content, "后续练习读到新内容")
+
+
+class CitationValidityTests(unittest.TestCase):
+    """Q99：接受前复核引用仍在运行快照、chunk 版本归属一致且资料未禁用。"""
+
+    def _prepare(self, db):
+        seed_ready(db, questions=1)
+        run_id = ai_audit.start_run(db, token_id=TOKEN, bank_id=BANK, page_size=10)["run_id"]
+        item = make_proposal(db, run_id, key="item-1")
+        return run_id, item
+
+    def _assert_stale(self, db, item, content_before: str) -> None:
+        with self.assertRaises(ToolInputError) as ctx:
+            ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7, decision="accept"
+            )
+        self.assertEqual(ctx.exception.code, "CITATION_STALE")
+        db.expire(item)
+        self.assertEqual(item.status, "pending", "引用失效不落终态，管理员对照现状重新决策")
+        self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+        self.assertEqual(db.get(Question, 1).content, content_before)
+
+    def test_accept_refuses_when_binding_disabled(self) -> None:
+        with sqlite_session() as db:
+            _, item = self._prepare(db)
+            binding = db.query(BankSourceVersion).filter_by(bank_id=BANK).one()
+            binding.is_active = False
+            db.commit()
+            self._assert_stale(db, item, db.get(Question, 1).content)
+
+    def test_accept_refuses_after_unbind(self) -> None:
+        with sqlite_session() as db:
+            _, item = self._prepare(db)
+            binding = db.query(BankSourceVersion).filter_by(bank_id=BANK).one()
+            db.delete(binding)
+            db.commit()
+            self._assert_stale(db, item, db.get(Question, 1).content)
+
+    def test_accept_refuses_when_chunk_moved_to_other_version(self) -> None:
+        with sqlite_session() as db:
+            _, item = self._prepare(db)
+            # 资料重建的库内形状：chunk 被重新归属到别的版本（RESTRICT 挡
+            # 物理删除，重挂版本是重建交错的真实形态）。
+            db.get(SourceChunk, 101).source_version_id = 999
+            db.commit()
+            self._assert_stale(db, item, db.get(Question, 1).content)
+
+    def test_accept_refuses_when_version_left_run_snapshot(self) -> None:
+        with sqlite_session() as db:
+            run_id, item = self._prepare(db)
+            db.get(AiAuditRun, run_id).source_version_ids = []
+            db.commit()
+            self._assert_stale(db, item, db.get(Question, 1).content)
+
+    def test_accept_succeeds_again_after_binding_restored(self) -> None:
+        with sqlite_session() as db:
+            _, item = self._prepare(db)
+            binding = db.query(BankSourceVersion).filter_by(bank_id=BANK).one()
+            binding.is_active = False
+            db.commit()
+            with self.assertRaises(ToolInputError):
+                ai_review.decide_proposal(
+                    db, item_id=int(item.id), admin_user_id=7, decision="accept"
+                )
+            binding.is_active = True
+            db.commit()
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7, decision="accept"
+            )
+            self.assertTrue(outcome.ok)
+            self.assertEqual(outcome.citations_copied, 1)
+
+
+class BatchRunConstraintTests(unittest.TestCase):
+    def test_batch_refuses_items_from_other_run(self) -> None:
+        """Q100：批量地址的 run 必须约束 item 归属，跨 run 的 item 只能失败。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=2)
+            run_a = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            run_b = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            item = make_proposal(db, run_a, key="item-1", question_id=1)
+            result = ai_review.batch_decide(
+                db, run_id=run_b, item_ids=[int(item.id)],
+                admin_user_id=7, decision="accept",
+            )
+            self.assertEqual(result["accepted_count"], 0)
+            self.assertEqual(result["failed_count"], 1)
+            self.assertEqual(result["results"][0]["code"], "RUN_ITEM_MISMATCH")
+            db.expire(item)
+            self.assertEqual(item.status, "pending", "跨 run 的候选不被消耗")
+
+
+class ListFilterTests(unittest.TestCase):
+    """Q103：服务端题库/kind/风险筛选与非法值拒绝。"""
+
+    def _seed_two(self, db):
+        seed_ready(db, questions=2)
+        run_id = ai_audit.start_run(db, token_id=TOKEN, bank_id=BANK, page_size=10)["run_id"]
+        clean = make_proposal(db, run_id, key="item-1", question_id=1)
+        risky = make_proposal(
+            db, run_id, key="item-2", question_id=2,
+            kind="answer_fix", risk_flags=["insufficient_evidence"],
+        )
+        return run_id, clean, risky
+
+    def test_filter_by_kind_risk_and_bank(self) -> None:
+        with sqlite_session() as db:
+            run_id, clean, risky = self._seed_two(db)
+            by_kind = ai_review.list_proposals(db, run_id=run_id, kind="format_fix")
+            self.assertEqual(by_kind["total"], 1)
+            self.assertEqual(by_kind["proposals"][0]["item_id"], int(clean.id))
+            by_risk = ai_review.list_proposals(
+                db, run_id=run_id, risk_flag="insufficient_evidence"
+            )
+            self.assertEqual(by_risk["total"], 1)
+            self.assertEqual(by_risk["proposals"][0]["item_id"], int(risky.id))
+            by_bank = ai_review.list_proposals(db, bank_id=BANK, status="all")
+            self.assertEqual(by_bank["total"], 2)
+            self.assertEqual(
+                ai_review.list_proposals(db, bank_id=999, status="all")["total"], 0
+            )
+            cross_risk = ai_review.list_proposals(
+                db, run_id=run_id, kind="answer_fix", risk_flag="insufficient_evidence"
+            )
+            self.assertEqual(cross_risk["total"], 1)
+            self.assertEqual(cross_risk["proposals"][0]["item_id"], int(risky.id))
+
+    def test_invalid_filter_values_raise(self) -> None:
+        with sqlite_session() as db:
+            self._seed_two(db)
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.list_proposals(db, kind="purge")
+            self.assertEqual(ctx.exception.code, "INVALID_KIND")
+            with self.assertRaises(ToolInputError) as ctx2:
+                ai_review.list_proposals(db, risk_flag="nonexistent_flag")
+            self.assertEqual(ctx2.exception.code, "INVALID_RISK_FLAG")
+
+
+class QuestionCitationsReadTests(unittest.TestCase):
+    """Q102：正式引用的受控读取入口，暂存引用不混入。"""
+
+    def test_formal_citations_readable_after_accept(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            item = make_proposal(db, run_id, key="item-1")
+            self.assertEqual(
+                ai_review.list_question_citations(db, question_id=1)["citations"], [],
+                "接受前题目没有正式引用",
+            )
+            ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7, decision="accept"
+            )
+            view = ai_review.list_question_citations(db, question_id=1)
+            self.assertEqual(len(view["citations"]), 1)
+            citation = view["citations"][0]
+            self.assertEqual(citation["chunk_id"], 101)
+            self.assertEqual(citation["source_version_id"], 11)
+            self.assertIn("牛顿", citation["chunk_preview"])
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.list_question_citations(db, question_id=999)
+            self.assertEqual(ctx.exception.code, "QUESTION_NOT_FOUND")
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.models.ai_audit import (
@@ -41,10 +41,12 @@ from app.models.ai_audit import (
     AiProposalItem,
     RISK_FLAGS,
 )
+from app.models.bank_source_version import BankSourceVersion
 from app.models.question import Question
 from app.models.question_citation import QuestionSourceCitation
 from app.models.source_chunk import SourceChunk
 from app.services.ai_audit import (
+    PROPOSAL_KINDS,
     ToolInputError,
     _AFTER_FIELD_TYPES,
     _after_structure_issues,
@@ -60,6 +62,7 @@ __all__ = [
     "list_runs",
     "list_proposals",
     "get_proposal",
+    "list_question_citations",
     "decide_proposal",
     "batch_decide",
 ]
@@ -72,6 +75,9 @@ REVIEW_DECISIONS: tuple[str, ...] = ("accept", "accept_edited", "reject")
 #: AC-AI-27 → 批量接受的红线：带风险标记的候选只能由管理员**逐项**过目
 #: 后决定，批量入口一律拒绝（单项决策不受限）。
 BATCH_BLOCKING_RISK_FLAGS: tuple[str, ...] = RISK_FLAGS
+
+#: Q103 列表 kind 筛选的合法值（与暂存入口同源）。
+_PROPOSAL_KINDS: tuple[str, ...] = tuple(PROPOSAL_KINDS)
 
 
 @dataclass(frozen=True)
@@ -188,13 +194,23 @@ def list_proposals(
     run_id: int | None = None,
     status: str = "pending",
     question_id: int | None = None,
+    bank_id: int | None = None,
+    kind: str | None = None,
+    risk_flag: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """按状态列候选（默认 pending），带引用与字段 diff 所需的全部载荷。"""
+    """按状态列候选（默认 pending），带引用与字段 diff 所需的全部载荷。
+
+    Q103：补齐 §11.2 要求的题库/kind/风险筛选（服务端过滤，配前端分页）。
+    """
 
     if status not in ("pending", "accepted", "rejected", "conflict", "invalid", "all"):
         raise ToolInputError("INVALID_STATUS", f"未知的候选状态筛选：{status!r}")
+    if kind is not None and kind not in _PROPOSAL_KINDS:
+        raise ToolInputError("INVALID_KIND", f"未知的候选类型筛选：{kind!r}")
+    if risk_flag is not None and risk_flag not in RISK_FLAGS:
+        raise ToolInputError("INVALID_RISK_FLAG", f"未知的风险标记筛选：{risk_flag!r}")
     stmt = select(AiProposalItem)
     count_stmt = select(func.count(AiProposalItem.id))
     if run_id is not None:
@@ -203,6 +219,18 @@ def list_proposals(
     if question_id is not None:
         stmt = stmt.where(AiProposalItem.question_id == question_id)
         count_stmt = count_stmt.where(AiProposalItem.question_id == question_id)
+    if bank_id is not None:
+        stmt = stmt.where(AiProposalItem.bank_id == bank_id)
+        count_stmt = count_stmt.where(AiProposalItem.bank_id == bank_id)
+    if kind is not None:
+        stmt = stmt.where(AiProposalItem.kind == kind)
+        count_stmt = count_stmt.where(AiProposalItem.kind == kind)
+    if risk_flag is not None:
+        # JSON 数组的跨方言包含过滤：统一 cast 成文本后按带引号的
+        # 元素子串匹配（PG 的 json 类型不支持 LIKE，cast 后语义稳定）。
+        needle = f'%"{risk_flag}"%'
+        stmt = stmt.where(cast(AiProposalItem.risk_flags, String).like(needle))
+        count_stmt = count_stmt.where(cast(AiProposalItem.risk_flags, String).like(needle))
     if status != "all":
         stmt = stmt.where(AiProposalItem.status == status)
         count_stmt = count_stmt.where(AiProposalItem.status == status)
@@ -287,11 +315,70 @@ def _apply_to_question(question: Question, after: dict) -> list[str]:
     return touched
 
 
-def _copy_citations(db: Session, item: AiProposalItem, question_id: int) -> int:
+def _ensure_citations_current(
+    db: Session,
+    item: AiProposalItem,
+    *,
+    bank_id: int | None,
+    snapshot_version_ids: frozenset[int],
+) -> None:
+    """Q99：接受前逐条复核暂存引用仍然有效（只读，不改任何行）。
+
+    ① chunk 仍存在且归属版本未变（资料重建会重挂/删除 chunk）；
+    ② 版本仍在运行快照内（`ai_audit_runs.source_version_ids`）；
+    ③ 版本与题目题库的资料绑定**当前**仍是启用状态（解绑/禁用后
+       引用不再是可用证据）—— 绑定行加 `FOR UPDATE`，与并发解绑
+       串行化，锁内读到的一定是决策提交前的最终状态。
+    任一条不满足抛 `CITATION_STALE`。本函数必须在改题**之前**调用：
+    失败时不留下任何部分写入（载荷没有碰正式题、引用没有复制）。
+    """
+
+    stored = db.execute(
+        select(AiProposalCitation).where(AiProposalCitation.item_id == item.id)
+    ).scalars().all()
+    for citation in stored:
+        chunk = db.get(SourceChunk, int(citation.chunk_id))
+        if (
+            chunk is None
+            or int(chunk.source_version_id) != int(citation.source_version_id)
+            or int(citation.source_version_id) not in snapshot_version_ids
+        ):
+            raise ToolInputError(
+                "CITATION_STALE",
+                f"引用 chunk {citation.chunk_id} 已不在运行快照内"
+                "（资料被重建或移出快照），本次接受未生效；请对照当前资料重新处置",
+            )
+        if bank_id is not None:
+            # BankSourceVersion 是 (bank_id, source_version_id) 复合主键，
+            # 没有独立 id 列 —— 用 PK 列做带锁存在性探测。
+            binding = db.execute(
+                select(BankSourceVersion.bank_id)
+                .where(
+                    BankSourceVersion.bank_id == bank_id,
+                    BankSourceVersion.source_version_id == int(citation.source_version_id),
+                    BankSourceVersion.is_active.is_(True),
+                )
+                .with_for_update()
+            ).first()
+            if binding is None:
+                raise ToolInputError(
+                    "CITATION_STALE",
+                    f"引用来源版本 {citation.source_version_id} 已从题库解绑或被禁用，"
+                    "本次接受未生效；请先恢复资料或重新提交候选",
+                )
+
+
+def _copy_citations(
+    db: Session,
+    item: AiProposalItem,
+    *,
+    question_id: int,
+) -> int:
     """暂存引用 → 正式引用（同事务；AC-AI-32 的"一致"落点）。
 
-    `(question_id, chunk_id, ordinal)` 唯一兜底：重复证据的多份候选被
-    先后接受时不堆重复行（应用层按既有行保留）。
+    有效性复核在 `_ensure_citations_current`（改题前、同一事务）；
+    本函数只负责复制与去重。`(question_id, chunk_id, ordinal)` 唯一
+    兜底：重复证据的多份候选被先后接受时不堆重复行。
     """
 
     stored = db.execute(
@@ -302,7 +389,7 @@ def _copy_citations(db: Session, item: AiProposalItem, question_id: int) -> int:
     copied = 0
     for citation in stored:
         exists = db.execute(
-            select(QuestionSourceCitation.id).where(
+            select(QuestionSourceCitation.chunk_id).where(
                 QuestionSourceCitation.question_id == question_id,
                 QuestionSourceCitation.chunk_id == citation.chunk_id,
                 QuestionSourceCitation.ordinal == citation.ordinal,
@@ -332,10 +419,19 @@ def decide_proposal(
     edited_after: dict | None = None,
     review_comment: str | None = None,
     batch_mode: bool = False,
+    require_run_id: int | None = None,
 ) -> ReviewOutcome:
     """单项决策。批量模式（`batch_mode=True`）把结构化失败折叠进返回值
     而不是抛异常 —— AC-AI-31 的"失败项不回滚其他成功项"由调用方的
-    SAVEPOINT 边界保证。"""
+    SAVEPOINT 边界保证。
+
+    Q98：进入判定前按**固定顺序**加行锁 —— 先锁题目行（`FOR UPDATE`），
+    再在锁内重读候选行，状态检查与 base hash 比对全部在锁内完成。
+    并发决策同一题目时在题目行上串行化：先到者接受改题，后到者锁内
+    重算哈希必然不一致 → `QUESTION_CHANGED`，不再出现双 accepted
+    互相覆盖的丢失更新。批量入口的处理顺序也按题目 ID 排序（见
+    `batch_decide`），保证任意两个并发事务的加锁顺序全序一致。
+    """
 
     if decision not in REVIEW_DECISIONS:
         raise ToolInputError(
@@ -349,6 +445,7 @@ def decide_proposal(
     item = db.get(AiProposalItem, item_id)
     if item is None:
         raise ToolInputError("PROPOSAL_NOT_FOUND", f"候选不存在：{item_id}")
+    question_id = int(item.question_id)
 
     def fail(code: str, message: str, status: str | None = None) -> ReviewOutcome:
         """单项失败：先按需落终态（conflict/invalid），再按模式返回或抛错。
@@ -371,10 +468,27 @@ def decide_proposal(
             ok=False, code=code, message=message,
         )
 
+    # Q98 固定锁序第一步：题目行 FOR UPDATE（SQLite 车道无锁语义，由
+    # 真库车道钉住并发行为）。锁内重读候选，保证看到的是锁后状态。
+    question = db.execute(
+        select(Question).where(Question.id == question_id).with_for_update()
+    ).scalar_one_or_none()
+    if question is None:
+        return fail("QUESTION_NOT_FOUND", "候选指向的题目已被删除", status="invalid")
+    item = db.get(AiProposalItem, item_id, with_for_update=True)
+    if item is None:  # 极端竞态：锁等待期间候选被物理删除
+        raise ToolInputError("PROPOSAL_NOT_FOUND", f"候选不存在：{item_id}")
+
     if item.status != "pending":
         raise ToolInputError(
             "PROPOSAL_ALREADY_REVIEWED",
             f"候选当前状态为 {item.status!r}，只有 pending 可决策",
+        )
+    # Q100：批量地址里的 run ID 必须约束候选归属，跨 run 的 item 只能失败。
+    if require_run_id is not None and int(item.run_id) != int(require_run_id):
+        return fail(
+            "RUN_ITEM_MISMATCH",
+            f"候选 {item.id} 属于运行 {item.run_id}，不在运行 {require_run_id} 内",
         )
     if batch_mode and decision != "reject":
         blocking = [f for f in (item.risk_flags or []) if f in BATCH_BLOCKING_RISK_FLAGS]
@@ -384,11 +498,7 @@ def decide_proposal(
                 f"候选带风险标记 {blocking}，不能批量接受；请逐项决策",
             )
 
-    question = db.get(Question, int(item.question_id))
-    if question is None:
-        return fail("QUESTION_NOT_FOUND", "候选指向的题目已被删除", status="invalid")
-
-    # AC-AI-30：基线哈希比对（409 冲突保护的唯一判定点）。
+    # AC-AI-30：基线哈希比对（409 冲突保护的唯一判定点，Q98 后在锁内执行）。
     current_hash = base_question_hash(question)
     if item.kind != "suspected_issue" and item.base_question_hash != current_hash:
         return fail(
@@ -418,8 +528,20 @@ def decide_proposal(
                     "PAYLOAD_REQUIRED", "修改类候选缺少可应用的载荷",
                 )
             _validate_after_payload(after)
+            # Q99：引用有效性复核必须在改题**之前** —— 校验失败时零部分
+            # 写入（载荷不碰正式题，会话不留脏对象，重复决策不漂移）。
+            run = db.get(AiAuditRun, int(item.run_id))
+            snapshot_versions = frozenset(
+                int(v) for v in ((run.source_version_ids if run else None) or [])
+            )
+            _ensure_citations_current(
+                db,
+                item,
+                bank_id=int(question.bank_id) if question.bank_id is not None else None,
+                snapshot_version_ids=snapshot_versions,
+            )
             applied_fields = _apply_to_question(question, after)
-            copied = _copy_citations(db, item, int(item.question_id))
+            copied = _copy_citations(db, item, question_id=int(item.question_id))
             item.status = "accepted"
     item.reviewed_by = admin_user_id
     item.review_comment = review_comment
@@ -437,6 +559,41 @@ def decide_proposal(
         applied_fields=applied_fields,
         citations_copied=copied,
     )
+
+
+def list_question_citations(db: Session, *, question_id: int) -> dict[str, Any]:
+    """Q102：题目正式引用的受控读取入口（AC-AI-32 的读取面）。
+
+    只返回**正式** `question_source_citations`；候选的暂存引用仍走
+    `get_proposal`（`citations` 字段），两者不混用。
+    """
+
+    if db.get(Question, question_id) is None:
+        raise ToolInputError("QUESTION_NOT_FOUND", f"题目不存在：{question_id}")
+    rows = (
+        db.execute(
+            select(QuestionSourceCitation, SourceChunk)
+            .outerjoin(SourceChunk, SourceChunk.id == QuestionSourceCitation.chunk_id)
+            .where(QuestionSourceCitation.question_id == question_id)
+            .order_by(QuestionSourceCitation.chunk_id, QuestionSourceCitation.ordinal)
+        )
+        .all()
+    )
+    return {
+        "question_id": question_id,
+        "citations": [
+            {
+                "citation_id": int(row.id),
+                "chunk_id": int(row.chunk_id),
+                "source_version_id": int(row.source_version_id),
+                "ordinal": int(row.ordinal),
+                "excerpt": row.excerpt,
+                "chunk_locator": chunk.locator if chunk is not None else None,
+                "chunk_preview": chunk.content[:200] if chunk is not None else None,
+            }
+            for row, chunk in rows
+        ],
+    }
 
 
 def batch_decide(
@@ -463,16 +620,33 @@ def batch_decide(
     if run is None:
         raise ToolInputError("RUN_NOT_FOUND", f"运行不存在：{run_id}")
 
-    results: list[dict[str, Any]] = []
+    parsed: list[tuple[Any, int | None]] = []
     for raw_id in item_ids:
         try:
-            item_id = int(raw_id)
+            parsed.append((raw_id, int(raw_id)))
         except (TypeError, ValueError):
-            results.append(
-                {"item_id": raw_id, "ok": False, "code": "INVALID_ITEM_ID",
-                 "message": f"候选 ID 不是整数：{raw_id!r}"}
-            )
-            continue
+            parsed.append((raw_id, None))
+
+    # Q100：逐项校验候选归属（require_run_id），跨 run 的 item 只能失败。
+    # Q98：处理顺序按题目 ID 排序 —— 两个并发批量事务即使以相反顺序
+    # 提交 item_ids，加锁顺序也全序一致，不会在题目行锁上互等死锁。
+    # 结果仍按入参顺序返还。
+    valid_ids = [i for _, i in parsed if i is not None]
+    id_question: dict[int, int] = {}
+    if valid_ids:
+        id_question = dict(
+            db.execute(
+                select(AiProposalItem.id, AiProposalItem.question_id)
+                .where(AiProposalItem.id.in_(valid_ids))
+            ).all()
+        )
+    process_order = sorted(
+        (i for _, i in parsed if i is not None),
+        key=lambda i: (id_question.get(i, 1 << 30), i),
+    )
+
+    results_by_id: dict[int, dict[str, Any]] = {}
+    for item_id in process_order:
         # SAVEPOINT 边界：单项失败只回滚自己的事务段，绝不动外层事务
         # （AC-AI-31 的"失败项不回滚其他成功项"）。
         nested = db.begin_nested()
@@ -484,38 +658,44 @@ def batch_decide(
                 decision=decision,
                 review_comment=review_comment,
                 batch_mode=True,
+                require_run_id=run_id,
             )
         except ToolInputError as exc:
             nested.rollback()
-            results.append(
-                {"item_id": item_id, "ok": False, "code": exc.code, "message": exc.message}
-            )
+            results_by_id[item_id] = {
+                "item_id": item_id, "ok": False, "code": exc.code, "message": exc.message
+            }
             continue
         except Exception:
             nested.rollback()
             raise
         nested.commit()
         if outcome.ok:
+            results_by_id[item_id] = {
+                "item_id": outcome.item_id,
+                "ok": True,
+                "status": outcome.status,
+                "decision": outcome.decision,
+                "applied_fields": outcome.applied_fields or [],
+                "citations_copied": outcome.citations_copied,
+            }
+        else:
+            results_by_id[item_id] = {
+                "item_id": outcome.item_id,
+                "ok": False,
+                "code": outcome.code,
+                "message": outcome.message,
+                "status": outcome.status,
+            }
+    results: list[dict[str, Any]] = []
+    for raw_id, int_id in parsed:
+        if int_id is None:
             results.append(
-                {
-                    "item_id": outcome.item_id,
-                    "ok": True,
-                    "status": outcome.status,
-                    "decision": outcome.decision,
-                    "applied_fields": outcome.applied_fields or [],
-                    "citations_copied": outcome.citations_copied,
-                }
+                {"item_id": raw_id, "ok": False, "code": "INVALID_ITEM_ID",
+                 "message": f"候选 ID 不是整数：{raw_id!r}"}
             )
         else:
-            results.append(
-                {
-                    "item_id": outcome.item_id,
-                    "ok": False,
-                    "code": outcome.code,
-                    "message": outcome.message,
-                    "status": outcome.status,
-                }
-            )
+            results.append(results_by_id[int_id])
     accepted = sum(1 for r in results if r.get("ok"))
     db.commit()
     # AC-AI-32：批量接受了题目修改 → 统计缓存失效（全量失效，幂等）。

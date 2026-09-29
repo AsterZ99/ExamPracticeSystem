@@ -30,8 +30,8 @@ router = APIRouter(prefix="/ai-review", tags=["ai-review"])
 
 
 def _error(exc: ToolInputError) -> HTTPException:
-    conflict_codes = {"QUESTION_CHANGED"}
-    not_found_codes = {"PROPOSAL_NOT_FOUND", "RUN_NOT_FOUND"}
+    conflict_codes = {"QUESTION_CHANGED", "CITATION_STALE"}
+    not_found_codes = {"PROPOSAL_NOT_FOUND", "RUN_NOT_FOUND", "QUESTION_NOT_FOUND"}
     if exc.code in conflict_codes:
         status_code = status.HTTP_409_CONFLICT
     elif exc.code in not_found_codes:
@@ -73,18 +73,36 @@ def list_proposals(
     run_id: int | None = Query(None),
     status: str = Query("pending"),
     question_id: int | None = Query(None),
+    bank_id: int | None = Query(None),
+    kind: str | None = Query(None),
+    risk_flag: str | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     _admin: object = Depends(require_admin),
 ) -> dict:
-    """候选列表（默认 pending），带字段 diff 与原文引用载荷。"""
+    """候选列表（默认 pending），支持 Q103 的题库/kind/风险筛选与分页。"""
 
     try:
         return ai_review.list_proposals(
             db, run_id=run_id, status=status, question_id=question_id,
+            bank_id=bank_id, kind=kind, risk_flag=risk_flag,
             limit=limit, offset=offset,
         )
+    except ToolInputError as exc:
+        raise _error(exc) from exc
+
+
+@router.get("/citations")
+def list_question_citations(
+    question_id: int = Query(...),
+    db: Session = Depends(get_db),
+    _admin: object = Depends(require_admin),
+) -> dict:
+    """Q102：题目正式引用的读取入口（区分于候选的暂存引用）。"""
+
+    try:
+        return ai_review.list_question_citations(db, question_id=question_id)
     except ToolInputError as exc:
         raise _error(exc) from exc
 

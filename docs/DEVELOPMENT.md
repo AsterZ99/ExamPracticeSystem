@@ -5,6 +5,35 @@
 
 ---
 
+## 2026-09-29 第十三轮审计整改：Q98～Q103（无新迁移，head 保持 041）
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。完整判定权在审计方。
+
+- **Q98（P1）审批行锁**：`decide_proposal` 固定锁序——题目行 `SELECT … FOR UPDATE` →
+  锁内 `with_for_update` 重读候选 → 状态 / run 归属 / base hash 全在锁内判定；
+  `batch_decide` 按题目 ID 排序处理（结果按入参顺序返还），并发事务加锁全序一致。
+  真库双会话双线程屏障用例（双轮换先手）：恰好一个 accepted、另一个锁内 `QUESTION_CHANGED`，
+  最终题干与被接受会话一致。
+- **Q99（P1）引用有效性前置复核**：`_ensure_citations_current()` 在改题**之前**逐条复核
+  ① chunk 存在且版本归属未变、② 版本在运行快照 `ai_audit_runs.source_version_ids` 内、
+  ③ 题库绑定当前启用（绑定行 `FOR UPDATE` 与并发解绑串行化）；失败 `CITATION_STALE`→409
+  且零部分写入。⚠️ 首版把校验放在 `_apply_to_question` 之后，SQLite 实测暴露「失败后题目
+  脏对象残留、二次决策哈希漂移」——部分写入必须排在所有校验之后，已重排。真库四态用例：
+  禁用 / 解绑 / chunk 重挂版本 / 恢复后可接受。
+- **Q100（P2）**：`require_run_id` 逐项校验 `item.run_id`，跨 run 失败 `RUN_ITEM_MISMATCH`
+  且候选不消耗。
+- **Q101（P2）**：`frontend/src/utils/proposalEdit.ts`——容器字段（options/tags，与后端
+  `_AFTER_FIELD_TYPES` 同源）一律 JSON.parse，字符串字段原样；Vitest 5 项。
+- **Q102（P2）**：`GET /api/v1/ai-review/citations?question_id=`（仅管理员）+
+  审核页「当前正式引用」独立展示区。
+- **Q103（P2）**：服务端 `bank_id`/`kind`/`risk_flag` 筛选（风险过滤 = JSON cast 文本后
+  带引号元素子串匹配，PG/SQLite 一致）+ 前端 kind/风险下拉 + runs/proposals 双分页
+  （20/页、50/页，服务端 total 驱动）。
+- 定向回归：`test_ai_review.py` 22 passed、`test_ai_review_live.py` 7 passed + 2 subtests、
+  Vitest 94 passed、vue-tsc rc 0、ruff 全绿。
+
+---
+
 ## 2026-09-29 AI P5 审核链 + 自主恢复演练 + 容量基线（迁移 041，head 040→041）
 
 > **2026-09-29 独立验收**：上述 P5 施工结果未获整体签收。真库双会话复现同题审批双成功并覆盖（Q98），资料解绑后仍可接受引用（Q99），批量跨 run 误接受（Q100）；前端数组编辑、正式引用读取和筛选分页另有 Q101～Q103。合成容量阈值与预设 HTTP 客户端恢复演练通过，真实模型/真实外部 Agent 证据待补。完整记录见 [P5 验收报告](./requirements/AiFoundationP5AcceptanceReport.md)。

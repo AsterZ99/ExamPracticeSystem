@@ -613,15 +613,19 @@ OpenAI 官方 MCP 文档建议限制可用工具、为敏感操作保留审批�
 - `GET /api/v1/mcp-tokens`、`DELETE /api/v1/mcp-tokens/{id}`：查看和撤销。
   **（P3 已实现；DELETE 是撤销留痕，不物理删除）**
 - `GET /api/v1/ai-review/runs`：审计运行列表（含 pending 计数排序）。**（P5 已实现）**
-- `GET /api/v1/ai-review/proposals`：候选列表（run/batch/status 筛选，带 chunk 定位与摘录预览）。**（P5 已实现）**
+- `GET /api/v1/ai-review/proposals`：候选列表（run/status/question + Q103 的 bank/kind/风险筛选，
+  limit/offset 服务端分页，风险过滤按 JSON cast 文本匹配）。**（P5 已实现；Q103 已补齐）**
 - `GET /api/v1/ai-review/proposals/{id}`：候选详情（当前值 vs 拟改为 diff、`question_current` 与当前 base hash）。**（P5 已实现）**
+- `GET /api/v1/ai-review/citations?question_id=`：题目**正式引用**受控读取（chunk locator/预览），
+  区别于候选的暂存引用。**（Q102 整改新增）**
 - `POST /api/v1/ai-review/proposals/{id}/decision`：单项决策（decision = accept / accept_edited / reject，
   编辑后接受带 `edited_after`，驳回带 `review_comment`）。**（P5 已实现；与原计划的 accept/reject
   两端点合并为一个 decision 端点，语义由 `decision` 字段承载）**
 - `POST /api/v1/ai-review/runs/{run_id}/batch-decision`：批量决策（逐项结果数组，部分成功）。
   **（P5 已实现；原计划的 `batches/{id}/items` 分页未单列 —— 候选列表已带 run/batch 筛选）**
-- 冲突语义（AC-AI-30）：单项决策遇到 `QUESTION_CHANGED` 返回 **409** 且不覆盖当前题目内容，
-  该候选落 `conflict` 状态；`NOT_FOUND` → 404；其余输入错误 → 422。**（P5 已实现）**
+- 冲突语义（AC-AI-30）：单项决策遇到 `QUESTION_CHANGED` / `CITATION_STALE`（Q99 引用失效）返回 **409**
+  且不覆盖当前题目内容、不写正式引用；`NOT_FOUND` → 404；其余输入错误 → 422。
+  **（P5 已实现；`CITATION_STALE` 为 Q99 整改新增）**
 - 审核接口**不挂 AI 开关**：历史暂存数据在开关关闭后仍可审核（与 P4「关闭开关只挡新增」口径一致）。**（P5 已实现）**
 
 **上传期与处理期的校验分工**（AC-AI-05 的判定点，P1 实现口径）：超限字节、伪造 MIME、
@@ -637,9 +641,11 @@ ZIP 炸弹、非受支持类型、损坏文件、PDF 页数超限都在**上传�
   `frontend/src/pages/admin/AdminSourceLibrary.vue`，路由 `/admin/source-library`；
   进度百分比只由服务端真实计数计算，分母为 0 时显示"准备中"而不是编一个进度）**
 - **AI 审核**：按题库、批次、kind、风险和状态筛选；字段 diff、原文引用、单项编辑/接受/驳回和安全批量接受。
-  **（P5 施工已提交，独立验收部分通过，Q101/Q103：`frontend/src/pages/admin/AdminAiReview.vue`，路由 `/admin/ai-review`；
+  **（P5 施工已提交；Q101 数组编辑与 Q103 筛选分页已于第十三轮整改落地——`proposalEdit.ts`
+  容器字段 JSON 解析、kind/风险下拉筛选、runs/proposals 双分页、详情弹窗增「当前正式引用」区（Q102）。
+  `frontend/src/pages/admin/AdminAiReview.vue`，路由 `/admin/ai-review`；
   runs 表 + proposals 表（多选批量）+ 详情对话框（当前值 vs 拟改为 diff、可编辑字段 textarea）+
-  citations 表 + 单项决策 + 驳回意见弹窗；409 `QUESTION_CHANGED` 明确提示并刷新列表）**
+  citations 表 + 单项决策 + 驳回意见弹窗；409 `QUESTION_CHANGED`/`CITATION_STALE` 明确提示并刷新列表）**
 - **MCP 访问**：创建、复制一次、查看最后使用和撤销令牌。
 
 题库无原文时在页面明确显示：“可进行格式和结构纠错，不能生成基于原文的解析”。
@@ -647,13 +653,18 @@ ZIP 炸弹、非受支持类型、损坏文件、PDF 页数超限都在**上传�
 ### 11.3 审批事务
 
 > **2026-09-29 独立验收修正**：P5 整体不签收，详见 [P5 验收报告](AiFoundationP5AcceptanceReport.md)。§11.2/§11.3 下方标注的「P5 已实现」是施工记录，不代表验收通过：题目锁定与引用有效性复核缺失（Q98/Q99），跨 run 批量决策、数组编辑、正式引用读取及筛选分页存在 Q100～Q103。合成容量阈值与预设 HTTP 客户端恢复路径通过；真实模型延迟及真实外部 Agent 续跑待补证。生产 AI 开关维持 `false`。
+> **2026-09-29 第十三轮整改**：Q98～Q103 已全部落地（行锁固定锁序、引用有效性前置复核、批量 run 归属、数组编辑、正式引用读取、筛选分页），SQLite 22 项 + 真库 9 项 + Vitest 94 项全绿（台账 §3.41）；验收判定权在审计方。
 
-- 接受前重新加载并锁定题目，比较 base hash。**（独立验收不通过，Q98：当前只有普通读取，顺序修改时 `base_question_hash` 不一致 →
-  单项模式抛 `QUESTION_CHANGED`、批量模式该项折算 conflict）**
+- 接受前重新加载并锁定题目，比较 base hash。**（Q98 已于第十三轮整改落地：题目行
+  `SELECT … FOR UPDATE` 固定锁序 → 锁内 `with_for_update` 重读候选 → 状态/run 归属/哈希
+  全部在锁内判定；批量按题目 ID 排序处理保证加锁全序。真库双会话双顺序屏障用例证明
+  并发下恰好一个 accepted、另一个 `QUESTION_CHANGED`，无覆盖丢失）**
 - 重新执行现有 QuestionCreate/答案完整性校验。**（P5 已实现：编辑后载荷复用 after 白名单 +
   嵌套结构校验 + 确定性规则复检，新引入问题拒绝写入）**
-- 校验所有 citation 仍属于 proposal 的运行快照且资料未被禁用。**（独立验收不通过，Q99：正式引用写入
-  `question_source_citations`（迁移 `041`）并按唯一键去重，但资料解绑后仍可接受并复制；本项属 P5 阻断）**
+- 校验所有 citation 仍属于 proposal 的运行快照且资料未被禁用。**（Q99 已于第十三轮整改落地：
+  `_ensure_citations_current()` 在改题前逐条复核快照归属、chunk 版本归属与题库绑定启用
+  （绑定行 `FOR UPDATE`），失败抛 `CITATION_STALE`（409）且零部分写入；真库覆盖
+  禁用/解绑/重挂/恢复四态。`_copy_citations` 只剩复制与去重）**
 - 更新 Question、保存 question citations、更新 proposal 状态并写审计记录，处于同一事务。
   **（P5 已实现）**
 - 每个 item 独立事务；批量操作允许部分成功，冲突项保持待处理或标记 conflict。
@@ -1039,6 +1050,14 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 ## 20. 变更记录
 
 ### 2026-09-29
+
+- **第十三轮整改（Q98～Q103，判定权在审计方）**：Q98——`decide_proposal` 题目行 `FOR UPDATE`
+  固定锁序 + 锁内重读候选与重算哈希，批量按题目 ID 排序处理（加锁全序防死锁），真库双会话双顺序
+  屏障用例钉死丢失更新路径；Q99——`_ensure_citations_current()` 前置复核（快照归属 + chunk 版本
+  归属 + 绑定行 `FOR UPDATE`），失败 `CITATION_STALE`→409 零部分写入，真库禁用/解绑/重挂/恢复
+  四态用例；Q100——批量端点逐项校验 `item.run_id`（`RUN_ITEM_MISMATCH`）；Q101——`proposalEdit.ts`
+  容器字段 JSON 解析（Vitest 5 项）；Q102——`GET /ai-review/citations` 受控读取 + 审核页正式引用
+  展示区；Q103——服务端 bank/kind/风险筛选 + runs/proposals 双分页。无新迁移（head 保持 `041`）。
 
 - **P5 独立验收（`328be3c`）**：隔离库从空库迁移到 `041`，全量回归 769 passed / 23 skipped；合成容量基线 2/2 PASS，预设 HTTP 恢复客户端 6/6 PASS。真库复现并发审批丢失更新 Q98、解绑资料仍接受引用 Q99，另复现跨 run 批量决策 Q100；数组编辑、正式引用读取、筛选分页存在 Q101～Q103。P5 整体不签收；AC-AI-14/36 的真实模型/真实外部 Agent 完整证据待补。详见 [验收报告](AiFoundationP5AcceptanceReport.md)。
 

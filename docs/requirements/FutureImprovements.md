@@ -251,6 +251,8 @@
 
 见 [P5 验收报告](AiFoundationP5AcceptanceReport.md)：隔离库独立复现 Q98～Q100，静态核实 Q101～Q103；全量 769 passed / 23 skipped，容量合成基线 2/2 PASS，预设 HTTP 客户端恢复 6/6 PASS。**P5 整体不签收**。
 
+**整改（2026-09-29 施工方）**：Q98～Q103 已全部落地（见各条「整改」段与台账 §3.41），无新迁移（head 保持 `041`）。SQLite 车道 22 项、真库车道 9 项（含双会话双顺序并发与解绑/重建交错）全绿；判定权在审计方。
+
 ### Q98: 并发审批同题候选会双双接受并覆盖先提交结果（P1）
 
 **现象**：PostgreSQL 双会话同时审批同题两个候选，两边都返回 accepted，后提交题干覆盖先提交题干。
@@ -258,6 +260,8 @@
 **诊断**：ai_review.decide_proposal() 用普通 db.get 读取候选和题目，哈希比较前没有行锁；需求 §11.3 的「锁定题目」未实现。
 
 **建议方案**：按固定顺序锁定候选和题目，锁后刷新状态与哈希；补双连接双顺序和同候选竞争用例。
+
+**整改（2026-09-29 施工方）**：`decide_proposal` 改为固定锁序——先对题目行 `SELECT … FOR UPDATE`，再在锁内以 `with_for_update` 重读候选行，状态检查、run 归属校验（Q100）与 base hash 比对全部在锁内完成；批量入口的处理顺序按题目 ID 排序（结果仍按入参顺序返还），任意两个并发事务加锁顺序全序一致，不会互等死锁。真库新增双会话双线程屏障用例（两轮分别让 A/B 先拿锁）：恰好一个 accepted、另一个锁内重算哈希得 `QUESTION_CHANGED`，最终题干与被接受会话一致——丢失更新路径被钉死。
 
 ### Q99: 资料解绑后仍可接受候选并写正式引用（P1）
 
@@ -267,6 +271,8 @@
 
 **建议方案**：接受事务内复核 chunk/version 与 run 快照、当前资料状态；覆盖解绑、重建和审批交错。
 
+**整改（2026-09-29 施工方）**：新增 `_ensure_citations_current()`——逐条复核 ① chunk 仍存在且归属版本未变、② 版本仍在 `ai_audit_runs.source_version_ids` 快照内、③ 题库绑定当前启用（绑定行 `FOR UPDATE`，与并发解绑串行化）。**复核前置到改题之前**：失败抛 `CITATION_STALE`（REST 409）时零部分写入——首版实现把校验放在 `_apply_to_question` 之后，失败时会话残留已改题目的脏对象，实测暴露后重排；`_copy_citations` 只剩复制与去重。真库用例覆盖禁用、解绑、chunk 重挂版本、恢复后可接受四态；SQLite 车道另有快照清空用例。
+
 ### Q100: 批量审核可越过 URL 的 run 边界处理其他运行候选（P2）
 
 **现象**：以 runs/2/batch-decision 传入 run 1 的 item，返回 run_id=2、accepted_count=1，run 1 候选被接受。
@@ -274,6 +280,8 @@
 **诊断**：batch_decide() 仅确认 run 存在，逐项未比较 item.run_id。
 
 **建议方案**：在 SAVEPOINT 内逐项核对归属；跨 run 项返回失败码，补混合批次用例。
+
+**整改（2026-09-29 施工方）**：`decide_proposal` 增加 `require_run_id` 参数，批量入口传入并在锁内逐项校验 `item.run_id == run_id`，不匹配按 `RUN_ITEM_MISMATCH` 失败且候选不被消耗；SQLite 与真库各有跨 run 用例。
 
 ### Q101: 审核页编辑数组字段会被当成字符串提交（P2）
 
@@ -283,6 +291,8 @@
 
 **建议方案**：按字段类型解析数组和对象，补交互用例。
 
+**整改（2026-09-29 施工方）**：解析逻辑抽到 `frontend/src/utils/proposalEdit.ts`（`AFTER_CONTAINER_FIELDS` 与后端 `_AFTER_FIELD_TYPES` 的容器字段同源）——`options/tags` 一律 JSON.parse、字符串字段原样提交（含以 `{`/`[` 开头的正文字段）；组件 `parseEdited()` 改用该工具并按字段报错。Vitest 新增 5 项用例（容器解析、字符串原样、非法 JSON 指明字段、空输入、混合载荷）。
+
 ### Q102: 正式题目引用缺少读取和展示路径（P2）
 
 **现象**：接受后 question_source_citations 有行，但题目详情/API 和管理页面只显示候选的暂存引用。
@@ -291,6 +301,8 @@
 
 **建议方案**：增加受权题目级正式引用读取与定位展示，区分暂存与正式引用。
 
+**整改（2026-09-29 施工方）**：新增 `GET /ai-review/citations?question_id=`（仅管理员，`ai_review.list_question_citations`，带 chunk locator/预览，题目不存在返回 404）；审核页详情弹窗增加「当前正式引用」区，与候选的暂存引用分表展示并注明语义区别。SQLite 用例覆盖接受前为空、接受后有行、题目不存在报 `QUESTION_NOT_FOUND`。
+
 ### Q103: AI 审核筛选与分页未达到需求（P2）
 
 **现象**：§11.2 要求题库、批次、kind、风险、状态筛选；页面只有 run/status、API 只有 run/status/question，页面无翻页控件。
@@ -298,6 +310,8 @@
 **诊断**：P5 只实现首屏列表，需求文档却标记页面为「已实现」；默认上限后的记录不可到达。
 
 **建议方案**：补过滤参数、总数驱动的分页控件与大量待审记录覆盖。
+
+**整改（2026-09-29 施工方）**：服务端 `list_proposals` 增加 `bank_id`/`kind`/`risk_flag` 参数（风险过滤用 JSON cast 文本后按带引号元素子串匹配，PG/SQLite 双方言一致；kind/风险值非法报 `INVALID_KIND`/`INVALID_RISK_FLAG`），REST 层同步暴露；前端补 kind/风险下拉筛选（组合状态筛选，变化回第一页）与 runs（20/页）、proposals（50/页）两处 `el-pagination`，全部由服务端 total 驱动。SQLite 用例覆盖 kind/风险/题库单独与组合过滤及非法值拒绝。
 
 ### 2026-09-29 AI P4 第十二轮审计复核
 

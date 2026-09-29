@@ -137,6 +137,7 @@ class AiReviewLiveTests(unittest.TestCase):
     def _submit(
         self, db: Session, token_id: int, run_id: int, *, question_id: int,
         key: str, kind: str = "factual_fix", with_citation: bool = True,
+        content_suffix: str = "（真库修正）",
     ) -> AiProposalItem:
         question = db.get(Question, question_id)
         item = {
@@ -151,7 +152,7 @@ class AiReviewLiveTests(unittest.TestCase):
             ),
             "candidate": {
                 "base_question_hash": base_question_hash(question),
-                "after": {"content": question.content + "（真库修正）"},
+                "after": {"content": question.content + content_suffix},
             },
         }
         ai_audit.submit_proposals(
@@ -264,6 +265,175 @@ class AiReviewLiveTests(unittest.TestCase):
             )
             db.expire(conflict_item)
             self.assertEqual(conflict_item.status, "conflict")
+
+    def test_concurrent_accepts_on_same_question_serialize_on_postgres(self) -> None:
+        """Q98 真库：两个会话在双线程屏障后同时接受同题两个候选 ——
+        题目行锁把决策串行化：先到者接受，后到者在锁内重算哈希必冲突。
+        两个都 accepted（后写覆盖先写）就是 Q98 的丢失更新，本用例钉死。
+        双顺序 = 两轮分别让 A/B 先拿锁（每轮全新种子），任一顺序都不得
+        死锁、不得双 accepted。"""
+
+        import threading
+
+        for round_no, (first, second) in enumerate((("a", "b"), ("b", "a"))):
+            with self.subTest(round=round_no, order=(first, second)):
+                # 每轮全新种子：_seed 的 ID 固定，上一轮的候选/引用/令牌
+                # 残留会让第二轮的落库撞主键。
+                self._clean()
+                with Session(self.engine) as db:
+                    token_id = self._seed(db)
+                    suffixes = {"a": f"（A轮{round_no}修正）", "b": f"（B轮{round_no}修正）"}
+                    item_ids: dict[str, int] = {}
+                    for name in ("a", "b"):
+                        run_id = int(
+                            ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+                        )
+                        item = self._submit(
+                            db, token_id, run_id, question_id=QUESTION_A,
+                            key=f"q98-{round_no}-{name}",
+                            content_suffix=suffixes[name],
+                        )
+                        item_ids[name] = int(item.id)
+
+                barrier = threading.Barrier(2)
+                outcomes: dict[str, object] = {}
+
+                def make_worker(name: str, item_id: int):
+                    def run() -> None:
+                        with Session(self.engine) as session:
+                            barrier.wait()
+                            try:
+                                outcomes[name] = ai_review.decide_proposal(
+                                    session, item_id=item_id, admin_user_id=ADMIN_ID,
+                                    decision="accept",
+                                )
+                            except ToolInputError as exc:
+                                # 单项模式把结构化失败抛成异常（REST 映射 409）；
+                                # 测试里捕获记账，语义等价于"该项冲突"。
+                                outcomes[name] = exc
+                    return run
+
+                threads = [
+                    threading.Thread(target=make_worker(first, item_ids[first])),
+                    threading.Thread(target=make_worker(second, item_ids[second])),
+                ]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(30)
+                self.assertFalse(
+                    any(t.is_alive() for t in threads), "决策不得卡死（死锁）"
+                )
+                ok_names = [
+                    n for n, o in outcomes.items() if getattr(o, "ok", False)
+                ]
+                conflict_names = [
+                    n for n, o in outcomes.items() if isinstance(o, ToolInputError)
+                ]
+                self.assertEqual(len(ok_names), 1, f"恰好一个接受，实际 {outcomes}")
+                self.assertEqual(len(conflict_names), 1)
+                self.assertEqual(
+                    getattr(outcomes[conflict_names[0]], "code"), "QUESTION_CHANGED"
+                )
+                with Session(self.engine) as check:
+                    self.assertIn(
+                        suffixes[ok_names[0]], check.get(Question, QUESTION_A).content,
+                        "最终题干必须是被接受会话的内容（无覆盖丢失）",
+                    )
+
+    def test_accept_refuses_when_source_unbound_on_postgres(self) -> None:
+        """Q99 真库：提交候选后资料被禁用，接受必须 CITATION_STALE 且零残留；
+        绑定恢复后同一候选可正常接受（解绑/恢复交错两半都覆盖）。"""
+
+        from app.models.bank_source_version import BankSourceVersion
+
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
+            item = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q99-a"
+            )
+            binding = (
+                db.query(BankSourceVersion)
+                .filter_by(bank_id=BANK, source_version_id=VERSION_ID).one()
+            )
+            binding.is_active = False
+            db.commit()
+            content_before = db.get(Question, QUESTION_A).content
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(item.id), admin_user_id=ADMIN_ID,
+                    decision="accept",
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_STALE")
+            db.expire(item)
+            self.assertEqual(item.status, "pending", "引用失效不落终态")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+            self.assertEqual(db.get(Question, QUESTION_A).content, content_before)
+            # 恢复绑定 → 同一候选可接受（引用复核通过）。
+            binding.is_active = True
+            db.commit()
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertTrue(outcome.ok)
+            self.assertEqual(outcome.citations_copied, 1)
+
+    def test_accept_refuses_when_chunk_moved_on_postgres(self) -> None:
+        """Q99 真库：资料重建把 chunk 重挂到别的版本 → 版本归属不一致，
+        接受拒绝（RESTRICT 挡物理删除，重挂版本是重建的真实形态）。"""
+
+        from app.models.source_chunk import SourceChunk as ChunkModel
+        from app.models.source_document import SourceDocumentVersion
+
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            # 目标版本必须真实存在（source_chunks 对 source_document_versions
+            # 有 FK），先造一个"重建后的新版本"再重挂 chunk。
+            db.add(
+                SourceDocumentVersion(
+                    id=VERSION_ID + 1, document_id=DOC_ID, version_number=2,
+                    original_filename="p5-v2.pdf", storage_key="kp5v2", sha256="hp5v2",
+                    mime_type="application/pdf", byte_size=1, status="ready",
+                )
+            )
+            db.commit()
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
+            item = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q99-b"
+            )
+            db.get(ChunkModel, CHUNK_ID).source_version_id = VERSION_ID + 1
+            db.commit()
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(item.id), admin_user_id=ADMIN_ID,
+                    decision="accept",
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_STALE")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+
+    def test_batch_refuses_items_from_other_run_on_postgres(self) -> None:
+        """Q100 真库：跨 run 的批量 item 只能失败，候选不被消耗。"""
+
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            run_a = int(ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"])
+            item = self._submit(
+                db, token_id, run_a, question_id=QUESTION_A, key="q100-a"
+            )
+            run_b = int(ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"])
+            result = ai_review.batch_decide(
+                db, run_id=run_b, item_ids=[int(item.id)],
+                admin_user_id=ADMIN_ID, decision="accept",
+            )
+            self.assertEqual(result["accepted_count"], 0)
+            self.assertEqual(result["results"][0]["code"], "RUN_ITEM_MISMATCH")
+            db.expire(item)
+            self.assertEqual(item.status, "pending")
 
 
 if __name__ == "__main__":
