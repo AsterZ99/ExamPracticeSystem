@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from app.models.ai_audit import (
     AiAuditRun,
+    AiProposalBatch,
     AiProposalCitation,
     AiProposalItem,
     RISK_FLAGS,
@@ -60,6 +61,7 @@ __all__ = [
     "REVIEW_DECISIONS",
     "BATCH_BLOCKING_RISK_FLAGS",
     "list_runs",
+    "list_batches",
     "list_proposals",
     "get_proposal",
     "list_question_citations",
@@ -170,6 +172,7 @@ def _proposal_view(item: AiProposalItem, citations: list[dict[str, Any]]) -> dic
     return {
         "item_id": int(item.id),
         "run_id": int(item.run_id),
+        "batch_id": int(item.batch_id) if item.batch_id is not None else None,
         "bank_id": int(item.bank_id) if item.bank_id is not None else None,
         "question_id": int(item.question_id),
         "kind": item.kind,
@@ -197,6 +200,7 @@ def list_proposals(
     bank_id: int | None = None,
     kind: str | None = None,
     risk_flag: str | None = None,
+    batch_id: int | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -222,6 +226,9 @@ def list_proposals(
     if bank_id is not None:
         stmt = stmt.where(AiProposalItem.bank_id == bank_id)
         count_stmt = count_stmt.where(AiProposalItem.bank_id == bank_id)
+    if batch_id is not None:
+        stmt = stmt.where(AiProposalItem.batch_id == batch_id)
+        count_stmt = count_stmt.where(AiProposalItem.batch_id == batch_id)
     if kind is not None:
         stmt = stmt.where(AiProposalItem.kind == kind)
         count_stmt = count_stmt.where(AiProposalItem.kind == kind)
@@ -322,13 +329,19 @@ def _ensure_citations_current(
     bank_id: int | None,
     snapshot_version_ids: frozenset[int],
 ) -> None:
-    """Q99：接受前逐条复核暂存引用仍然有效（只读，不改任何行）。
+    """Q99/Q105：接受前逐条复核暂存引用仍然有效（只读，不改任何行）。
 
     ① chunk 仍存在且归属版本未变（资料重建会重挂/删除 chunk）；
     ② 版本仍在运行快照内（`ai_audit_runs.source_version_ids`）；
     ③ 版本与题目题库的资料绑定**当前**仍是启用状态（解绑/禁用后
        引用不再是可用证据）—— 绑定行加 `FOR UPDATE`，与并发解绑
        串行化，锁内读到的一定是决策提交前的最终状态。
+    Q105：引用涉及的全部 chunk 行按 ID 稳定排序逐一 `FOR UPDATE`
+    锁住后再检查——`store_chunks()` 可原地改正文或重挂版本，不锁的
+    话「校验通过 → 提交」之间存在变更窗口（审计真库复现：审批停在
+    校验后时另一事务改正文，审批仍成功且正式引用带旧原文）。锁住后
+    任何 chunk 变更必须等本事务提交，检查结果即提交时状态；提交后
+    的变更属于"引用是接受时快照"的既有语义。
     任一条不满足抛 `CITATION_STALE`。本函数必须在改题**之前**调用：
     失败时不留下任何部分写入（载荷没有碰正式题、引用没有复制）。
     """
@@ -336,8 +349,13 @@ def _ensure_citations_current(
     stored = db.execute(
         select(AiProposalCitation).where(AiProposalCitation.item_id == item.id)
     ).scalars().all()
+    chunks: dict[int, SourceChunk | None] = {}
+    for chunk_id in sorted({int(c.chunk_id) for c in stored}):
+        chunks[chunk_id] = db.execute(
+            select(SourceChunk).where(SourceChunk.id == chunk_id).with_for_update()
+        ).scalar_one_or_none()
     for citation in stored:
-        chunk = db.get(SourceChunk, int(citation.chunk_id))
+        chunk = chunks[int(citation.chunk_id)]
         if (
             chunk is None
             or int(chunk.source_version_id) != int(citation.source_version_id)
@@ -347,6 +365,18 @@ def _ensure_citations_current(
                 "CITATION_STALE",
                 f"引用 chunk {citation.chunk_id} 已不在运行快照内"
                 "（资料被重建或移出快照），本次接受未生效；请对照当前资料重新处置",
+            )
+        # Q105（迁移 042）：提交时正文哈希可查且与当前不一致 —— 版本没变
+        # 但原文被重建原地改写，引用所依据的证据已不成立。NULL（041 旧行）
+        # 跳过正文比对。
+        if (
+            citation.chunk_content_hash is not None
+            and chunk.content_hash != citation.chunk_content_hash
+        ):
+            raise ToolInputError(
+                "CITATION_STALE",
+                f"引用 chunk {citation.chunk_id} 的正文已被重建改写"
+                "（内容哈希不一致），本次接受未生效；请对照当前资料重新处置",
             )
         if bank_id is not None:
             # BankSourceVersion 是 (bank_id, source_version_id) 复合主键，
@@ -469,13 +499,20 @@ def decide_proposal(
         )
 
     # Q98 固定锁序第一步：题目行 FOR UPDATE（SQLite 车道无锁语义，由
-    # 真库车道钉住并发行为）。锁内重读候选，保证看到的是锁后状态。
+    # 真库车道钉住并发行为）。Q104：锁后用 populate_existing 强制刷新
+    # 候选——锁前的普通 db.get 已把旧 pending 放进 identity map，不带
+    # 刷新的话锁内拿到的仍是旧状态，第二会话会把已接受候选改写成 conflict。
     question = db.execute(
         select(Question).where(Question.id == question_id).with_for_update()
     ).scalar_one_or_none()
     if question is None:
         return fail("QUESTION_NOT_FOUND", "候选指向的题目已被删除", status="invalid")
-    item = db.get(AiProposalItem, item_id, with_for_update=True)
+    item = db.execute(
+        select(AiProposalItem)
+        .where(AiProposalItem.id == item_id)
+        .execution_options(populate_existing=True)
+        .with_for_update()
+    ).scalar_one()
     if item is None:  # 极端竞态：锁等待期间候选被物理删除
         raise ToolInputError("PROPOSAL_NOT_FOUND", f"候选不存在：{item_id}")
 
@@ -546,6 +583,9 @@ def decide_proposal(
     item.reviewed_by = admin_user_id
     item.review_comment = review_comment
     item.reviewed_at = datetime.now(timezone.utc)
+    # Q104：终态在提交**前**捕获——commit 默认 expire 属性，之后读
+    # item.status 会重新 SELECT，可能与并发事务的改写竞跑。
+    final_status = item.status
     if not batch_mode:
         db.commit()
         # AC-AI-32：题目内容变了，统计缓存立即失效（与 questions API 同款）。
@@ -554,11 +594,54 @@ def decide_proposal(
     return ReviewOutcome(
         item_id=int(item.id),
         decision=decision,
-        status=item.status,
+        status=final_status,
         ok=True,
         applied_fields=applied_fields,
         citations_copied=copied,
     )
+
+
+def list_batches(db: Session, *, run_id: int) -> dict[str, Any]:
+    """Q103：run 内批次列表（批次筛选下拉的数据源）。
+
+    每批带状态、声明项数与当前 pending 数——批次选择器显示
+    "批次 #id（pending n / 总 m）"用的就是这三个数。
+    """
+
+    if db.get(AiAuditRun, run_id) is None:
+        raise ToolInputError("RUN_NOT_FOUND", f"运行不存在：{run_id}")
+    pending_sq = (
+        select(
+            AiProposalItem.batch_id.label("batch_id"),
+            func.count(AiProposalItem.id).label("pending_count"),
+        )
+        .where(AiProposalItem.status == "pending")
+        .group_by(AiProposalItem.batch_id)
+        .subquery()
+    )
+    rows = db.execute(
+        select(
+            AiProposalBatch,
+            func.coalesce(pending_sq.c.pending_count, 0).label("pending_count"),
+        )
+        .outerjoin(pending_sq, pending_sq.c.batch_id == AiProposalBatch.id)
+        .where(AiProposalBatch.run_id == run_id)
+        .order_by(AiProposalBatch.id.desc())
+    ).all()
+    return {
+        "run_id": int(run_id),
+        "batches": [
+            {
+                "batch_id": int(batch.id),
+                "run_id": int(batch.run_id),
+                "item_count": int(batch.item_count),
+                "pending_count": int(pending),
+                "idempotency_key": batch.idempotency_key,
+                "created_at": batch.created_at.isoformat() if batch.created_at else None,
+            }
+            for batch, pending in rows
+        ],
+    }
 
 
 def list_question_citations(db: Session, *, question_id: int) -> dict[str, Any]:
@@ -616,6 +699,20 @@ def batch_decide(
         raise ToolInputError("EMPTY_BATCH", "批量决策至少需要一个候选 ID")
     if len(item_ids) > 200:
         raise ToolInputError("BATCH_TOO_LARGE", "单批最多 200 项")
+    # Q106：同一候选在批内出现两次时，第一轮的成功结果会被第二轮的
+    # PROPOSAL_ALREADY_REVIEWED 覆盖（结果按 ID 归并），对外全失败而
+    # 库内已写入、统计缓存还不失效。入口直接拒绝重复 ID。
+    int_ids = [i for i in item_ids if isinstance(i, int) or (
+        isinstance(i, str) and i.strip().lstrip("-").isdigit()
+    )]
+    normalized = [int(i) for i in int_ids]
+    if len(set(normalized)) != len(normalized):
+        dupes = sorted({i for i in normalized if normalized.count(i) > 1})
+        raise ToolInputError(
+            "DUPLICATE_ITEM_IDS",
+            f"批量候选 ID 重复：{dupes[:8]}{'…' if len(dupes) > 8 else ''}"
+            "——每个候选在一批内只能出现一次",
+        )
     run = db.get(AiAuditRun, run_id)
     if run is None:
         raise ToolInputError("RUN_NOT_FOUND", f"运行不存在：{run_id}")

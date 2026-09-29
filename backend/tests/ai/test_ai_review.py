@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import unittest
 
-from app.models.ai_audit import AiAuditRun, AiProposalItem
+from app.models.ai_audit import AiAuditRun, AiProposalCitation, AiProposalItem
 from app.models.attempt import Attempt
 from app.models.bank_source_version import BankSourceVersion
 from app.models.question import Question
@@ -446,6 +446,40 @@ class CitationValidityTests(unittest.TestCase):
             db.commit()
             self._assert_stale(db, item, db.get(Question, 1).content)
 
+    def test_citation_records_submit_time_chunk_hash(self) -> None:
+        """Q105（迁移 042）：提交时把 chunk 的 content_hash 记进暂存引用。"""
+
+        with sqlite_session() as db:
+            self._prepare(db)
+            stored_hash = db.get(SourceChunk, 101).content_hash
+            citation = db.query(AiProposalCitation).one()
+            self.assertEqual(citation.chunk_content_hash, stored_hash)
+
+    def test_accept_refuses_when_chunk_content_rewritten(self) -> None:
+        """Q105：版本归属没变但正文被重建原地改写（哈希变化）→ 拒绝。"""
+
+        with sqlite_session() as db:
+            _, item = self._prepare(db)
+            chunk = db.get(SourceChunk, 101)
+            chunk.content = "重建后完全不同的新原文。"
+            chunk.content_hash = "rewritten-hash"
+            db.commit()
+            self._assert_stale(db, item, db.get(Question, 1).content)
+
+    def test_legacy_citation_without_hash_skips_content_check(self) -> None:
+        """041 旧行（chunk_content_hash 为 NULL）跳过正文比对，不阻断审核。"""
+
+        with sqlite_session() as db:
+            _, item = self._prepare(db)
+            citation = db.query(AiProposalCitation).one()
+            citation.chunk_content_hash = None
+            db.commit()
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7, decision="accept"
+            )
+            self.assertTrue(outcome.ok)
+            self.assertEqual(outcome.citations_copied, 1)
+
     def test_accept_succeeds_again_after_binding_restored(self) -> None:
         with sqlite_session() as db:
             _, item = self._prepare(db)
@@ -487,6 +521,124 @@ class BatchRunConstraintTests(unittest.TestCase):
             self.assertEqual(result["results"][0]["code"], "RUN_ITEM_MISMATCH")
             db.expire(item)
             self.assertEqual(item.status, "pending", "跨 run 的候选不被消耗")
+
+    def test_batch_rejects_duplicate_item_ids(self) -> None:
+        """Q106：重复 item ID 整批拒绝——否则第一轮的成功结果会被第二轮的
+        PROPOSAL_ALREADY_REVIEWED 覆盖，报告全失败而库内已写入、缓存不失效。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=2)
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            item = make_proposal(db, run_id, key="item-1", question_id=1)
+            other = make_proposal(db, run_id, key="item-2", question_id=2)
+            calls: list[str] = []
+            original = ai_review.invalidate_statistics_cache
+            ai_review.invalidate_statistics_cache = lambda: calls.append("x")
+            try:
+                # 纯重复。
+                with self.assertRaises(ToolInputError) as ctx:
+                    ai_review.batch_decide(
+                        db, run_id=run_id,
+                        item_ids=[int(item.id), int(item.id)],
+                        admin_user_id=7, decision="accept",
+                    )
+                self.assertEqual(ctx.exception.code, "DUPLICATE_ITEM_IDS")
+                # 混合重复/唯一同样整批拒绝，不做部分处理。
+                with self.assertRaises(ToolInputError) as ctx2:
+                    ai_review.batch_decide(
+                        db, run_id=run_id,
+                        item_ids=[int(other.id), int(item.id), int(item.id)],
+                        admin_user_id=7, decision="accept",
+                    )
+                self.assertEqual(ctx2.exception.code, "DUPLICATE_ITEM_IDS")
+            finally:
+                ai_review.invalidate_statistics_cache = original
+            self.assertEqual(calls, [], "被拒绝的批次不得触发缓存失效")
+            db.expire(item)
+            db.expire(other)
+            self.assertEqual(item.status, "pending")
+            self.assertEqual(other.status, "pending")
+            # 合法批次照常工作且缓存失效由真实成功数触发。
+            ai_review.invalidate_statistics_cache = lambda: calls.append("y")
+            try:
+                result = ai_review.batch_decide(
+                    db, run_id=run_id,
+                    item_ids=[int(item.id), int(other.id)],
+                    admin_user_id=7, decision="accept",
+                )
+            finally:
+                ai_review.invalidate_statistics_cache = original
+            self.assertEqual(result["accepted_count"], 2)
+            self.assertEqual(calls, ["y"])
+
+
+class BatchFilterTests(unittest.TestCase):
+    """Q103 残余：批次筛选（服务端参数 + 批次列表端点数据源）。"""
+
+    def test_filter_by_batch_and_list_batches(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=2)
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            # 同批双 item（一个批次级幂等键），两题共享 batch_id。
+            question1 = db.get(Question, 1)
+            question2 = db.get(Question, 2)
+            result = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="batch-both",
+                items=[
+                    {
+                        "question_id": 1, "kind": "format_fix",
+                        "idempotency_key": "item-1", "summary": "测试候选",
+                        "citations": [{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}],
+                        "candidate": {
+                            "base_question_hash": base_question_hash(question1),
+                            "after": {"content": question1.content + "（已修正）"},
+                        },
+                    },
+                    {
+                        "question_id": 2, "kind": "format_fix",
+                        "idempotency_key": "item-2", "summary": "测试候选",
+                        "citations": [{"chunk_id": 102, "excerpt": "电场强度与电势。"}],
+                        "candidate": {
+                            "base_question_hash": base_question_hash(question2),
+                            "after": {"content": question2.content + "（已修正）"},
+                        },
+                    },
+                ],
+            )
+            db.flush()
+            items = (
+                db.query(AiProposalItem)
+                .filter(AiProposalItem.run_id == run_id)
+                .order_by(AiProposalItem.id)
+                .all()
+            )
+            self.assertEqual(len(items), 2)
+            item1, item2 = items
+            self.assertIsNotNone(item1.batch_id)
+            self.assertEqual(item1.batch_id, item2.batch_id, "同批提交共批次")
+            del result
+
+            by_batch = ai_review.list_proposals(db, run_id=run_id, batch_id=int(item1.batch_id))
+            self.assertEqual(by_batch["total"], 2)
+            self.assertEqual(
+                ai_review.list_proposals(db, run_id=run_id, batch_id=999999)["total"], 0
+            )
+            # 视图带 batch_id，页面下拉/表格可以直接用。
+            self.assertEqual(by_batch["proposals"][0]["batch_id"], int(item1.batch_id))
+
+            listed = ai_review.list_batches(db, run_id=run_id)
+            self.assertEqual(len(listed["batches"]), 1)
+            batch = listed["batches"][0]
+            self.assertEqual(batch["batch_id"], int(item1.batch_id))
+            self.assertEqual(batch["item_count"], 2)
+            self.assertEqual(batch["pending_count"], 2)
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.list_batches(db, run_id=999999)
+            self.assertEqual(ctx.exception.code, "RUN_NOT_FOUND")
 
 
 class ListFilterTests(unittest.TestCase):

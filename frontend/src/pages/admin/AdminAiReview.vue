@@ -67,9 +67,32 @@
             <el-select v-model="riskFilter" style="width: 150px" clearable placeholder="风险筛选" @change="onFilterChange">
               <el-option v-for="(label, key) in RISK_LABELS" :key="key" :label="label" :value="key" />
             </el-select>
+            <el-select
+              v-model="batchFilter"
+              style="width: 210px"
+              clearable
+              placeholder="批次筛选"
+              :loading="batchesLoading"
+              @change="onFilterChange"
+            >
+              <el-option
+                v-for="b in batches"
+                :key="b.batch_id"
+                :label="`批次 #${b.batch_id}（待审 ${b.pending_count} / 共 ${b.item_count}）`"
+                :value="b.batch_id"
+              />
+            </el-select>
+            <el-input-number
+              v-model="bankFilter"
+              :controls="false"
+              placeholder="题库 ID"
+              style="width: 110px"
+              :min="1"
+              @change="onFilterChange"
+            />
             <el-button
               type="primary"
-              :disabled="!selectedIds.length"
+              :disabled="!selectedIds.length || !!bankFilter"
               :loading="batchLoading"
               @click="batchAccept"
             >
@@ -78,7 +101,7 @@
             <el-button
               type="danger"
               plain
-              :disabled="!selectedIds.length"
+              :disabled="!selectedIds.length || !!bankFilter"
               :loading="batchLoading"
               @click="batchReject"
             >
@@ -96,6 +119,11 @@
       >
         <el-table-column type="selection" width="45" :selectable="(row: ProposalRow) => row.status === 'pending'" />
         <el-table-column prop="item_id" label="ID" width="90" />
+        <el-table-column label="批次" width="90">
+          <template #default="{ row }">
+            {{ row.batch_id != null ? `#${row.batch_id}` : '—' }}
+          </template>
+        </el-table-column>
         <el-table-column prop="question_id" label="题目" width="90" />
         <el-table-column prop="kind" label="类型" width="160">
           <template #default="{ row }">
@@ -263,6 +291,7 @@ interface CitationRow {
 interface ProposalRow {
   item_id: number
   run_id: number
+  batch_id: number | null
   question_id: number
   kind: string
   status: string
@@ -271,6 +300,15 @@ interface ProposalRow {
   before_snapshot: Record<string, unknown> | null
   after_payload: Record<string, unknown> | null
   citations: CitationRow[]
+}
+
+interface BatchRow {
+  batch_id: number
+  run_id: number
+  item_count: number
+  pending_count: number
+  idempotency_key: string | null
+  created_at: string | null
 }
 
 interface DetailRow extends ProposalRow {
@@ -296,9 +334,15 @@ const proposalsTotal = ref(0)
 const proposalsPage = ref(1)
 const proposalsPageSize = 50
 const statusFilter = ref('pending')
-// Q103：§11.2 要求的 kind/风险筛选（与状态、run 组合，服务端过滤）。
+// Q103：§11.2 要求的题库/批次/kind/风险筛选（与状态组合，服务端过滤）。
 const kindFilter = ref<string | null>(null)
 const riskFilter = ref<string | null>(null)
+// Q103 残余补齐：批次下拉（数据源 /ai-review/batches）与题库 ID 筛选
+// —— 填了题库 ID 时跨 run 查询，否则按当前 run。
+const batchFilter = ref<number | null>(null)
+const bankFilter = ref<number | null>(null)
+const batches = ref<BatchRow[]>([])
+const batchesLoading = ref(false)
 const selected = ref<ProposalRow[]>([])
 const selectedIds = computed(() => selected.value.map((r) => r.item_id))
 
@@ -388,7 +432,24 @@ function onRunsPageChange(page: number) {
 async function selectRun(row: RunRow | null) {
   activeRun.value = row
   proposalsPage.value = 1
-  if (row) await loadProposals()
+  batchFilter.value = null
+  if (row) {
+    await Promise.all([loadProposals(), loadBatches(row.run_id)])
+  } else {
+    batches.value = []
+  }
+}
+
+async function loadBatches(runId: number) {
+  batchesLoading.value = true
+  try {
+    const res = await http.get('/ai-review/batches', { params: { run_id: runId } })
+    batches.value = res.data.batches ?? []
+  } catch {
+    /* 拦截器统一提示 */
+  } finally {
+    batchesLoading.value = false
+  }
 }
 
 function onFilterChange() {
@@ -398,12 +459,15 @@ function onFilterChange() {
 }
 
 async function loadProposals() {
-  if (!activeRun.value) return
+  if (!activeRun.value && !bankFilter.value) return
   proposalsLoading.value = true
   try {
     const res = await http.get('/ai-review/proposals', {
       params: {
-        run_id: activeRun.value.run_id,
+        // Q103 残余：填了题库 ID 就跨 run 按题库查，否则按当前 run。
+        run_id: bankFilter.value ? undefined : activeRun.value?.run_id,
+        bank_id: bankFilter.value || undefined,
+        batch_id: batchFilter.value || undefined,
         status: statusFilter.value,
         kind: kindFilter.value || undefined,
         risk_flag: riskFilter.value || undefined,
@@ -571,6 +635,7 @@ function handleApiError(err: unknown) {
 
 async function refreshAll() {
   await loadRuns()
+  if (activeRun.value) await loadBatches(activeRun.value.run_id)
   await loadProposals()
 }
 

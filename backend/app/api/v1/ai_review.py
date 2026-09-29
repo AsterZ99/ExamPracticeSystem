@@ -68,6 +68,20 @@ def list_runs(
     return ai_review.list_runs(db, limit=limit, offset=offset)
 
 
+@router.get("/batches")
+def list_batches(
+    run_id: int = Query(...),
+    db: Session = Depends(get_db),
+    _admin: object = Depends(require_admin),
+) -> dict:
+    """Q103：run 内批次列表（页面批次筛选下拉的数据源）。"""
+
+    try:
+        return ai_review.list_batches(db, run_id=run_id)
+    except ToolInputError as exc:
+        raise _error(exc) from exc
+
+
 @router.get("/proposals")
 def list_proposals(
     run_id: int | None = Query(None),
@@ -76,17 +90,18 @@ def list_proposals(
     bank_id: int | None = Query(None),
     kind: str | None = Query(None),
     risk_flag: str | None = Query(None),
+    batch_id: int | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     _admin: object = Depends(require_admin),
 ) -> dict:
-    """候选列表（默认 pending），支持 Q103 的题库/kind/风险筛选与分页。"""
+    """候选列表（默认 pending），支持 Q103 的题库/批次/kind/风险筛选与分页。"""
 
     try:
         return ai_review.list_proposals(
             db, run_id=run_id, status=status, question_id=question_id,
-            bank_id=bank_id, kind=kind, risk_flag=risk_flag,
+            bank_id=bank_id, kind=kind, risk_flag=risk_flag, batch_id=batch_id,
             limit=limit, offset=offset,
         )
     except ToolInputError as exc:

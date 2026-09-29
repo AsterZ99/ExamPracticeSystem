@@ -341,6 +341,271 @@ class AiReviewLiveTests(unittest.TestCase):
                         "最终题干必须是被接受会话的内容（无覆盖丢失）",
                     )
 
+    def test_same_item_concurrent_decisions_keep_first_terminal_state_on_postgres(
+        self,
+    ) -> None:
+        """Q104 真库：同一候选的并发决策——锁后 populate_existing 强制
+        刷新，第二请求必须 PROPOSAL_ALREADY_REVIEWED，首次终态不可被
+        覆写为 conflict（审计复现：第二会话带旧 pending 把已接受候选
+        改写为 conflict，同时返回值也可能读到并发终态）。
+
+        三形态：accept/accept、accept/reject、单项后批量；外加一轮真
+        双线程 barrier 竞速（不再先预读，靠锁序保证恰好一个成功）。"""
+
+        import threading
+
+        for round_no, (first_decision, second_decision) in enumerate(
+            (("accept", "accept"), ("accept", "reject"))
+        ):
+            with self.subTest(round=round_no, decisions=(first_decision, second_decision)):
+                self._clean()
+                with Session(self.engine) as db:
+                    token_id = self._seed(db)
+                    run_id = int(
+                        ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+                    )
+                    item = self._submit(
+                        db, token_id, run_id, question_id=QUESTION_A,
+                        key=f"q104-{round_no}",
+                    )
+                    item_id = int(item.id)
+                    run_id_val = run_id
+                # 会话 B 预读：旧 pending 进入 identity map —— 正是 Q104
+                # 缺陷的输入状态（锁前的普通读取）。
+                session_b = Session(self.engine)
+                self.assertEqual(
+                    session_b.get(AiProposalItem, item_id).status, "pending"
+                )
+                try:
+                    with Session(self.engine) as session_a:
+                        outcome_a = ai_review.decide_proposal(
+                            session_a, item_id=item_id, admin_user_id=ADMIN_ID,
+                            decision=first_decision,
+                        )
+                    self.assertTrue(outcome_a.ok)
+                    self.assertEqual(outcome_a.status, first_decision and (
+                        "accepted" if first_decision == "accept" else "rejected"
+                    ))
+                    # 会话 B 带旧快照决策：锁后刷新必须看到已决状态。
+                    with self.assertRaises(ToolInputError) as ctx:
+                        ai_review.decide_proposal(
+                            session_b, item_id=item_id, admin_user_id=ADMIN_ID,
+                            decision=second_decision,
+                        )
+                    self.assertEqual(ctx.exception.code, "PROPOSAL_ALREADY_REVIEWED")
+                finally:
+                    session_b.close()
+                with Session(self.engine) as check:
+                    self.assertEqual(
+                        check.get(AiProposalItem, item_id).status,
+                        "accepted" if first_decision == "accept" else "rejected",
+                        "首次终态不可被第二请求改写（覆写为 conflict 即 Q104）",
+                    )
+
+        # 双线程 barrier 竞速：两者都 accept —— 恰好一个成功，另一个
+        # ALREADY_REVIEWED，最终 accepted（无论谁先拿到题目行锁）。
+        self._clean()
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
+            item = self._submit(db, token_id, run_id, question_id=QUESTION_A, key="q104-race")
+            item_id = int(item.id)
+        barrier = threading.Barrier(2)
+        results: dict[str, object] = {}
+
+        def make_worker(name: str) -> None:
+            def run() -> None:
+                with Session(self.engine) as session:
+                    barrier.wait()
+                    try:
+                        results[name] = ai_review.decide_proposal(
+                            session, item_id=item_id, admin_user_id=ADMIN_ID,
+                            decision="accept",
+                        )
+                    except ToolInputError as exc:
+                        results[name] = exc
+            return run
+
+        threads = [threading.Thread(target=make_worker("a")),
+                   threading.Thread(target=make_worker("b"))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertFalse(any(t.is_alive() for t in threads), "不得卡死")
+        ok_names = [n for n, o in results.items() if getattr(o, "ok", False)]
+        refused = [n for n, o in results.items() if isinstance(o, ToolInputError)]
+        self.assertEqual(len(ok_names), 1, f"恰好一个接受，实际 {results}")
+        self.assertEqual(len(refused), 1)
+        self.assertEqual(
+            getattr(results[refused[0]], "code"), "PROPOSAL_ALREADY_REVIEWED"
+        )
+        with Session(self.engine) as check:
+            self.assertEqual(check.get(AiProposalItem, item_id).status, "accepted")
+
+        # 批量顺序：第二请求走 batch_decide —— 失败折算且不改写终态。
+        self._clean()
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
+            item = self._submit(db, token_id, run_id, question_id=QUESTION_A, key="q104-batch")
+            item_id = int(item.id)
+            run_id_val = run_id
+        session_b = Session(self.engine)
+        try:
+            session_b.get(AiProposalItem, item_id)  # 旧 pending 进 identity map
+            with Session(self.engine) as session_a:
+                self.assertTrue(
+                    ai_review.decide_proposal(
+                        session_a, item_id=item_id, admin_user_id=ADMIN_ID,
+                        decision="accept",
+                    ).ok
+                )
+            result = ai_review.batch_decide(
+                session_b, run_id=run_id_val, item_ids=[item_id],
+                admin_user_id=ADMIN_ID, decision="accept",
+            )
+            self.assertEqual(result["accepted_count"], 0)
+            self.assertEqual(result["results"][0]["code"], "PROPOSAL_ALREADY_REVIEWED")
+        finally:
+            session_b.close()
+        with Session(self.engine) as check:
+            self.assertEqual(
+                check.get(AiProposalItem, item_id).status, "accepted",
+                "批量第二请求不得把已接受候选改写",
+            )
+
+    def test_citation_chunk_change_window_closed_on_postgres(self) -> None:
+        """Q105 真库：引用 chunk 的变更与审批交错（两种获锁顺序）。
+
+        先审后改：审批持 chunk 行锁先提交，成功且正式引用是接受时快照，
+        变更随后生效（不被永久阻塞）；先改后审：锁后哈希/版本比对失败，
+        CITATION_STALE 且零写入。覆盖原地改正文（哈希变，迁移 042）与
+        重挂版本两个变体。"""
+
+        import threading
+        import time
+
+        from app.models.source_document import SourceDocumentVersion
+        from app.models.source_chunk import SourceChunk as ChunkModel
+
+        variants = ("content", "version")
+        for variant in variants:
+            for order in ("review_first", "change_first"):
+                with self.subTest(variant=variant, order=order):
+                    self._clean()
+                    with Session(self.engine) as db:
+                        token_id = self._seed(db)
+                        if variant == "version":
+                            # 重挂目标版本必须真实存在（FK）。
+                            db.add(
+                                SourceDocumentVersion(
+                                    id=VERSION_ID + 1, document_id=DOC_ID,
+                                    version_number=2, original_filename="v2.pdf",
+                                    storage_key="kv2", sha256="hv2",
+                                    mime_type="application/pdf", byte_size=1,
+                                    status="ready",
+                                )
+                            )
+                            db.commit()
+                        run_id = int(
+                            ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+                        )
+                        item = self._submit(
+                            db, token_id, run_id, question_id=QUESTION_A,
+                            key=f"q105-{variant}-{order}",
+                        )
+                        item_id = int(item.id)
+
+                    if order == "change_first":
+                        # 变更先提交（顺序执行，构造性确定）；审批随后在
+                        # chunk 行锁内读到已变更状态 → CITATION_STALE。
+                        with Session(self.engine) as session:
+                            chunk = session.get(ChunkModel, CHUNK_ID)
+                            if variant == "content":
+                                chunk.content = "重建后完全不同的新原文。"
+                                chunk.content_hash = "rewritten-hash"
+                            else:
+                                chunk.source_version_id = VERSION_ID + 1
+                            session.commit()
+                        with Session(self.engine) as session:
+                            with self.assertRaises(ToolInputError) as ctx:
+                                ai_review.decide_proposal(
+                                    session, item_id=item_id, admin_user_id=ADMIN_ID,
+                                    decision="accept",
+                                )
+                            self.assertEqual(ctx.exception.code, "CITATION_STALE")
+                    else:
+                        # 先审后改：审批线程先拿题目/绑定/chunk 行锁，变更
+                        # 事务被行锁阻塞到审批提交之后才生效 —— 「校验通过
+                        # 到提交」之间的窗口被锁关闭，正式引用是接受时快照。
+                        started = threading.Event()
+
+                        def reviewer() -> None:
+                            with Session(self.engine) as session:
+                                started.set()
+                                ai_review.decide_proposal(
+                                    session, item_id=item_id, admin_user_id=ADMIN_ID,
+                                    decision="accept",
+                                )
+
+                        t_review = threading.Thread(target=reviewer, daemon=True)
+                        t_review.start()
+                        self.assertTrue(started.wait(10))
+                        time.sleep(0.15)  # 给审批时间拿齐行锁（毫秒级路径）
+                        with Session(self.engine) as session:
+                            chunk = session.get(ChunkModel, CHUNK_ID)
+                            if variant == "content":
+                                chunk.content = "重建后完全不同的新原文。"
+                                chunk.content_hash = "rewritten-hash"
+                            else:
+                                chunk.source_version_id = VERSION_ID + 1
+                            session.commit()
+                        t_review.join(30)
+                        self.assertFalse(t_review.is_alive(), "审批不得卡死")
+
+                    with Session(self.engine) as check:
+                        final_item = check.get(AiProposalItem, item_id)
+                        final_chunk = check.get(ChunkModel, CHUNK_ID)
+                        citation_rows = (
+                            check.query(QuestionSourceCitation)
+                            .filter_by(question_id=QUESTION_A).all()
+                        )
+                        if order == "change_first":
+                            # 变更已提交 → 审批必须拒绝且零写入。
+                            self.assertEqual(final_item.status, "pending")
+                            self.assertEqual(citation_rows, [])
+                            self.assertEqual(
+                                check.get(Question, QUESTION_A).content,
+                                f"题 {QUESTION_A}：牛顿第二定律的公式是什么？",
+                                "载荷未应用，题目保持原状",
+                            )
+                            if variant == "content":
+                                self.assertEqual(final_chunk.content_hash, "rewritten-hash")
+                            else:
+                                self.assertEqual(
+                                    final_chunk.source_version_id, VERSION_ID + 1
+                                )
+                        else:
+                            # 审批先拿锁：成功且引用是接受时快照；变更随后生效。
+                            self.assertEqual(final_item.status, "accepted")
+                            self.assertEqual(len(citation_rows), 1)
+                            self.assertEqual(
+                                citation_rows[0].source_version_id, VERSION_ID,
+                                "正式引用记录接受时的版本快照",
+                            )
+                            if variant == "content":
+                                self.assertEqual(final_chunk.content_hash, "rewritten-hash",
+                                                 "变更在审批提交后正常生效")
+                            else:
+                                self.assertEqual(
+                                    final_chunk.source_version_id, VERSION_ID + 1
+                                )
+
     def test_accept_refuses_when_source_unbound_on_postgres(self) -> None:
         """Q99 真库：提交候选后资料被禁用，接受必须 CITATION_STALE 且零残留；
         绑定恢复后同一候选可正常接受（解绑/恢复交错两半都覆盖）。"""

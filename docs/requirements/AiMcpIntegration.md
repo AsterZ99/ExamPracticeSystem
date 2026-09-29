@@ -613,8 +613,10 @@ OpenAI 官方 MCP 文档建议限制可用工具、为敏感操作保留审批�
 - `GET /api/v1/mcp-tokens`、`DELETE /api/v1/mcp-tokens/{id}`：查看和撤销。
   **（P3 已实现；DELETE 是撤销留痕，不物理删除）**
 - `GET /api/v1/ai-review/runs`：审计运行列表（含 pending 计数排序）。**（P5 已实现）**
-- `GET /api/v1/ai-review/proposals`：候选列表（run/status/question + Q103 的 bank/kind/风险筛选，
-  limit/offset 服务端分页，风险过滤按 JSON cast 文本匹配）。**（P5 已补 run/bank/kind/风险筛选与分页；batch 筛选仍缺，Q103 部分关闭）**
+- `GET /api/v1/ai-review/batches?run_id=`：run 内批次列表（item_count/pending_count，
+  页面批次筛选下拉数据源）。**（Q103 残余整改新增）**
+- `GET /api/v1/ai-review/proposals`：候选列表（run/status/question + Q103 的 bank/batch/kind/风险筛选，
+  limit/offset 服务端分页，风险过滤按 JSON cast 文本匹配）。**（P5 已补 run/bank/batch/kind/风险筛选与分页；候选视图带 `batch_id`）**
 - `GET /api/v1/ai-review/proposals/{id}`：候选详情（当前值 vs 拟改为 diff、`question_current` 与当前 base hash）。**（P5 已实现）**
 - `GET /api/v1/ai-review/citations?question_id=`：题目**正式引用**受控读取（chunk locator/预览），
   区别于候选的暂存引用。**（Q102 整改新增）**
@@ -622,7 +624,8 @@ OpenAI 官方 MCP 文档建议限制可用工具、为敏感操作保留审批�
   编辑后接受带 `edited_after`，驳回带 `review_comment`）。**（P5 已实现；与原计划的 accept/reject
   两端点合并为一个 decision 端点，语义由 `decision` 字段承载）**
 - `POST /api/v1/ai-review/runs/{run_id}/batch-decision`：批量决策（逐项结果数组，部分成功）。
-  **（P5 已实现；原计划的 `batches/{id}/items` 分页未单列 —— 候选列表已带 run 筛选，batch 筛选仍缺（Q103））**
+  **（P5 已实现；重复 item ID 入口拒绝 → `DUPLICATE_ITEM_IDS` 422（Q106）；原计划的
+  `batches/{id}/items` 分页未单列 —— 候选列表已带 run/batch 筛选）**
 - 冲突语义（AC-AI-30）：单项决策遇到 `QUESTION_CHANGED` / `CITATION_STALE`（Q99 引用失效）返回 **409**
   且不覆盖当前题目内容、不写正式引用；`NOT_FOUND` → 404；其余输入错误 → 422。
   **（P5 已实现；`CITATION_STALE` 为 Q99 整改新增）**
@@ -656,16 +659,20 @@ ZIP 炸弹、非受支持类型、损坏文件、PDF 页数超限都在**上传�
 > **2026-09-29 第十三轮独立审计**：Q98/Q99 上一轮指定复现场景关闭，Q100～Q102 已测路径通过；新增 Q104～Q106，Q103 的批次与页面题库筛选仍缺。P5 整体不签收，见 [第十三轮审计报告](AiFoundationThirteenthAuditReport.md)。
 > **2026-09-29 第十三轮整改**：Q98～Q103 已全部落地（行锁固定锁序、引用有效性前置复核、批量 run 归属、数组编辑、正式引用读取、筛选分页），SQLite 22 项 + 真库 9 项 + Vitest 94 项全绿（台账 §3.41）；验收判定权在审计方。
 
-- 接受前重新加载并锁定题目，比较 base hash。**（Q98 已于第十三轮整改落地：题目行
-  `SELECT … FOR UPDATE` 固定锁序 → 锁内 `with_for_update` 重读候选 → 状态/run 归属/哈希
-  全部在锁内判定；批量按题目 ID 排序处理保证加锁全序。真库双会话双顺序屏障用例证明
-  并发下恰好一个 accepted、另一个 `QUESTION_CHANGED`，无覆盖丢失）**
+- 接受前重新加载并锁定题目，比较 base hash。**（Q98/Q104 已落地：题目行
+  `SELECT … FOR UPDATE` 固定锁序 → 锁内 `populate_existing=True` + `with_for_update`
+  **强制刷新**候选（Q104：identity map 旧 pending 不刷新会把已接受候选覆写为 conflict）→
+  状态/run 归属/哈希全部在锁内判定；返回值 status 在 commit 前捕获。真库用例：不同候选
+  双会话双顺序屏障 + 同一候选 accept/accept、accept/reject、单项/批量四形态，首次终态
+  均不可被第二请求改写）**
 - 重新执行现有 QuestionCreate/答案完整性校验。**（P5 已实现：编辑后载荷复用 after 白名单 +
   嵌套结构校验 + 确定性规则复检，新引入问题拒绝写入）**
-- 校验所有 citation 仍属于 proposal 的运行快照且资料未被禁用。**（Q99 已于第十三轮整改落地：
-  `_ensure_citations_current()` 在改题前逐条复核快照归属、chunk 版本归属与题库绑定启用
-  （绑定行 `FOR UPDATE`），失败抛 `CITATION_STALE`（409）且零部分写入；真库覆盖
-  禁用/解绑/重挂/恢复四态。`_copy_citations` 只剩复制与去重）**
+- 校验所有 citation 仍属于 proposal 的运行快照且资料未被禁用。**（Q99/Q105 已落地：
+  `_ensure_citations_current()` 在改题前，按 chunk ID 稳定排序逐一 `FOR UPDATE` 锁住引用
+  chunk 行，锁内校验快照归属、版本归属、提交时正文哈希（迁移 `042` 的
+  `chunk_content_hash`，041 旧行 NULL 跳过正文比对）与题库绑定启用（绑定行 `FOR UPDATE`），
+  锁持有至审批提交——校验到提交的窗口关闭。失败抛 `CITATION_STALE`（409）且零部分写入；
+  真库覆盖禁用/解绑/重挂/恢复四态与先改后审/先审后改双顺序。`_copy_citations` 只剩复制与去重）**
 - 更新 Question、保存 question citations、更新 proposal 状态并写审计记录，处于同一事务。
   **（P5 已实现）**
 - 每个 item 独立事务；批量操作允许部分成功，冲突项保持待处理或标记 conflict。
@@ -1051,6 +1058,16 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 ## 20. 变更记录
 
 ### 2026-09-29
+
+- **第十四轮整改（Q104～Q106 + Q103 残余，判定权在审计方）**：Q104——锁后候选
+  `populate_existing=True` 强制刷新 + 返回值 status 在 commit 前捕获，同 item
+  accept/accept、accept/reject、单项/批量四形态真库用例（首次终态不可被改写）；
+  Q105——**迁移 `041`→`042`**（`ai_proposal_citations.chunk_content_hash` 提交时哈希快照），
+  `_ensure_citations_current` 按 ID 排序锁 chunk 行 + 锁内哈希比对，先改后审/先审后改
+  双顺序真库用例；Q106——重复 item ID 入口拒绝（`DUPLICATE_ITEM_IDS` 422），缓存失效
+  由真实成功数触发；Q103——`batch_id` 筛选（API + `GET /ai-review/batches`）、页面批次
+  下拉与题库筛选。第十五轮门禁全绿：pytest 693/119/185、注入 789/23/230、
+  unittest OK(117)、DRILL head 042、harness 22 项、Vitest 94。
 
 - **第十三轮整改独立审计（`a0708ea`）**：专用隔离库全量 782 passed / 23 skipped，前端 94 passed，Ruff/compileall/vue-tsc 通过。Q98/Q99 原指定场景与 Q100～Q102 已测路径有改善；真库另复现 Q104（同候选双管理员把 accepted 覆写为 conflict）、Q105（chunk 在引用校验后改变仍写旧正式引用），SQLite 复现 Q106（重复 item ID 导致已成功写入被报为全失败且跳过缓存失效）。Q103 批次/页面题库筛选仍缺，P5 整体不签收。见 [第十三轮审计报告](AiFoundationThirteenthAuditReport.md)。
 

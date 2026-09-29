@@ -35,6 +35,7 @@
 > - 2026-09-29 **P5 独立验收（§3.40）**：全量 769 passed / 23 skipped、容量 2/2、HTTP 恢复 6/6；独立复现 Q98～Q100 并确认 Q101～Q103，**P5 整体不签收**。AC-AI-14/36 仅已测合成基线/预设客户端路径通过，真实模型/外部 Agent 证据待补。
 > - 2026-09-29 **第十三轮整改（§3.41）**：Q98 审批行锁（题目 `FOR UPDATE` 固定锁序 + 锁内重算哈希，批量按题目 ID 排序处理）、Q99 引用有效性前置复核（快照归属 + 版本归属 + 绑定启用，改题前零部分写入，解绑/重挂/恢复四态真库用例）、Q100 批量 run 归属校验、Q101 前端数组编辑、Q102 正式引用受控读取 + 展示、Q103 服务端筛选与双分页。无新迁移（head 保持 `041`）。完整判定待审计复核。
 > - 2026-09-29 **第十三轮整改独立审计（§3.42）**：原 Q98/Q99 的指定场景已修、Q100～Q102 通过；新增 Q104（同 item 并发终态覆写）、Q105（引用校验后 chunk 变更）、Q106（重复批量 ID 漏报成功并跳过缓存失效），Q103 批次/题库筛选仍缺。P5 整体不签收。
+> - 2026-09-29 **第十四轮整改（§3.43）**：Q104——锁后候选改 `populate_existing=True` 强制刷新 + 返回值 status 在 commit 前捕获，同 item accept/accept、accept/reject、单项/批量四形态真库用例；Q105——**迁移 `042`**（暂存引用记录提交时 chunk_content_hash），`_ensure_citations_current` 按 ID 排序锁 chunk 行 + 锁内哈希比对，先改后审/先审后改双顺序真库用例；Q106——入口拒绝重复 item ID（`DUPLICATE_ITEM_IDS`），纯重复/混合/合法批次 + 缓存 spy 用例；Q103——batch_id 筛选（API + `GET /ai-review/batches` 端点）与页面批次下拉、题库筛选。完整判定待审计复核。
 > - 最后更新：2026-09-29
 
 ---
@@ -1057,6 +1058,17 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 
 额外交错复现 Q104：同一 item 的第二管理员在等题目锁前载入旧 pending，锁后 `db.get(..., with_for_update=True)` 未刷新已有对象，首个接受提交后第二个把 item 改为 conflict；Q105：引用检查后 chunk 正文原地更新或改属其他版本，审批仍成功并复制旧引用；Q106：批量重复 item ID 的返回为 0 成功/2 失败，但数据库已接受且缓存失效被跳过。Q103 的批次筛选与页面题库筛选仍缺。**P5 整体不签收**；既有 AC-AI-14/36 外部证据边界不变。
 
+### 3.43 第十四轮整改：Q104～Q106 + Q103 残余（2026-09-29）
+
+按审计 §4 顺序落地，**迁移 `041`→`042`**（`ai_proposal_citations.chunk_content_hash`，nullable——041 旧行跳过正文比对）：
+
+- **Q104（P1）**：锁后候选读取改 `select(...).execution_options(populate_existing=True).with_for_update()` 强制刷新；返回值 `status` 在 commit 前捕获（commit expire 后重读会与并发终态竞跑——审计观察到的 `ok=True,status='conflict'`）。真库四形态：预读旧 pending 后 accept/accept、accept/reject（B 均得 `PROPOSAL_ALREADY_REVIEWED`，终态保持）、双线程 barrier 竞速（恰好一个成功）、单项后批量（折算失败不改写）。
+- **Q105（P1）**：`_ensure_citations_current` 按 chunk ID 稳定排序逐一 `FOR UPDATE` 锁行后再校验；新增提交时哈希比对（版本没变但正文被 `store_chunks` 原地改写也能发现）；锁持有至提交。真库：先改后审（正文/重挂两变体 → `CITATION_STALE` 零写入）、先审后改（持锁提交成功，引用为接受时快照，变更随后生效）。
+- **Q106（P1）**：入口拒绝重复 item ID（按整数归一化判重，`DUPLICATE_ITEM_IDS`→422），纯重复/混合整批拒绝；合法批次缓存失效由真实成功数触发（spy 断言）。
+- **Q103 残余**：服务/API 增加 `batch_id` 筛选；新增 `GET /ai-review/batches?run_id=`（含 item_count/pending_count）；候选视图补 `batch_id`；页面批次下拉、题库 ID 筛选（跨 run 模式下批量按钮禁用）与表格批次列。
+
+定向回归：`test_ai_review.py` 27 passed（+3：存哈希/改哈希拒绝/旧行放行）、`test_ai_review_live.py` 9 passed + 8 subtests、Vitest 94、vue-tsc rc 0。第十五轮门禁全绿（归档 `2026-09-29-ai-fifteenth/`）：pytest 默认 693/119/185、注入 789/23/230、unittest OK(117)、DRILL head 042 PASSED、迁移车道 4、fullchain rc 0、harness 22 项。完整判定待审计复核。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -1075,10 +1087,10 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 | AC-AI-12 | Embedding 不可用时 keyword 可用并返回 `degraded=true` | **测试绿**：hybrid 降级带原因码；semantic 明确抛错、不静默变 keyword（不对称性已文档化并断言）；生产开关仍 `false` |
 | AC-AI-13 | 更换 profile 可重建并原子切换，旧索引在验收前保留 | **测试绿（含真库）**：`activate_profile` 先清后设 + 部分唯一索引兜底；切换后旧 profile 的向量行实测仍在（SQLite 与真库双车道断言）。**Q57 增加启用闸门**：目标 profile 必须对每个可检索版本的**全部**当前 chunk 都有向量且 `text_hash` 与当前模板一致，否则 `EMBEDDING_PROFILE_INCOMPLETE` 拒绝启用 —— §5.5 的「重建 → 验收 → 切换」顺序由此被机制强制（§3.16） |
 | AC-AI-14 | 10,000 资料 / ≥100,000 chunks 上数据库检索 P95 < 500ms 并记录端到端延迟 | **合成隔离库阈值通过，完整判定暂缓（§3.40）**：独立 10,000 资料/100,000 chunks、semantic P95 14.028ms；stub 模型延迟仅下界，真实模型端到端口径待测。 |
-| AC-AI-29 | 管理员可接受、编辑后接受、驳回，并看到字段 diff 和原文定位 | **部分通过（§3.42）**：单项审核、数组编辑及正式引用管理读取的代码路径通过；Q103 批次/题库筛选仍缺，浏览器完整交互未复跑。 |
-| AC-AI-30 | 题目在 Agent 读取后被修改，审批返回 409 且不覆盖当前内容 | **不通过（Q104，§3.42）**：Q98 不同候选并发路径已修；同一候选并发仍可把 accepted 覆写为 conflict。 |
-| AC-AI-31 | 批量接受逐项事务处理，失败项不回滚其他成功项 | **部分通过（Q106，§3.42）**：SAVEPOINT 与跨 run 拒绝通过；重复 item ID 可使成功写入报告为全失败。 |
-| AC-AI-32 | 接受后正式题目和结构化 citation 同事务一致，缓存及时失效 | **不通过完整签收（Q105/Q106，§3.42）**：事先解绑拒绝与正式引用读取通过；校验后 chunk 改变仍可写旧引用，重复 ID 可跳过缓存失效。 |
+| AC-AI-29 | 管理员可接受、编辑后接受、驳回，并看到字段 diff 和原文定位 | **整改已落地待复核（§3.43）**：Q103 批次/题库筛选补齐（batch_id 参数 + batches 端点 + 页面控件）；浏览器完整交互未复跑。 |
+| AC-AI-30 | 题目在 Agent 读取后被修改，审批返回 409 且不覆盖当前内容 | **整改已落地待复核（§3.43）**：Q104——锁后 `populate_existing` 强制刷新 + status 提交前捕获；同 item 四形态真库用例证明首次终态不可被改写。 |
+| AC-AI-31 | 批量接受逐项事务处理，失败项不回滚其他成功项 | **整改已落地待复核（§3.43）**：Q106——重复 item ID 入口拒绝（`DUPLICATE_ITEM_IDS`），报告与库内状态一致，缓存失效由真实成功数触发。 |
+| AC-AI-32 | 接受后正式题目和结构化 citation 同事务一致，缓存及时失效 | **整改已落地待复核（§3.43）**：Q105——chunk 行锁（按 ID 排序）+ 提交时内容哈希比对（迁移 042），校验到提交的窗口关闭；双顺序真库用例。 |
 | AC-AI-33 | 未来练习读取新题目内容，既有考试会话和历史成绩快照保持不变 | **代码路径通过，完整场景待验（§3.40）**：接受只改当前题目，既有 Attempt 快照用例通过；实际考试会话与未来练习端到端未独立跑。 |
 | AC-AI-36 | Agent 中断后可从 audit status 和 cursor 继续，不重复提交候选 | **预设 HTTP 客户端恢复 6/6 通过，真实 Agent 判定暂缓（§3.40）**：两处真实丢响应与幂等续跑复现；尚无 Codex/OpenCode 本体中断续跑证据。 |
 | AC-AI-15 | 无令牌、错误 scope、过期或撤销令牌访问 MCP 均被拒绝 | **测试绿（SQLite + 真库双车道；Q62 收口后）**：四种 reason（`MALFORMED`/`UNKNOWN`/`REVOKED`/`EXPIRED`）+ `SCOPE_NOT_ALLOWED`；闸门 503；审计记 `denied`。**Q62 收口**：鉴权提前到**一切协议分类之前** —— 无令牌的 `notifications/initialized`、非法 JSON、非法 JSON-RPC 现在都是 401 + 匿名 `denied` 审计，不再存在拿到 202/400 的旁路。**Q68 收紧匿名审计内容**：未认证路径的审计 `tool` 只可能是白名单协议方法名或 `(unparsed)`，匿名调用者不再有往审计表写自选内容的通道 |

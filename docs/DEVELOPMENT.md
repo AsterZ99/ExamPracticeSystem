@@ -5,6 +5,36 @@
 
 ---
 
+## 2026-09-29 第十四轮审计整改：Q104～Q106 + Q103 残余（迁移 041→042）
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[AiFoundationThirteenthAuditReport.md](./requirements/AiFoundationThirteenthAuditReport.md)。
+
+- **Q104（P1）同候选并发终态覆写**：锁后候选读取改
+  `select(...).execution_options(populate_existing=True).with_for_update()`——锁前普通
+  `db.get` 已把旧 pending 放进 identity map，不强制刷新的话第二会话会把已接受候选覆写为
+  conflict。⚠️ 次生坑：`db.commit()` 默认 expire 属性，之后读 `item.status` 会重新 SELECT、
+  与并发终态竞跑（审计观察到 `ok=True,status='conflict'`）——返回值 status 改在 commit **前**
+  捕获。真库四形态：预读旧 pending 后 accept/accept、accept/reject、双线程 barrier 竞速、
+  单项后批量。
+- **Q105（P1）引用校验与提交间的 chunk 变更窗口**：**迁移 042**——
+  `ai_proposal_citations.chunk_content_hash`（String(64) nullable），提交时记录 chunk 正文
+  哈希；`_ensure_citations_current` 按 chunk ID 稳定排序逐一 `FOR UPDATE` 锁行后再校验
+  （版本归属 + 快照 + 新增哈希比对 + 绑定行锁），锁持有至审批提交——`store_chunks` 原地
+  改正文/重挂版本的窗口被锁+哈希双保险关闭。041 旧行为 NULL 跳过正文比对。真库用例：
+  先改后审（正文/重挂 → `CITATION_STALE` 零写入）、先审后改（持锁提交成功，引用为接受时
+  快照，变更随后生效）。
+- **Q106（P1）批量重复 ID**：入口按整数归一化判重，重复抛 `DUPLICATE_ITEM_IDS`（422）；
+  否则 results_by_id 归并会让第二轮的 ALREADY_REVIEWED 覆盖第一轮成功结果 → 报告全失败
+  而库内已写入、缓存不失效。SQLite：纯重复/混合整批拒绝 + 合法批次缓存 spy 断言。
+- **Q103 残余**：`batch_id` 筛选（服务层 + REST）、`GET /ai-review/batches?run_id=`、
+  候选视图补 `batch_id`；页面批次下拉、题库 ID 筛选（跨 run 模式批量按钮禁用）与批次列。
+- 第十五轮门禁全绿（归档 `2026-09-29-ai-fifteenth/`）：pytest 默认 693/119/185、注入
+  789/23/230、unittest OK(117)、DRILL head 042、迁移车道 4、fullchain rc0、harness 22 项、
+  vue-tsc rc0、Vitest 94。
+
+---
+
 ## 2026-09-29 第十三轮审计整改：Q98～Q103（无新迁移，head 保持 041）
 
 > 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。完整判定权在审计方。

@@ -1332,11 +1332,17 @@ def submit_proposals(
             continue
         nested.commit()
         for citation in item.citations:
+            chunk_row = db.get(SourceChunk, int(citation["chunk_id"]))
             db.add(
                 AiProposalCitation(
                     item_id=row.id,
                     chunk_id=citation["chunk_id"],
                     source_version_id=_chunk_version(db, citation["chunk_id"]),
+                    # Q105：记录提交时正文哈希，决策时在 chunk 行锁内比对——
+                    # 重建原地改写正文（版本不变）也能被发现。
+                    chunk_content_hash=(
+                        chunk_row.content_hash if chunk_row is not None else None
+                    ),
                     ordinal=citation["ordinal"],
                     excerpt=citation["excerpt"],
                 )

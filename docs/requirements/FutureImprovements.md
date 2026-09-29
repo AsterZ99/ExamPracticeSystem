@@ -315,6 +315,8 @@
 
 **审计复核（2026-09-29）**：第十三轮整改的指定用例已落地，但 [独立审计报告](AiFoundationThirteenthAuditReport.md) 真库复现 Q104/Q105，SQLite 复现 Q106；Q103 的批次和页面题库筛选仍缺。Q98/Q99 原复现场景代码侧关闭，AC-AI-30～32 与 P5 整体仍不签收。全量 782 passed / 23 skipped、前端 94 passed 不能覆盖这些边界。
 
+**整改（2026-09-29 施工方）**：Q103 残余补齐——API/服务层增加 `batch_id` 等值筛选、`GET /ai-review/batches?run_id=` 批次列表端点（含 item_count/pending_count，作下拉数据源）、候选视图补 `batch_id` 字段；页面加批次下拉、题库 ID 输入（填了跨 run 按题库查，批量按钮在此模式禁用——批量地址的 run 语义只在单 run 视图下成立）与表格批次列。§11.1 的「候选列表已带 run/batch 筛选」自此与代码一致。
+
 ### Q104: 同一候选并发审批可把 accepted 终态覆盖为 conflict（P1）
 
 **现象**：专用 PostgreSQL 双会话交错：首会话接受并提交题目修改，第二会话随后报 QUESTION_CHANGED，候选最终为 conflict；首会话的成功结果甚至可能读取到 conflict 状态。
@@ -322,6 +324,8 @@
 **诊断**：decide_proposal() 在题目锁之前把 item 的 pending 状态载入 Session；锁后 db.get(item, with_for_update=True) 没有强制刷新 identity map 已载对象。现有 Q98 用例只竞争不同 item。
 
 **建议方案**：锁后强制刷新候选状态再判定；用确定性双连接屏障覆盖同 item 的接受/接受、接受/驳回和单项/批量双顺序，断言首次终态不被覆盖。
+
+**整改（2026-09-29 施工方）**：锁后候选读取改为 `select(...).execution_options(populate_existing=True).with_for_update()` 强制刷新 identity map 中的旧对象；返回值 `status` 改在 commit **前**捕获（commit 默认 expire，之后重读会与并发终态竞跑）。真库用例四形态：会话 B 预读旧 pending 后（缺陷输入状态），accept/accept、accept/reject 两轮（B 均得 `PROPOSAL_ALREADY_REVIEWED`，终态保持 accepted/rejected 不被改写）、双线程 barrier 竞速（恰好一个成功）、单项后批量（批量折算失败且不改写）。
 
 ### Q105: 引用校验后至审批提交前 chunk 可变化（P1）
 
@@ -331,6 +335,13 @@
 
 **建议方案**：按 ID 稳定顺序锁定引用 chunk，在锁内核对版本与内容快照；与绑定锁共同持有至审批提交，补重抽取、重挂版本及解绑双顺序用例。
 
+**整改（2026-09-29 施工方，迁移 `041`→`042`）**：① 迁移 042 给 `ai_proposal_citations` 增加
+`chunk_content_hash`（提交时记录 chunk 当时正文哈希；041 旧行为 NULL，决策侧跳过正文比对）；②
+`_ensure_citations_current()` 按 chunk ID 稳定排序逐一 `FOR UPDATE` 锁行后再校验版本归属/快照/绑定，
+新增哈希比对——版本没变但正文被重建原地改写也能发现；锁持有至审批提交，检查结果即提交时状态。
+真库用例：先改后审（正文改写/重挂版本两变体，均 `CITATION_STALE` 零写入）、先审后改（审批持锁提交成功，
+正式引用为接受时快照，变更随后生效不被永久阻塞）。SQLite 用例：提交存哈希、改哈希拒绝、旧行 NULL 放行。
+
 ### Q106: 批量重复 item ID 使响应漏报成功并跳过缓存失效（P1）
 
 **现象**：批量 item_ids=[id,id] 返回 accepted_count=0、两项 PROPOSAL_ALREADY_REVIEWED，但库内 item 已 accepted，题目/引用已写入；统计缓存失效条件未触发。
@@ -338,6 +349,8 @@
 **诊断**：batch_decide() 的 results_by_id 以 item ID 为键，第二次处理覆盖第一次成功结果，accepted_count 从错误的返回数组计算；API 未禁止重复 ID。
 
 **建议方案**：入口拒绝重复 ID，或按输入位置保留独立结果；缓存失效依据真实成功写入，补重复/混合 ID 与缓存 spy 用例。
+
+**整改（2026-09-29 施工方）**：采用入口拒绝——`batch_decide` 在业务校验前检测重复（按整数归一化），重复抛 `DUPLICATE_ITEM_IDS`（422），纯重复与混合重复/唯一都整批拒绝、不产生任何写入与缓存失效；SQLite 用例覆盖纯重复、混合重复与「合法批次正常接受 + 缓存失效由真实成功数触发」三断言。
 
 ### 2026-09-29 AI P4 第十二轮审计复核
 
