@@ -23,7 +23,12 @@ AC-AI-29～33：
 校验语义与暂存入口**同源**：`after` 白名单/嵌套结构/确定性规则复核
 直接复用 `ai_audit` 的 `_AFTER_FIELD_TYPES` / `_after_structure_issues` /
 `_apply_after` / `rule_issues` —— P4 拒得进的载荷 P5 才接受得出去，
-两端不会漂移。
+两端不会漂移。Q115 起"无引用候选不得改动证据字段（answer/explanation/
+options）"也按同一判定（`_changed_evidence_fields`）在两端复拦，且
+`accept_edited` 按**最终载荷**重新判定 —— 编辑后接受不能绕过证据要求。
+Q116 把题干（`content`）按**潜在事实字段**纳入同一判定：无引用候选只
+允许服务端可机械判定的纯排版变换（宽度折叠 + 去空白/标点后信息字符与
+数字串切分一致），其余题干改写与证据字段同等要求 citation，两处同源。
 """
 
 from __future__ import annotations
@@ -52,6 +57,8 @@ from app.services.ai_audit import (
     _AFTER_FIELD_TYPES,
     _after_structure_issues,
     _apply_after,
+    _changed_evidence_fields,
+    _excerpt_issue,
     base_question_hash,
     rule_issues,
 )
@@ -94,6 +101,9 @@ class ReviewOutcome:
     message: str | None = None
     applied_fields: list[str] | None = None
     citations_copied: int = 0
+    citations_updated: int = 0
+    #: Q111：替换整题引用集合时删除的旧行数（本次接受未使用的历史残留）。
+    citations_removed: int = 0
 
 
 # ---------------------------------------------------------------- 查询
@@ -344,6 +354,12 @@ def _ensure_citations_current(
     的变更属于"引用是接受时快照"的既有语义。
     任一条不满足抛 `CITATION_STALE`。本函数必须在改题**之前**调用：
     失败时不留下任何部分写入（载荷没有碰正式题、引用没有复制）。
+
+    Q107：`chunk_content_hash` 为 NULL 的是迁移 041 时期的旧候选 —— 无法
+    证明证据未被原地改写，一律抛 `CITATION_HASH_MISSING` 拒绝接受且不
+    落终态（保持 pending），走"驳回后重新提交候选"的受控流程；绝不把
+    升级时的当前哈希回填成"提交时哈希"（那会把已变更内容伪装成旧证据）。
+    Q110：摘录真实性在锁内再核一遍（旧候选的摘录早于提交侧防线落库）。
     """
 
     stored = db.execute(
@@ -366,17 +382,32 @@ def _ensure_citations_current(
                 f"引用 chunk {citation.chunk_id} 已不在运行快照内"
                 "（资料被重建或移出快照），本次接受未生效；请对照当前资料重新处置",
             )
-        # Q105（迁移 042）：提交时正文哈希可查且与当前不一致 —— 版本没变
-        # 但原文被重建原地改写，引用所依据的证据已不成立。NULL（041 旧行）
-        # 跳过正文比对。
-        if (
-            citation.chunk_content_hash is not None
-            and chunk.content_hash != citation.chunk_content_hash
-        ):
+        # Q107：041 旧候选没有提交时正文哈希 —— 不能证明证据未被改写，
+        # 拒绝接受（候选保持 pending），请走驳回/重新提交的受控流程。
+        if citation.chunk_content_hash is None:
+            raise ToolInputError(
+                "CITATION_HASH_MISSING",
+                f"引用 chunk {citation.chunk_id} 是迁移前的旧候选"
+                "（缺少提交时正文哈希），无法核实证据是否仍然有效；"
+                "本次接受未生效，请驳回该候选并对照当前资料重新提交，"
+                "或由管理员核对原文后新建候选",
+            )
+        # Q105（迁移 042）：提交时正文哈希与当前不一致 —— 版本没变但
+        # 原文被重建原地改写，引用所依据的证据已不成立。
+        if chunk.content_hash != citation.chunk_content_hash:
             raise ToolInputError(
                 "CITATION_STALE",
                 f"引用 chunk {citation.chunk_id} 的正文已被重建改写"
                 "（内容哈希不一致），本次接受未生效；请对照当前资料重新处置",
+            )
+        # Q110：摘录必须在 chunk 正文中逐字可核对 —— 提交侧已拦一道，
+        # 审批侧在锁内对**旧候选**（防线之前落的库）再复核一次。
+        issue = _excerpt_issue(chunk.content, citation.excerpt)
+        if issue is not None:
+            raise ToolInputError(
+                issue["code"],
+                f"引用 chunk {citation.chunk_id} 的{issue['message']}；"
+                "本次接受未生效，请驳回该候选并对照当前资料重新提交",
             )
         if bank_id is not None:
             # BankSourceVersion 是 (bank_id, source_version_id) 复合主键，
@@ -403,12 +434,32 @@ def _copy_citations(
     item: AiProposalItem,
     *,
     question_id: int,
-) -> int:
+) -> tuple[int, int, int]:
     """暂存引用 → 正式引用（同事务；AC-AI-32 的"一致"落点）。
 
     有效性复核在 `_ensure_citations_current`（改题前、同一事务）；
-    本函数只负责复制与去重。`(question_id, chunk_id, ordinal)` 唯一
-    兜底：重复证据的多份候选被先后接受时不堆重复行。
+    本函数只负责落库。返回 `(新增行数, 替换行数, 移除行数)`。
+
+    Q111：正式引用是题目的**当前依据集合**——接受即在同一事务内替换
+    整题引用集合。本次接受用不到的旧行（同题早些时候接受过的其他证据）
+    被删除，否则改用不同 chunk 后新旧依据并列为"当前正式引用"，页面与
+    题目内容不再一致（审计复现：第二次接受 chunk 93152 后 93151 仍在）。
+    历次接受的来源追溯走审计记录（`ai_review` 决策留痕），本表只表达
+    "当前题目由哪些原文块支撑"。
+
+    Q109：同一 `(question_id, chunk_id, ordinal)` 的既有行仍**替换**
+    版本与摘录 —— 再次接受同块证据后必须反映本次摘录。
+
+    Q113：本次候选**不带引用**（格式/结构/语言类允许无 citation）时既
+    不删除也不写入任何行——没有新证据就不是一次"依据替换"，原正式引用
+    继续作为题目的当前依据。否则改一个标点的格式修正会把题目全部来源
+    清空（第十七轮审计复现：removed=1、正式引用 1 → 0 行）。事实类候选
+    在提交时强制携带 citation（`CITATION_REQUIRED_KINDS`），因此其
+    incoming 必非空，仍走上方整组替换。
+
+    Q116：无引用候选能改的题干只剩**纯排版**（信息字符与数字串切分不变），
+    所以"保留原引用集合"与"题干事实未变"是同一件事——空引用早退不再可能
+    把支持旧内容的来源挂到新内容上。
     """
 
     stored = db.execute(
@@ -416,16 +467,28 @@ def _copy_citations(
         .where(AiProposalCitation.item_id == item.id)
         .order_by(AiProposalCitation.ordinal)
     ).scalars().all()
+    if not stored:
+        # Q113：无引用候选 = 未主张任何新依据 → 保留原引用集合（零写入）。
+        return 0, 0, 0
+    #: 本次接受的引用键集合；(chunk_id, ordinal) 即唯一约束的定位键。
+    incoming = {(int(c.chunk_id), int(c.ordinal)) for c in stored}
+    existing_rows = db.execute(
+        select(QuestionSourceCitation).where(
+            QuestionSourceCitation.question_id == question_id
+        )
+    ).scalars().all()
+    by_key = {
+        (int(row.chunk_id), int(row.ordinal)): row for row in existing_rows
+    }
     copied = 0
+    updated = 0
     for citation in stored:
-        exists = db.execute(
-            select(QuestionSourceCitation.chunk_id).where(
-                QuestionSourceCitation.question_id == question_id,
-                QuestionSourceCitation.chunk_id == citation.chunk_id,
-                QuestionSourceCitation.ordinal == citation.ordinal,
-            )
-        ).first()
-        if exists is not None:
+        key = (int(citation.chunk_id), int(citation.ordinal))
+        existing = by_key.get(key)
+        if existing is not None:
+            existing.source_version_id = int(citation.source_version_id)
+            existing.excerpt = citation.excerpt
+            updated += 1
             continue
         db.add(
             QuestionSourceCitation(
@@ -437,7 +500,12 @@ def _copy_citations(
             )
         )
         copied += 1
-    return copied
+    removed = 0
+    for row in existing_rows:
+        if (int(row.chunk_id), int(row.ordinal)) not in incoming:
+            db.delete(row)
+            removed += 1
+    return copied, updated, removed
 
 
 def decide_proposal(
@@ -547,6 +615,8 @@ def decide_proposal(
 
     applied_fields: list[str] = []
     copied = 0
+    updated = 0
+    removed = 0
     if decision == "reject":
         item.status = "rejected"
     else:
@@ -565,6 +635,28 @@ def decide_proposal(
                     "PAYLOAD_REQUIRED", "修改类候选缺少可应用的载荷",
                 )
             _validate_after_payload(after)
+            # Q115/Q116：编辑后的最终载荷重新判定同源证据 —— accept_edited
+            # 不能绕过提交侧的 CITATION_REQUIRED_FOR_EVIDENCE 防线，提交侧
+            # 防线之前落库的旧候选也在这里补拦。无引用候选改动证据字段
+            # （answer/explanation/options 或超出纯排版范围的 content）一律
+            # 拒绝；检查在改题/写引用之前，失败时零部分写入（批量按
+            # SAVEPOINT 记单项失败）。
+            if (
+                db.execute(
+                    select(AiProposalCitation.id)
+                    .where(AiProposalCitation.item_id == item.id)
+                    .limit(1)
+                ).first()
+                is None
+            ):
+                changed = _changed_evidence_fields(question, after)
+                if changed:
+                    return fail(
+                        "CITATION_REQUIRED_FOR_EVIDENCE",
+                        f"载荷修改了证据字段 {changed}，但该候选没有引用支撑"
+                        "新内容；无引用的候选只能做不改变信息内容的纯排版修正"
+                        "或修改 tags。请驳回后携带匹配新内容的 citation 重新提交",
+                    )
             # Q99：引用有效性复核必须在改题**之前** —— 校验失败时零部分
             # 写入（载荷不碰正式题，会话不留脏对象，重复决策不漂移）。
             run = db.get(AiAuditRun, int(item.run_id))
@@ -578,7 +670,11 @@ def decide_proposal(
                 snapshot_version_ids=snapshot_versions,
             )
             applied_fields = _apply_to_question(question, after)
-            copied = _copy_citations(db, item, question_id=int(item.question_id))
+            # Q111/Q113：带引用候选接受即替换整题引用集合（删掉本次未
+            # 使用的旧行）；无引用候选在 _copy_citations 内早退保留原集合。
+            copied, updated, removed = _copy_citations(
+                db, item, question_id=int(item.question_id)
+            )
             item.status = "accepted"
     item.reviewed_by = admin_user_id
     item.review_comment = review_comment
@@ -598,6 +694,8 @@ def decide_proposal(
         ok=True,
         applied_fields=applied_fields,
         citations_copied=copied,
+        citations_updated=updated,
+        citations_removed=removed,
     )
 
 
@@ -775,6 +873,8 @@ def batch_decide(
                 "decision": outcome.decision,
                 "applied_fields": outcome.applied_fields or [],
                 "citations_copied": outcome.citations_copied,
+                "citations_updated": outcome.citations_updated,
+                "citations_removed": outcome.citations_removed,
             }
         else:
             results_by_id[item_id] = {

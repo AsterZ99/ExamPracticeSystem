@@ -342,6 +342,12 @@
 真库用例：先改后审（正文改写/重挂版本两变体，均 `CITATION_STALE` 零写入）、先审后改（审批持锁提交成功，
 正式引用为接受时快照，变更随后生效不被永久阻塞）。SQLite 用例：提交存哈希、改哈希拒绝、旧行 NULL 放行。
 
+**证据补强（2026-09-30 施工方）**：先审后改/先改后审不再用睡眠猜时序——新增 `_wait_for_blocking`
+（AUTOCOMMIT 探测连接轮询 `pg_blocking_pids`）钉住锁等待方向，change_first 分支由变更线程持锁屏障、
+审批发起后观测阻塞，review_first 分支 monkeypatch `_apply_to_question` 在持锁点暂停审批、观测变更会话
+等待；线程异常统一收集并断言为空。⚠️ 首版把被探测 PID 一次性取值，线程未就绪时被误判"未阻塞"——
+改为轮询内实时解析 pid 字典后 4 个子用例（正文/重挂 × 两顺序）全绿。NULL 哈希旧行的旁路同时被 Q107 关闭。
+
 ### Q106: 批量重复 item ID 使响应漏报成功并跳过缓存失效（P1）
 
 **现象**：批量 item_ids=[id,id] 返回 accepted_count=0、两项 PROPOSAL_ALREADY_REVIEWED，但库内 item 已 accepted，题目/引用已写入；统计缓存失效条件未触发。
@@ -351,6 +357,106 @@
 **建议方案**：入口拒绝重复 ID，或按输入位置保留独立结果；缓存失效依据真实成功写入，补重复/混合 ID 与缓存 spy 用例。
 
 **整改（2026-09-29 施工方）**：采用入口拒绝——`batch_decide` 在业务校验前检测重复（按整数归一化），重复抛 `DUPLICATE_ITEM_IDS`（422），纯重复与混合重复/唯一都整批拒绝、不产生任何写入与缓存失效；SQLite 用例覆盖纯重复、混合重复与「合法批次正常接受 + 缓存失效由真实成功数触发」三断言。
+
+### Q107: 迁移 042 前的旧候选可在 chunk 正文变化后接受（P1）
+
+**现象**：专用 PostgreSQL 复现：041 旧引用行 `chunk_content_hash=NULL`；同一 chunk 改写正文及哈希后仍返回 accepted，正式引用写入旧摘录；新候选则返回 `CITATION_STALE`。
+
+**诊断**：迁移不能还原提交时哈希，审批对 NULL 跳过正文比对；版本、运行快照、题库绑定不变时无法识别证据失效。
+
+**建议方案**：拒绝直接接受该类旧候选，提供重新提交或管理员核对当前原文后重新建立证据快照的流程；不可将升级时的当前哈希伪装为提交时哈希。补 041→042 升级真库回归。详见 [第十四轮审计报告](AiFoundationFourteenthAuditReport.md)。
+
+**整改（2026-09-30 施工方）**：审批侧 `_ensure_citations_current` 对 `chunk_content_hash IS NULL` 的引用不再跳过正文比对，抛 `CITATION_HASH_MISSING`（REST 409）——候选保持 `pending`、零正式引用、不改题；受控流程为「驳回后重新提交候选」（新候选记录提交时哈希，走既有哈希/摘录防线），坚持不把升级时当前哈希回填成"提交时哈希"。真库回归 `test_legacy_null_hash_citation_refused_then_resubmit_on_postgres`：改写 chunk → 引用哈希置 NULL → 接受被拒；驳回 + 重提交 → 接受成功（`citations_copied=1`）且正式引用为新摘录。
+
+### Q108: 审核页题库筛选依赖选中 run 且残留旧批次条件（P2）
+
+**现象**：未选 run 时题库筛选栏不可见；先在 run A 选批次，再输入其他题库 B，请求同时带 B 的 `bank_id` 和 A 的 `batch_id`，出现错误空结果。
+
+**诊断**：筛选卡片受 `v-if="activeRun"` 控制；题库视图省略 `run_id` 却保留 `batchFilter`，切换 run 也未重置 `bankFilter`。
+
+**建议方案**：让题库筛选在未选 run 时可用，切换到跨 run 视图时清除/禁用旧批次；补组件交互和浏览器验收。详见 [第十四轮审计报告](AiFoundationFourteenthAuditReport.md)。
+
+**整改（2026-09-30 施工方）**：题库输入移到运行列表卡片头部（未选 run 也可用）；题库视图与运行视图互斥——`bankFilter` 有值时隐藏批次下拉、请求不带 `run_id`/`batch_id`、批量按钮禁用（批量端点需要 run）；选中运行行清空题库筛选；无 run 且无题库时清空列表；Q107/Q110 三个新错误码在 `handleApiError` 明确提示并刷新。新增 `frontend/src/pages/admin/AdminAiReview.test.ts` 3 项组件交互用例：未选 run 按题库跨运行查询（带 bank_id、不带 run_id/batch_id）、先选批次再切题库（批次条件清空且不再发送）、选运行清题库回运行视图。浏览器点击验收留给审计方。
+
+### Q109: 同一题目再次接受同一 chunk 时正式引用保留旧摘录（P1）
+
+**现象**：专用 PostgreSQL 中，第一次接受后改写同一 chunk 的正文/哈希，按新题目基线提交带新版摘录的第二候选并接受；题目已二次修改，第二次审批返回 accepted、citations_copied=0，正式引用仍是第一次的旧摘录。
+
+**诊断**：`_copy_citations()` 以 `(question_id, chunk_id, ordinal)` 查重，存在即跳过，不比较新旧版本/摘录。新候选哈希非空且匹配，故独立于 Q107。
+
+**建议方案**：定义当前正式引用的替换规则，在审批事务中更新/替换旧行，历史证据另存不可变接受记录；补二次接受真库回归，核对正式读取结果。详见 [第十五轮审计报告](AiFoundationFifteenthAuditReport.md)。
+
+**整改（2026-09-30 施工方）**：`_copy_citations` 对已存在的 `(question_id, chunk_id, ordinal)` 行改为**替换** `excerpt` 与 `source_version_id`（不新增、不静默保留旧摘录）；`ReviewOutcome` 与单项/批量 REST 响应新增 `citations_updated`（新插入计 `citations_copied`，替换计 `citations_updated`）。真库 `test_second_accept_replaces_formal_citation_on_postgres`：首次接受 copied=1 → 改写正文/哈希后按新基线提交第二候选 → 二次接受 `copied=0, updated=1`、库内 1 行、正式读取接口与题目内容同步为最新摘录。
+
+### Q110: 可将伪造原文摘录写入正式引用（P1）
+
+**现象**：带真实 chunk ID 但摘录内容与 chunk 正文完全不符的事实纠错候选，真库提交 staged、审批 accepted，伪造文本原样成为正式引用。
+
+**诊断**：`_parse_item()` 接受任意字符串摘录；`_validate_item()` 只核对 chunk 版本是否属于运行快照；审批校验版本/哈希/绑定，不核对摘录；审核页只展示摘录与 locator，未显示已有的 chunk_preview。
+
+**建议方案**：服务端核实摘录来自所引用的 chunk，或由服务端生成可信片段；审批前复核，拒绝不匹配的证据；审核页提供原文预览/读取。补伪造、空摘录及省略号场景的真库用例。详见 [第十五轮审计报告](AiFoundationFifteenthAuditReport.md)。
+
+**整改（2026-09-30 施工方）**：新增共享核实 `_excerpt_issue`（`ai_audit`），提交侧 `_validate_item` 与审批侧 `_ensure_citations_current` **同源双防线**——剥掉首尾省略号（`build_excerpt` 截断标记）后，核心必须是 chunk 正文逐字连续子串；空核心 → `CITATION_EXCERPT_EMPTY`，核心含内部省略号或非子串 → `CITATION_EXCERPT_MISMATCH`（message 附正文开头便于定位）；REST 映射 409。审核页候选/正式两个引用表新增「原文预览」列（接口既有 `chunk_preview`）。SQLite 覆盖伪造/空/None/首尾省略号放行/内部省略号拒绝与 submit 层同源拒绝；真库 `test_legacy_forged_excerpt_refused_at_accept`（存储侧伪造摘录在审批时被拒、零写入）。
+
+### Q111: 改用不同 chunk 的二次接受仍并列保留旧正式引用（P2）
+
+**现象**：专用 PostgreSQL 独立复现：第一次接受 chunk 93151 的证据；第二次候选依据 chunk 93152 把同题正式答案改为 B 并接受，最终正式引用表同时含旧、新两行，审核页均标为“当前正式引用”。
+
+**诊断**：Q109 整改仅替换相同 `(question_id, chunk_id, ordinal)` 组合；不同组合只追加。当前读取面未区分历次接受的来源历史与当前题目依据，可能把相互矛盾的证据并列呈现。
+
+**建议方案**：明确正式引用集合语义。若表示当前依据，接受时在同一事务替换该题引用集合；若保留历史，将引用关联至接受记录或题目版本并在页面区分。补改用不同 chunk 的真库和读取测试。详见 [第十六轮审计报告](AiFoundationSixteenthAuditReport.md)。
+
+**整改（2026-09-30 施工方）**：语义定案为**当前依据集合**——`question_source_citations` 整表即题目当前依据。`_copy_citations` 改为**替换整题引用集合**（同一审批事务内）：本次未使用的旧行删除（不同 chunk 组合）、同 `(question_id, chunk_id, ordinal)` 行替换版本/摘录（即 Q109 语义）、新键插入；历次接受的行级历史不保留（溯源走审计记录）。`ReviewOutcome` 与单项/批量 REST 响应新增 `citations_removed`。真库回归 `test_switch_to_another_chunk_replaces_citation_set_on_postgres`：第一次接受 chunk 93151（copied=1、removed=0）→ 第二候选改用 93152 并接受 → `copied=1 / updated=0 / removed=1`、库内仅 1 行为 93152、`GET /ai-review/citations` 与题目内容同步；SQLite 侧 `test_switch_to_another_chunk_replaces_whole_citation_set` 同场景钉形状。
+
+### Q112: 审核页旧筛选请求晚返回覆盖当前视图（P2）
+
+**现象**：一次性 Vitest 组件复现中，先发题库 #7 请求，再切运行 #11 并先返回 CURRENT_RUN；随后旧题库请求返回 OLD_BANK，页面标题仍为运行 #11，列表却变为题库 #7 的 item。
+
+**诊断**：`loadProposals()` 每次响应后无条件写 `proposals` 与 `proposalsTotal`；没有请求序号、取消机制或当前筛选参数复核。Q108 新增组件测试均立即返回，未覆盖乱序响应。
+
+**建议方案**：只应用当前视图和筛选条件对应的最新请求，清空视图时使旧请求失效；补慢旧请求与运行/题库/分页/刷新交错测试。一次性复现文件已删除。详见 [第十六轮审计报告](AiFoundationSixteenthAuditReport.md)。
+
+**整改（2026-09-30 施工方）**：`loadProposals()` 增递增请求序号（`proposalsRequestSeq`）——每次调用（发请求或清空视图）都推进序号；响应回来仅在序号匹配时写 `proposals`/`proposalsTotal` 并清空选中，`loading` 归最新请求管控；`selectRun(null)` 清空路径同样推进序号，使在途旧请求统一失效。组件用例 `AdminAiReview.test.ts` 增 2 项：审计复现场景（题库 #7 慢请求晚于运行 #11 返回，列表保持 CURRENT_RUN、不含 OLD_BANK）与清空视图失效（取消选中后旧请求晚返回不写列表）；该文件共 5 项全绿。
+
+### Q113: 无引用格式修正接受后清空原有正式来源（P1）
+
+**现象**：专用 PostgreSQL 复现：带引用的事实候选接受后正式引用 1 行；随后同题不带 citation 的 format_fix 仅改题干标点/格式并接受，返回 `citations_removed=1`，正式引用变为 0 行。
+
+**诊断**：Q111 整组替换把本次候选的空引用集合视作题目的全部当前依据，`_copy_citations()` 删除所有不在集合中的旧行；格式/语言/结构类允许无引用，原文依据并未因排版调整而失效。
+
+**建议方案**：明确无引用非事实性修改的引用继承规则；格式等不改变事实含义时保留既有正式来源，事实/答案/解析变化时按独立规则替换或复核。补真库格式修正、结构/语言及编辑后接受回归。详见 [第十七轮审计报告](AiFoundationSeventeenthAuditReport.md)。
+
+**整改（2026-09-30 施工方）**：引用继承规则落地——`_copy_citations` 对**空引用候选早退**（`return 0, 0, 0`）：本次候选未主张新依据时原引用集合零写入、原样保留；事实/答案/解析类候选在提交时强制携带 citation（`CITATION_REQUIRED_KINDS`，incoming 必非空），仍走 Q111 整组替换。即：无新证据 + 仅格式/结构/语言修改 = 保留既有正式来源；事实/答案/解析变化 = 替换规则。SQLite `test_accept_without_citations_keeps_existing_citation_set` 覆盖 accept/accept_edited × format/structural/language 四形态（`removed=0`、库内原行保留、读取接口一致）；真库 `test_accept_format_fix_without_citations_keeps_citation_set_on_postgres`（先建 1 行正式引用 → 无引用格式修正接受 → `removed=0`、93151 仍在、`GET /ai-review/citations` 一致）。
+
+### Q114: 审核页旧运行批次响应晚返回覆盖当前批次（P2）
+
+**现象**：一次性组件交错实验中，运行 B 的批次先返回 `[6]`，运行 A 的旧请求晚返回后，页面仍是 B 的标题，批次状态却变成 `[5]`；保护断言失败。
+
+**诊断**：Q112 的递增序号只保护候选列表；`loadBatches()` 对响应无条件赋值，未核对当前 run ID，也没有清空视图时失效机制。
+
+**建议方案**：批次请求绑定当前 run ID/序号，只应用最新匹配响应；补 A/B 乱序和取消选择后的组件测试。一次性复现文件已删除。详见 [第十七轮审计报告](AiFoundationSeventeenthAuditReport.md)。
+
+**整改（2026-09-30 施工方）**：`loadBatches()` 增递增请求序号（`batchesRequestSeq`）——响应仅在序号匹配时写 `batches` 与结束加载态；`selectRun(null)` 清空路径 `batchesRequestSeq += 1` 使在途批次请求失效。同时按审计建议核对运行列表：`loadRuns()` 加同款 `runsRequestSeq` 守卫（刷新/翻页交错时旧响应不改写当前分页）。组件用例 `AdminAiReview.test.ts` 增 3 项（A/B 批次乱序：B 的 `[6]` 不被 A 晚到的 `[5]` 覆盖；清空运行后旧批次响应不写回；运行列表刷新交错旧响应不改写分页），该文件共 8 项全绿。
+
+### Q115: 无引用格式候选可修改答案并继承旧答案的正式来源（P1）
+
+**现象**：专用 PostgreSQL 独立复现：原题答案 A 对应正式引用“牛顿第二定律：F = m·a”；无引用 `format_fix` 经普通 `accept` 或 `accept_edited` 把答案改成 B，审批均返回 `accepted`，正式引用却仍为支持 A 的旧 chunk。
+
+**诊断**：提交侧只按候选 `kind` 判断强制 citation，`format_fix` 可空引用；`candidate.after` 和 `edited_after` 的字段白名单允许改 `answer` 等事实字段，未按实际变更字段重新判断证据要求；Q113 的 `_copy_citations()` 对所有空引用候选保留旧引用。
+
+**建议方案**：提交和审批复用同一套基于实际变更的证据规则；无引用候选至少不得改变答案或解析，对题干、选项等可能改变事实含义的变更定义可核验边界。补普通接受、编辑后接受、批量路径的真库回归，验证拒绝时题目及正式来源零部分写入。详见 [第十八轮审计报告](AiFoundationEighteenthAuditReport.md)。
+
+**整改（2026-10-01 施工方）**：同源证据规则落地——`ai_audit.EVIDENCE_REQUIRED_FIELDS = ("answer", "explanation", "options")` + 共享判定 `_changed_evidence_fields`（after 值与当前题目值实际不等才算变更；值相等视为未变），提交侧 `_validate_item` 与审批侧 `decide_proposal` 共用同一判定：无引用候选改动任一证据字段即 `CITATION_REQUIRED_FOR_EVIDENCE`；`accept` 取候选载荷、`accept_edited` 取 `edited_after` 最终载荷重新判定。检查点位于 after 白名单校验之后、改题与引用写入之前——拒绝时题目、正式引用、候选终态零部分写入（单项抛 `ToolInputError` 不改态，批量由 SAVEPOINT 逐项隔离）。`content`/`tags` 无引用仍可修改（Q113 保留语义，管理员 diff 复核）；选项（options）已纳入机械边界（值不等即需引用）。前端 `handleApiError` 增该错误码分支。测试：SQLite `test_ai_review.py::EvidenceRequirementTests` 4 项（提交侧拒绝与放行、审批侧编辑后接受被拒 + 绕过提交校验的普通接受拦截、带引用改答案后引用整组替换、批量 SAVEPOINT 隔离）；真库 `test_ai_review_live.py::test_no_citation_format_fix_cannot_change_answer_on_postgres` 四步（先建 93151 支撑 A → 无引用改 B 提交侧拒 → content-only 候选编辑后接受改 B 被拒且零写入、原载荷接受通过 → 带 93152 引用的 answer_fix 接受、`copied=1 / removed=1`）。全量 803 passed / 23 skipped / 239 subtests、前端 102 passed，详见台账 §3.52。
+
+### Q116: 无引用题干变更可改事实并继承旧正式来源（P1）
+
+**现象**：专用 PostgreSQL 复现：原题问牛顿第二定律，答案 A=`F=ma`，正式来源为牛顿定律 chunk 93151；无引用 `format_fix` 将题干改为“爱因斯坦质能方程 E=mc² 对应哪个选项？”，提交与接受均成功，答案仍为 A，正式来源仍为牛顿定律。
+
+**诊断**：Q115 的 `EVIDENCE_REQUIRED_FIELDS` 只包含 `answer`/`explanation`/`options`，把可能承载事实内容的 `content` 当成展示字段。提交与审批均仅按该名单检查无引用改动；Q113 空引用候选则保留既有正式来源。`format_fix` 类型标签不约束题干实际变更。
+
+**建议方案**：对无引用 `content` 修改定义服务端可核对的纯排版范围；其他题干变化要求有效引用或不能直接接受的人工待核状态。提交与审批共用规则，覆盖普通接受、编辑后接受、批量路径和旧候选，验证拒绝时题目及正式来源零部分写入。详见 [第十九轮审计报告](AiFoundationNineteenthAuditReport.md)。
+
+**整改（2026-10-01 施工方）**：`_changed_evidence_fields(question, after)` 把 `content` 按**潜在事实字段**处理——无引用候选仅当题干变化是服务端可机械判定的**纯排版变换** `_is_typography_only(before, after)` 时才放行，否则与 `answer`/`explanation`/`options` 同等要求 citation。判据：两侧 `NFKC` 折叠 → 去掉全部空白 → 去掉标点（Unicode `P*`，数学/单位符号 `S*` **保留**以拦截 `=`→`*`）后，比较**信息字符序列**与**数字串切分**（`re.findall(r"\d+", core)`）是否完全一致，堵住标点搬运改数值（`0.5`→`05`、`1/2`→`12`）。两层同源：提交侧 `_validate_item` 与审批侧 `decide_proposal`（accept 取候选载荷、accept_edited 取 `edited_after` 终稿）共用判定，错误码复用 `CITATION_REQUIRED_FOR_EVIDENCE`；检查点在 after 白名单校验之后、`_ensure_citations_current`/`_apply_to_question`/`_copy_citations` 之前 ⇒ 拒绝时题目、正式引用、候选终态零部分写入，批量 SAVEPOINT 逐项隔离。**能力收窄**：无原文运行下题干字符级改写（错别字、语言改写）不再能经 AI 流程自动接受，需管理员在题目编辑页人工完成。测试：SQLite 提交/普通接受/编辑后接受/批量/旧候选五路径；真库 `test_no_citation_cannot_rewrite_stem_on_postgres` 三形态。全量 804 passed / 23 skipped / 247 subtests、前端 102 passed，详见台账 §3.54。
 
 ### 2026-09-29 AI P4 第十二轮审计复核
 

@@ -206,7 +206,8 @@ class AuditClosureLiveTests(McpLiveBase):
                 "kind": "format_fix",
                 "candidate": {
                     "base_question_hash": base_question_hash(question),
-                    "after": {"content": question.content + "（修正）"},
+                    # Q116：无引用候选只能做纯排版变换（追加句末标点）。
+                    "after": {"content": question.content + "。"},
                 },
                 "citations": [],
             }
@@ -369,7 +370,8 @@ class AuditClosureLiveTests(McpLiveBase):
                 "kind": "format_fix",
                 "candidate": {
                     "base_question_hash": base_question_hash(question),
-                    "after": {"content": question.content + "（并发）"},
+                    # Q116：无引用候选只能做纯排版变换。
+                    "after": {"content": question.content + "。"},
                 },
                 "citations": [],
             }

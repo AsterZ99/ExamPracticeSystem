@@ -75,12 +75,16 @@ def run_id_of(db: Session, *, bank: int = BANK, token: int = TOKEN, **kw: object
 
 
 def fix_candidate(db: Session, run_id: int, question_id: int = 1) -> dict:
-    """构造一个合法的 format_fix 候选（带当前题目基线哈希）。"""
+    """构造一个合法的 format_fix 候选（带当前题目基线哈希）。
+
+    Q116 起无引用候选只能做纯排版变换，故默认载荷是追加句末标点
+    （信息字符与数字串不变），保证本文件的"放行"用例仍然成立。
+    """
 
     question = db.get(Question, question_id)
     return {
         "base_question_hash": base_question_hash(question),
-        "after": {"content": question.content + "（已修正）"},
+        "after": {"content": question.content + "。"},
     }
 
 
@@ -287,6 +291,57 @@ class ValidateSubmitTests(unittest.TestCase):
                 citations=[{"chunk_id": 201, "excerpt": "…"}],
             )
             self.assertEqual(result["errors"][0]["code"], "CITATION_OUT_OF_SNAPSHOT")
+
+    def test_excerpt_must_verify_against_chunk_content(self) -> None:
+        """Q110：提交侧摘录核实 —— 伪造/空摘录在 validate 与 submit 两层
+        同源拒绝；服务端摘录裁剪的首尾省略号放行；内部省略号（跳过内容）
+        拒绝。"""
+
+        with sqlite_session() as db:
+            seed_ready(db)
+            run_id = run_id_of(db)
+
+            def validated(excerpt: str | None) -> dict:
+                return ai_audit.validate_candidate(
+                    db, run_id=run_id, token_id=TOKEN, question_id=1,
+                    kind="format_fix", candidate=fix_candidate(db, run_id),
+                    citations=[{"chunk_id": 101, "excerpt": excerpt}],
+                )
+
+            forged = validated("伪造摘录：正确答案是 B，原文明确否定牛顿第二定律。")
+            self.assertFalse(forged["can_submit"])
+            self.assertEqual(forged["errors"][0]["code"], "CITATION_EXCERPT_MISMATCH")
+
+            empty = validated("  … ")
+            self.assertFalse(empty["can_submit"])
+            self.assertEqual(empty["errors"][0]["code"], "CITATION_EXCERPT_EMPTY")
+
+            missing = validated(None)
+            self.assertFalse(missing["can_submit"])
+            self.assertEqual(missing["errors"][0]["code"], "CITATION_EXCERPT_EMPTY")
+
+            # 服务端摘录裁剪产出：首尾省略号剥掉后仍是连续子串 → 放行。
+            trimmed = validated("…牛顿第二定律 F=ma…")
+            self.assertTrue(trimmed["can_submit"], trimmed["errors"])
+
+            # 中间带省略号（跳过内容）→ 不是逐字连续片段 → 拒绝。
+            internal = validated("牛顿…F=ma")
+            self.assertFalse(internal["can_submit"])
+            self.assertEqual(internal["errors"][0]["code"], "CITATION_EXCERPT_MISMATCH")
+
+            # submit 与 validate 同源：伪造摘录整项报错、不落暂存区。
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="excerpt-bad",
+                items=[{
+                    "idempotency_key": "i-bad", "question_id": 1,
+                    "kind": "format_fix", "candidate": fix_candidate(db, run_id),
+                    "citations": [{"chunk_id": 101, "excerpt": "伪造摘录"}],
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"], "CITATION_EXCERPT_MISMATCH"
+            )
 
     def test_none_bank_blocks_source_kinds_at_both_layers(self) -> None:
         """AC-AI-24：无原文时解析/事实/答案纠错在 validate 与 submit 两层都拒。"""
@@ -1194,7 +1249,9 @@ class AfterPayloadTests(unittest.TestCase):
                     "base_question_hash": base_question_hash(db.get(Question, 1)),
                     "after": {"explanation": "补充解析。"},
                 },
-                citations=[],
+                # Q115：改写解析属证据变更 —— 携带引用才是合法候选，
+                # 本用例继续验证"after 没修掉的原有问题只是警告"。
+                citations=[{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}],
             )
             self.assertEqual(result["errors"], [])
             self.assertTrue(result["can_submit"])
@@ -1270,7 +1327,8 @@ class AfterPayloadTests(unittest.TestCase):
             current_hash = base_question_hash(question)
             candidate = {
                 "base_question_hash": current_hash,
-                "after": {"content": question.content + "（修正）"},
+                # Q116：无引用候选只能做纯排版变换（追加句末标点）。
+                "after": {"content": question.content + "。"},
                 "before": {"content": "完全伪造的原题"},
             }
             validated = ai_audit.validate_candidate(

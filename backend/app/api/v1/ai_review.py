@@ -6,6 +6,8 @@
 | 错误码 | HTTP |
 |---|---|
 | `QUESTION_CHANGED`（AC-AI-30 冲突） | 409 |
+| `CITATION_STALE` / `CITATION_HASH_MISSING`（Q107 旧候选） | 409 |
+| `CITATION_EXCERPT_EMPTY` / `CITATION_EXCERPT_MISMATCH`（Q110 摘录核实） | 409 |
 | `PROPOSAL_NOT_FOUND` / `RUN_NOT_FOUND` | 404 |
 | 其余入参/业务规则（INVALID_DECISION、AFTER_*、BATCH_*…） | 422 |
 
@@ -30,7 +32,15 @@ router = APIRouter(prefix="/ai-review", tags=["ai-review"])
 
 
 def _error(exc: ToolInputError) -> HTTPException:
-    conflict_codes = {"QUESTION_CHANGED", "CITATION_STALE"}
+    conflict_codes = {
+        "QUESTION_CHANGED",
+        "CITATION_STALE",
+        # Q107/Q110：证据不可信类拒绝（旧候选缺哈希、摘录核实失败）——
+        # 与 CITATION_STALE 同族，语义是"当前状态不让接受"，映射 409。
+        "CITATION_HASH_MISSING",
+        "CITATION_EXCERPT_EMPTY",
+        "CITATION_EXCERPT_MISMATCH",
+    }
     not_found_codes = {"PROPOSAL_NOT_FOUND", "RUN_NOT_FOUND", "QUESTION_NOT_FOUND"}
     if exc.code in conflict_codes:
         status_code = status.HTTP_409_CONFLICT
@@ -163,6 +173,8 @@ def decide_proposal(
         "ok": outcome.ok,
         "applied_fields": outcome.applied_fields or [],
         "citations_copied": outcome.citations_copied,
+        "citations_updated": outcome.citations_updated,
+        "citations_removed": outcome.citations_removed,
         "code": outcome.code,
         "message": outcome.message,
     }

@@ -8,7 +8,10 @@ MCP 层不得直接操作 ORM —— 本模块是审计域的 service 层，`/mc
   新资料只会影响**新**运行。
 - **两层校验同源**（AC-AI-24）：`_validate_item` 被 validate 工具与 submit
   流程共用，无原文时解析/事实/答案类候选在**两层**都被拒 —— 不存在
-  "validate 放水、submit 再拦"或反过来的窗口。
+  "validate 放水、submit 再拦"或反过来的窗口。Q115/Q116 起，无引用候选
+  改动证据字段（answer/explanation/options，以及**超出纯排版范围**的
+  content）在提交侧被 CITATION_REQUIRED_FOR_EVIDENCE 拒绝，审批侧按
+  同一判定复拦。
 - **确定性规则只报告不修改**（§9.1）：`rule_issues()` 给出 code/field/
   message/suggestion，绝不直接产出正式修改；一切修改都要走暂存 + 人工审核。
 - **幂等靠唯一索引兜底**（AC-AI-28）：批次与条目键的重放在这里是先查后返，
@@ -23,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -937,6 +941,69 @@ _AFTER_FIELD_TYPES: dict[str, type] = {
     "tags": list,
 }
 
+#: Q115：修改这些字段就改变了题目的**事实含义** —— 候选必须携带支撑
+#: 新内容的 citation 作为同源证据。标签（tags）是纯展示字段，无引用的
+#: 格式/结构/语言候选仍可修改（Q113 保留的语义，由管理员 diff 复核）。
+EVIDENCE_REQUIRED_FIELDS: tuple[str, ...] = ("answer", "explanation", "options")
+
+
+def _typography_shape(text: str) -> tuple[str, tuple[str, ...]]:
+    """Q116：题干文本的**排版无关形状**。
+
+    宽度折叠（NFKC：全角→半角、上标数字→数字）后去掉所有空白与标点
+    （Unicode 类别 `P*`；数学/单位符号 `S*` 保留，因为 `=`/`*` 本身是
+    内容），返回（信息字符序列, 数字串切分）。只改空白、宽度或标点排布的
+    变换不改变该形状；改字、改数字、改运算符都会改变它。
+    """
+
+    folded = unicodedata.normalize("NFKC", text)
+    core = "".join(
+        ch
+        for ch in folded
+        if not ch.isspace() and not unicodedata.category(ch).startswith("P")
+    )
+    return core, tuple(re.findall(r"\d+", core))
+
+
+def _is_typography_only(before: str, after: str) -> bool:
+    """Q116：`content` 的变化是否**只是排版**（服务端可机械判定）。
+
+    数字串切分单独比对，堵住"标点搬运"改变数值的口径：`0.5` → `05`、
+    `1/2` → `12` 因数字串不同被拒；`1,000` → `1000` 也在同一规则下要求
+    引用 —— 宁可严格，题干数值语义不经无引用候选自动改写。
+    """
+
+    return _typography_shape(before) == _typography_shape(after)
+
+
+def _changed_evidence_fields(question: Question, after: dict) -> list[str]:
+    """Q115/Q116：载荷中**实际改变**、且必须携带同源证据的字段。
+
+    - `answer` / `explanation` / `options`：after 值与当前题目值不等即
+      变更（值相等视为未变，Q115）。
+    - `content`：题干是**潜在事实字段**（Q116）——全文可能写着考点与答案
+      所依据的事实，"只改格式"的候选类型标签证明不了这一点。因此只有
+      服务端可判定的**纯排版变换**（空白/宽度/标点排布）不算证据变更；
+      其余题干改写与证据字段同等对待。
+
+    提交侧（`_validate_item`）与审批侧（`decide_proposal` 对 accept /
+    accept_edited 的最终载荷）共用本判定，两端不会漂移。
+    """
+
+    changed = [
+        key
+        for key in EVIDENCE_REQUIRED_FIELDS
+        if key in after and getattr(question, key) != after[key]
+    ]
+    content = after.get("content")
+    if (
+        isinstance(content, str)
+        and content != question.content
+        and not _is_typography_only(question.content or "", content)
+    ):
+        changed.insert(0, "content")
+    return changed
+
 
 def _after_structure_issues(after: dict) -> list[dict]:
     """Q85：容器字段的**嵌套结构**校验（顶层类型之外的第二道闸）。
@@ -1001,6 +1068,34 @@ def _apply_after(question: Question, after: dict) -> SimpleNamespace:
     }
     data.update(after)
     return SimpleNamespace(**data)
+
+
+def _excerpt_issue(content: str | None, excerpt: str | None) -> dict | None:
+    """Q110：摘录真实性核实（提交与审批两层共用）。
+
+    引用摘录必须是 chunk 正文里**逐字连续**的一段：服务端摘录裁剪器
+    （`ai_search.build_excerpt`）在被截断处会加首尾 `…` 标记，核实时先
+    剥掉首尾省略号与空白；核心为空、核心仍含省略号（中间被跳过）或
+    核心不是正文子串时给出稳定错误码。返回 None 表示摘录可核对。
+    """
+
+    body = content or ""
+    core = (excerpt or "").strip().strip("…").strip()
+    if not core:
+        return {
+            "code": "CITATION_EXCERPT_EMPTY",
+            "message": "引用缺少可核对的原文摘录（excerpt 为空）",
+        }
+    if "…" in core or core not in body:
+        return {
+            "code": "CITATION_EXCERPT_MISMATCH",
+            "message": (
+                "摘录与引用原文不符：必须是 chunk 正文中逐字连续的一段"
+                "（仅允许首尾带省略号标记），实际正文开头为 "
+                f"{body[:120]!r}"
+            ),
+        }
+    return None
 
 
 def _validate_item(
@@ -1095,6 +1190,21 @@ def _validate_item(
             "tags": list(question.tags) if question.tags else [],
             "base_question_hash": current_hash,
         }
+        # Q115/Q116：无引用候选不得改变证据字段（answer/explanation/options，
+        # 以及超出纯排版范围的 content）——"格式修正"外壳下改答案或改题干
+        # 事实会绕过引用强制：Q113 的空引用早退保留原集合，页面就把支持旧
+        # 内容的来源显示成新内容的依据（第十八轮审计改答案、第十九轮审计
+        # 改题干考点各复现一次）。证据变更一律要求本次候选携带 citation，
+        # 审批侧（含编辑后接受）按同一判定复拦。
+        if item.kind != "suspected_issue" and not item.citations:
+            changed = _changed_evidence_fields(question, item.after_payload)
+            if changed:
+                err(
+                    "CITATION_REQUIRED_FOR_EVIDENCE",
+                    f"candidate.after 修改了证据字段 {changed}，必须携带支撑"
+                    "新内容的 citation；无引用的候选只能做不改变信息内容的"
+                    "纯排版修正（空白/宽度/标点）或修改 tags",
+                )
 
     if item.kind in CITATION_REQUIRED_KINDS:
         if run.source_status != ai_search.SOURCE_READY:
@@ -1110,15 +1220,20 @@ def _validate_item(
             )
     snapshot_ids = {int(v) for v in (run.source_version_ids or [])}
     for citation in item.citations:
-        version_id = db.execute(
-            select(SourceChunk.source_version_id).where(SourceChunk.id == citation["chunk_id"])
+        chunk = db.execute(
+            select(SourceChunk).where(SourceChunk.id == citation["chunk_id"])
         ).scalar_one_or_none()
-        if version_id is None or int(version_id) not in snapshot_ids:
+        if chunk is None or int(chunk.source_version_id) not in snapshot_ids:
             err(
                 "CITATION_OUT_OF_SNAPSHOT",
                 f"citation chunk {citation['chunk_id']} 不在本次运行的资料快照内",
             )
             break
+        # Q110：快照内的 chunk 逐条核实摘录可在正文中逐字核对 —— 伪造/
+        # 空摘录进不了暂存区（快照外的 chunk 不泄露正文，不在此核对）。
+        issue = _excerpt_issue(chunk.content, citation["excerpt"])
+        if issue is not None:
+            errors.append(issue)
 
     issues = rule_issues(question)
     normalized = {

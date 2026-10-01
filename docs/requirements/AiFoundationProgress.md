@@ -36,7 +36,13 @@
 > - 2026-09-29 **第十三轮整改（§3.41）**：Q98 审批行锁（题目 `FOR UPDATE` 固定锁序 + 锁内重算哈希，批量按题目 ID 排序处理）、Q99 引用有效性前置复核（快照归属 + 版本归属 + 绑定启用，改题前零部分写入，解绑/重挂/恢复四态真库用例）、Q100 批量 run 归属校验、Q101 前端数组编辑、Q102 正式引用受控读取 + 展示、Q103 服务端筛选与双分页。无新迁移（head 保持 `041`）。完整判定待审计复核。
 > - 2026-09-29 **第十三轮整改独立审计（§3.42）**：原 Q98/Q99 的指定场景已修、Q100～Q102 通过；新增 Q104（同 item 并发终态覆写）、Q105（引用校验后 chunk 变更）、Q106（重复批量 ID 漏报成功并跳过缓存失效），Q103 批次/题库筛选仍缺。P5 整体不签收。
 > - 2026-09-29 **第十四轮整改（§3.43）**：Q104——锁后候选改 `populate_existing=True` 强制刷新 + 返回值 status 在 commit 前捕获，同 item accept/accept、accept/reject、单项/批量四形态真库用例；Q105——**迁移 `042`**（暂存引用记录提交时 chunk_content_hash），`_ensure_citations_current` 按 ID 排序锁 chunk 行 + 锁内哈希比对，先改后审/先审后改双顺序真库用例；Q106——入口拒绝重复 item ID（`DUPLICATE_ITEM_IDS`），纯重复/混合/合法批次 + 缓存 spy 用例；Q103——batch_id 筛选（API + `GET /ai-review/batches` 端点）与页面批次下拉、题库筛选。完整判定待审计复核。
-> - 最后更新：2026-09-29
+> - 2026-09-30 **第十五轮整改（§3.46）**：按审计指定顺序 Q107 → Q110 → Q109 → Q108 → Q105 落地，无新迁移（head 保持 `042`）。Q107——旧候选 `chunk_content_hash IS NULL` 拒绝（`CITATION_HASH_MISSING`，409），候选保持 pending、零部分写入，受控流程为驳回后重新提交；Q110——摘录真实性双防线（提交侧 + 审批侧共享 `_excerpt_issue`：剥首尾省略号后核心必须逐字连续子串），空/内部省略号/非子串分别 `CITATION_EXCERPT_EMPTY`/`CITATION_EXCERPT_MISMATCH`；Q109——二次接受**替换**已存在引用行的 `excerpt`/`source_version_id`，响应新增 `citations_updated`；Q108——题库筛选独立于 run 视图（有值时隐藏批次下拉、请求不带 run_id/batch_id、批量按钮禁用），候选/正式表补原文预览列；Q105——锁等待证据改用 `pg_blocking_pids` 探测连接轮询（替代 sleep），并修复被观测线程 pid 未就绪的竞态。完整判定待审计复核。
+> - 2026-09-30 **第十六轮整改（§3.48）**：Q111——正式引用集合语义定案为**当前依据集合**：接受候选在同一审批事务内**替换整题引用集合**（删本次未使用的旧行、同键替换、新键插入），新增 `citations_removed` 上报（单项/批量 REST），换用不同 chunk 的两车道回归全绿；Q112——`loadProposals()` 递增请求序号守卫（发请求与清空视图都推进序号），乱序晚到响应不再覆盖当前视图，组件用例 +2（共 5 项）。无新迁移（head 保持 `042`）。完整判定待审计复核。
+> - 2026-09-30 **第十八轮独立审计（§3.51）**：Q113/Q114 指定复现场景通过；真库复现 Q115：无引用 `format_fix` 经普通接受或编辑后接受改答案 A→B，正式引用仍支持 A。AC-AI-32 与 P5 整体不签收。
+> - 2026-10-01 **第十八轮整改（§3.52）**：Q115——提交与审批两层按**实际变更字段与变更后内容**执行同源证据规则：无引用候选改动 `answer`/`explanation`/`options`（after 值与当前题值实际不等才计变更）即 `CITATION_REQUIRED_FOR_EVIDENCE`；`accept_edited` 按 `edited_after` 终稿重判；拒绝时题目与正式引用零部分写入，批量路径 SAVEPOINT 逐项隔离。SQLite 4 项 + 真库 A→B 全链回归（普通接受/编辑后接受/批量）。无新迁移（head 保持 `042`）。完整判定待审计复核
+> - 2026-10-01 **第十九轮独立审计（§3.53）**：Q115 答案/解析/选项指定边界通过；真库复现 Q116，无引用 `format_fix` 可把牛顿定律题干改成质能方程，仍继承牛顿定律正式来源。AC-AI-32 与 P5 整体不签收。
+> - 2026-10-01 **第十九轮整改（§3.54）**：Q116——`content` 按**潜在事实字段**纳入同源证据判定：无引用候选只允许服务端可机械判定的**纯排版变换**（NFKC 宽度折叠 → 去空白/标点后信息字符与数字串切分一致，保留数学/单位符号），其余题干改写与证据字段同等要求 citation；提交与审批（含编辑后接受、批量、旧候选）同源复拦，拒绝时题目与正式引用零部分写入。SQLite 提交/普通接受/编辑后接受/批量/旧候选 + 真库三形态回归。无新迁移（head 保持 `042`）。完整判定待审计复核
+> - 最后更新：2026-10-01
 
 ---
 
@@ -1069,6 +1075,101 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 
 定向回归：`test_ai_review.py` 27 passed（+3：存哈希/改哈希拒绝/旧行放行）、`test_ai_review_live.py` 9 passed + 8 subtests、Vitest 94、vue-tsc rc 0。第十五轮门禁全绿（归档 `2026-09-29-ai-fifteenth/`）：pytest 默认 693/119/185、注入 789/23/230、unittest OK(117)、DRILL head 042 PASSED、迁移车道 4、fullchain rc 0、harness 22 项。完整判定待审计复核。
 
+### 3.44 第十四轮整改独立审计（2026-09-29）
+
+详见 [AiFoundationFourteenthAuditReport.md](AiFoundationFourteenthAuditReport.md)。专用隔离库空库升级至 `042`；全量 789 passed / 23 skipped / 230 subtests，Ruff/compileall/vue-tsc 通过、Vitest 94 passed。Q104、Q106 指定路径通过，Q105 新候选哈希校验独立真库对照通过。
+
+新增 Q107（P1）：041 旧引用哈希 NULL，chunk 正文/哈希改写后仍被接受并写旧摘录；新候选相同场景返回 `CITATION_STALE`。新增 Q108（P2）：无 run 时题库筛选不可达，跨题库查询可携带旧 run 批次。Q103 页面未完整签收；Q105 先审后改线程测试未确定性观测获锁与等待。**P5 整体不签收**；AC-AI-14/36 外部证据边界不变。
+
+### 3.45 第十五轮独立审计：正式引用真实性（2026-09-29）
+
+代码 HEAD 仍为 `807765f`，未出现新的业务提交；工作树只有上轮审计文档。本轮定向审批真库 36 passed / 8 subtests；额外真库复现 Q109（同题同 chunk 二次接受后正式摘录仍为旧值）和 Q110（伪造摘录可提交、接受并进入正式引用）。详见 [AiFoundationFifteenthAuditReport.md](AiFoundationFifteenthAuditReport.md)。Q107/Q108 未整改，Q105 双顺序锁等待证据仍待补。**P5 整体不签收**；全量 789 passed / 23 skipped 与前端 94 passed 是上轮对同一 HEAD 的证据，本轮未重跑。
+
+### 3.46 第十五轮整改：Q107～Q110 + Q105 证据补强（2026-09-30）
+
+按审计指定顺序 Q107 → Q110 → Q109 → Q108 → Q105 落地；无新迁移（head 保持 `042`）。
+
+- **Q107（P1）**：`_copy_citations` 写入前拒绝 `chunk_content_hash IS NULL` 的旧候选引用（升级前 041 行），错误码 `CITATION_HASH_MISSING`（409）；候选保持 `pending`、正式引用**零部分写入**。受控流程为驳回后重新提交（提交时按当前正文补哈希），不做事后回填——升库远期假想路径由此关闭。真库用例：`test_legacy_null_hash_citation_refused_then_resubmit_on_postgres`（拒绝 → 重提交 → 接受全链）。
+- **Q110（P1）**：摘录真实性双防线，共享 `_excerpt_issue`——提交侧 `ai_audit._validate_item` 与审批侧 `ai_review._ensure_citations_current` 同源判定：剥掉首尾省略号后核心必须是 chunk 正文的**逐字连续子串**；空摘录 `CITATION_EXCERPT_EMPTY`、内部省略号或非子串 `CITATION_EXCERPT_MISMATCH`。伪造摘录在提交与接受两处都被结构化拒绝，SQLite 与真库双车道覆盖。
+- **Q109（P1）**：`_copy_citations` 对已存在的 `(question_id, chunk_id, ordinal)` 行**替换** `excerpt`/`source_version_id`（不再跳过更新），审批结果与 REST 响应新增 `citations_updated`（新插入仍计 `citations_copied`）；同题同 chunk 二次接受后正式摘录为当次值。真库用例：`test_second_accept_replaces_formal_citation_on_postgres`。
+- **Q108（P2）**：题库筛选独立于运行视图——`bankFilter` 有值时批次下拉隐藏、请求不带 `run_id`/`batch_id`、批量按钮禁用；选中运行行清空 `bankFilter`（两种视图互斥）。候选/正式引用表补"原文预览"列（`chunk_preview`）；`handleApiError` 补三个新错误码分支。组件测试 `AdminAiReview.test.ts` 3 项（跨运行查询参数、切题库清批次、选运行退题库视图）。
+- **Q105（P1）证据补强**：`_wait_for_blocking` 改用 `pg_blocking_pids`（AUTOCOMMIT 探测连接轮询）直接观测锁等待方向，替代固定 sleep 推断；修复被观测线程 pid 尚未写入时一次性取值导致的误判（改为轮询循环内实时解析）。真库四变体（content/version × change_first/review_first）全绿。
+
+门禁（L3）：后端全量 **794 passed / 23 skipped / 230 subtests**（专用隔离库 `AI_TEST_DATABASE_URL` 注入真库车道）；`ruff check app tests ../scripts`、`compileall -q app` 通过；前端 `vue-tsc -b --noEmit` rc 0、Vitest **97 passed**（含新增 3 项）；定向真库 `test_ai_review_live.py` **11 passed / 8 subtests**。
+
+⚠️ 环境坑：WSL 中存在小写 `no_proxy`（覆盖大写 `NO_PROXY=*`）与 http(s)_proxy，DNS 不可达用例会被代理接住误报为 HTTP 错误；复跑需 `env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u no_proxy -u NO_PROXY` 清空代理变量。
+
+完整判定待审计复核；浏览器点击验收与真实 Agent/真实模型证据边界不变。
+
+### 3.47 第十六轮独立审计：第十五轮整改复核（2026-09-30）
+
+详见 [AiFoundationSixteenthAuditReport.md](AiFoundationSixteenthAuditReport.md)。本轮复核尚未提交的工作树整改：专用隔离库全量 **794 passed / 23 skipped / 230 subtests**，前端 **97 passed**，Ruff/compileall/vue-tsc 通过。Q107～Q110 指定复现场景通过；Q105 四变体已有 `pg_blocking_pids` 锁等待证据。
+
+新增 Q111（P2）：改用不同 chunk 的第二候选接受并改答案后，旧、新正式引用仍并列显示为当前依据；需明确当前引用与历史出处的契约。新增 Q112（P2）：旧题库请求在切到运行视图后晚返回，覆盖当前列表；一次性组件测试按保护断言失败，文件已删除。**P5 整体不签收**；真实模型/真实 Agent 外部证据边界不变。
+
+### 3.48 第十六轮整改：Q111 + Q112（2026-09-30）
+
+按审计顺序「先定 Q111 语义与事务/读取契约，再修 Q112 守卫」落地；无新迁移（head 保持 `042`）。
+
+- **Q111（P2）正式引用集合语义定案：当前依据集合**：`question_source_citations` 整表即题目的**当前依据集合**——接受候选在同一审批事务内**替换整题引用集合**：本次未使用的旧行删除（不同 chunk 组合）、同 `(question_id, chunk_id, ordinal)` 行替换版本/摘录（Q109 语义）、新键插入；历次接受的来源溯源走审计记录，不保留行级历史。`ReviewOutcome`、单项与批量 REST 响应新增 `citations_removed`；模型与服务 docstring 同步契约。SQLite 用例 `test_switch_to_another_chunk_replaces_whole_citation_set`（copied=1/removed=0 → 换 chunk 二接受 → copied=1/updated=0/removed=1、库内仅 1 行）；真库回归 `test_switch_to_another_chunk_replaces_citation_set_on_postgres`（先接受 93151 → 第二候选改用 93152 → accepted 后 `copied=1 / removed=1`、库内仅 1 行为 93152、`GET /ai-review/citations` 同步）。
+- **Q112（P2）乱序响应守卫**：`loadProposals()` 增递增请求序号（`proposalsRequestSeq`）——发请求与清空视图都推进序号；响应仅在序号匹配时写列表/总数，`loading` 归最新请求管控；`selectRun(null)` 清空路径同样推进序号使在途请求失效。组件测试 `AdminAiReview.test.ts` 增 2 项：审计复现场景（旧题库响应晚返回不覆盖运行视图列表）、清空视图后晚返回不写列表（该文件共 5 项）。
+
+门禁（L3）：后端全量 **796 passed / 23 skipped / 230 subtests**（专用隔离库注入真库车道，较上轮 +2 = 新增两项 Q111 用例）；`ruff check app tests ../scripts`、`compileall -q app` 通过；前端 `vue-tsc -b --noEmit` rc 0、Vitest **99 passed**（较上轮 +2 = 新增两项 Q112 用例）；定向真库 `test_ai_review_live.py` **12 passed / 8 subtests**。
+
+完整判定待审计复核；浏览器点击验收与真实 Agent/真实模型证据边界不变。
+
+### 3.49 第十七轮独立审计：第十六轮整改复核（2026-09-30）
+
+详见 [AiFoundationSeventeenthAuditReport.md](AiFoundationSeventeenthAuditReport.md)。独立专用真库全量 **796 passed / 23 skipped / 230 subtests**，前端 **99 passed**，Ruff/compileall/vue-tsc 通过。Q111 换用不同 chunk 的指定整组替换路径与 Q112 候选列表乱序守卫通过。
+
+新增 Q113（P1）：已有来源的题目接受无引用 format_fix 后，正式引用从 1 行降为 0 行，`citations_removed=1`；需定义非事实性修改的引用继承规则。新增 Q114（P2）：运行 B 批次先返回 `[6]`，运行 A 旧响应晚返回把批次覆盖为 `[5]`；一次性组件保护断言失败，文件已删除。**P5 整体不签收**；真实模型与真实 Agent 外部证据边界不变。
+
+### 3.50 第十七轮整改：Q113 + Q114（2026-09-30）
+
+按审计顺序「先明确无引用非事实性修改的引用继承规则并修 Q113，再让批次加载遵守当前 run 的响应序号以关闭 Q114」落地；无新迁移（head 保持 `042`）。
+
+- **Q113（P1）引用继承规则**：`_copy_citations` 对**空引用候选早退**（`return 0, 0, 0`）——本次候选未主张新依据（非事实类允许无 citation）时，原引用集合零写入、原样保留；事实/答案/解析类候选在提交时强制携带 citation（`CITATION_REQUIRED_KINDS`，incoming 必非空），仍走 Q111 整组替换。即「无新证据 + 仅格式/结构/语言修改 = 保留既有正式来源；事实/答案/解析变化 = 替换规则」。SQLite `test_accept_without_citations_keeps_existing_citation_set`（accept/accept_edited × format/structural/language 四形态：`removed=0`、库内原行保留、读取接口一致）；真库 `test_accept_format_fix_without_citations_keeps_citation_set_on_postgres`（先建 1 行正式引用 → 无引用格式修正接受 → `removed=0`、93151 仍在、`GET /ai-review/citations` 一致）。
+- **Q114（P2）批次/运行列表乱序守卫**：`loadBatches()` 增递增请求序号（`batchesRequestSeq`）——响应仅在序号匹配时写 `batches` 与 `loading`；`selectRun(null)` 清空路径同样推进序号使在途批次请求失效。按审计建议核对运行列表：`loadRuns()` 加同款 `runsRequestSeq` 守卫（刷新/翻页交错时旧响应不改写当前分页）。组件用例 `AdminAiReview.test.ts` 增 3 项：A/B 批次乱序（B 的 `[6]` 不被 A 晚到的 `[5]` 覆盖，审计复现场景）、清空运行后旧批次响应不写回、运行列表刷新交错旧响应不改写分页（该文件共 8 项）。
+
+门禁（L3）：后端全量 **798 passed / 23 skipped / 234 subtests**（专用隔离库注入真库车道，较上轮 +2 = 新增两项 Q113 用例）；`ruff check app tests ../scripts`、`compileall -q app` 通过；前端 `vue-tsc -b --noEmit` rc 0、Vitest **102 passed**（较上轮 +3 = 新增三项 Q114 用例）；定向真库 `test_ai_review_live.py` **13 passed / 8 subtests**。
+
+完整判定待审计复核；浏览器点击验收与真实 Agent/真实模型证据边界不变。
+
+### 3.51 第十八轮独立审计：第十七轮整改复核（2026-09-30）
+
+详见 [AiFoundationEighteenthAuditReport.md](AiFoundationEighteenthAuditReport.md)。独立专用真库全量 **798 passed / 23 skipped / 234 subtests**，前端 **102 passed**，Ruff/compileall/vue-tsc 通过；隔离库 Alembic `042`。Q113 无引用纯格式修正保留来源、Q114 批次/运行列表乱序守卫的指定复现场景通过。
+
+新增 Q115（P1）：提交侧只按候选类型要求引用，而修改载荷可改答案；真库先建支持 A 的正式引用，再以无引用 `format_fix` 分别走 `accept` 和 `accept_edited` 改答案 B，审批均 accepted 且保留支持 A 的旧引用。**AC-AI-32 与 P5 整体不签收**。下一步应在提交与审批两处按实际变更执行同源证据规则，并补普通接受、编辑后接受及批量路径的零部分写入回归。真实模型与真实 Agent 外部证据边界不变。
+
+### 3.52 第十八轮整改：Q115（2026-10-01）
+
+按审计指定方向「提交与审批两处按实际变更字段与变更后内容执行同源证据策略」落地；无新迁移（head 保持 `042`）。
+
+- **Q115（P1）两层同源证据规则**：`ai_audit` 新增 `EVIDENCE_REQUIRED_FIELDS = ("answer", "explanation", "options")` 与共享判定 `_changed_evidence_fields(question, after)`（after 值与当前题目值**实际不等**才算变更，值相等视为未变）。提交侧 `_validate_item`：非 `suspected_issue` 候选无 citation 且改动任一证据字段 → `CITATION_REQUIRED_FOR_EVIDENCE`；审批侧 `decide_proposal` 复用同一判定复拦——检查点在 after 白名单校验之后、引用有效性复核与改题之前（accept 取候选载荷、`accept_edited` 取 `edited_after` 最终载荷），拒绝时题目、正式引用、候选终态**零部分写入**：单项抛 `ToolInputError` 不改态、批量折算逐项失败由 SAVEPOINT 隔离。`content`/`tags` 为展示性字段：无引用的格式/结构/语言候选仍可修改（Q113 保留语义，由管理员 diff 人工复核）；选项（options）已纳入机械边界（值不等即需引用）。前端 `handleApiError` 增该错误码分支（错误提示 + 刷新列表）。
+- **测试**：SQLite `test_ai_review.py::EvidenceRequirementTests` 4 项——提交侧 answer/explanation/options 三类无引用被拒 + 值未变 answer 与 content/tags 放行 + 带引用 answer_fix 放行；审批侧 content-only 无引用候选 `accept_edited edited_after={"answer": "B"}` 被拒（候选 pending、答案仍 A、0 引用、题干无部分写入）、绕过提交校验直接插入的候选普通 accept 同样被拦；带引用候选改答案接受后引用整组替换（copied=1 / removed=1）；批量合法项成功 + 非法项 `CITATION_REQUIRED_FOR_EVIDENCE` 且零写入（SAVEPOINT 隔离）。真库 `test_ai_review_live.py::test_no_citation_format_fix_cannot_change_answer_on_postgres` 四步——a) 事实候选先建 chunk 93151 正式引用支撑 A；b) 无引用 `format_fix` 改答案 B 在提交侧被拒（`staged_count=0`）；c) content-only 无引用候选 `accept_edited` 改 B 被拒、候选保持 pending、答案仍 A、正式引用仍 1 行 93151，原载荷 accept 通过；d) 携带 chunk 93152 引用的 answer_fix 接受 → `applied_fields=["answer"]`、`copied=1 / removed=1`、库内仅剩 93152。
+
+门禁（L3）：后端全量 **803 passed / 23 skipped / 239 subtests**（专用隔离库注入真库车道，较上轮 +5 = 4 项 SQLite 新用例 + 1 项真库用例）；`ruff check app tests ../scripts`、`compileall -q app` 通过；前端 `vue-tsc -b --noEmit` rc 0、Vitest **102 passed**（7 文件，与上轮持平 = 前端仅错误提示分支、无新增组件用例）；`git diff --check` 通过；定向 `EvidenceRequirementTests` + `test_ai_mcp_audit.py::ValidateSubmitTests/AfterPayloadTests`（既有用例补引用后）**21 passed / 16 subtests**。
+
+完整判定待审计复核；真实模型与真实 Agent 外部证据边界不变。
+
+### 3.53 第十九轮独立审计：第十八轮整改复核（2026-10-01）
+
+详见 [AiFoundationNineteenthAuditReport.md](AiFoundationNineteenthAuditReport.md)。独立专用真库全量 **803 passed / 23 skipped / 239 subtests**，前端 **102 passed**，Ruff/compileall/vue-tsc 通过；隔离库 Alembic `042`。Q115 对 `answer`、`explanation`、`options` 的无引用实际变更在提交与审批两层被拦，旧候选与批量 SAVEPOINT 路径已有回归；指定场景通过。
+
+新增 Q116（P1）：`content` 被视为展示字段，无引用 `format_fix` 可把牛顿定律题干改成质能方程，提交 `staged_count=1`、审批 `accepted`，答案仍 A、正式来源仍为牛顿定律 chunk 93151。**AC-AI-32 与 P5 整体不签收**。需为无引用题干修改定义可核验的纯排版范围或要求有效引用，再复验普通、编辑后和批量接受。真实模型与真实 Agent 外部证据边界不变。
+
+### 3.54 第十九轮整改：Q116（2026-10-01）
+
+按审计指定方向「将 `content` 视为潜在事实字段：无引用时仅允许服务端能确定的纯排版变换，其余题干变化要求有效引用；提交与审批使用同一规则，覆盖普通接受、编辑后接受、批量接受和旧候选」落地；无新迁移（head 保持 `042`）。
+
+- **Q116（P1）题干纳入同源证据判定**：`ai_audit` 在 `_changed_evidence_fields(question, after)` 中把 `content` 按**潜在事实字段**处理——无引用候选仅当题干变化是服务端可机械判定的**纯排版变换**时才放行，否则与 `answer`/`explanation`/`options` 同等要求 citation。纯排版的机械判据 `_is_typography_only(before, after)`：两侧先做 `NFKC` 宽度折叠，再去掉全部空白字符与标点（Unicode 类别 `P*`，数学/单位符号 `S*` **保留**以拦截 `=`→`*` 之类的运算符改写），比较**信息字符序列**与**数字串切分**（`re.findall(r"\d+", core)`）是否完全一致——标点搬运改数值（`0.5`→`05`、`1/2`→`12`）因数字串不同被拒。提交侧 `_validate_item`（validate 与 submit 同源）与审批侧 `decide_proposal`（accept 取候选载荷、`accept_edited` 取 `edited_after` 终稿）**共用**该判定，错误码复用 `CITATION_REQUIRED_FOR_EVIDENCE`；审批检查点在 after 白名单校验之后、`_ensure_citations_current`/`_apply_to_question`/`_copy_citations` 之前 ⇒ 拒绝时题目、正式引用、候选终态**零部分写入**，批量由 SAVEPOINT 逐项隔离。**能力收窄（已文档化）**：无原文运行下题干字符级改写（错别字、语言改写等）不再能经 AI 流程自动接受，需管理员在题目编辑页人工完成——这是「无引用只允许纯排版」的直接后果。
+- **测试**：SQLite `test_ai_review.py::EvidenceRequirementTests` —— 提交侧新增题干改考点（第十九轮复现场景）、单字改写（`牛顿`→`爱因斯坦`）、数字串切分（`"波长约为 0.5 米。"`）三类无引用拒绝样本 + submit 侧整项拒绝（`staged_count=0`），放行样本收敛为值未变 `answer`、纯展示 `tags`、题干纯排版（追加句末标点、`？`→`?`、宽度折叠）；审批侧新增 `accept_edited` 题干改写被拒、旧候选（`legacy-stem`，直接插入、无引用、改题干）在 accept 与 accept_edited 两路径均被拒且题干零写入、原载荷（纯排版）接受后题干等于原值 + 句末标点；批量用例 `test_batch_evidence_violation_isolated_by_savepoint` 增一条无引用改题干非法项，断言 `failed_count=2`、`CITATION_REQUIRED_FOR_EVIDENCE`、题干与答案零写入。既有用例同步改为纯排版载荷（`fix_candidate`、`test_before_snapshot_is_server_built`、真库 Q113/Q115 后缀）。真库新增 `test_ai_review_live.py::test_no_citation_cannot_rewrite_stem_on_postgres` 三形态——a) 事实候选先建 chunk 93151 正式引用；b) 无引用改题干考点在提交侧被拒（`staged_count=0`）；c) 提交侧防线之前落库的旧候选（无引用、改题干）普通 accept 被拒、题干与正式引用零部分写入、候选保持 pending；d) 无引用纯排版改题干接受成功且 93151 保留（`removed=0`）。
+
+门禁（L3）：后端全量 **804 passed / 23 skipped / 247 subtests**（专用隔离库注入真库车道，较上轮 +1 项真库用例、子测试 +8）；`ruff check app tests ../scripts`、`compileall -q app` 通过；前端 `vue-tsc -b --noEmit` rc 0、Vitest **102 passed**（7 文件，与上轮持平 = 前端仅错误提示分支、无新增组件用例）；`git diff --check` 通过。
+
+完整判定待审计复核；浏览器点击验收与真实 Agent/真实模型证据边界不变。
+
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
@@ -1087,10 +1188,10 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 | AC-AI-12 | Embedding 不可用时 keyword 可用并返回 `degraded=true` | **测试绿**：hybrid 降级带原因码；semantic 明确抛错、不静默变 keyword（不对称性已文档化并断言）；生产开关仍 `false` |
 | AC-AI-13 | 更换 profile 可重建并原子切换，旧索引在验收前保留 | **测试绿（含真库）**：`activate_profile` 先清后设 + 部分唯一索引兜底；切换后旧 profile 的向量行实测仍在（SQLite 与真库双车道断言）。**Q57 增加启用闸门**：目标 profile 必须对每个可检索版本的**全部**当前 chunk 都有向量且 `text_hash` 与当前模板一致，否则 `EMBEDDING_PROFILE_INCOMPLETE` 拒绝启用 —— §5.5 的「重建 → 验收 → 切换」顺序由此被机制强制（§3.16） |
 | AC-AI-14 | 10,000 资料 / ≥100,000 chunks 上数据库检索 P95 < 500ms 并记录端到端延迟 | **合成隔离库阈值通过，完整判定暂缓（§3.40）**：独立 10,000 资料/100,000 chunks、semantic P95 14.028ms；stub 模型延迟仅下界，真实模型端到端口径待测。 |
-| AC-AI-29 | 管理员可接受、编辑后接受、驳回，并看到字段 diff 和原文定位 | **整改已落地待复核（§3.43）**：Q103 批次/题库筛选补齐（batch_id 参数 + batches 端点 + 页面控件）；浏览器完整交互未复跑。 |
-| AC-AI-30 | 题目在 Agent 读取后被修改，审批返回 409 且不覆盖当前内容 | **整改已落地待复核（§3.43）**：Q104——锁后 `populate_existing` 强制刷新 + status 提交前捕获；同 item 四形态真库用例证明首次终态不可被改写。 |
-| AC-AI-31 | 批量接受逐项事务处理，失败项不回滚其他成功项 | **整改已落地待复核（§3.43）**：Q106——重复 item ID 入口拒绝（`DUPLICATE_ITEM_IDS`），报告与库内状态一致，缓存失效由真实成功数触发。 |
-| AC-AI-32 | 接受后正式题目和结构化 citation 同事务一致，缓存及时失效 | **整改已落地待复核（§3.43）**：Q105——chunk 行锁（按 ID 排序）+ 提交时内容哈希比对（迁移 042），校验到提交的窗口关闭；双顺序真库用例。 |
+| AC-AI-29 | 管理员可接受、编辑后接受、驳回，并看到字段 diff 和原文定位 | **指定路径通过、完整判定暂缓（§3.49 → §3.50）**：Q108 题库筛选独立于 run 视图（跨运行查询不带旧批次、批量按钮禁用、两视图互斥），候选/正式引用表补"原文预览"列（组件测试 3 项）；Q110 伪造摘录在提交与审批两处被结构化拒绝；Q112 递增序号守卫——旧请求晚返回不再覆盖当前视图列表（含清空视图失效），组件测试 5 项；Q114 批次/运行列表乱序守卫——旧运行批次响应不再覆盖当前批次（含清空运行失效与运行列表刷新交错），组件测试 8 项（§3.50）；浏览器点击验收仍待进行。 |
+| AC-AI-30 | 题目在 Agent 读取后被修改，审批返回 409 且不覆盖当前内容 | **指定路径通过（§3.44）**：Q104 锁后 `populate_existing` 强制刷新 + status 提交前捕获；同 item 四形态真库用例通过。 |
+| AC-AI-31 | 批量接受逐项事务处理，失败项不回滚其他成功项 | **指定路径通过（§3.44）**：Q106 重复 item ID 入口拒绝（`DUPLICATE_ITEM_IDS`），报告与库内状态一致，缓存失效由真实成功数触发。 |
+| AC-AI-32 | 接受后正式题目和结构化 citation 同事务一致，缓存及时失效 | **Q116 指定路径通过、完整判定暂缓（§3.54）**：Q107 旧候选（NULL 哈希）写入被 `CITATION_HASH_MISSING` 拒绝、零部分写入，驳回后重提交全链真库取证；Q109 二次接受**替换**正式摘录并回报 `citations_updated`；Q110 摘录真实性双防线（提交 + 审批同源判定）；Q105 锁等待证据升级为 `pg_blocking_pids` 实测四变体。Q111 定案**当前依据集合**：接受在同一事务替换整题引用集合（未使用旧行删除、回报 `citations_removed`），换用不同 chunk 的真库回归通过；Q113 引用继承规则已落地：无引用非事实候选保留原正式引用集合（零写入）、带引用候选仍整组替换，SQLite 四形态 + 真库回归通过（§3.50）。新候选哈希检查不变（§3.44）。**Q115 整改（§3.52）**：提交与审批两层同源证据规则——无引用候选改动 `answer`/`explanation`/`options`（按实际值不等判定，值相等视为未变）即 `CITATION_REQUIRED_FOR_EVIDENCE`，`accept_edited` 按最终载荷重判；拒绝时题目与正式引用零部分写入，批量路径 SAVEPOINT 逐项隔离。SQLite 4 项 + 真库「先建 A 来源 93151 → 无引用改 B 被拒 → 带 93152 引用改 B 接受」全链回归通过。**Q116 整改（§3.54）**：`content` 按潜在事实字段纳入同一判定——无引用候选仅允许**纯排版变换**（NFKC 折叠 + 去空白/标点后信息字符与数字串切分一致），题干改写与证据字段同等要求 citation；提交/普通接受/编辑后接受/批量/旧候选同源复拦、零部分写入，SQLite 全套 + 真库三形态回归通过。 |
 | AC-AI-33 | 未来练习读取新题目内容，既有考试会话和历史成绩快照保持不变 | **代码路径通过，完整场景待验（§3.40）**：接受只改当前题目，既有 Attempt 快照用例通过；实际考试会话与未来练习端到端未独立跑。 |
 | AC-AI-36 | Agent 中断后可从 audit status 和 cursor 继续，不重复提交候选 | **预设 HTTP 客户端恢复 6/6 通过，真实 Agent 判定暂缓（§3.40）**：两处真实丢响应与幂等续跑复现；尚无 Codex/OpenCode 本体中断续跑证据。 |
 | AC-AI-15 | 无令牌、错误 scope、过期或撤销令牌访问 MCP 均被拒绝 | **测试绿（SQLite + 真库双车道；Q62 收口后）**：四种 reason（`MALFORMED`/`UNKNOWN`/`REVOKED`/`EXPIRED`）+ `SCOPE_NOT_ALLOWED`；闸门 503；审计记 `denied`。**Q62 收口**：鉴权提前到**一切协议分类之前** —— 无令牌的 `notifications/initialized`、非法 JSON、非法 JSON-RPC 现在都是 401 + 匿名 `denied` 审计，不再存在拿到 202/400 的旁路。**Q68 收紧匿名审计内容**：未认证路径的审计 `tool` 只可能是白名单协议方法名或 `(unparsed)`，匿名调用者不再有往审计表写自选内容的通道 |

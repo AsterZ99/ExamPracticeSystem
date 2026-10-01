@@ -11,7 +11,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from app.models.ai_audit import AiProposalItem
+from app.models.ai_audit import AiProposalBatch, AiProposalItem
 from app.models.bank_source_version import BankSourceVersion
 from app.models.question import Question
 from app.models.question_bank import QuestionBank
@@ -34,6 +34,8 @@ QUESTION_B = 93102
 DOC_ID = 93101
 VERSION_ID = 93111
 CHUNK_ID = 93151
+#: Q111：第二块证据 —— "改用不同 chunk 再次接受"回归用。
+CHUNK_ID_B = 93152
 
 
 @unittest.skipUnless(os.getenv(AI_TEST_DATABASE_URL_ENV), SKIP_REASON)
@@ -119,6 +121,14 @@ class AiReviewLiveTests(unittest.TestCase):
                 locator={"page": 1}, char_count=len(content),
             )
         )
+        content_b = "本题正确答案为 B。"
+        db.add(
+            SourceChunk(
+                id=CHUNK_ID_B, source_version_id=VERSION_ID, ordinal=1,
+                content=content_b, content_hash="cp5b",
+                locator={"page": 2}, char_count=len(content_b),
+            )
+        )
         for qid in (QUESTION_A, QUESTION_B):
             db.add(
                 Question(
@@ -138,21 +148,29 @@ class AiReviewLiveTests(unittest.TestCase):
         self, db: Session, token_id: int, run_id: int, *, question_id: int,
         key: str, kind: str = "factual_fix", with_citation: bool = True,
         content_suffix: str = "（真库修正）",
+        excerpt: str = "牛顿第二定律：F = m·a",
+        chunk_id: int = CHUNK_ID,
+        after_override: dict | None = None,
     ) -> AiProposalItem:
         question = db.get(Question, question_id)
+        after = (
+            after_override
+            if after_override is not None
+            else {"content": question.content + content_suffix}
+        )
         item = {
             "question_id": question_id,
             "kind": kind,
             "idempotency_key": key,
             "summary": "真库候选",
             "citations": (
-                [{"chunk_id": CHUNK_ID, "excerpt": "牛顿第二定律：F = m·a"}]
+                [{"chunk_id": chunk_id, "excerpt": excerpt}]
                 if with_citation
                 else []
             ),
             "candidate": {
                 "base_question_hash": base_question_hash(question),
-                "after": {"content": question.content + content_suffix},
+                "after": after,
             },
         }
         ai_audit.submit_proposals(
@@ -479,16 +497,49 @@ class AiReviewLiveTests(unittest.TestCase):
                 "批量第二请求不得把已接受候选改写",
             )
 
-    def test_citation_chunk_change_window_closed_on_postgres(self) -> None:
-        """Q105 真库：引用 chunk 的变更与审批交错（两种获锁顺序）。
+    def _wait_for_blocking(
+        self, blocked: dict[str, int], blocker: dict[str, int],
+        timeout: float = 10.0,
+    ) -> bool:
+        """轮询 `pg_blocking_pids` 直到 blocked 会话的阻塞者包含 blocker 会话。
 
-        先审后改：审批持 chunk 行锁先提交，成功且正式引用是接受时快照，
-        变更随后生效（不被永久阻塞）；先改后审：锁后哈希/版本比对失败，
-        CITATION_STALE 且零写入。覆盖原地改正文（哈希变，迁移 042）与
-        重挂版本两个变体。"""
+        AUTOCOMMIT 探测连接不参与任何事务，读到的是当前锁等待实时状态
+        （Q105：不再用 sleep 猜"锁应该已拿到"，直接观测等待方向）。
+        传 pid 字典而不是一次性取值：被观测线程可能还没把 pid 写进字典，
+        每轮在循环内重新解析，避免未就绪被误判成"没有阻塞"。
+        """
+
+        import time
+
+        deadline = time.monotonic() + timeout
+        with self.engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT"
+        ) as connection:
+            while time.monotonic() < deadline:
+                blocked_pid = blocked.get("pid")
+                blocker_pid = blocker.get("pid")
+                if blocked_pid and blocker_pid:
+                    blockers = connection.execute(
+                        text("SELECT pg_blocking_pids(:pid)"),
+                        {"pid": int(blocked_pid)},
+                    ).scalar_one()
+                    if int(blocker_pid) in {int(b) for b in blockers}:
+                        return True
+                time.sleep(0.05)
+        return False
+
+    def test_citation_chunk_change_window_closed_on_postgres(self) -> None:
+        """Q105 真库：引用 chunk 的变更与审批交错，用 `pg_blocking_pids`
+        钉住锁等待方向（不再靠睡眠猜时序，线程异常显式回收断言为空）。
+
+        先审后改：审批持 chunk 行锁并在改题前暂停，变更事务 flush 后阻塞
+        在该行锁上（观测到 blocker=审批 pid）；释放后审批提交成功、变更
+        随后生效、正式引用是接受时快照。先改后审：变更 flush 持锁暂停，
+        审批发起后阻塞（观测到 blocker=变更 pid）；释放后审批锁内读到
+        变更 → CITATION_STALE 且零写入。覆盖原地改正文（哈希变，迁移
+        042）与重挂版本两个变体。"""
 
         import threading
-        import time
 
         from app.models.source_document import SourceDocumentVersion
         from app.models.source_chunk import SourceChunk as ChunkModel
@@ -521,52 +572,131 @@ class AiReviewLiveTests(unittest.TestCase):
                         )
                         item_id = int(item.id)
 
+                    errors: list[BaseException] = []
+
+                    def mutate(chunk: ChunkModel) -> None:
+                        if variant == "content":
+                            chunk.content = "重建后完全不同的新原文。"
+                            chunk.content_hash = "rewritten-hash"
+                        else:
+                            chunk.source_version_id = VERSION_ID + 1
+
+                    def backend_pid(session: Session) -> int:
+                        return int(
+                            session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                        )
+
+                    approval_pid: dict[str, int] = {}
+
                     if order == "change_first":
-                        # 变更先提交（顺序执行，构造性确定）；审批随后在
-                        # chunk 行锁内读到已变更状态 → CITATION_STALE。
-                        with Session(self.engine) as session:
-                            chunk = session.get(ChunkModel, CHUNK_ID)
-                            if variant == "content":
-                                chunk.content = "重建后完全不同的新原文。"
-                                chunk.content_hash = "rewritten-hash"
-                            else:
-                                chunk.source_version_id = VERSION_ID + 1
-                            session.commit()
-                        with Session(self.engine) as session:
-                            with self.assertRaises(ToolInputError) as ctx:
-                                ai_review.decide_proposal(
-                                    session, item_id=item_id, admin_user_id=ADMIN_ID,
-                                    decision="accept",
-                                )
-                            self.assertEqual(ctx.exception.code, "CITATION_STALE")
+                        # 变更事务先 flush 持锁并暂停；审批线程发起后必须
+                        # 阻塞在该行锁上（探测等待者），释放后锁内读到变更。
+                        holder_ready = threading.Event()
+                        release_holder = threading.Event()
+                        holder_pid: dict[str, int] = {}
+                        approval_exc: dict[str, ToolInputError] = {}
+
+                        def holder() -> None:
+                            try:
+                                with Session(self.engine) as session:
+                                    holder_pid["pid"] = backend_pid(session)
+                                    mutate(session.get(ChunkModel, CHUNK_ID))
+                                    session.flush()  # UPDATE 发出并持行锁
+                                    holder_ready.set()
+                                    self.assertTrue(release_holder.wait(15))
+                                    session.commit()
+                            except BaseException as exc:  # noqa: BLE001 线程异常统一回收
+                                errors.append(exc)
+
+                        def approver() -> None:
+                            try:
+                                with Session(self.engine) as session:
+                                    approval_pid["pid"] = backend_pid(session)
+                                    try:
+                                        ai_review.decide_proposal(
+                                            session, item_id=item_id,
+                                            admin_user_id=ADMIN_ID, decision="accept",
+                                        )
+                                    except ToolInputError as exc:
+                                        approval_exc["exc"] = exc
+                            except BaseException as exc:  # noqa: BLE001
+                                errors.append(exc)
+
+                        t_holder = threading.Thread(target=holder, daemon=True)
+                        t_holder.start()
+                        self.assertTrue(
+                            holder_ready.wait(15), "变更事务必须已持住 chunk 行锁"
+                        )
+                        t_approval = threading.Thread(target=approver, daemon=True)
+                        t_approval.start()
+                        self.assertTrue(
+                            self._wait_for_blocking(approval_pid, holder_pid),
+                            "审批必须阻塞在变更事务持有的 chunk 行锁上",
+                        )
+                        release_holder.set()
+                        for thread in (t_holder, t_approval):
+                            thread.join(30)
+                        self.assertFalse(
+                            t_holder.is_alive() or t_approval.is_alive(), "不得卡死"
+                        )
+                        self.assertEqual(errors, [])
+                        self.assertIn("exc", approval_exc, "审批必须以结构化拒绝收场")
+                        self.assertEqual(approval_exc["exc"].code, "CITATION_STALE")
                     else:
-                        # 先审后改：审批线程先拿题目/绑定/chunk 行锁，变更
-                        # 事务被行锁阻塞到审批提交之后才生效 —— 「校验通过
-                        # 到提交」之间的窗口被锁关闭，正式引用是接受时快照。
-                        started = threading.Event()
+                        # 审批先拿锁：在 _apply_to_question（引用复核之后、
+                        # 提交之前）暂停；变更事务 flush 后阻塞在审批的
+                        # chunk 行锁上，释放后两边依次提交。
+                        locked = threading.Event()
+                        release = threading.Event()
+                        change_pid: dict[str, int] = {}
+                        original_apply = ai_review._apply_to_question
+
+                        def patched_apply(question, after):  # noqa: ANN001, ANN202
+                            locked.set()  # 此刻审批已持有 chunk 行锁
+                            self.assertTrue(release.wait(15))
+                            return original_apply(question, after)
 
                         def reviewer() -> None:
-                            with Session(self.engine) as session:
-                                started.set()
-                                ai_review.decide_proposal(
-                                    session, item_id=item_id, admin_user_id=ADMIN_ID,
-                                    decision="accept",
-                                )
+                            try:
+                                with Session(self.engine) as session:
+                                    approval_pid["pid"] = backend_pid(session)
+                                    ai_review.decide_proposal(
+                                        session, item_id=item_id,
+                                        admin_user_id=ADMIN_ID, decision="accept",
+                                    )
+                            except BaseException as exc:  # noqa: BLE001
+                                errors.append(exc)
 
-                        t_review = threading.Thread(target=reviewer, daemon=True)
-                        t_review.start()
-                        self.assertTrue(started.wait(10))
-                        time.sleep(0.15)  # 给审批时间拿齐行锁（毫秒级路径）
-                        with Session(self.engine) as session:
-                            chunk = session.get(ChunkModel, CHUNK_ID)
-                            if variant == "content":
-                                chunk.content = "重建后完全不同的新原文。"
-                                chunk.content_hash = "rewritten-hash"
-                            else:
-                                chunk.source_version_id = VERSION_ID + 1
-                            session.commit()
-                        t_review.join(30)
-                        self.assertFalse(t_review.is_alive(), "审批不得卡死")
+                        def changer() -> None:
+                            try:
+                                with Session(self.engine) as session:
+                                    change_pid["pid"] = backend_pid(session)
+                                    mutate(session.get(ChunkModel, CHUNK_ID))
+                                    session.flush()  # 阻塞在审批持有的行锁上
+                                    session.commit()
+                            except BaseException as exc:  # noqa: BLE001
+                                errors.append(exc)
+
+                        ai_review._apply_to_question = patched_apply
+                        try:
+                            t_review = threading.Thread(target=reviewer, daemon=True)
+                            t_review.start()
+                            self.assertTrue(locked.wait(15), "审批必须到达持锁点")
+                            t_change = threading.Thread(target=changer, daemon=True)
+                            t_change.start()
+                            self.assertTrue(
+                                self._wait_for_blocking(change_pid, approval_pid),
+                                "变更事务必须等待审批持有的 chunk 行锁",
+                            )
+                            release.set()
+                            for thread in (t_review, t_change):
+                                thread.join(30)
+                        finally:
+                            ai_review._apply_to_question = original_apply
+                        self.assertFalse(
+                            t_review.is_alive() or t_change.is_alive(), "不得卡死"
+                        )
+                        self.assertEqual(errors, [])
 
                     with Session(self.engine) as check:
                         final_item = check.get(AiProposalItem, item_id)
@@ -699,6 +829,386 @@ class AiReviewLiveTests(unittest.TestCase):
             self.assertEqual(result["results"][0]["code"], "RUN_ITEM_MISMATCH")
             db.expire(item)
             self.assertEqual(item.status, "pending")
+
+    def test_legacy_null_hash_citation_refused_then_resubmit_on_postgres(self) -> None:
+        """Q107 真库：041 旧行（`chunk_content_hash` 为 NULL）在资料被原地
+        改写后仍拒绝接受（CITATION_HASH_MISSING、pending、零正式引用）；
+        走"驳回 + 按当前资料重新提交"的受控流程后新候选可接受。"""
+
+        from app.models.ai_audit import AiProposalCitation
+        from app.models.source_chunk import SourceChunk as ChunkModel
+
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
+            item = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q107-a"
+            )
+            # 资料原地改写（版本不变、正文与哈希都变），再把引用哈希置空
+            # 模拟 041 留存行 —— 审计复现的输入状态。
+            chunk = db.get(ChunkModel, CHUNK_ID)
+            chunk.content = "新版原文：合外力为零时物体保持匀速直线运动。"
+            chunk.content_hash = "cp5-new"
+            db.commit()
+            citation = (
+                db.query(AiProposalCitation)
+                .filter_by(item_id=int(item.id)).one()
+            )
+            citation.chunk_content_hash = None
+            db.commit()
+
+            content_before = db.get(Question, QUESTION_A).content
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(item.id), admin_user_id=ADMIN_ID,
+                    decision="accept",
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_HASH_MISSING")
+            db.expire(item)
+            self.assertEqual(item.status, "pending", "旧候选拒绝不落终态")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+            self.assertEqual(db.get(Question, QUESTION_A).content, content_before)
+
+            # 受控流程：驳回旧候选 → 按当前资料重新提交 → 接受成功。
+            ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=ADMIN_ID,
+                decision="reject", review_comment="缺提交时哈希，重新提交",
+            )
+            fresh = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q107-b",
+                excerpt="合外力为零时物体保持匀速直线运动。",
+            )
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(fresh.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertTrue(outcome.ok)
+            self.assertEqual(outcome.citations_copied, 1)
+            row = db.query(QuestionSourceCitation).one()
+            self.assertIn("合外力为零", row.excerpt)
+
+    def test_second_accept_replaces_formal_citation_on_postgres(self) -> None:
+        """Q109 真库：同题同 chunk 的第二次接受**替换**正式引用 ——
+        citations_updated=1、不新增行、读取接口给新摘录、题目已更新。"""
+
+        from app.models.source_chunk import SourceChunk as ChunkModel
+
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
+            item1 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q109-a"
+            )
+            first = ai_review.decide_proposal(
+                db, item_id=int(item1.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertEqual(first.citations_copied, 1)
+            self.assertEqual(first.citations_updated, 0)
+
+            # 资料原地改写（版本不变）；按新题目基线提交第二候选。
+            chunk = db.get(ChunkModel, CHUNK_ID)
+            chunk.content = "新版原文：合外力为零时物体保持匀速直线运动。"
+            chunk.content_hash = "cp5-new"
+            db.commit()
+            item2 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q109-b",
+                excerpt="合外力为零时物体保持匀速直线运动。",
+            )
+            second = ai_review.decide_proposal(
+                db, item_id=int(item2.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertTrue(second.ok)
+            self.assertEqual(second.citations_copied, 0, "同组合不新增行")
+            self.assertEqual(second.citations_updated, 1, "替换既有正式引用行")
+            rows = db.query(QuestionSourceCitation).all()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].source_version_id, VERSION_ID)
+            self.assertIn("合外力为零", rows[0].excerpt, "正式引用换成新摘录")
+            view = ai_review.list_question_citations(db, question_id=QUESTION_A)
+            self.assertIn("合外力为零", view["citations"][0]["excerpt"])
+            self.assertIn("（真库修正）", db.get(Question, QUESTION_A).content)
+
+    def test_switch_to_another_chunk_replaces_citation_set_on_postgres(self) -> None:
+        """Q111 真库：改用**不同 chunk** 再次接受时替换整题引用集合 ——
+        citations_removed=1、最终只剩新 chunk 一行、读取接口一致。
+        第十六轮审计复现：两次接受后 93151/93152 不允许并列展示为
+        "当前正式引用"（旧依据随本次接受退出）。"""
+
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
+            item1 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q111-a",
+            )
+            first = ai_review.decide_proposal(
+                db, item_id=int(item1.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertEqual(first.citations_copied, 1)
+            self.assertEqual(first.citations_removed, 0)
+
+            # 第二候选改用另一块资料（审计场景：依据从"牛顿定律"换到"答案 B"）。
+            item2 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q111-b",
+                chunk_id=CHUNK_ID_B, excerpt="本题正确答案为 B。",
+            )
+            second = ai_review.decide_proposal(
+                db, item_id=int(item2.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertTrue(second.ok)
+            self.assertEqual(second.citations_copied, 1, "新 chunk 新增一行")
+            self.assertEqual(second.citations_updated, 0)
+            self.assertEqual(second.citations_removed, 1, "旧 chunk 的行被移除")
+            rows = db.query(QuestionSourceCitation).all()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].chunk_id, CHUNK_ID_B)
+            view = ai_review.list_question_citations(db, question_id=QUESTION_A)
+            self.assertEqual(
+                [c["chunk_id"] for c in view["citations"]], [CHUNK_ID_B]
+            )
+
+    def test_accept_format_fix_without_citations_keeps_citation_set_on_postgres(
+        self,
+    ) -> None:
+        """Q113 真库：先接受带证据的事实候选，再接受不带 citation 的格式
+        修正 —— 正式引用不被清空（removed=0、原行仍在、读取接口一致）。
+        第十七轮审计复现：空引用候选按 Q111 整组替换会 removed=1、
+        正式引用 1 → 0 行。"""
+
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
+            # 第一步：带证据的事实候选建立正式引用（1 行）。
+            item1 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q113-a"
+            )
+            first = ai_review.decide_proposal(
+                db, item_id=int(item1.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertEqual(first.citations_copied, 1)
+            self.assertEqual(first.citations_removed, 0)
+
+            # 第二步：无 citation 的格式修正（只加句末标点 —— Q116 起无引用
+            # 候选能动的题干只剩纯排版变换，信息字符不变）。
+            before_second = db.get(Question, QUESTION_A).content
+            item2 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q113-b",
+                kind="format_fix", with_citation=False,
+                content_suffix="。",
+            )
+            second = ai_review.decide_proposal(
+                db, item_id=int(item2.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertTrue(second.ok)
+            self.assertEqual(second.citations_copied, 0)
+            self.assertEqual(second.citations_updated, 0)
+            self.assertEqual(second.citations_removed, 0, "无引用候选不得删除旧来源")
+            rows = db.query(QuestionSourceCitation).all()
+            self.assertEqual(len(rows), 1, "原正式引用保留")
+            self.assertEqual(rows[0].chunk_id, CHUNK_ID)
+            view = ai_review.list_question_citations(db, question_id=QUESTION_A)
+            self.assertEqual([c["chunk_id"] for c in view["citations"]], [CHUNK_ID])
+            self.assertEqual(db.get(Question, QUESTION_A).content, before_second + "。")
+
+
+    def test_no_citation_format_fix_cannot_change_answer_on_postgres(self) -> None:
+        """Q115 真库：先有 A 的正式来源，再以无引用 format_fix 把答案改 B ——
+        提交侧直接拒绝（不落暂存区）；accept_edited 按最终载荷拒绝（答案仍
+        A、引用仍 93151、零部分写入）；带 93152 引用的改答案候选接受后整题
+        引用集合被替换。第十八轮审计复现：答案变 B 而正式引用仍是支持 A
+        的 93151。"""
+
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
+            # a) 带证据的事实候选建立 A 的正式来源（1 行 93151）。
+            item1 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q115-a"
+            )
+            first = ai_review.decide_proposal(
+                db, item_id=int(item1.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertEqual(first.citations_copied, 1)
+
+            # b) 无引用 format_fix after.answer="B"：提交侧拒绝。
+            question = db.get(Question, QUESTION_A)
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=token_id, idempotency_key="q115-b",
+                items=[{
+                    "question_id": QUESTION_A, "kind": "format_fix",
+                    "idempotency_key": "q115-b-item", "summary": "无引用改答案",
+                    "citations": [],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"answer": "B"},
+                    },
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"],
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+            )
+
+            # c) content-only 无引用候选：accept_edited 改答案 B → 拒绝且
+            #    题目与正式引用零部分写入；原载荷接受不受影响。
+            item2 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q115-c",
+                kind="format_fix", with_citation=False,
+                content_suffix="。",
+            )
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(item2.id), admin_user_id=ADMIN_ID,
+                    decision="accept_edited", edited_after={"answer": "B"},
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE")
+            db.expire(item2)
+            self.assertEqual(item2.status, "pending", "拒绝不落终态")
+            self.assertEqual(db.get(Question, QUESTION_A).answer, "A")
+            rows = (
+                db.query(QuestionSourceCitation)
+                .filter_by(question_id=QUESTION_A).all()
+            )
+            self.assertEqual([r.chunk_id for r in rows], [CHUNK_ID], "旧来源原样保留")
+            accepted = ai_review.decide_proposal(
+                db, item_id=int(item2.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertTrue(accepted.ok)
+
+            # d) 带 93152 引用改 answer=B → 接受，引用替换为 93152。
+            item3 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q115-d",
+                kind="answer_fix", chunk_id=CHUNK_ID_B,
+                excerpt="本题正确答案为 B。",
+                after_override={"answer": "B"},
+            )
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(item3.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertTrue(outcome.ok)
+            self.assertEqual(outcome.applied_fields, ["answer"])
+            self.assertEqual(outcome.citations_copied, 1)
+            self.assertEqual(outcome.citations_removed, 1, "旧答案的依据退出")
+            self.assertEqual(db.get(Question, QUESTION_A).answer, "B")
+            rows = (
+                db.query(QuestionSourceCitation)
+                .filter_by(question_id=QUESTION_A).all()
+            )
+            self.assertEqual(
+                [(r.chunk_id, r.source_version_id) for r in rows],
+                [(CHUNK_ID_B, VERSION_ID)],
+            )
+
+    def test_no_citation_cannot_rewrite_stem_on_postgres(self) -> None:
+        """Q116 真库：先有 A 的正式来源（93151），无引用候选不得改写题干
+        事实。第十九轮审计复现：以 format_fix、空 citations 把题干换成
+        "爱因斯坦质能方程 E=mc² 对应哪个选项？"，题干考点已换而正式来源
+        仍是支持旧题的 93151。
+
+        三形态：a) 提交侧直接拒绝（不落暂存区）；b) 提交侧防线之前落库的
+        旧候选普通 accept 被拒、题干与正式引用零部分写入；c) 无引用纯排版
+        改题干接受成功且 93151 保留（removed=0）。"""
+
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
+            # a) 带证据的事实候选建立 A 的正式来源（1 行 93151）。
+            item1 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q116-a"
+            )
+            first = ai_review.decide_proposal(
+                db, item_id=int(item1.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertEqual(first.citations_copied, 1)
+            original_content = db.get(Question, QUESTION_A).content
+
+            # b) 无引用 format_fix 改题干考点：提交侧拒绝。
+            question = db.get(Question, QUESTION_A)
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=token_id, idempotency_key="q116-b",
+                items=[{
+                    "question_id": QUESTION_A, "kind": "format_fix",
+                    "idempotency_key": "q116-b-item", "summary": "无引用改题干",
+                    "citations": [],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {
+                            "content": "爱因斯坦质能方程 E=mc² 对应哪个选项？"
+                        },
+                    },
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"],
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+            )
+
+            # c) 提交侧防线之前落库的旧候选（无引用、改题干）：普通 accept
+            #    被拒，题干与正式引用零部分写入，候选保持 pending。
+            legacy_batch = AiProposalBatch(
+                run_id=run_id, token_id=token_id,
+                idempotency_key="q116-legacy-batch", item_count=1,
+            )
+            db.add(legacy_batch)
+            db.flush()
+            legacy = AiProposalItem(
+                batch_id=int(legacy_batch.id), run_id=run_id, bank_id=BANK,
+                question_id=QUESTION_A, kind="format_fix",
+                base_question_hash=base_question_hash(db.get(Question, QUESTION_A)),
+                after_payload={
+                    "content": "爱因斯坦质能方程 E=mc² 对应哪个选项？"
+                },
+                risk_flags=[], agent_idempotency_key="q116-legacy",
+                status="pending", validation_result={},
+            )
+            db.add(legacy)
+            db.commit()
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(legacy.id), admin_user_id=ADMIN_ID,
+                    decision="accept",
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE")
+            db.expire(legacy)
+            self.assertEqual(legacy.status, "pending", "拒绝不落终态")
+            self.assertEqual(db.get(Question, QUESTION_A).content, original_content)
+            rows = (
+                db.query(QuestionSourceCitation)
+                .filter_by(question_id=QUESTION_A).all()
+            )
+            self.assertEqual([r.chunk_id for r in rows], [CHUNK_ID], "旧来源原样保留")
+
+            # d) 无引用纯排版改题干：接受成功，题干更新且 93151 保留。
+            item2 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q116-d",
+                kind="format_fix", with_citation=False, content_suffix="。",
+            )
+            accepted = ai_review.decide_proposal(
+                db, item_id=int(item2.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertTrue(accepted.ok)
+            self.assertEqual(accepted.citations_copied, 0)
+            self.assertEqual(accepted.citations_removed, 0, "无引用候选不得删除旧来源")
+            self.assertEqual(
+                db.get(Question, QUESTION_A).content, original_content + "。"
+            )
+            rows = (
+                db.query(QuestionSourceCitation)
+                .filter_by(question_id=QUESTION_A).all()
+            )
+            self.assertEqual([r.chunk_id for r in rows], [CHUNK_ID])
 
 
 if __name__ == "__main__":

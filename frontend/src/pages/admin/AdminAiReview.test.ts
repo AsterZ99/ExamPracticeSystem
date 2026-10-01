@@ -1,0 +1,365 @@
+/**
+ * Q108 组件验收：题库筛选必须独立于运行选择。
+ *
+ * 第十四轮审计的页面缺陷：题库输入框被放在 `v-if="activeRun"` 的候选卡片
+ * 里，未选 run 时无法查询；而且填入题库 ID 后请求仍会带上当前 run 选出的
+ * 批次条件（bank_id=B 与 batch_id=A 的批次），组合出永远查不到结果的参数。
+ * 这里 mount 真实页面，用请求参数与视图标题钉住状态机：
+ *   - 未选 run 输入题库 ID → 请求带 bank_id、不带 run_id/batch_id；
+ *   - 先选批次再切题库 → 批次条件被清空且不再随请求发送；
+ *   - 选中运行行 → 题库筛选清空、回到运行视图。
+ *
+ * HTTP 客户端是模块 mock，其余（筛选控件、标题、请求参数）都是真实路径。
+ */
+
+import { mount, flushPromises } from '@vue/test-utils'
+import ElementPlus, { ElInputNumber, ElSelect, ElTable } from 'element-plus'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const httpMock = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+}))
+
+vi.mock('../../services/http', () => ({ default: httpMock }))
+
+import AdminAiReview from './AdminAiReview.vue'
+
+const runRow = {
+  run_id: 11,
+  bank_id: 1,
+  status: 'running',
+  source_status: 'ready',
+  snapshot_question_count: 5,
+  pending_count: 2,
+  created_at: '2026-09-30T00:00:00Z',
+}
+
+/** 最近一次 `/ai-review/proposals` 请求的 params（没有则 undefined）。 */
+function lastProposalParams(): Record<string, unknown> | undefined {
+  const calls = httpMock.get.mock.calls.filter((call) => call[0] === '/ai-review/proposals')
+  const last = calls[calls.length - 1]
+  return (last?.[1] as { params?: Record<string, unknown> } | undefined)?.params
+}
+
+/** 经事件边界设置题库筛选（等价于用户在输入框里改值：v-model + change）。 */
+async function setBankFilter(wrapper: ReturnType<typeof mountPage>, value: number) {
+  const bankInput = wrapper.findComponent(ElInputNumber)
+  bankInput.vm.$emit('update:modelValue', value)
+  bankInput.vm.$emit('change', value)
+  await flushPromises()
+}
+
+/** 经事件边界选中运行行（等价于点击表格行触发的 current-change）。 */
+async function selectRunRow(wrapper: ReturnType<typeof mountPage>) {
+  wrapper.findComponent(ElTable).vm.$emit('current-change', runRow)
+  await flushPromises()
+}
+
+function mountPage() {
+  return mount(AdminAiReview, { global: { plugins: [ElementPlus] } })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  httpMock.get.mockImplementation((url: string) => {
+    if (url === '/ai-review/runs') return Promise.resolve({ data: { runs: [], total: 0 } })
+    if (url === '/ai-review/batches') return Promise.resolve({ data: { batches: [] } })
+    return Promise.resolve({ data: { proposals: [], total: 0 } })
+  })
+})
+
+describe('AdminAiReview 筛选状态机（Q108）', () => {
+  it('未选 run 也能按题库 ID 跨运行查询：请求带 bank_id、不带 run_id/batch_id', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    // 未选 run、未填题库：候选卡片不存在，也没有候选请求。
+    expect(wrapper.text()).not.toContain('的候选')
+    expect(lastProposalParams()).toBeUndefined()
+
+    await setBankFilter(wrapper, 7)
+
+    expect(wrapper.text()).toContain('题库 #7 的候选（跨运行）')
+    expect(lastProposalParams()).toMatchObject({ bank_id: 7 })
+    expect(lastProposalParams()!.run_id).toBeUndefined()
+    expect(lastProposalParams()!.batch_id).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('先选批次再切换到题库视图：批次条件被清空且不再随请求发送', async () => {
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') {
+        return Promise.resolve({ data: { runs: [runRow], total: 1 } })
+      }
+      if (url === '/ai-review/batches') {
+        return Promise.resolve({
+          data: {
+            batches: [
+              {
+                batch_id: 5, run_id: 11, item_count: 3, pending_count: 2,
+                idempotency_key: 'b5', created_at: null,
+              },
+            ],
+          },
+        })
+      }
+      return Promise.resolve({ data: { proposals: [], total: 0 } })
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    // 选中运行行 → 运行视图。
+    await selectRunRow(wrapper)
+    expect(wrapper.text()).toContain('运行 #11 的候选')
+    expect(lastProposalParams()).toMatchObject({ run_id: 11 })
+
+    // 选择批次 → 请求带上批次条件（status/kind/risk/batch 依次为第 0~3 个下拉）。
+    const batchSelect = wrapper.findAllComponents(ElSelect)[3]!
+    batchSelect.vm.$emit('update:modelValue', 5)
+    batchSelect.vm.$emit('change', 5)
+    await flushPromises()
+    expect(lastProposalParams()).toMatchObject({ run_id: 11, batch_id: 5 })
+
+    // 切换到题库视图 → 批次条件被清空、请求不再带 run_id/batch_id。
+    await setBankFilter(wrapper, 9)
+    expect(wrapper.text()).toContain('题库 #9 的候选（跨运行）')
+    expect(lastProposalParams()).toMatchObject({ bank_id: 9 })
+    expect(lastProposalParams()!.run_id).toBeUndefined()
+    expect(lastProposalParams()!.batch_id).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('选中运行行会清空题库筛选并回到运行视图', async () => {
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') {
+        return Promise.resolve({ data: { runs: [runRow], total: 1 } })
+      }
+      if (url === '/ai-review/batches') return Promise.resolve({ data: { batches: [] } })
+      return Promise.resolve({ data: { proposals: [], total: 0 } })
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await setBankFilter(wrapper, 7)
+    expect(wrapper.text()).toContain('题库 #7 的候选（跨运行）')
+
+    await selectRunRow(wrapper)
+
+    expect(wrapper.text()).toContain('运行 #11 的候选')
+    expect(wrapper.text()).not.toContain('跨运行')
+    expect(lastProposalParams()).toMatchObject({ run_id: 11 })
+    expect(lastProposalParams()!.bank_id).toBeUndefined()
+    wrapper.unmount()
+  })
+})
+
+describe('AdminAiReview 乱序响应守卫（Q112）', () => {
+  /** 手动解析的 deferred：由测试决定请求完成时机。 */
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((r) => {
+      resolve = r
+    })
+    return { promise, resolve }
+  }
+
+  const proposalRow = (id: number, summary: string) => ({
+    item_id: id,
+    question_id: 1,
+    batch_id: null,
+    kind: 'format_fix',
+    summary,
+    risk_flags: [],
+    status: 'pending',
+  })
+
+  it('旧题库请求晚返回不覆盖已切换到的运行视图（审计复现场景）', async () => {
+    const bankReq = deferred<unknown>()
+    const runReq = deferred<unknown>()
+    let proposalCalls = 0
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') {
+        return Promise.resolve({ data: { runs: [runRow], total: 1 } })
+      }
+      if (url === '/ai-review/batches') return Promise.resolve({ data: { batches: [] } })
+      proposalCalls += 1
+      if (proposalCalls === 1) return bankReq.promise // 题库 #7：故意慢
+      return runReq.promise // 运行 #11
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    // 1) 题库 #7 的请求挂起；随后切到运行视图。
+    await setBankFilter(wrapper, 7)
+    expect(wrapper.text()).toContain('题库 #7 的候选（跨运行）')
+    wrapper.findComponent(ElTable).vm.$emit('current-change', runRow)
+    await flushPromises()
+    expect(wrapper.text()).toContain('运行 #11 的候选')
+
+    // 2) 运行请求先返回：视图显示 CURRENT_RUN。
+    runReq.resolve({ data: { proposals: [proposalRow(11, 'CURRENT_RUN')], total: 1 } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('CURRENT_RUN')
+
+    // 3) 旧题库请求晚返回：不得覆盖运行视图（当前实现按序号丢弃）。
+    bankReq.resolve({ data: { proposals: [proposalRow(111, 'OLD_BANK')], total: 1 } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('运行 #11 的候选')
+    expect(wrapper.text()).toContain('CURRENT_RUN')
+    expect(wrapper.text()).not.toContain('OLD_BANK')
+    wrapper.unmount()
+  })
+
+  it('清空视图后晚返回的旧请求不写列表', async () => {
+    const bankReq = deferred<unknown>()
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') {
+        return Promise.resolve({ data: { runs: [], total: 0 } })
+      }
+      if (url === '/ai-review/batches') return Promise.resolve({ data: { batches: [] } })
+      return bankReq.promise
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await setBankFilter(wrapper, 7)
+    expect(wrapper.text()).toContain('题库 #7 的候选（跨运行）')
+
+    // 取消选中运行行（current-change=null）→ 视图清空并使在途请求失效。
+    wrapper.findComponent(ElTable).vm.$emit('current-change', null)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('的候选')
+
+    bankReq.resolve({ data: { proposals: [proposalRow(111, 'OLD_BANK')], total: 1 } })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('OLD_BANK')
+    wrapper.unmount()
+  })
+})
+
+describe('AdminAiReview 批次/运行列表乱序守卫（Q114）', () => {
+  /** 手动解析的 deferred：由测试决定请求完成时机。 */
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((r) => {
+      resolve = r
+    })
+    return { promise, resolve }
+  }
+
+  /** 读取 <script setup> 内部状态——断言「旧响应不写回」用状态本身。 */
+  function internalState(wrapper: ReturnType<typeof mountPage>) {
+    const instance = wrapper.vm.$ as unknown as {
+      setupState: {
+        batches: Array<{ batch_id: number }>
+        runs: Array<{ run_id: number }>
+      }
+    }
+    return instance.setupState
+  }
+
+  const runRowB = { ...runRow, run_id: 12 }
+  const batchRow = (id: number) => ({
+    batch_id: id,
+    run_id: 11,
+    item_count: 3,
+    pending_count: 1,
+    idempotency_key: `b${id}`,
+    created_at: null,
+  })
+
+  it('切到运行 B 后，A 的旧批次响应晚返回不覆盖 B 的批次列表（审计复现）', async () => {
+    const batchAReq = deferred<unknown>()
+    const batchBReq = deferred<unknown>()
+    let batchCalls = 0
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') {
+        return Promise.resolve({ data: { runs: [runRow, runRowB], total: 2 } })
+      }
+      if (url === '/ai-review/batches') {
+        batchCalls += 1
+        return batchCalls === 1 ? batchAReq.promise : batchBReq.promise
+      }
+      return Promise.resolve({ data: { proposals: [], total: 0 } })
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    // 1) 选中运行 A：批次请求挂起。
+    wrapper.findComponent(ElTable).vm.$emit('current-change', runRow)
+    await flushPromises()
+
+    // 2) 快速切到运行 B：第二次批次请求发出（A 的仍挂起）。
+    wrapper.findComponent(ElTable).vm.$emit('current-change', runRowB)
+    await flushPromises()
+
+    // 3) B 的响应先返回 → 批次列表为 B 的 [6]。
+    batchBReq.resolve({ data: { batches: [batchRow(6)] } })
+    await flushPromises()
+    expect(internalState(wrapper).batches.map((b) => b.batch_id)).toEqual([6])
+
+    // 4) A 的旧响应晚返回 → 按序号丢弃，不得用 [5] 覆盖 [6]。
+    batchAReq.resolve({ data: { batches: [batchRow(5)] } })
+    await flushPromises()
+    expect(internalState(wrapper).batches.map((b) => b.batch_id)).toEqual([6])
+    wrapper.unmount()
+  })
+
+  it('清空运行后晚返回的旧批次响应不写列表', async () => {
+    const batchAReq = deferred<unknown>()
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') {
+        return Promise.resolve({ data: { runs: [runRow], total: 1 } })
+      }
+      if (url === '/ai-review/batches') return batchAReq.promise
+      return Promise.resolve({ data: { proposals: [], total: 0 } })
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    wrapper.findComponent(ElTable).vm.$emit('current-change', runRow)
+    await flushPromises()
+
+    // 取消选中（current-change=null）→ 清空视图并使在途批次请求失效。
+    wrapper.findComponent(ElTable).vm.$emit('current-change', null)
+    await flushPromises()
+    expect(internalState(wrapper).batches).toEqual([])
+
+    batchAReq.resolve({ data: { batches: [batchRow(5)] } })
+    await flushPromises()
+    expect(internalState(wrapper).batches).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('运行列表刷新交错时，旧响应晚返回不覆盖新分页（同原则覆盖）', async () => {
+    const firstReq = deferred<unknown>()
+    const secondReq = deferred<unknown>()
+    let runCalls = 0
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') {
+        runCalls += 1
+        return runCalls === 1 ? firstReq.promise : secondReq.promise
+      }
+      if (url === '/ai-review/batches') return Promise.resolve({ data: { batches: [] } })
+      return Promise.resolve({ data: { proposals: [], total: 0 } })
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    // 刷新按钮触发第二次请求（首次挂载的请求仍挂起）。
+    const refresh = wrapper.findAll('button').find((b) => b.text() === '刷新')!
+    await refresh.trigger('click')
+    await flushPromises()
+
+    // 新请求先返回 → 列表写 [runRowB]。
+    secondReq.resolve({ data: { runs: [runRowB], total: 2 } })
+    await flushPromises()
+    expect(internalState(wrapper).runs.map((r) => r.run_id)).toEqual([12])
+
+    // 旧请求（挂载时的首次）晚返回 → 丢弃，不得改写当前分页。
+    firstReq.resolve({ data: { runs: [runRow, runRowB], total: 2 } })
+    await flushPromises()
+    expect(internalState(wrapper).runs.map((r) => r.run_id)).toEqual([12])
+    wrapper.unmount()
+  })
+})

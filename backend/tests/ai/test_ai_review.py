@@ -8,7 +8,12 @@ from __future__ import annotations
 
 import unittest
 
-from app.models.ai_audit import AiAuditRun, AiProposalCitation, AiProposalItem
+from app.models.ai_audit import (
+    AiAuditRun,
+    AiProposalBatch,
+    AiProposalCitation,
+    AiProposalItem,
+)
 from app.models.attempt import Attempt
 from app.models.bank_source_version import BankSourceVersion
 from app.models.question import Question
@@ -247,6 +252,178 @@ class DecideTests(unittest.TestCase):
             self.assertEqual(db.get(Question, 1).tags, [])
             self.assertEqual(item.status, "pending")
 
+    def test_second_accept_replaces_formal_citation_excerpt(self) -> None:
+        """Q109：同题同 chunk 再次接受新候选时**替换**正式引用行 ——
+        不新增行、不保留旧摘录，读取接口与题目一起反映最新证据。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            item1 = make_proposal(db, run_id, key="item-1")
+            first = ai_review.decide_proposal(
+                db, item_id=int(item1.id), admin_user_id=7, decision="accept"
+            )
+            self.assertEqual(first.citations_copied, 1)
+            self.assertEqual(first.citations_updated, 0)
+
+            # 资料原地改写：版本不变、正文与哈希都变（Q105/Q109 场景）。
+            chunk = db.get(SourceChunk, 101)
+            chunk.content = "新版原文：合外力为零时物体保持匀速直线运动。"
+            chunk.content_hash = "c2-new"
+            db.commit()
+
+            question = db.get(Question, 1)
+            ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="batch-2",
+                items=[{
+                    "question_id": 1, "kind": "format_fix",
+                    "idempotency_key": "item-2", "summary": "二次候选",
+                    "citations": [{
+                        "chunk_id": 101,
+                        "excerpt": "合外力为零时物体保持匀速直线运动。",
+                    }],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"content": question.content + "（二次修正）"},
+                    },
+                }],
+            )
+            item2 = (
+                db.query(AiProposalItem)
+                .filter(AiProposalItem.run_id == run_id)
+                .order_by(AiProposalItem.id.desc())
+                .first()
+            )
+            second = ai_review.decide_proposal(
+                db, item_id=int(item2.id), admin_user_id=7, decision="accept"
+            )
+            self.assertTrue(second.ok)
+            self.assertEqual(second.citations_copied, 0, "同组合不新增行")
+            self.assertEqual(second.citations_updated, 1, "替换既有正式引用行")
+            self.assertEqual(second.citations_removed, 0, "同键命中不删除")
+            rows = db.query(QuestionSourceCitation).all()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].source_version_id, 11)
+            self.assertIn("合外力为零", rows[0].excerpt, "正式引用换成新摘录")
+            view = ai_review.list_question_citations(db, question_id=1)
+            self.assertIn("合外力为零", view["citations"][0]["excerpt"])
+            self.assertIn("（二次修正）", db.get(Question, 1).content)
+
+    def test_switch_to_another_chunk_replaces_whole_citation_set(self) -> None:
+        """Q111：改用**不同 chunk** 再次接受时替换整题引用集合 ——
+        旧 chunk 的行被删除，正式引用只反映本次候选的证据
+        （第十六轮审计场景：新旧依据不允许并列为"当前正式引用"）。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            item1 = make_proposal(db, run_id, key="item-1")
+            first = ai_review.decide_proposal(
+                db, item_id=int(item1.id), admin_user_id=7, decision="accept"
+            )
+            self.assertEqual(first.citations_copied, 1)
+            self.assertEqual(first.citations_removed, 0)
+
+            question = db.get(Question, 1)
+            ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="batch-2",
+                items=[{
+                    "question_id": 1, "kind": "format_fix",
+                    "idempotency_key": "item-2", "summary": "改用另一块证据",
+                    "citations": [{"chunk_id": 102, "excerpt": "电场强度与电势。"}],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"content": question.content + "（换证据）"},
+                    },
+                }],
+            )
+            item2 = (
+                db.query(AiProposalItem)
+                .filter(AiProposalItem.run_id == run_id)
+                .order_by(AiProposalItem.id.desc())
+                .first()
+            )
+            second = ai_review.decide_proposal(
+                db, item_id=int(item2.id), admin_user_id=7, decision="accept"
+            )
+            self.assertTrue(second.ok)
+            self.assertEqual(second.citations_copied, 1, "新 chunk 新增一行")
+            self.assertEqual(second.citations_updated, 0)
+            self.assertEqual(second.citations_removed, 1, "旧 chunk 的行被移除")
+            rows = db.query(QuestionSourceCitation).all()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].chunk_id, 102, "只剩本次接受的依据")
+            view = ai_review.list_question_citations(db, question_id=1)
+            self.assertEqual([c["chunk_id"] for c in view["citations"]], [102])
+
+    def test_accept_without_citations_keeps_existing_citation_set(self) -> None:
+        """Q113：无引用的非事实候选（接受/编辑后接受）保留原正式引用 ——
+        不能因空引用集合把题目已有全部来源清空（第十七轮审计复现：
+        removed=1、正式引用 1 → 0 行），覆盖结构/语言与编辑后接受。"""
+
+        for kind, decision in (
+            ("format_fix", "accept"),
+            ("structural_fix", "accept"),
+            ("language_fix", "accept"),
+            ("format_fix", "accept_edited"),
+        ):
+            with self.subTest(kind=kind, decision=decision):
+                with sqlite_session() as db:
+                    seed_ready(db, questions=1)
+                    run_id = ai_audit.start_run(
+                        db, token_id=TOKEN, bank_id=BANK, page_size=10
+                    )["run_id"]
+                    # 第一步：带证据的事实候选建立正式引用（1 行）。
+                    item1 = make_proposal(db, run_id, key="item-1", kind="factual_fix")
+                    first = ai_review.decide_proposal(
+                        db, item_id=int(item1.id), admin_user_id=7, decision="accept"
+                    )
+                    self.assertEqual(first.citations_copied, 1)
+
+                    # 第二步：无 citation 的非事实候选（只改标点排布 —— Q116
+                    # 起无引用候选能动的题干只剩纯排版，信息字符不变）。
+                    question = db.get(Question, 1)
+                    ai_audit.submit_proposals(
+                        db, run_id=run_id, token_id=TOKEN,
+                        idempotency_key="batch-nocit",
+                        items=[{
+                            "question_id": 1, "kind": kind,
+                            "idempotency_key": "item-nocit",
+                            "summary": "仅格式修正",
+                            "candidate": {
+                                "base_question_hash": base_question_hash(question),
+                                "after": {"content": question.content + "。"},
+                            },
+                        }],
+                    )
+                    item2 = (
+                        db.query(AiProposalItem)
+                        .filter(AiProposalItem.run_id == run_id)
+                        .order_by(AiProposalItem.id.desc())
+                        .first()
+                    )
+                    edited = (
+                        {"content": question.content + "？"}
+                        if decision == "accept_edited" else None
+                    )
+                    second = ai_review.decide_proposal(
+                        db, item_id=int(item2.id), admin_user_id=7,
+                        decision=decision, edited_after=edited,
+                    )
+                    self.assertTrue(second.ok)
+                    self.assertEqual(second.citations_copied, 0)
+                    self.assertEqual(second.citations_updated, 0)
+                    self.assertEqual(second.citations_removed, 0, "不得删除旧来源")
+                    rows = db.query(QuestionSourceCitation).all()
+                    self.assertEqual(len(rows), 1, "原正式引用保留")
+                    self.assertEqual(rows[0].chunk_id, 101)
+                    view = ai_review.list_question_citations(db, question_id=1)
+                    self.assertEqual([c["chunk_id"] for c in view["citations"]], [101])
+
 
 class ConflictTests(unittest.TestCase):
     def test_question_modified_after_read_marks_conflict_and_refuses(self) -> None:
@@ -466,19 +643,62 @@ class CitationValidityTests(unittest.TestCase):
             db.commit()
             self._assert_stale(db, item, db.get(Question, 1).content)
 
-    def test_legacy_citation_without_hash_skips_content_check(self) -> None:
-        """041 旧行（chunk_content_hash 为 NULL）跳过正文比对，不阻断审核。"""
+    def test_legacy_citation_without_hash_refused_then_resubmit_accepts(self) -> None:
+        """Q107：041 旧行（chunk_content_hash 为 NULL）一律拒绝接受——
+        CITATION_HASH_MISSING、候选保持 pending、零正式引用；走"驳回后
+        按当前资料重新提交"的受控流程后新候选可接受。"""
+
+        with sqlite_session() as db:
+            run_id, item = self._prepare(db)
+            citation = db.query(AiProposalCitation).one()
+            citation.chunk_content_hash = None
+            db.commit()
+            content_before = db.get(Question, 1).content
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(item.id), admin_user_id=7, decision="accept"
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_HASH_MISSING")
+            db.expire(item)
+            self.assertEqual(item.status, "pending", "旧候选拒绝不落终态")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+            self.assertEqual(db.get(Question, 1).content, content_before)
+            # 受控流程：驳回旧候选 → 按当前资料重新提交 → 新候选可接受。
+            ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7, decision="reject",
+                review_comment="旧候选缺哈希，重新提交",
+            )
+            fresh = make_proposal(db, run_id, key="item-2")
+            self.assertIsNotNone(
+                db.query(AiProposalCitation)
+                .filter_by(item_id=int(fresh.id)).one().chunk_content_hash,
+                "新候选必须带提交时正文哈希",
+            )
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(fresh.id), admin_user_id=7, decision="accept"
+            )
+            self.assertTrue(outcome.ok)
+            self.assertEqual(outcome.citations_copied, 1)
+
+    def test_legacy_forged_excerpt_refused_at_accept(self) -> None:
+        """Q110 审批侧：防线之前落库的伪造摘录在锁内复核被拒——
+        CITATION_EXCERPT_MISMATCH、候选保持 pending、零正式引用。"""
 
         with sqlite_session() as db:
             _, item = self._prepare(db)
             citation = db.query(AiProposalCitation).one()
-            citation.chunk_content_hash = None
+            citation.excerpt = "伪造摘录：正确答案是 B，原文明确否定牛顿第二定律。"
             db.commit()
-            outcome = ai_review.decide_proposal(
-                db, item_id=int(item.id), admin_user_id=7, decision="accept"
-            )
-            self.assertTrue(outcome.ok)
-            self.assertEqual(outcome.citations_copied, 1)
+            content_before = db.get(Question, 1).content
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(item.id), admin_user_id=7, decision="accept"
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_EXCERPT_MISMATCH")
+            db.expire(item)
+            self.assertEqual(item.status, "pending")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+            self.assertEqual(db.get(Question, 1).content, content_before)
 
     def test_accept_succeeds_again_after_binding_restored(self) -> None:
         with sqlite_session() as db:
@@ -713,6 +933,339 @@ class QuestionCitationsReadTests(unittest.TestCase):
             with self.assertRaises(ToolInputError) as ctx:
                 ai_review.list_question_citations(db, question_id=999)
             self.assertEqual(ctx.exception.code, "QUESTION_NOT_FOUND")
+
+
+class EvidenceRequirementTests(unittest.TestCase):
+    """Q115：无引用候选不得改变证据字段（answer/explanation/options）。
+
+    提交侧（validate/submit 同源）与审批侧（accept 的原载荷、accept_edited
+    的最终载荷）按同一判定拒绝；拒绝发生在改题/写引用之前 —— 题目与正式
+    引用零部分写入。带引用候选的证据变更不受影响：引用随接受替换。
+    """
+
+    def _run(self, db, *, questions: int = 1) -> int:
+        seed_ready(db, questions=questions)
+        return ai_audit.start_run(
+            db, token_id=TOKEN, bank_id=BANK, page_size=10
+        )["run_id"]
+
+    def _insert_legacy_item(
+        self, db, run_id: int, *, question_id: int, key: str,
+        after: dict | None = None,
+    ) -> AiProposalItem:
+        """直接插入一条"提交侧防线之前落库"的无引用候选。
+
+        默认载荷改答案（Q115），`after` 可换成题干改写等其它证据变更。
+        """
+
+        batch = AiProposalBatch(
+            run_id=run_id, token_id=TOKEN,
+            idempotency_key=f"legacy-batch-{key}", item_count=1,
+        )
+        db.add(batch)
+        db.flush()
+        item = AiProposalItem(
+            batch_id=int(batch.id), run_id=run_id, bank_id=BANK,
+            question_id=question_id, kind="format_fix",
+            base_question_hash=base_question_hash(db.get(Question, question_id)),
+            after_payload=after or {"answer": "B"}, risk_flags=[],
+            agent_idempotency_key=key, status="pending", validation_result={},
+        )
+        db.add(item)
+        db.commit()
+        return item
+
+    def test_submit_rejects_evidence_change_without_citations(self) -> None:
+        """提交侧：answer/explanation/options 任一实际变更都需要引用；
+        值相等视为未变。Q116 起题干也是潜在事实字段 —— 无引用候选只能做
+        纯排版变换，改字/改数字/改考点一律被拒。"""
+
+        with sqlite_session() as db:
+            run_id = self._run(db)
+            question = db.get(Question, 1)
+            base = {"base_question_hash": base_question_hash(question)}
+            for after in (
+                {"answer": "B"},
+                {"explanation": "改写后的解析。"},
+                {"options": {"A": "F=ma", "B": "E=mc^2（改写）"}},
+                # Q116：题干改考点（第十九轮审计复现场景）。
+                {"content": "爱因斯坦质能方程 E=mc² 对应哪个选项？"},
+                # Q116：单字改写（错别字以外的事实改动同样无机械凭据）。
+                {"content": question.content.replace("牛顿", "爱因斯坦")},
+                # Q116：标点搬运改变数值 —— 数字串切分不同。
+                {"content": "波长约为 0.5 米。"},
+            ):
+                with self.subTest(rejected=after):
+                    if "content" in after and "0.5" in after["content"]:
+                        # 前置条件：当前题干不含 "0.5"，避免"值未变"混入。
+                        self.assertNotIn("0.5", question.content)
+                    result = ai_audit.validate_candidate(
+                        db, run_id=run_id, token_id=TOKEN, question_id=1,
+                        kind="format_fix", candidate={**base, "after": after},
+                        citations=[],
+                    )
+                    self.assertFalse(result["can_submit"])
+                    self.assertIn(
+                        "CITATION_REQUIRED_FOR_EVIDENCE",
+                        {e["code"] for e in result["errors"]},
+                    )
+            # submit 与 validate 同源：整项报错、不落暂存区。
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="q115-bad",
+                items=[{
+                    "idempotency_key": "i-bad", "question_id": 1,
+                    "kind": "format_fix",
+                    "candidate": {**base, "after": {"answer": "B"}},
+                    "citations": [],
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"],
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+            )
+            # Q116：题干改考点在 submit 侧同样整项拒绝。
+            rewritten = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="q116-bad",
+                items=[{
+                    "idempotency_key": "i-bad-content", "question_id": 1,
+                    "kind": "format_fix", "citations": [],
+                    "candidate": {
+                        **base,
+                        "after": {"content": "爱因斯坦质能方程 E=mc² 对应哪个选项？"},
+                    },
+                }],
+            )
+            self.assertEqual(rewritten["staged_count"], 0)
+            self.assertEqual(
+                rewritten["results"][0]["errors"][0]["code"],
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+            )
+            # 放行：值未变的 answer；tags（纯展示字段）；题干纯排版变换
+            # （标点替换/追加、宽度折叠）。注意：给题干加首尾空白会引入
+            # WHITESPACE_EDGE 规则违规，不属于"纯排版"放行样本。
+            for allowed_after in (
+                {"answer": "A"},
+                {"tags": ["力学"]},
+                {"content": question.content + "。"},
+                {"content": question.content.replace("？", "?")},
+                # 宽度折叠：ASCII → 全角（NFKC 归一后信息字符与数字串一致）。
+                {"content": question.content.replace("1", "１")},
+            ):
+                with self.subTest(allowed=allowed_after):
+                    result = ai_audit.validate_candidate(
+                        db, run_id=run_id, token_id=TOKEN, question_id=1,
+                        kind="format_fix",
+                        candidate={**base, "after": allowed_after},
+                        citations=[],
+                    )
+                    self.assertEqual(result["errors"], [])
+                    self.assertTrue(result["can_submit"])
+            # 放行：带引用的答案变更（证据随候选携带）。
+            with_citation = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="answer_fix",
+                candidate={**base, "after": {"answer": "B"}},
+                citations=[{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}],
+            )
+            self.assertEqual(with_citation["errors"], [])
+            self.assertTrue(with_citation["can_submit"])
+
+    def test_approval_rejects_evidence_change_without_citations_zero_write(
+        self,
+    ) -> None:
+        """审批侧：无引用候选 accept_edited 改答案按最终载荷拒绝（题目与
+        引用零部分写入、候选仍 pending）；提交侧防线之前落库的旧候选在
+        普通 accept 路径同样被拦。Q116 起题干事实改写走同一判定。"""
+
+        with sqlite_session() as db:
+            run_id = self._run(db)
+            question = db.get(Question, 1)
+            original_content = question.content
+            # 无引用的纯排版候选（合法暂存，Q116 起无引用只能改到这个程度）。
+            ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="batch-nocit",
+                items=[{
+                    "question_id": 1, "kind": "format_fix",
+                    "idempotency_key": "item-nocit", "summary": "无引用格式候选",
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"content": original_content + "。"},
+                    },
+                }],
+            )
+            item = (
+                db.query(AiProposalItem)
+                .filter(AiProposalItem.run_id == run_id)
+                .order_by(AiProposalItem.id.desc())
+                .first()
+            )
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(item.id), admin_user_id=7,
+                    decision="accept_edited", edited_after={"answer": "B"},
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE")
+            db.expire(item)
+            self.assertEqual(item.status, "pending", "拒绝不落终态")
+            self.assertEqual(db.get(Question, 1).answer, "A", "答案零写入")
+            self.assertEqual(
+                db.get(Question, 1).content, original_content,
+                "编辑载荷未部分写入题干",
+            )
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+            # Q116：编辑后接受的**题干改写**同样被拦（第十九轮审计口径：
+            # 题干是潜在事实字段，无引用不得自动改写）。
+            with self.assertRaises(ToolInputError) as ctx_stem:
+                ai_review.decide_proposal(
+                    db, item_id=int(item.id), admin_user_id=7,
+                    decision="accept_edited",
+                    edited_after={"content": "爱因斯坦质能方程对应哪个选项？"},
+                )
+            self.assertEqual(
+                ctx_stem.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE"
+            )
+            db.expire(item)
+            self.assertEqual(item.status, "pending")
+            self.assertEqual(db.get(Question, 1).content, original_content)
+            # 原载荷（纯排版）接受仍可 —— Q113 的无引用语义保留。
+            accepted = ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7, decision="accept"
+            )
+            self.assertTrue(accepted.ok)
+            self.assertEqual(accepted.applied_fields, ["content"])
+            self.assertEqual(accepted.citations_copied, 0)
+            self.assertEqual(db.get(Question, 1).content, original_content + "。")
+
+            # 旧候选（直接插入、无引用、载荷改答案）：普通 accept 同样拦。
+            legacy = self._insert_legacy_item(
+                db, run_id, question_id=1, key="legacy-nocit"
+            )
+            with self.assertRaises(ToolInputError) as ctx2:
+                ai_review.decide_proposal(
+                    db, item_id=int(legacy.id), admin_user_id=7, decision="accept",
+                )
+            self.assertEqual(ctx2.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE")
+            db.expire(legacy)
+            self.assertEqual(legacy.status, "pending")
+            self.assertEqual(db.get(Question, 1).answer, "A")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+
+            # Q116：旧候选改题干事实 —— 普通 accept 与 accept_edited 都拦，
+            # 题干与正式引用零部分写入。
+            current = db.get(Question, 1).content
+            legacy_stem = self._insert_legacy_item(
+                db, run_id, question_id=1, key="legacy-stem",
+                after={"content": "爱因斯坦质能方程 E=mc² 对应哪个选项？"},
+            )
+            for decision, edited in (
+                ("accept", None),
+                ("accept_edited", {"content": "改写后的题干，考点已换。"}),
+            ):
+                with self.subTest(decision=decision):
+                    with self.assertRaises(ToolInputError) as ctx3:
+                        ai_review.decide_proposal(
+                            db, item_id=int(legacy_stem.id), admin_user_id=7,
+                            decision=decision, edited_after=edited,
+                        )
+                    self.assertEqual(
+                        ctx3.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE"
+                    )
+                    db.expire(legacy_stem)
+                    self.assertEqual(legacy_stem.status, "pending")
+                    self.assertEqual(db.get(Question, 1).content, current)
+
+    def test_accept_with_citations_allows_evidence_change_and_replaces_set(
+        self,
+    ) -> None:
+        """带引用的答案变更不受 Q115 限制：接受后题目与正式引用一起更新
+        （Q111/Q113 整组替换：旧依据退出、新依据落库）。"""
+
+        with sqlite_session() as db:
+            run_id = self._run(db)
+            item1 = make_proposal(db, run_id, key="item-1", kind="factual_fix")
+            first = ai_review.decide_proposal(
+                db, item_id=int(item1.id), admin_user_id=7, decision="accept"
+            )
+            self.assertEqual(first.citations_copied, 1)
+            # 第二候选：改答案 B，携带新 chunk 102 的证据。
+            question = db.get(Question, 1)
+            ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="batch-b",
+                items=[{
+                    "question_id": 1, "kind": "answer_fix",
+                    "idempotency_key": "item-2", "summary": "改答案并换证据",
+                    "citations": [{"chunk_id": 102, "excerpt": "电场强度与电势。"}],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"answer": "B"},
+                    },
+                }],
+            )
+            item2 = (
+                db.query(AiProposalItem)
+                .filter(AiProposalItem.run_id == run_id)
+                .order_by(AiProposalItem.id.desc())
+                .first()
+            )
+            second = ai_review.decide_proposal(
+                db, item_id=int(item2.id), admin_user_id=7, decision="accept"
+            )
+            self.assertTrue(second.ok)
+            self.assertEqual(second.applied_fields, ["answer"])
+            self.assertEqual(second.citations_copied, 1, "新证据新增一行")
+            self.assertEqual(second.citations_removed, 1, "旧答案的依据退出")
+            self.assertEqual(db.get(Question, 1).answer, "B")
+            rows = db.query(QuestionSourceCitation).all()
+            self.assertEqual([r.chunk_id for r in rows], [102])
+
+    def test_batch_evidence_violation_isolated_by_savepoint(self) -> None:
+        """批量接受按 SAVEPOINT 逐项：无引用改答案的非法项失败且零写入、
+        候选保持 pending，同批合法项照常落定。Q116 起改题干的非法项同样
+        被逐项拦下 —— 批量入口不是"改题干事实"的旁路。"""
+
+        with sqlite_session() as db:
+            run_id = self._run(db, questions=2)
+            legal = make_proposal(db, run_id, key="ok-1", question_id=2)
+            illegal = self._insert_legacy_item(
+                db, run_id, question_id=1, key="legacy-bad"
+            )
+            illegal_stem = self._insert_legacy_item(
+                db, run_id, question_id=1, key="legacy-stem-bad",
+                after={"content": "爱因斯坦质能方程 E=mc² 对应哪个选项？"},
+            )
+            stem_before = db.get(Question, 1).content
+            result = ai_review.batch_decide(
+                db, run_id=run_id,
+                item_ids=[int(legal.id), int(illegal.id), int(illegal_stem.id)],
+                admin_user_id=7, decision="accept",
+            )
+            self.assertEqual(result["accepted_count"], 1)
+            self.assertEqual(result["failed_count"], 2)
+            by_id = {r["item_id"]: r for r in result["results"]}
+            self.assertTrue(by_id[int(legal.id)]["ok"])
+            for bad_id in (int(illegal.id), int(illegal_stem.id)):
+                self.assertFalse(by_id[bad_id]["ok"])
+                self.assertEqual(
+                    by_id[bad_id]["code"], "CITATION_REQUIRED_FOR_EVIDENCE"
+                )
+            db.expire(illegal)
+            db.expire(illegal_stem)
+            self.assertEqual(illegal.status, "pending", "非法项未被消耗")
+            self.assertEqual(illegal_stem.status, "pending")
+            self.assertEqual(db.get(Question, 1).answer, "A", "非法项零写入")
+            self.assertEqual(db.get(Question, 1).content, stem_before, "题干零写入")
+            self.assertEqual(
+                db.query(QuestionSourceCitation)
+                .filter_by(question_id=1).count(),
+                0,
+            )
+            self.assertIn("（已修正）", db.get(Question, 2).content)
+            self.assertEqual(
+                db.query(QuestionSourceCitation)
+                .filter_by(question_id=2).count(),
+                1,
+            )
 
 
 if __name__ == "__main__":

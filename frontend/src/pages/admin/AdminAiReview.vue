@@ -4,7 +4,18 @@
       <template #header>
         <div class="card-header">
           <span>AI 审核候选</span>
-          <el-button @click="loadRuns">刷新</el-button>
+          <div class="toolbar">
+            <!-- Q108：题库筛选独立于运行选择，未选中 run 也能用（跨运行视图）。 -->
+            <el-input-number
+              v-model="bankFilter"
+              :controls="false"
+              placeholder="题库 ID（跨运行）"
+              style="width: 170px"
+              :min="1"
+              @change="onBankFilterChange"
+            />
+            <el-button @click="loadRuns">刷新</el-button>
+          </div>
         </div>
       </template>
 
@@ -49,10 +60,11 @@
       />
     </el-card>
 
-    <el-card v-if="activeRun" class="proposals-card">
+    <!-- Q108：题库视图（bankFilter）与运行视图都可达——未选 run 时按题库跨运行查。 -->
+    <el-card v-if="activeRun || bankFilter" class="proposals-card">
       <template #header>
         <div class="card-header">
-          <span>运行 #{{ activeRun.run_id }} 的候选</span>
+          <span>{{ proposalsTitle }}</span>
           <div class="toolbar">
             <el-select v-model="statusFilter" style="width: 130px" @change="onFilterChange">
               <el-option label="待审" value="pending" />
@@ -67,7 +79,9 @@
             <el-select v-model="riskFilter" style="width: 150px" clearable placeholder="风险筛选" @change="onFilterChange">
               <el-option v-for="(label, key) in RISK_LABELS" :key="key" :label="label" :value="key" />
             </el-select>
+            <!-- Q108：批次属于某个 run；题库视图下批次条件不适用，直接隐藏。 -->
             <el-select
+              v-if="!bankFilter"
               v-model="batchFilter"
               style="width: 210px"
               clearable
@@ -82,17 +96,9 @@
                 :value="b.batch_id"
               />
             </el-select>
-            <el-input-number
-              v-model="bankFilter"
-              :controls="false"
-              placeholder="题库 ID"
-              style="width: 110px"
-              :min="1"
-              @change="onFilterChange"
-            />
             <el-button
               type="primary"
-              :disabled="!selectedIds.length || !!bankFilter"
+              :disabled="!selectedIds.length || !!bankFilter || !activeRun"
               :loading="batchLoading"
               @click="batchAccept"
             >
@@ -101,7 +107,7 @@
             <el-button
               type="danger"
               plain
-              :disabled="!selectedIds.length || !!bankFilter"
+              :disabled="!selectedIds.length || !!bankFilter || !activeRun"
               :loading="batchLoading"
               @click="batchReject"
             >
@@ -211,6 +217,9 @@
               <code>{{ row.chunk_locator ? JSON.stringify(row.chunk_locator) : '（块已消失）' }}</code>
             </template>
           </el-table-column>
+          <el-table-column label="原文预览" min-width="170" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.chunk_preview || '—' }}</template>
+          </el-table-column>
           <el-table-column prop="excerpt" label="摘录" min-width="260" show-overflow-tooltip />
         </el-table>
 
@@ -229,6 +238,9 @@
             <template #default="{ row }">
               <code>{{ row.chunk_locator ? JSON.stringify(row.chunk_locator) : '（块已消失）' }}</code>
             </template>
+          </el-table-column>
+          <el-table-column label="原文预览" min-width="170" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.chunk_preview || '—' }}</template>
           </el-table-column>
           <el-table-column prop="excerpt" label="摘录" min-width="260" show-overflow-tooltip />
         </el-table>
@@ -364,6 +376,12 @@ const detailTitle = computed(() =>
   detailMode.value === 'accept_edited' ? '编辑后接受候选' : '候选详情',
 )
 
+// Q108：题库视图跨运行、运行视图限定单次运行，两种视图标题互斥。
+const proposalsTitle = computed(() => {
+  if (bankFilter.value) return `题库 #${bankFilter.value} 的候选（跨运行）`
+  return activeRun.value ? `运行 #${activeRun.value.run_id} 的候选` : ''
+})
+
 // after 只含出现的字段；diff 行 = 当前题目内容 vs 拟改字段。
 const diffRows = computed(() => {
   if (!detail.value) return []
@@ -406,7 +424,12 @@ const statusLabel = (status: string) =>
 const statusType = (status: string) =>
   ({ pending: 'warning', accepted: 'success', rejected: 'info', conflict: 'danger', invalid: 'info' })[status] ?? 'info'
 
+// Q114（审计建议项）：运行列表同样按序号守卫——刷新按钮与翻页交错时，
+// 晚到的旧响应不得改写当前分页（runs/runsTotal）。
+let runsRequestSeq = 0
+
 async function loadRuns() {
+  const seq = ++runsRequestSeq
   runsLoading.value = true
   try {
     const res = await http.get('/ai-review/runs', {
@@ -415,12 +438,13 @@ async function loadRuns() {
         offset: (runsPage.value - 1) * runsPageSize,
       },
     })
+    if (seq !== runsRequestSeq) return
     runs.value = res.data.runs ?? []
     runsTotal.value = res.data.total ?? 0
   } catch {
     /* 错误提示由 http 拦截器统一处理 */
   } finally {
-    runsLoading.value = false
+    if (seq === runsRequestSeq) runsLoading.value = false
   }
 }
 
@@ -431,24 +455,39 @@ function onRunsPageChange(page: number) {
 
 async function selectRun(row: RunRow | null) {
   activeRun.value = row
+  // Q108：运行视图与题库视图互斥——点运行行即退出跨运行筛选。
+  bankFilter.value = null
   proposalsPage.value = 1
   batchFilter.value = null
   if (row) {
     await Promise.all([loadProposals(), loadBatches(row.run_id)])
   } else {
+    // Q112：清空视图同样推进请求序号（loadProposals 清空分支），
+    // 在途的旧候选请求晚返回时不再写列表。
+    // Q114：批次请求同样失效——在途的旧批次响应不得写回。
     batches.value = []
+    batchesRequestSeq += 1
+    await loadProposals()
   }
 }
 
+// Q114：批次列表请求的递增序号——与 loadProposals 同一守卫原则：晚到的
+// 旧运行批次响应不得改写当前批次下拉（审计复现：A 的旧批次 [5] 盖掉 B
+// 的 [6]，随后选中会拼出 B 的 run_id + A 的 batch_id 查出空结果）。
+let batchesRequestSeq = 0
+
 async function loadBatches(runId: number) {
+  const seq = ++batchesRequestSeq
   batchesLoading.value = true
   try {
     const res = await http.get('/ai-review/batches', { params: { run_id: runId } })
+    if (seq !== batchesRequestSeq) return
     batches.value = res.data.batches ?? []
   } catch {
     /* 拦截器统一提示 */
   } finally {
-    batchesLoading.value = false
+    // 只有最新请求有权结束加载态；被取代的旧请求不能提前关掉。
+    if (seq === batchesRequestSeq) batchesLoading.value = false
   }
 }
 
@@ -458,16 +497,37 @@ function onFilterChange() {
   void loadProposals()
 }
 
+function onBankFilterChange() {
+  // Q108：题库视图与批次条件互斥——批次属于某个 run，跨运行查询必须
+  // 清掉批次，否则会带上旧 run 的批次条件查出空结果（第十四轮审计）。
+  batchFilter.value = null
+  onFilterChange()
+}
+
+// Q112：候选列表请求的递增序号——晚到的旧响应按序号丢弃，不得覆盖
+// 新视图（审计复现：题库旧响应盖掉了运行视图的候选列表）。
+let proposalsRequestSeq = 0
+
 async function loadProposals() {
-  if (!activeRun.value && !bankFilter.value) return
+  // 每次调用（发请求或清空视图）都推进序号，使在途的旧请求统一失效。
+  const seq = ++proposalsRequestSeq
+  if (!activeRun.value && !bankFilter.value) {
+    // Q108：既没选运行也没填题库时没有查询范围——清掉残留列表。
+    proposals.value = []
+    proposalsTotal.value = 0
+    selected.value = []
+    proposalsLoading.value = false
+    return
+  }
   proposalsLoading.value = true
   try {
     const res = await http.get('/ai-review/proposals', {
       params: {
-        // Q103 残余：填了题库 ID 就跨 run 按题库查，否则按当前 run。
+        // Q103/Q108：填了题库 ID 就跨 run 按题库查（run/batch 不适用），
+        // 否则按当前 run 与批次筛选。
         run_id: bankFilter.value ? undefined : activeRun.value?.run_id,
         bank_id: bankFilter.value || undefined,
-        batch_id: batchFilter.value || undefined,
+        batch_id: bankFilter.value ? undefined : batchFilter.value || undefined,
         status: statusFilter.value,
         kind: kindFilter.value || undefined,
         risk_flag: riskFilter.value || undefined,
@@ -475,13 +535,15 @@ async function loadProposals() {
         offset: (proposalsPage.value - 1) * proposalsPageSize,
       },
     })
+    if (seq !== proposalsRequestSeq) return
     proposals.value = res.data.proposals ?? []
     proposalsTotal.value = res.data.total ?? 0
     selected.value = []
   } catch {
     /* 拦截器统一提示 */
   } finally {
-    proposalsLoading.value = false
+    // 只有最新请求有权结束加载态；被取代的旧请求不能提前关掉。
+    if (seq === proposalsRequestSeq) proposalsLoading.value = false
   }
 }
 
@@ -618,6 +680,30 @@ function handleApiError(err: unknown) {
   }
   if (detail?.code === 'CITATION_STALE') {
     ElMessage.error(`引用失效：${detail.message ?? '引用资料已变动'} —— 列表已刷新`)
+    void refreshAll()
+    return
+  }
+  if (detail?.code === 'CITATION_HASH_MISSING') {
+    // Q107：旧候选引用没有提交时哈希，不能直接接受——引导驳回后重新提交。
+    ElMessage.error(`引用缺少内容哈希：${detail.message ?? '需驳回后重新提交候选'} —— 列表已刷新`)
+    void refreshAll()
+    return
+  }
+  if (detail?.code === 'CITATION_EXCERPT_EMPTY') {
+    // Q110：摘录核验未通过（空摘录），接受被拒。
+    ElMessage.error(`引用摘录为空：${detail.message ?? '摘录核验未通过'} —— 列表已刷新`)
+    void refreshAll()
+    return
+  }
+  if (detail?.code === 'CITATION_EXCERPT_MISMATCH') {
+    // Q110：摘录不是原文中逐字连续的一段，接受被拒。
+    ElMessage.error(`摘录与原文不符：${detail.message ?? '摘录核验未通过'} —— 列表已刷新`)
+    void refreshAll()
+    return
+  }
+  if (detail?.code === 'CITATION_REQUIRED_FOR_EVIDENCE') {
+    // Q115/Q116：无引用候选改动了答案/解析/选项或题干事实——引导驳回后携带匹配新内容的引用重新提交。
+    ElMessage.error(`缺少同源证据：${detail.message ?? '证据字段变更需要引用'} —— 列表已刷新`)
     void refreshAll()
     return
   }
