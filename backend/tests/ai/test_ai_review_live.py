@@ -1210,6 +1210,114 @@ class AiReviewLiveTests(unittest.TestCase):
             )
             self.assertEqual([r.chunk_id for r in rows], [CHUNK_ID])
 
+    def test_no_citation_minus_sign_stem_rewrite_rejected_on_postgres(
+        self,
+    ) -> None:
+        """Q117 真库：题干 "气温为 -5°C，是否低于零度？"（正式来源 93151）
+        下，无引用候选把负号删掉改成 "气温为 5°C..."。第二十轮审计复现：
+        提交 staged_count=1、接受 accepted 曾均成功，答案 A 与 -5°C 旧摘录
+        不变 —— 题干/答案/正式来源互相矛盾。修复后三形态：a) 提交侧拒绝
+        （不落暂存区）；b) 旧候选普通 accept 被拒，题目、候选终态、正式
+        引用零部分写入；c) 白名单内的排版变换（？→?）无引用接受成功且
+        93151 保留（removed=0）。"""
+
+        with Session(self.engine) as db:
+            token_id = self._seed(db)
+            run_id = int(
+                ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
+            )
+            # 先接受带证据候选，建立 93151 正式来源（旧摘录支持 -5°C 题干）。
+            item1 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q117-a"
+            )
+            first = ai_review.decide_proposal(
+                db, item_id=int(item1.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertEqual(first.citations_copied, 1)
+            minus_stem = "气温为 -5°C，是否低于零度？"
+            question = db.get(Question, QUESTION_A)
+            question.content = minus_stem
+            db.commit()
+            question = db.get(Question, QUESTION_A)
+
+            # a) 无引用删负号：提交侧拒绝。
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=token_id, idempotency_key="q117-b",
+                items=[{
+                    "question_id": QUESTION_A, "kind": "format_fix",
+                    "idempotency_key": "q117-b-item", "summary": "无引用删负号",
+                    "citations": [],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"content": "气温为 5°C，是否低于零度？"},
+                    },
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"],
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+            )
+
+            # b) 提交侧防线之前落库的旧候选（无引用、删负号）：普通 accept
+            #    被拒，零部分写入。
+            legacy_batch = AiProposalBatch(
+                run_id=run_id, token_id=token_id,
+                idempotency_key="q117-legacy-batch", item_count=1,
+            )
+            db.add(legacy_batch)
+            db.flush()
+            legacy = AiProposalItem(
+                batch_id=int(legacy_batch.id), run_id=run_id, bank_id=BANK,
+                question_id=QUESTION_A, kind="format_fix",
+                base_question_hash=base_question_hash(db.get(Question, QUESTION_A)),
+                after_payload={"content": "气温为 5°C，是否低于零度？"},
+                risk_flags=[], agent_idempotency_key="q117-legacy",
+                status="pending", validation_result={},
+            )
+            db.add(legacy)
+            db.commit()
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(legacy.id), admin_user_id=ADMIN_ID,
+                    decision="accept",
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE")
+            db.expire(legacy)
+            self.assertEqual(legacy.status, "pending", "拒绝不落终态")
+            self.assertEqual(db.get(Question, QUESTION_A).content, minus_stem)
+            self.assertEqual(db.get(Question, QUESTION_A).answer, "A")
+            rows = (
+                db.query(QuestionSourceCitation)
+                .filter_by(question_id=QUESTION_A).all()
+            )
+            self.assertEqual(
+                [(r.chunk_id, r.source_version_id) for r in rows],
+                [(CHUNK_ID, VERSION_ID)],
+                "旧摘录原样保留",
+            )
+
+            # c) 白名单内的排版变换（？→?）无引用接受成功，旧来源保留。
+            item2 = self._submit(
+                db, token_id, run_id, question_id=QUESTION_A, key="q117-d",
+                kind="format_fix", with_citation=False,
+                after_override={"content": "气温为 -5°C，是否低于零度?"},
+            )
+            accepted = ai_review.decide_proposal(
+                db, item_id=int(item2.id), admin_user_id=ADMIN_ID, decision="accept"
+            )
+            self.assertTrue(accepted.ok)
+            self.assertEqual(accepted.citations_copied, 0)
+            self.assertEqual(accepted.citations_removed, 0, "无引用候选不得删除旧来源")
+            self.assertEqual(
+                db.get(Question, QUESTION_A).content, "气温为 -5°C，是否低于零度?"
+            )
+            rows = (
+                db.query(QuestionSourceCitation)
+                .filter_by(question_id=QUESTION_A).all()
+            )
+            self.assertEqual([r.chunk_id for r in rows], [CHUNK_ID])
+
 
 if __name__ == "__main__":
     unittest.main()

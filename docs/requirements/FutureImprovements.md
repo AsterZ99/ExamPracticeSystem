@@ -458,6 +458,16 @@
 
 **整改（2026-10-01 施工方）**：`_changed_evidence_fields(question, after)` 把 `content` 按**潜在事实字段**处理——无引用候选仅当题干变化是服务端可机械判定的**纯排版变换** `_is_typography_only(before, after)` 时才放行，否则与 `answer`/`explanation`/`options` 同等要求 citation。判据：两侧 `NFKC` 折叠 → 去掉全部空白 → 去掉标点（Unicode `P*`，数学/单位符号 `S*` **保留**以拦截 `=`→`*`）后，比较**信息字符序列**与**数字串切分**（`re.findall(r"\d+", core)`）是否完全一致，堵住标点搬运改数值（`0.5`→`05`、`1/2`→`12`）。两层同源：提交侧 `_validate_item` 与审批侧 `decide_proposal`（accept 取候选载荷、accept_edited 取 `edited_after` 终稿）共用判定，错误码复用 `CITATION_REQUIRED_FOR_EVIDENCE`；检查点在 after 白名单校验之后、`_ensure_citations_current`/`_apply_to_question`/`_copy_citations` 之前 ⇒ 拒绝时题目、正式引用、候选终态零部分写入，批量 SAVEPOINT 逐项隔离。**能力收窄**：无原文运行下题干字符级改写（错别字、语言改写）不再能经 AI 流程自动接受，需管理员在题目编辑页人工完成。测试：SQLite 提交/普通接受/编辑后接受/批量/旧候选五路径；真库 `test_no_citation_cannot_rewrite_stem_on_postgres` 三形态。全量 804 passed / 23 skipped / 247 subtests、前端 102 passed，详见台账 §3.54。
 
+### Q117: 纯排版判据误删负号、折叠上标数字（P1）
+
+**现象**：独立纯函数核对：`-5°C`→`5°C`、`2²=4`→`22=4` 均被 `_is_typography_only()` 判为纯排版。专用 PostgreSQL 进一步复现：已有 `-5°C` 正式来源的题目，无引用 `format_fix` 删除负号后提交 `staged_count=1`、审批 `accepted`；答案 A=“是”与旧 `-5°C` 来源不变，题干已变为 `5°C`。
+
+**诊断**：`_typography_shape()` 删除全部 Unicode `P*` 标点，ASCII 负号 `-` 属于 `Pd`，会被消除；先执行广义 NFKC 又把平方上标 `²` 折叠成普通 `2`。比较信息字符序列与数字串切分仍无法区分上述语义变化。
+
+**建议方案**：无引用可接受的排版变化使用明确的安全变换白名单；负号、上标/下标、数学式、单位及数值分隔符保留语义或按上下文判定，避免整类标点丢弃及广义兼容折叠。提交与审批继续共用判定，补正反回归及拒绝时零部分写入的真库证据。详见 [第二十轮审计报告](AiFoundationTwentiethAuditReport.md)。
+
+**整改（2026-10-03 施工方）**：`_typography_shape()`/`_is_typography_only()` 重写为**安全变换白名单**（返回值由 tuple 简化为 `str`），不再广义 NFKC、不再整类丢弃 `P*` 标点：①宽度折叠仅全角 ASCII 变体（U+FF01–U+FF5E→ASCII），其余字符原样保留；②空白按 run 折叠删除，唯左右最近非空白邻居均为数字时按数值分隔符保留标记 `" "`（`1 000`≠`1000`）；③句读装饰：`。` 仅两侧均为数字时保留（`0。5`≠`05`），`！？!?` 仅当两侧均非 ASCII 字母/数字时忽略（`n!`、`a?b:c` 保留符号语义）。负号、小数点、斜杠、百分号、乘号、逗号、℃、上下标（`²`/`₂`）一律保留语义：`-5°C`≠`5°C`、`2²=4`≠`22=4`、`H₂O`≠`H2O`、`0.5`≠`05`、`1,000`≠`1000`、`20℃`≠`20°C`；既有正样本（追加 `。`、`？`→`?`、`1`→`１`、空白删除、宽度折叠）保持放行。提交与审批继续共用 `_changed_evidence_fields`（错误码 `CITATION_REQUIRED_FOR_EVIDENCE`），检查点保持改题/写引用之前 ⇒ 拒绝零部分写入。测试：SQLite `test_typography_whitelist_keeps_semantic_characters` 13 例白名单表 + `test_minus_sign_stem_rewrite_without_citations_rejected` 审计复现路径（validate/submit 拒、legacy 候选 accept 拒且题干/答案/引用零写入、排版变换放行）；真库 `test_no_citation_minus_sign_stem_rewrite_rejected_on_postgres` 三形态（提交侧拒 `staged_count=0`、旧候选 accept 拒零部分写入、白名单变换接受且 `citations_removed=0`）。全量 807 passed / 23 skipped / 260 subtests、前端 102 passed，详见台账 §3.56。
+
 ### 2026-09-29 AI P4 第十二轮审计复核
 
 [第十二轮审计报告](AiFoundationTwelfthAuditReport.md) 复核 `c470269`：Q96 的条件 UPDATE 与刷新机制已阻止旧过期判定覆盖并发终态/活动更新；Q97 的取页/提交/收尾双顺序锁竞争已通过事件与锁等待观测补证，但 Q95 移库线程 `len(moves)>0` 不证明移库提交穿插在任一次 `start_run` 中。**后续验收（2026-09-29）**：`ff1d0aa` 的 Q97 补证通过，见 [验收报告](AiFoundationTwelfthFixAcceptanceReport.md)；本次在隔离库独立运行 18 项 P4 真库用例及全量 753 项通过。P4 其他 AC 与 AC-AI-36 真实 Agent 自主恢复仍单独验收。

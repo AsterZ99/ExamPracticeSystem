@@ -1175,6 +1175,111 @@ class EvidenceRequirementTests(unittest.TestCase):
                     self.assertEqual(legacy_stem.status, "pending")
                     self.assertEqual(db.get(Question, 1).content, current)
 
+    def test_typography_whitelist_keeps_semantic_characters(self) -> None:
+        """Q117：无引用可接受的"纯排版"是**安全变换白名单**（宽度折叠 +
+        空白/句读装饰的上下文忽略）。负号、上标/下标、数学式（阶乘）与
+        单位连字保留语义 —— 删除/折叠这些字符的题干改写必须携带引用
+        （第二十轮审计复现：`-5°C`→`5°C`、`2²=4`→`22=4` 曾被误判为
+        纯排版）。"""
+
+        cases = (
+            # 负样本：语义字符被删除/折叠 —— 必须拒绝。
+            ("气温为 -5°C，是否低于零度？", "气温为 5°C，是否低于零度？", False),
+            ("判断：2² = 4 是否正确？", "判断：22 = 4 是否正确？", False),
+            ("水的化学式是 H₂O。", "水的化学式是 H2O。", False),
+            ("波长约为 0.5 米。", "波长约为 05 米。", False),
+            ("样本共 1,000 个。", "样本共 1000 个。", False),
+            ("样本共 1 000 个。", "样本共 1000 个。", False),
+            ("求 n! 的值。", "求 n 的值。", False),
+            # 单位连字（℃）不做兼容分解：变化同样要求引用（保守）。
+            ("温度 20℃。", "温度 20°C。", False),
+            # 正样本：白名单内的排版变换 —— 放行。
+            ("气温为 -5°C，是否低于零度？", "气温为 -5°C，是否低于零度?", True),
+            ("温度 20 ℃", "温度 20℃", True),
+            ("第 1 题：牛顿第二定律。", "第1题:牛顿第二定律", True),
+            ("第 1 题。", "第 １ 题", True),
+            ("-5°C 与 5°C 不同。", "-5°C与5°C不同", True),
+        )
+        for before, after, expected in cases:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(
+                    ai_audit._is_typography_only(before, after),
+                    expected,
+                    "纯排版判定与白名单预期不一致",
+                )
+
+    def test_minus_sign_stem_rewrite_without_citations_rejected(self) -> None:
+        """第二十轮审计 Q117 复现（SQLite 车道）：题干为"气温为 -5°C，
+        是否低于零度？"时，无引用候选把负号删掉改成 "气温为 5°C..."
+        在提交侧与审批侧都被拒；拒绝发生在改题之前 —— 题干、答案、
+        候选终态与正式引用零部分写入。无引用能做的只剩白名单内的排版
+        变换（`？`→`?`）。"""
+
+        with sqlite_session() as db:
+            run_id = self._run(db)
+            question = db.get(Question, 1)
+            question.content = "气温为 -5°C，是否低于零度？"
+            db.commit()
+            question = db.get(Question, 1)
+            base = {"base_question_hash": base_question_hash(question)}
+            rewritten = "气温为 5°C，是否低于零度？"
+            # 提交侧：validate 与 submit 同源拒绝。
+            result = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix",
+                candidate={**base, "after": {"content": rewritten}},
+                citations=[],
+            )
+            self.assertFalse(result["can_submit"])
+            self.assertIn(
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+                {e["code"] for e in result["errors"]},
+            )
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="q117-bad",
+                items=[{
+                    "idempotency_key": "q117-bad-item", "question_id": 1,
+                    "kind": "format_fix", "citations": [],
+                    "candidate": {**base, "after": {"content": rewritten}},
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"],
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+            )
+            # 审批侧：提交侧防线之前落库的旧候选（普通 accept）同样被拦。
+            legacy = self._insert_legacy_item(
+                db, run_id, question_id=1, key="legacy-q117",
+                after={"content": rewritten},
+            )
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(legacy.id), admin_user_id=7,
+                    decision="accept",
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE")
+            db.expire(legacy)
+            self.assertEqual(legacy.status, "pending", "拒绝不落终态")
+            self.assertEqual(
+                db.get(Question, 1).content, "气温为 -5°C，是否低于零度？",
+                "题干零写入",
+            )
+            self.assertEqual(db.get(Question, 1).answer, "A", "答案零写入")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+            # 白名单内的排版变换（仅 `？`→`?`）无引用仍可提交。
+            layout = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix",
+                candidate={
+                    **base,
+                    "after": {"content": "气温为 -5°C，是否低于零度?"},
+                },
+                citations=[],
+            )
+            self.assertEqual(layout["errors"], [])
+            self.assertTrue(layout["can_submit"])
+
     def test_accept_with_citations_allows_evidence_change_and_replaces_set(
         self,
     ) -> None:

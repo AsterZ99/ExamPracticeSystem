@@ -5,6 +5,43 @@
 
 ---
 
+## 2026-10-03 第二十轮审计整改：Q117
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第二十轮审计报告](./requirements/AiFoundationTwentiethAuditReport.md)（Q117：`_typography_shape()`/`_is_typography_only()` 先广义 NFKC 再删全部 `P*` 标点——ASCII 负号（`Pd`）被删（`-5°C`≡`5°C`）、上标 `²` 经 NFKC→`2`（`2²=4`≡`22=4`）；要求改用明确的安全变换白名单）。
+
+- **Q117（P1）纯排版判据改为安全变换白名单**——`ai_audit._typography_shape(text)` 重写为单遍
+  扫描（返回值由 tuple 简化为 `str`），仅保留三类可机械判定且不丢语义的变换：
+  1. **宽度折叠**仅覆盖全角 ASCII 变体（U+FF01–U+FF5E → 对应 ASCII）；其余字符原样保留，
+     不再做广义 NFKC；
+  2. **空白**按 run 折叠删除，唯一例外：左右最近非空白邻居均为数字时按**数值分隔符**保留
+     标记 `" "`（`1 000`≠`1000`）；
+  3. **句读装饰**：`。` 仅两侧均为数字时保留（`0。5`≠`05`），其余忽略；`！？!?` 仅当两侧均
+     非 ASCII 字母/数字时忽略（`n!`、`a?b:c` 保留符号语义）。
+  负号、小数点、斜杠、百分号、乘号、逗号、℃、上下标（`²`/`₂`）等一律**保留语义**：
+  `-5°C`≠`5°C`、`2²=4`≠`22=4`、`H₂O`≠`H2O`、`0.5`≠`05`、`1,000`≠`1000`、`20℃`≠`20°C`；
+  既有正样本（追加 `。`、`？`→`?`、`1`→`１`、空白删除、宽度折叠）保持放行。
+  两层同源不变：提交侧 `_validate_item`（validate/submit 共用）与审批侧 `decide_proposal`
+  （accept 取载荷、`accept_edited` 取 `edited_after` 终稿）共用 `_changed_evidence_fields`，
+  错误码 `CITATION_REQUIRED_FOR_EVIDENCE`；检查点保持改题/写引用之前 ⇒ 拒绝零部分写入。
+- **测试**：SQLite `test_ai_review.py` 新增两项——
+  `test_typography_whitelist_keeps_semantic_characters`（13 例正反白名单表：负号/平方上标/下标/
+  小数点/千分位/数值空格/阶乘/℃ 均不等价，宽度折叠/空白/句读装饰等价）与
+  `test_minus_sign_stem_rewrite_without_citations_rejected`（审计复现路径：改题干为 `-5°C` 后
+  validate/submit 拒、legacy 候选普通 accept 拒且题干/答案/引用零写入、`？`→`?` 排版变换无引用
+  放行）。真库新增 `test_no_citation_minus_sign_stem_rewrite_rejected_on_postgres` 三形态——
+  先建 93151 正式引用 → 无引用删负号提交侧拒（`staged_count=0`）→ 旧候选普通 accept 被拒且
+  题干/答案/引用零部分写入 → 白名单排版变换（`？`→`?`）无引用接受成功且 `citations_removed=0`、
+  93151 保留。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：pytest **807 passed / 23 skipped /
+  260 subtests**（较上轮 +3 项、子测试 +13）；`ruff check app tests ../scripts` 与
+  `compileall -q app` 通过；`vue-tsc -b --noEmit` rc 0；Vitest **102 passed**（7 文件）。
+- 无新迁移（head 保持 `042`）。
+
+## 2026-10-03 第二十轮独立审计
+
+复核 `e0bb132` 的 Q116 整改，见 [第二十轮审计报告](./requirements/AiFoundationTwentiethAuditReport.md)。独立门禁：专用真库全量 804 passed / 23 skipped / 247 subtests，前端 102 passed，Ruff/compileall/vue-tsc 通过，隔离库 Alembic `042`。Q116 普通改字/改考点指定路径通过；新增 Q117（P1）：纯排版判据删除负号、折叠平方上标，真库复现无引用候选把 `-5°C` 改为 `5°C` 后获接受并继承旧正式来源。AC-AI-32 与 P5 整体不签收，生产 AI 开关保持关闭。本轮仅更新审计文档，业务代码与既有测试不变。
+
 ## 2026-10-01 第十九轮审计整改：Q116
 
 > 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
