@@ -5,6 +5,10 @@
 
 ---
 
+## 2026-10-04 复核前自查加固：同类 NFKC 扫雷 + 边界用例
+
+非审计要求，属复核前主动加固（判定权在审计方）。同类扫雷发现哈希归一化 `source_extract.normalize_for_hash` 仍在做广义 NFKC（`2²`≡`22`、`℃`≡`°C`），已收窄为与 Q117 同一条白名单（全角 ASCII 宽度折叠 U+FF01–FF5E + 空白折叠）；`_excerpt_issue`/`_changed_evidence_fields`/`_typography_shape` 核对无同类漏拦。Q117 白名单边界用例 13→19 例（U+2212 减号、U+2010/U+2011 连字符、NBSP 数值分隔、U+00D7 乘号、U+FF0D/U+FF05 宽度折叠），哈希补 3 例兼容折叠反例与表意空格容差。门禁：pytest **808 passed / 23 skipped / 266 subtests**、`ruff`/`compileall` 通过；无新迁移（head 保持 `042`）。详见台账 §3.57。
+
 ## 2026-10-03 第二十轮审计整改：Q117
 
 > 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
@@ -919,7 +923,7 @@ tracemalloc 峰值 ≤0.057MB、finish 34.5ms。
 - **抽取与分块** `app/services/source_extract.py`：PDF **按页**抽取（locator 是页码，
   **不跨页合并**，所以每页是独立的合并上下文）；DOCX 按标题/段落/**表格单元格**抽取
   （locator 含表格号与行列）。分块按 §6.3：目标 1000 字、重叠 150 字、标题强制开新块；
-  重跑时用**归一化内容哈希**（NFKC + 空白折叠）判断，未变化的 chunk **保留原行与 ID**。
+  重跑时用**归一化内容哈希**（全角 ASCII 宽度折叠 + 空白折叠，2026-10-04 起收窄、不再做广义 NFKC）判断，未变化的 chunk **保留原行与 ID**。
 - **任务队列** `app/services/ai_jobs.py`：`SELECT … FOR UPDATE SKIP LOCKED` 领取，
   心跳超过 `HEARTBEAT_STALE_SECONDS=300` 的 `running` 任务可被重新领取；
   每条任务独立事务，异常只影响它自己；`JobOutcome.status` 由计数**推导**

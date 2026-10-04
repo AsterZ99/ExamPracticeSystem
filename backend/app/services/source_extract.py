@@ -18,7 +18,6 @@ from __future__ import annotations
 import hashlib
 import io
 import re
-import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator
@@ -87,14 +86,26 @@ def normalize_block_text(text: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def normalize_for_hash(text: str) -> str:
-    """计算内容哈希前的规范化：NFKC + 所有空白折叠成单个空格。
+#: 内容哈希的宽度折叠白名单 —— **仅**全角 ASCII 变体（U+FF01–U+FF5E）
+#: 折叠为对应 ASCII，与 `ai_audit._WIDTH_FOLD` 同一条安全清单。不做广义
+#: NFKC：上标/下标（`²`/`₂`）、罗马数字（`Ⅲ`）、单位连字（`℃`）等兼容
+#: 分解会把有语义的字符折成普通数字/字母（`2²` → `22`），属于内容变化
+#: 而不是排版（第二十轮审计 Q117 的同类问题，2026-10-04 收窄）。
+_WIDTH_FOLD = {cp: chr(cp - 0xFEE0) for cp in range(0xFF01, 0xFF5F)}
 
-    这样"同一段文字因为换行/缩进不同"不会被当成内容变化，
+
+def normalize_for_hash(text: str) -> str:
+    """计算内容哈希前的规范化：宽度折叠（仅全角 ASCII 变体，U+FF01–FF5E
+    折叠为对应 ASCII）+ 所有空白折叠成单个空格。
+
+    这样"同一段文字因为换行/缩进/全角变体不同"不会被当成内容变化，
     文档更新时才能只重建真正变化的 chunk（§6.3）。
+    不做广义 NFKC：上标/下标、单位连字等兼容分解会把有语义的字符折成
+    普通数字/字母（`2²` 会变成 `22`），必须按内容变化处理。
     """
 
-    return _WHITESPACE_RUN.sub(" ", unicodedata.normalize("NFKC", text or "")).strip()
+    folded = (text or "").translate(_WIDTH_FOLD)
+    return _WHITESPACE_RUN.sub(" ", folded).strip()
 
 
 def content_hash_of(text: str) -> str:

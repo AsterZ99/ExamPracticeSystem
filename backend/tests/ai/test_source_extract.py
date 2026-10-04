@@ -228,6 +228,16 @@ class TextNormalizationTests(unittest.TestCase):
     def test_hash_ignores_whitespace_and_fullwidth_forms(self) -> None:
         self.assertEqual(content_hash_of("第一段\n\n第二段"), content_hash_of("第一段 第二段"))
         self.assertEqual(content_hash_of("ＡＢＣ"), content_hash_of("ABC"))
+        self.assertEqual(content_hash_of("甲\u3000乙"), content_hash_of("甲 乙"))
+
+    def test_hash_treats_compat_folds_as_content_changes(self) -> None:
+        """复核前加固（2026-10-04）：哈希归一化收窄为**宽度折叠白名单**，
+        不再做广义 NFKC —— 上标/下标、单位连字等兼容分解会改变语义，
+        必须按内容变化处理（重跑抽取重建与引用时效都依赖它）。"""
+
+        self.assertNotEqual(content_hash_of("2²"), content_hash_of("22"))
+        self.assertNotEqual(content_hash_of("H₂O"), content_hash_of("H2O"))
+        self.assertNotEqual(content_hash_of("20℃"), content_hash_of("20°C"))
 
     def test_hash_changes_with_content(self) -> None:
         self.assertNotEqual(content_hash_of("甲"), content_hash_of("乙"))

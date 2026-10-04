@@ -1099,6 +1099,10 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 
 ## 20. 变更记录
 
+### 2026-10-04
+
+- **复核前自查加固（工作树，非审计要求）**：同类 NFKC 扫雷——`source_extract.normalize_for_hash` 收窄为与 Q117 同一条白名单（全角 ASCII 宽度折叠 U+FF01–U+FF5E + 空白折叠，不再广义 NFKC），`℃`/`²`/罗马数字等兼容折叠改按内容变化处理；Q117 白名单边界用例 13→19 例（U+2212 减号、U+2010/U+2011 连字符、NBSP 数值分隔、`×`/`*` 码位、U+FF0D/U+FF05 宽度折叠），哈希补 3 例兼容折叠反例与表意空格容差。全量 808 passed / 23 skipped / 266 subtests、前端 102 passed、Ruff/compileall/vue-tsc 通过（台账 §3.57）。
+
 ### 2026-10-03
 
 - **第二十轮审计整改（工作树）**：Q117 把「纯排版」收紧为**安全变换白名单**——`ai_audit._typography_shape()` 不再广义 NFKC、不再整类丢弃 `P*` 标点：宽度折叠仅全角 ASCII 变体（U+FF01–U+FF5E→ASCII）；空白按 run 折叠，唯左右最近非空白邻居均为数字时按数值分隔符保留标记 `" "`（`1 000`≠`1000`）；`。` 仅数字间保留（`0。5`≠`05`）、`！？!?` 仅两侧均非 ASCII 字母/数字时忽略（`n!`、`a?b:c` 保留）；负号、小数点、千分位、℃、上下标（`²`/`₂`）等一律保留语义（`-5°C`≠`5°C`、`2²=4`≠`22=4`、`H₂O`≠`H2O`、`0.5`≠`05`、`1,000`≠`1000`、`20℃`≠`20°C`）。提交侧 `_validate_item` 与审批侧 `decide_proposal`（accept 取载荷、accept_edited 取 `edited_after` 终稿）继续共用 `_changed_evidence_fields`，错误码 `CITATION_REQUIRED_FOR_EVIDENCE`；检查点在改题与引用写入之前，拒绝零部分写入。测试：SQLite `test_typography_whitelist_keeps_semantic_characters`（13 例）/ `test_minus_sign_stem_rewrite_without_citations_rejected`（审计复现）+ 真库 `test_no_citation_minus_sign_stem_rewrite_rejected_on_postgres` 三形态；全量 807 passed / 23 skipped / 260 subtests、前端 102 passed、Ruff/compileall/vue-tsc 通过（台账 §3.56）。
