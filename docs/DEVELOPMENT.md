@@ -5,6 +5,13 @@
 
 ---
 
+## 2026-10-12（续）AI 审核页原文定位可读化 + 预览围绕摘录（Q123）
+
+分支 `feature/ai-foundation`。无新迁移（head 保持 `042`），三个 AI 开关继续 `false`，判定权在审计方。来源：项目所有者实测反馈「原文定位显示不完全、存在被折叠部位」。
+
+- **Q123 原文定位显示不完全**：引用表的「定位」列原样输出 locator JSON（docx 多 span 撑出十几行，整列被折叠成 JSON 墙），「原文预览」固定 `content[:200]` 头部截断 + `show-overflow-tooltip` 单行省略号——摘录在 chunk 后段时预览中没有被引用的那句话。现：后端 `ai_review._chunk_preview()` 以摘录为中心取窗口（前 60 / 后 140 字符，裁剪补 `…`；找不到摘录退回头部、不猜），候选暂存引用与题目正式引用两处同时切换；前端新增 `locatorText()` 输出可读定位（PDF 页码 / DOCX 块区间，按 `source_extract` 口径换算 0 基索引），预览多行展示并 `<mark>` 高亮摘录，预览不含摘录时显式提示，弹窗加宽至 960px。
+- **门禁**：后端 `ruff`/`compileall` 通过，`pytest`（注入隔离库）**814 passed / 23 skipped / 266 subtests**；前端 `pnpm run type-check` 通过，`pnpm test -- --run` **110 passed / 7 files**。无新迁移（head `042`）。详见台账 §3.59。
+
 ## 2026-10-12 AI 审核页可用性修复：完整题目上下文 + 决策文案（Q121/Q122）
 
 分支 `feature/ai-foundation`。**不涉后端与迁移**（Alembic head 保持 `042`），三个 AI 开关继续 `false`，判定权在审计方。来源：项目所有者在本机隔离环境实测审核页的反馈。

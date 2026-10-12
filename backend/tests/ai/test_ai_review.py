@@ -1385,3 +1385,39 @@ class EvidenceRequirementTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChunkPreviewWindowTests(unittest.TestCase):
+    """Q123：原文预览必须以摘录为中心，不能把摘录截在头部 200 字之外。"""
+
+    def test_excerpt_beyond_head_is_included(self) -> None:
+        content = "前" * 300 + "关键摘录句。" + "后" * 300
+        preview = ai_review._chunk_preview(content, "关键摘录句。")
+        self.assertIsNotNone(preview)
+        self.assertIn("关键摘录句。", preview)
+        # 窗口有界：不能因为摘录在尾部就返回整篇正文。
+        self.assertLess(len(preview), 400)
+
+    def test_window_marks_truncated_edges(self) -> None:
+        content = "前" * 300 + "关键摘录句。" + "后" * 300
+        preview = ai_review._chunk_preview(content, "关键摘录句。") or ""
+        self.assertTrue(preview.startswith("…"))
+        self.assertTrue(preview.endswith("…"))
+
+    def test_head_is_returned_when_excerpt_is_at_the_start(self) -> None:
+        content = "关键摘录句。" + "后" * 300
+        preview = ai_review._chunk_preview(content, "关键摘录句。") or ""
+        self.assertFalse(preview.startswith("…"))
+        self.assertIn("关键摘录句。", preview)
+
+    def test_falls_back_to_head_without_excerpt(self) -> None:
+        content = "甲" * 500
+        self.assertEqual(ai_review._chunk_preview(content, None), content[:200])
+        self.assertEqual(ai_review._chunk_preview(content, ""), content[:200])
+
+    def test_falls_back_to_head_when_excerpt_not_found(self) -> None:
+        content = "乙" * 500
+        self.assertEqual(ai_review._chunk_preview(content, "不存在的一句"), content[:200])
+
+    def test_none_content_stays_none(self) -> None:
+        self.assertIsNone(ai_review._chunk_preview(None, "任意摘录"))

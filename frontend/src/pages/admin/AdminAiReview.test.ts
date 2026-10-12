@@ -497,3 +497,161 @@ describe('AdminAiReview 详情弹窗：完整题目上下文与决策文案（Q1
     wrapper.unmount()
   })
 })
+
+
+describe('AdminAiReview 原文定位可读化与预览高亮（Q123）', () => {
+  const proposal = {
+    item_id: 6,
+    run_id: 11,
+    batch_id: 6,
+    question_id: 6,
+    kind: 'answer_fix',
+    status: 'pending',
+    summary: '答案纠错',
+    risk_flags: [],
+    before_snapshot: null,
+    after_payload: { answer: '北京' },
+    citations: [],
+  }
+
+  const question = {
+    type: 'single',
+    content: '中华人民共和国的首都是哪里？',
+    options: ['北京', '上海', '广州', '深圳'],
+    answer: '上海',
+    explanation: null,
+    tags: ['地理'],
+    base_question_hash: 'h1',
+  }
+
+  function mockWithCitations(citations: unknown[]) {
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') return Promise.resolve({ data: { runs: [runRow], total: 1 } })
+      if (url === '/ai-review/batches') return Promise.resolve({ data: { batches: [] } })
+      if (url === '/ai-review/proposals') {
+        return Promise.resolve({ data: { proposals: [proposal], total: 1 } })
+      }
+      if (url.startsWith('/ai-review/proposals/')) {
+        return Promise.resolve({
+          data: { ...proposal, question_current: question, citations },
+        })
+      }
+      if (url === '/ai-review/citations') return Promise.resolve({ data: { citations: [] } })
+      return Promise.resolve({ data: {} })
+    })
+  }
+
+  async function openDialog(wrapper: ReturnType<typeof mountPage>) {
+    wrapper.findComponent(ElTable).vm.$emit('current-change', runRow)
+    await flushPromises()
+    const button = wrapper.findAll('button').find((b) => b.text() === '接受')
+    expect(button, '未找到「接受」按钮').toBeTruthy()
+    await button!.trigger('click')
+    await flushPromises()
+  }
+
+  it('docx 定位渲染为可读描述，不再塞原始 JSON', async () => {
+    mockWithCitations([
+      {
+        citation_id: 1,
+        chunk_id: 5,
+        source_version_id: 1,
+        ordinal: 0,
+        excerpt: '海龟和企鹅不是哺乳动物。',
+        chunk_locator: {
+          kind: 'docx',
+          spans: [
+            { kind: 'docx_paragraph', block: 3 },
+            { kind: 'docx_paragraph', block: 4, heading_level: 2 },
+            { kind: 'docx_table_cell', table: 1, row: 0, column: 0 },
+          ],
+        },
+        chunk_preview: '生物 鲸鱼和海豚都是哺乳动物；海龟和企鹅不是哺乳动物。',
+      },
+    ])
+    const wrapper = mountPage()
+    await flushPromises()
+    await openDialog(wrapper)
+
+    const text = wrapper.text()
+    // block 3/4 → +1 → 4–5；表格单元格与标题各计数一次。
+    expect(text).toContain('DOCX 第 4–5 块')
+    expect(text).toContain('含 1 个表格单元格')
+    expect(text).toContain('含 1 个标题')
+    expect(text).not.toContain('"kind"')
+    wrapper.unmount()
+  })
+
+  it('pdf 定位显示页码，且兼容没有 kind 的旧 locator', async () => {
+    mockWithCitations([
+      {
+        citation_id: 2,
+        chunk_id: 9,
+        source_version_id: 1,
+        ordinal: 0,
+        excerpt: '牛顿第二定律',
+        chunk_locator: { kind: 'pdf_page', page: 2, spans: [{ kind: 'pdf_page', page: 2 }] },
+        chunk_preview: '牛顿第二定律 描述了力与加速度的关系。',
+      },
+    ])
+    const wrapper = mountPage()
+    await flushPromises()
+    await openDialog(wrapper)
+    expect(wrapper.text()).toContain('PDF 第 2 页')
+    wrapper.unmount()
+
+    mockWithCitations([
+      {
+        citation_id: 3,
+        chunk_id: 9,
+        source_version_id: 1,
+        ordinal: 0,
+        excerpt: '牛顿第二定律',
+        chunk_locator: { page: 1 },
+        chunk_preview: '牛顿第二定律 描述了力与加速度的关系。',
+      },
+    ])
+    const wrapper2 = mountPage()
+    await flushPromises()
+    await openDialog(wrapper2)
+    expect(wrapper2.text()).toContain('PDF 第 1 页')
+    wrapper2.unmount()
+  })
+
+  it('原文预览高亮摘录，并在预览不含摘录时显式提示', async () => {
+    mockWithCitations([
+      {
+        citation_id: 4,
+        chunk_id: 5,
+        source_version_id: 1,
+        ordinal: 0,
+        excerpt: '海龟和企鹅不是哺乳动物。',
+        chunk_locator: { kind: 'docx', spans: [{ kind: 'docx_paragraph', block: 0 }] },
+        chunk_preview: '生物 鲸鱼和海豚都是哺乳动物；海龟和企鹅不是哺乳动物。',
+      },
+    ])
+    const wrapper = mountPage()
+    await flushPromises()
+    await openDialog(wrapper)
+    expect(wrapper.html()).toContain('<mark class="excerpt-hit">海龟和企鹅不是哺乳动物。</mark>')
+    expect(wrapper.text()).not.toContain('摘录不在预览范围内')
+    wrapper.unmount()
+
+    mockWithCitations([
+      {
+        citation_id: 5,
+        chunk_id: 5,
+        source_version_id: 1,
+        ordinal: 0,
+        excerpt: '这段摘录不在预览窗口里。',
+        chunk_locator: { kind: 'docx', spans: [{ kind: 'docx_paragraph', block: 0 }] },
+        chunk_preview: '生物 鲸鱼和海豚都是哺乳动物。',
+      },
+    ])
+    const wrapper2 = mountPage()
+    await flushPromises()
+    await openDialog(wrapper2)
+    expect(wrapper2.text()).toContain('摘录不在预览范围内')
+    wrapper2.unmount()
+  })
+})

@@ -177,7 +177,7 @@
     <el-dialog
       v-model="detailVisible"
       :title="detailTitle"
-      width="760px"
+      width="960px"
       :close-on-click-modal="false"
     >
       <div v-if="detail" v-loading="detailLoading">
@@ -252,16 +252,34 @@
 
         <h4>原文定位（{{ detail.citations.length }} 条引用）</h4>
         <el-table :data="detail.citations" size="small" border empty-text="该候选没有原文引用">
-          <el-table-column prop="source_version_id" label="版本" width="90" />
-          <el-table-column label="定位" width="120">
+          <el-table-column prop="source_version_id" label="版本" width="80" />
+          <el-table-column label="定位" width="180">
             <template #default="{ row }">
-              <code>{{ row.chunk_locator ? JSON.stringify(row.chunk_locator) : '（块已消失）' }}</code>
+              <span class="locator-text">{{ locatorText(row.chunk_locator) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="原文预览" min-width="170" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.chunk_preview || '—' }}</template>
+          <el-table-column label="原文预览（摘录已高亮）" min-width="330">
+            <template #default="{ row }">
+              <pre
+                v-if="row.chunk_preview"
+                class="chunk-preview"
+                v-html="highlightExcerpt(row.chunk_preview, row.excerpt)"
+              ></pre>
+              <span v-else>—</span>
+            </template>
           </el-table-column>
-          <el-table-column prop="excerpt" label="摘录" min-width="260" show-overflow-tooltip />
+          <el-table-column label="摘录" min-width="220">
+            <template #default="{ row }">
+              <pre class="chunk-preview">{{ row.excerpt || '—' }}</pre>
+              <el-tag
+                v-if="previewMissesExcerpt(row.chunk_preview, row.excerpt)"
+                size="small"
+                type="warning"
+              >
+                摘录不在预览范围内
+              </el-tag>
+            </template>
+          </el-table-column>
         </el-table>
 
         <h4>当前正式引用（{{ formalCitations.length }} 条）</h4>
@@ -274,16 +292,34 @@
           border
           empty-text="该题目还没有正式引用"
         >
-          <el-table-column prop="source_version_id" label="版本" width="90" />
-          <el-table-column label="定位" width="120">
+          <el-table-column prop="source_version_id" label="版本" width="80" />
+          <el-table-column label="定位" width="180">
             <template #default="{ row }">
-              <code>{{ row.chunk_locator ? JSON.stringify(row.chunk_locator) : '（块已消失）' }}</code>
+              <span class="locator-text">{{ locatorText(row.chunk_locator) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="原文预览" min-width="170" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.chunk_preview || '—' }}</template>
+          <el-table-column label="原文预览（摘录已高亮）" min-width="330">
+            <template #default="{ row }">
+              <pre
+                v-if="row.chunk_preview"
+                class="chunk-preview"
+                v-html="highlightExcerpt(row.chunk_preview, row.excerpt)"
+              ></pre>
+              <span v-else>—</span>
+            </template>
           </el-table-column>
-          <el-table-column prop="excerpt" label="摘录" min-width="260" show-overflow-tooltip />
+          <el-table-column label="摘录" min-width="220">
+            <template #default="{ row }">
+              <pre class="chunk-preview">{{ row.excerpt || '—' }}</pre>
+              <el-tag
+                v-if="previewMissesExcerpt(row.chunk_preview, row.excerpt)"
+                size="small"
+                type="warning"
+              >
+                摘录不在预览范围内
+              </el-tag>
+            </template>
+          </el-table-column>
         </el-table>
 
         <p class="decision-note">
@@ -509,6 +545,61 @@ const questionView = computed(() => {
     tags: Array.isArray(q.tags) ? q.tags.map((t) => String(t)) : [],
   }
 })
+
+/**
+ * 定位可读化（Q123）：locator 的 `block`/`row`/`column` 是 0 基，`page`/`table` 是 1 基
+ * （见 `backend/app/services/source_extract.py`），显示时统一换算成人类口径。
+ */
+function locatorText(locator: unknown): string {
+  if (!locator || typeof locator !== 'object') return '（块已消失）'
+  const loc = locator as { kind?: unknown; page?: unknown; spans?: unknown }
+  const kind = typeof loc.kind === 'string' ? loc.kind : ''
+  const spans = Array.isArray(loc.spans) ? (loc.spans as Array<Record<string, unknown>>) : []
+  const nums = (values: unknown[]) => values.map(Number).filter((v) => Number.isFinite(v))
+  const range = (values: number[]) => {
+    const uniq = [...new Set(values)].sort((a, b) => a - b)
+    if (!uniq.length) return ''
+    return uniq.length === 1 ? `${uniq[0]}` : `${uniq[0]}–${uniq[uniq.length - 1]}`
+  }
+
+  // PDF 页码本身是 1 基；旧数据可能没有 kind，只带 page。
+  if (kind === 'pdf_page' || (kind !== 'docx' && loc.page != null)) {
+    const pages = range([...nums([loc.page]), ...nums(spans.map((s) => s.page))])
+    return pages ? `PDF 第 ${pages} 页` : 'PDF'
+  }
+
+  const blocks = range(nums(spans.map((s) => s.block)).map((b) => b + 1))
+  const cells = spans.filter((s) => s.kind === 'docx_table_cell').length
+  const headings = spans.filter((s) => s.heading_level != null).length
+  const parts: string[] = []
+  if (blocks) parts.push(`第 ${blocks} 块`)
+  if (cells) parts.push(`含 ${cells} 个表格单元格`)
+  if (headings) parts.push(`含 ${headings} 个标题`)
+  if (!parts.length) return kind ? kind.toUpperCase() : '（无定位信息）'
+  return `DOCX ${parts.join('，')}`
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(
+    /[&<>"']/g,
+    (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] as string,
+  )
+}
+
+/** 在原文预览里高亮摘录（两段都先转义，再按转义后的文本定位）。 */
+function highlightExcerpt(preview: string, excerpt: string | null): string {
+  const safe = escapeHtml(preview)
+  if (!excerpt) return safe
+  const needle = escapeHtml(excerpt)
+  const index = safe.indexOf(needle)
+  if (index < 0) return safe
+  return `${safe.slice(0, index)}<mark class="excerpt-hit">${needle}</mark>${safe.slice(index + needle.length)}`
+}
+
+/** 预览里找不到摘录（例如资料已重建）时显式提示，而不是让审阅者以为预览就是全部。 */
+function previewMissesExcerpt(preview: string | null, excerpt: string | null): boolean {
+  return !!preview && !!excerpt && !preview.includes(excerpt)
+}
 
 const KIND_LABELS: Record<string, string> = {
   format_fix: '格式修正',
@@ -877,6 +968,24 @@ onMounted(loadRuns)
   font-size: 12px;
   line-height: 1.6;
   color: var(--el-text-color-secondary);
+}
+.locator-text {
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+.chunk-preview {
+  margin: 0;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.excerpt-hit {
+  padding: 0 2px;
+  border-radius: 2px;
+  background: var(--el-color-warning-light-5);
 }
 .diff-pre {
   margin: 0;

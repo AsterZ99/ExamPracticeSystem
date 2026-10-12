@@ -1206,6 +1206,17 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 - **Q122 审批表述不明确**：「按载荷接受」属开发术语（payload），且「接受」模式虽渲染可编辑输入框却**没有提交编辑的按钮**，与「编辑后接受」入口行为不一致。**修**：按钮改为「接受候选内容」/「保存编辑并接受」；「接受」模式字段只读（`canEditField`），编辑能力只保留在「编辑后接受」；弹窗内写明后果（接受 = 写入正式题库 + 落正式引用 + 失效统计缓存；驳回 = 仅关闭候选、题目不变）并说明「候选是 AI 提交的修改建议，尚未写入题库」；弹窗标题带候选 ID；批量按钮加 `title` 标注逐项独立处理。
 - **门禁（前端）**：`pnpm run type-check` 通过；`pnpm test -- --run` **107 passed / 7 files**（较上轮 102 项 +5：完整上下文渲染、多选答案解析、决策文案、接受/编辑模式只读差异、题目缺失提示）。未改后端，故 `pytest`/`ruff`/`compileall` 车道与 `042` head 均不变。
 
+### 3.59 审核页原文定位可读化 + 预览围绕摘录（2026-10-12）
+
+> 来源：项目所有者在隔离环境实测审核页时指出「原文定位显示不完全、存在被折叠部位」；判定权在审计方。范围：前端 `AdminAiReview.vue`、后端 `ai_review._chunk_preview()` 与两侧用例；无新迁移（head 保持 `042`）。
+
+- **Q123 原文定位显示不完全**：两处引用表（候选暂存引用、题目正式引用）的「定位」列原样 `JSON.stringify` locator——docx 的多 span locator（含 `heading_level`）会撑出十几行 JSON，整列被折叠成 JSON 墙；「原文预览」固定取 `content[:200]` 头部截断并配 `show-overflow-tooltip` 单行省略号，**摘录落在 chunk 后段时预览里根本没有被引用的那句话**，审阅者只能靠 hover 猜。**修**：
+  - **后端**：新增 `_chunk_preview(content, excerpt)`——以摘录为中心取窗口（前 `60` / 后 `140` 字符，首尾被裁剪时补 `…`），保证摘录整体落在预览内；找不到摘录（如资料已重建）时退回头部截断、不猜。两处调用点同时切换。
+  - **前端**：新增 `locatorText()` 输出可读定位——PDF「第 N 页」、DOCX「第 a–b 块（含 N 个表格单元格，M 个标题）」；按 `source_extract` 的索引口径换算（`block`/`row`/`column` 是 0 基 → +1，`page`/`table` 是 1 基原样），并兼容只有 `page`、没有 `kind` 的旧 locator。
+  - **前端**：预览改为多行换行展示 + `<mark>` 高亮摘录（预览与摘录都先转义再定位，不用裸 `v-html`）；预览不含摘录时显示「摘录不在预览范围内」；弹窗宽度 760 → 960px。
+- **门禁**：后端 `ruff check app tests ../scripts`、`compileall -q app` 通过，`pytest`（注入隔离库）**814 passed / 23 skipped / 266 subtests**；前端 `pnpm run type-check` 通过，`pnpm test -- --run` **110 passed / 7 files**（+3：定位可读化、PDF/旧 locator 兼容、预览高亮与缺失提示）。无新迁移（head 保持 `042`）。
+  - 门禁环境说明：本次全量 `pytest` 需显式提供 `DATABASE_URL`/`SECRET_KEY`/`ADMIN_PASSWORD`，且 `DATABASE_URL` 必须**不等于**测试库（`test_ai_test_env_live.py` 正在断言这一点）。另：隔离库里存有本次实测的试用数据（bank 2 绑定的资料版本无向量），会让 `test_ai_search_live.py` 的 profile 启用因覆盖不全而失败——临时解绑该资料后该项通过（20 passed），与本次代码改动无关。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |

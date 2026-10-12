@@ -150,6 +150,36 @@ def list_runs(db: Session, *, limit: int = 20, offset: int = 0) -> dict[str, Any
     }
 
 
+#: 原文预览窗口：以摘录为中心取上下文（Q123）。
+_PREVIEW_LEAD = 60
+_PREVIEW_TAIL = 140
+_PREVIEW_HEAD = _PREVIEW_LEAD + _PREVIEW_TAIL
+
+
+def _chunk_preview(content: str | None, excerpt: str | None) -> str | None:
+    """原文预览 = **以摘录为中心**的窗口；找不到摘录时退回头部截断。
+
+    原先固定取 `content[:200]`：摘录落在 chunk 后段时，预览里根本没有被引用的
+    那句话，审阅者只能靠 tooltip 猜——「摘录是否真的在原文里、上下文是否支持
+    结论」这两件事就核对不了（Q123）。窗口保证摘录整体出现在预览内，
+    首尾被裁掉时补 `…` 让读者知道这里不是全文开头/结尾。
+    """
+
+    if content is None:
+        return None
+    if not excerpt:
+        return content[:_PREVIEW_HEAD]
+    index = content.find(excerpt)
+    if index < 0:
+        # 摘录与当前 chunk 内容不一致（例如资料已重建）——不猜，退回头部预览。
+        return content[:_PREVIEW_HEAD]
+    start = max(0, index - _PREVIEW_LEAD)
+    end = min(len(content), index + len(excerpt) + _PREVIEW_TAIL)
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(content) else ""
+    return f"{prefix}{content[start:end]}{suffix}"
+
+
 def _citation_views(db: Session, item_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
     if not item_ids:
         return {}
@@ -174,7 +204,12 @@ def _citation_views(db: Session, item_ids: list[int]) -> dict[int, list[dict[str
                 # 原文定位（AC-AI-29）：chunk 存在时带 locator/预览，
                 # chunk 已被资料重建删掉的场合引用行仍保留（快照值）。
                 "chunk_locator": chunk.locator if chunk is not None else None,
-                "chunk_preview": chunk.content[:200] if chunk is not None else None,
+                # Q123：预览围绕摘录取窗口，不保证是全量正文。
+                "chunk_preview": (
+                    _chunk_preview(chunk.content, citation.excerpt)
+                    if chunk is not None
+                    else None
+                ),
             }
         )
     return out
@@ -772,7 +807,12 @@ def list_question_citations(db: Session, *, question_id: int) -> dict[str, Any]:
                 "ordinal": int(row.ordinal),
                 "excerpt": row.excerpt,
                 "chunk_locator": chunk.locator if chunk is not None else None,
-                "chunk_preview": chunk.content[:200] if chunk is not None else None,
+                # Q123：预览围绕摘录取窗口，不保证是全量正文。
+                "chunk_preview": (
+                    _chunk_preview(chunk.content, row.excerpt)
+                    if chunk is not None
+                    else None
+                ),
             }
             for row, chunk in rows
         ],
