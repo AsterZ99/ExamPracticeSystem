@@ -100,6 +100,7 @@
               type="primary"
               :disabled="!selectedIds.length || !!bankFilter || !activeRun"
               :loading="batchLoading"
+              title="逐项独立处理：成功项立即接受，失败项单独提示，互不影响"
               @click="batchAccept"
             >
               批量接受（{{ selectedIds.length }}）
@@ -109,6 +110,7 @@
               plain
               :disabled="!selectedIds.length || !!bankFilter || !activeRun"
               :loading="batchLoading"
+              title="逐项独立处理：成功项立即驳回，失败项单独提示"
               @click="batchReject"
             >
               批量驳回
@@ -188,7 +190,46 @@
 
         <p class="summary-line">{{ detail.summary || '（无摘要）' }}</p>
 
-        <h4>字段 diff（当前 → 拟改为）</h4>
+        <h4>题目当前内容</h4>
+        <template v-if="questionView">
+          <el-descriptions :column="2" size="small" border>
+            <el-descriptions-item label="题型">{{ questionView.typeLabel }}</el-descriptions-item>
+            <el-descriptions-item label="标签">
+              <el-tag v-for="t in questionView.tags" :key="t" size="small" class="tag-item">{{ t }}</el-tag>
+              <span v-if="!questionView.tags.length">—</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="题干" :span="2">
+              <pre class="diff-pre">{{ questionView.content || '（题干为空）' }}</pre>
+            </el-descriptions-item>
+          </el-descriptions>
+          <el-table
+            v-if="questionView.options.length"
+            :data="questionView.options"
+            size="small"
+            border
+            class="option-table"
+          >
+            <el-table-column prop="key" label="选项" width="70" />
+            <el-table-column prop="text" label="内容" min-width="200" />
+            <el-table-column label="当前正确答案" width="120">
+              <template #default="{ row }">
+                <el-tag v-if="row.correct" size="small" type="success">正确</el-tag>
+                <span v-else>—</span>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-descriptions :column="1" size="small" border class="answer-block">
+            <el-descriptions-item label="当前答案">
+              <pre class="diff-pre">{{ questionView.answer }}</pre>
+            </el-descriptions-item>
+            <el-descriptions-item label="当前解析">
+              <pre class="diff-pre">{{ questionView.explanation || '（无解析）' }}</pre>
+            </el-descriptions-item>
+          </el-descriptions>
+        </template>
+        <p v-else class="missing-question">（题目已不存在或已被删除，只能看到候选载荷）</p>
+
+        <h4>本次候选的字段 diff（当前 → 拟改为）</h4>
         <el-table :data="diffRows" size="small" border>
           <el-table-column prop="field" label="字段" width="110" />
           <el-table-column label="当前值">
@@ -199,7 +240,7 @@
           <el-table-column label="拟改为">
             <template #default="{ row }">
               <el-input
-                v-if="editable && row.editable"
+                v-if="canEditField && row.editable"
                 v-model="editedPayload[row.field]"
                 type="textarea"
                 :rows="2"
@@ -245,6 +286,10 @@
           <el-table-column prop="excerpt" label="摘录" min-width="260" show-overflow-tooltip />
         </el-table>
 
+        <p class="decision-note">
+          「接受」= 立即把候选内容写入正式题库、落正式引用并失效相关统计缓存；「驳回」= 只关闭这条
+          AI 修改建议，题目内容不变。候选是 AI 提交的修改建议，尚未写入题库。
+        </p>
         <el-input
           v-model="reviewComment"
           class="comment-input"
@@ -255,15 +300,16 @@
       </div>
       <template #footer>
         <template v-if="editable">
-          <el-button type="primary" :loading="decideLoading" @click="decide('accept')">按载荷接受</el-button>
           <el-button
-            v-if="detailMode === 'accept_edited'"
+            v-if="detailMode === 'accept'"
             type="primary"
-            plain
             :loading="decideLoading"
-            @click="decide('accept_edited')"
+            @click="decide('accept')"
           >
-            按编辑后接受
+            接受候选内容
+          </el-button>
+          <el-button v-else type="primary" :loading="decideLoading" @click="decide('accept_edited')">
+            保存编辑并接受
           </el-button>
           <el-button type="danger" plain :loading="decideLoading" @click="decide('reject')">驳回</el-button>
         </template>
@@ -325,6 +371,7 @@ interface BatchRow {
 
 interface DetailRow extends ProposalRow {
   question_current: {
+    type: string
     content: string
     options: unknown
     answer: string
@@ -372,9 +419,10 @@ const formalCitations = ref<CitationRow[]>([])
 const editable = computed(
   () => !!detail.value && detail.value.status === 'pending',
 )
-const detailTitle = computed(() =>
-  detailMode.value === 'accept_edited' ? '编辑后接受候选' : '候选详情',
-)
+const detailTitle = computed(() => {
+  const suffix = detail.value?.item_id ? ` #${detail.value.item_id}` : ''
+  return detailMode.value === 'accept_edited' ? `编辑候选${suffix} 后接受` : `审阅候选${suffix} 并决定`
+})
 
 // Q108：题库视图跨运行、运行视图限定单次运行，两种视图标题互斥。
 const proposalsTitle = computed(() => {
@@ -400,6 +448,67 @@ function formatValue(value: unknown): string {
   if (typeof value === 'string') return value
   return JSON.stringify(value, null, 2)
 }
+
+const QUESTION_TYPE_LABELS: Record<string, string> = {
+  single: '单选题',
+  multiple: '多选题',
+  judge: '判断题',
+  fill: '填空题',
+  essay: '问答题',
+}
+
+/** 「接受」模式只读预览；只有「编辑后接受」允许改字段并提交（原先接受模式可编辑却无处提交）。 */
+const canEditField = computed(() => editable.value && detailMode.value === 'accept_edited')
+
+/** 多选答案可能是 JSON 数组字符串（如 `["鲸鱼", "海豚"]`）、也可能是逗号分隔的文本。 */
+function parseAnswerList(answer: unknown): string[] {
+  const raw = String(answer ?? '').trim()
+  if (!raw) return []
+  if (raw.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (Array.isArray(parsed)) return parsed.map((v) => String(v).trim()).filter(Boolean)
+    } catch {
+      /* 不是合法 JSON 就退回按分隔符解析 */
+    }
+  }
+  return raw.split(/[,，、;；]/).map((s) => s.trim()).filter(Boolean)
+}
+
+const normToken = (value: string) => value.replace(/\s+/g, '').toLowerCase()
+
+/** options 在库内是数组（旧口径也可能是键值对象）；统一成可渲染 + 标注正确答案的行。 */
+function normalizeOptions(options: unknown, answer: unknown) {
+  const correct = parseAnswerList(answer).map(normToken)
+  const rows: Array<{ key: string; text: string; correct: boolean }> = []
+  const push = (key: string, value: unknown) => {
+    const text = String(value ?? '')
+    rows.push({ key, text, correct: correct.some((c) => c === normToken(text) || c === normToken(key)) })
+  }
+  if (Array.isArray(options)) {
+    options.forEach((value, index) => push(String.fromCharCode(65 + index), value))
+  } else if (options && typeof options === 'object') {
+    Object.entries(options as Record<string, unknown>).forEach(([key, value]) => push(key, value))
+  }
+  return rows
+}
+
+/** 题目当前内容：不受候选 after 字段范围影响，审阅时始终给全上下文。 */
+const questionView = computed(() => {
+  const q = detail.value?.question_current
+  if (!q) return null
+  const type = String(q.type ?? '')
+  const isChoice = ['single', 'multiple', 'judge'].includes(type)
+  const parsed = parseAnswerList(q.answer)
+  return {
+    typeLabel: QUESTION_TYPE_LABELS[type] ?? (type || '—'),
+    content: String(q.content ?? ''),
+    options: normalizeOptions(q.options, q.answer),
+    answer: isChoice && parsed.length ? parsed.join('、') : String(q.answer ?? '') || '（空）',
+    explanation: q.explanation ? String(q.explanation) : null,
+    tags: Array.isArray(q.tags) ? q.tags.map((t) => String(t)) : [],
+  }
+})
 
 const KIND_LABELS: Record<string, string> = {
   format_fix: '格式修正',
@@ -750,6 +859,24 @@ onMounted(loadRuns)
 .summary-line {
   color: var(--el-text-color-secondary);
   margin: 12px 0 4px;
+}
+.option-table,
+.answer-block {
+  margin-top: 8px;
+}
+.tag-item {
+  margin-right: 4px;
+}
+.missing-question {
+  margin: 8px 0;
+  font-size: 12px;
+  color: var(--el-color-warning);
+}
+.decision-note {
+  margin: 12px 0 4px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
 }
 .diff-pre {
   margin: 0;

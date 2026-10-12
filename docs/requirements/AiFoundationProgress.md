@@ -1198,6 +1198,14 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 - **边界用例**：`test_ai_review.py::test_typography_whitelist_keeps_semantic_characters` 13→19 例——新增 U+2212 数学减号与 ASCII 负号不等价、U+2010/U+2011 连字符族不等价、NBSP 数值分隔保留、`×`/`*` 运算符码位不等价；全角负号 `－`（U+FF0D）与全角百分号 `％`（U+FF05）宽度折叠放行。`test_source_extract.py` 新增 `test_hash_treats_compat_folds_as_content_changes`（`2²`≠`22`、`H₂O`≠`H2O`、`20℃`≠`20°C`），宽度/空白容差用例补表意空格（U+3000）。
 - **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：pytest **808 passed / 23 skipped / 266 subtests**；`ruff check app tests ../scripts` 与 `compileall -q app` 通过。无新迁移（head 保持 `042`）。
 
+### 3.58 AI 审核页可用性修复：完整题目上下文 + 决策文案（2026-10-12）
+
+> 来源：项目所有者在本机隔离环境（`epcs-ai-test` + 试用后端 `127.0.0.1:8010`）实测 AI 审核页时提出的两处可用性问题；判定权在审计方。范围：前端 `AdminAiReview.vue` 与其组件用例，**不涉后端、不涉迁移**（head 保持 `042`）。
+
+- **Q121 题目详情显示不完全**：详情弹窗原按 `after_payload` 的键生成 diff 行，`question_current` 只被用来填「当前值」，因此候选只改一个字段时（如仅 `answer`）审阅者看不到题干、选项、解析与标签，无法判断改动是否正确——与 `AC-AI-29`「查看 diff、引用并决策」的意图不符。**修**：新增「题目当前内容」区块，固定渲染 `question_current` 全量字段（题型、标签、题干、选项并标注当前正确答案、当前答案、当前解析）；字段 diff 退为「本次候选的字段 diff」置于其下；题目已删除时显式提示；多选答案的 JSON 数组字符串（`["鲸鱼", "海豚"]`）与逗号分隔文本统一归一化为逐项可读形式（`鲸鱼、海豚`）。
+- **Q122 审批表述不明确**：「按载荷接受」属开发术语（payload），且「接受」模式虽渲染可编辑输入框却**没有提交编辑的按钮**，与「编辑后接受」入口行为不一致。**修**：按钮改为「接受候选内容」/「保存编辑并接受」；「接受」模式字段只读（`canEditField`），编辑能力只保留在「编辑后接受」；弹窗内写明后果（接受 = 写入正式题库 + 落正式引用 + 失效统计缓存；驳回 = 仅关闭候选、题目不变）并说明「候选是 AI 提交的修改建议，尚未写入题库」；弹窗标题带候选 ID；批量按钮加 `title` 标注逐项独立处理。
+- **门禁（前端）**：`pnpm run type-check` 通过；`pnpm test -- --run` **107 passed / 7 files**（较上轮 102 项 +5：完整上下文渲染、多选答案解析、决策文案、接受/编辑模式只读差异、题目缺失提示）。未改后端，故 `pytest`/`ruff`/`compileall` 车道与 `042` head 均不变。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |

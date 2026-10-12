@@ -363,3 +363,137 @@ describe('AdminAiReview 批次/运行列表乱序守卫（Q114）', () => {
     wrapper.unmount()
   })
 })
+
+describe('AdminAiReview 详情弹窗：完整题目上下文与决策文案（Q121/Q122）', () => {
+  const proposal = {
+    item_id: 6,
+    run_id: 11,
+    batch_id: 6,
+    question_id: 6,
+    kind: 'answer_fix',
+    status: 'pending',
+    summary: '答案纠错：上海 → 北京',
+    risk_flags: [],
+    before_snapshot: null,
+    after_payload: { answer: '北京' },
+    citations: [],
+  }
+
+  const singleQuestion = {
+    type: 'single',
+    content: '中华人民共和国的首都是哪里？',
+    options: ['北京', '上海', '广州', '深圳'],
+    answer: '上海',
+    explanation: null,
+    tags: ['地理'],
+    base_question_hash: 'h1',
+  }
+
+  function mockDetail(questionCurrent: unknown) {
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') return Promise.resolve({ data: { runs: [runRow], total: 1 } })
+      if (url === '/ai-review/batches') return Promise.resolve({ data: { batches: [] } })
+      if (url === '/ai-review/proposals') {
+        return Promise.resolve({ data: { proposals: [proposal], total: 1 } })
+      }
+      if (url.startsWith('/ai-review/proposals/')) {
+        return Promise.resolve({ data: { ...proposal, question_current: questionCurrent } })
+      }
+      if (url === '/ai-review/citations') return Promise.resolve({ data: { citations: [] } })
+      return Promise.resolve({ data: {} })
+    })
+  }
+
+  /**
+   * 选中运行行并点开某条候选的详情弹窗（按按钮文案定位）。
+   * 注意：`el-dialog` 未设 append-to-body，测试环境下渲染在组件树内，
+   * 所以断言走 `wrapper.text()`，不是 `document.body`。
+   */
+  async function openDialog(wrapper: ReturnType<typeof mountPage>, label: string) {
+    wrapper.findComponent(ElTable).vm.$emit('current-change', runRow)
+    await flushPromises()
+    const button = wrapper.findAll('button').find((b) => b.text() === label)
+    expect(button, `未找到按钮：${label}`).toBeTruthy()
+    await button!.trigger('click')
+    await flushPromises()
+  }
+
+  it('候选只改 answer 时，弹窗仍展示题干/选项/答案/标签的完整上下文', async () => {
+    mockDetail(singleQuestion)
+    const wrapper = mountPage()
+    await flushPromises()
+    await openDialog(wrapper, '接受')
+
+    const text = wrapper.text()
+    expect(text).toContain('题目当前内容')
+    expect(text).toContain('中华人民共和国的首都是哪里？')
+    expect(text).toContain('单选题')
+    expect(text).toContain('地理')
+    expect(text).toContain('深圳')
+    expect(text).toContain('当前答案')
+    expect(text).toContain('本次候选的字段 diff')
+    wrapper.unmount()
+  })
+
+  it('多选答案的 JSON 数组字符串被解析为逐项可读形式', async () => {
+    mockDetail({
+      ...singleQuestion,
+      type: 'multiple',
+      content: '以下哪些是哺乳动物？',
+      options: ['鲸鱼', '海龟', '海豚', '企鹅'],
+      answer: '["鲸鱼", "海豚"]',
+      tags: ['生物'],
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    await openDialog(wrapper, '接受')
+
+    const text = wrapper.text()
+    expect(text).toContain('多选题')
+    expect(text).toContain('鲸鱼、海豚')
+    wrapper.unmount()
+  })
+
+  it('决策文案写明后果，且不再出现「按载荷接受」这类术语', async () => {
+    mockDetail(singleQuestion)
+    const wrapper = mountPage()
+    await flushPromises()
+    await openDialog(wrapper, '接受')
+
+    const text = wrapper.text()
+    expect(text).toContain('写入正式题库')
+    expect(text).toContain('尚未写入题库')
+    expect(text).toContain('接受候选内容')
+    expect(text).not.toContain('按载荷接受')
+    wrapper.unmount()
+  })
+
+  it('「接受」模式字段只读，「编辑后接受」模式才可编辑并可保存', async () => {
+    mockDetail(singleQuestion)
+    const wrapper = mountPage()
+    await flushPromises()
+    await openDialog(wrapper, '接受')
+    // 接受模式：只有「审核意见」一个 textarea，且没有「保存编辑并接受」。
+    expect(wrapper.findAll('textarea').length).toBe(1)
+    expect(wrapper.text()).not.toContain('保存编辑并接受')
+    wrapper.unmount()
+
+    const wrapper2 = mountPage()
+    await flushPromises()
+    await openDialog(wrapper2, '编辑后接受')
+    // 编辑模式：拟改字段 textarea + 审核意见 textarea。
+    expect(wrapper2.findAll('textarea').length).toBe(2)
+    expect(wrapper2.text()).toContain('保存编辑并接受')
+    wrapper2.unmount()
+  })
+
+  it('题目已不存在时给出明确提示而不是空白', async () => {
+    mockDetail(null)
+    const wrapper = mountPage()
+    await flushPromises()
+    await openDialog(wrapper, '接受')
+
+    expect(wrapper.text()).toContain('题目已不存在')
+    wrapper.unmount()
+  })
+})
