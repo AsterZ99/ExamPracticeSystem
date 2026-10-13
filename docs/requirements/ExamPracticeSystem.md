@@ -1134,4 +1134,11 @@ compileall/unittest、PostgreSQL Alembic 升级、前端 type-check/build/audit�
 - **迁移**：`042 → 043`（降级为删除该列）。
 - **门禁**：后端 **823 passed / 23 skipped / 266 subtests**；前端 **119 passed / 9 files**。
 
+### 2026-10-13 修复练习/背题会话泄漏（活跃练习会话配额）
+
+- **问题**：活跃练习会话上限（默认 3）按用户**跨模式**计数，而前端各入口每次都新建会话、从不释放（`DELETE /practice-sessions/{id}` 端点存在但无人调用）→ 进 3 次背题/练习后所有模式都返回 409 `Too many active practice sessions`，且没有回收入口，只能等 2 小时 TTL。
+- **修复**：`BrowseSession.vue` / `PracticeSession.vue` 卸载时释放会话；会话加载失败（已被释放或过期）改为退回新建，保证后退与刷新可用。
+- **残余**：关闭标签页/浏览器不触发卸载钩子，该会话仍占用配额至 TTL；仍无回收入口（彻底解法见 DEVELOPMENT.md）。
+- **门禁**：前端 `pnpm test -- --run` 122 passed / 10 files、`type-check` 通过；无后端与迁移改动。
+
 最后更新：2026-10-13

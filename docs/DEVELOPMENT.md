@@ -5,6 +5,16 @@
 
 ---
 
+## 2026-10-13（续）修复练习/背题会话泄漏（活跃会话配额被占满）
+
+纯前端修复，无后端改动、无迁移（head 保持 `043`）。来源：所有者在本机隔离环境实测时，背题模式持续报 409 `Too many active practice sessions`。
+
+- **缺陷**：`PRACTICE_SESSION_MAX_ACTIVE`（默认 3）按用户统计所有 `active` 会话且**不分模式**（`practice_sessions.py` 创建入口），而前端四个入口（`BrowseConfig` / `BrowseSession` / `PracticeConfig` / `PracticeSession`）每次都新建会话、**从不调用已存在的 `DELETE /practice-sessions/{id}`**（离开页面只摘掉键盘监听）。后果：进 3 次背题/练习后，**练习模式与背题模式一起 409**，且没有任何回收入口，只能等 2 小时 TTL。隔离库实测到连续 3 条 browse 活跃会话（09:24:34 / 09:24:40 / 09:50:26）为直接证据。
+- **安全性依据**：`practice_attempts` 与 `practice_sessions` 之间**没有外键**，删除会话不影响练习记录（统计、错题）；前端也没有任何「续做旧会话」的入口（配置页创建后带 `session_id` 跳转，离开即无法返回）。因此「离开即释放」不损失任何可用状态。
+- **修复**：`BrowseSession.vue` / `PracticeSession.vue` 在 `onUnmounted` 调用 `DELETE /practice-sessions/{id}`（best-effort，失败由 TTL 兜底）；会话加载失败（已被释放或 TTL 到期）改为**退回新建**而不是显示「题目加载失败」，因此浏览器后退/刷新仍然可用。
+- **残余风险（未修，待定）**：直接关闭标签页/浏览器不触发 `onUnmounted`，该会话仍占用配额直到 TTL；且仍**没有回收活跃会话的入口**。彻底解法是后端把 `browse` 排除在配额之外，或同一用户同模式复用活跃会话。
+- **门禁**：前端 `pnpm run type-check` 通过，`pnpm test -- --run` **122 passed / 10 files**（新增 3 项 `BrowseSession` 会话生命周期用例）。
+
 ## 2026-10-13 解析来源标记 [AI生成]（迁移 043）
 
 分支 `feature/ai-foundation`，三个 AI 开关继续 `false`，判定权在审计方。

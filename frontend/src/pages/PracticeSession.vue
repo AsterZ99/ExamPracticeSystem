@@ -492,25 +492,38 @@ async function ensurePage(index: number, token: number): Promise<void> {
   }
 }
 
+/** 会话请求体：首次创建与「旧会话已失效」时退回新建都要用同一份配置。 */
+function sessionBody(): Record<string, unknown> {
+  return {
+    mode: 'practice',
+    types: route.query.types ? String(route.query.types).split(',').filter(Boolean) : [],
+    order: route.query.order || 'sequential',
+    limit: Number(route.query.limit) || 50,
+    bank_id: route.query.bank_id ? Number(route.query.bank_id) : null,
+    single_answer: route.query.single_answer ? String(route.query.single_answer).split(',') : [],
+    exclude_all_correct_multi: route.query.exclude_all_correct_multi === 'true',
+    judge_answer: route.query.judge_answer || null,
+    shuffle_options: route.query.shuffle_options === 'true',
+  }
+}
+
 async function initialiseSession() {
   let id = Number(route.query.session_id)
   if (!Number.isInteger(id) || id <= 0) {
-    const body: Record<string, unknown> = {
-      mode: 'practice',
-      types: route.query.types ? String(route.query.types).split(',').filter(Boolean) : [],
-      order: route.query.order || 'sequential',
-      limit: Number(route.query.limit) || 50,
-      bank_id: route.query.bank_id ? Number(route.query.bank_id) : null,
-      single_answer: route.query.single_answer ? String(route.query.single_answer).split(',') : [],
-      exclude_all_correct_multi: route.query.exclude_all_correct_multi === 'true',
-      judge_answer: route.query.judge_answer || null,
-      shuffle_options: route.query.shuffle_options === 'true',
-    }
-    const created = await http.post<{ practice_session_id: number }>('/practice-sessions', body)
+    const created = await http.post<{ practice_session_id: number }>('/practice-sessions', sessionBody())
     id = created.data.practice_session_id
   }
   sessionId.value = id
-  const summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[]; answered_question_ids?: number[]; correct_question_ids?: number[] }>(`/practice-sessions/${id}`)
+  let summary
+  try {
+    summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[]; answered_question_ids?: number[]; correct_question_ids?: number[] }>(`/practice-sessions/${id}`)
+  } catch {
+    // 会话可能已被释放（上次离开时 DELETE）或 TTL 到期——退回新建，而不是报错。
+    const created = await http.post<{ practice_session_id: number }>('/practice-sessions', sessionBody())
+    id = created.data.practice_session_id
+    sessionId.value = id
+    summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[]; answered_question_ids?: number[]; correct_question_ids?: number[] }>(`/practice-sessions/${id}`)
+  }
   pageSize.value = summary.data.page_size || 50
   totalCount.value = summary.data.total ?? summary.data.question_ids.length
   questions.value = summary.data.question_ids.map((questionId, index) => ({
@@ -530,7 +543,27 @@ async function initialiseSession() {
 }
 
 onMounted(() => document.addEventListener('keydown', onKeydown))
-onUnmounted(() => document.removeEventListener('keydown', onKeydown))
+/**
+ * 释放本页会话：`PRACTICE_SESSION_MAX_ACTIVE` 按用户跨模式计数，而本页是会话终端
+ * （没有续做入口），不释放会让后续练习/背题全部 409 且只能等 2 小时 TTL。
+ * 删除会话不影响练习记录：`practice_attempts` 与 `practice_sessions` 没有外键。
+ */
+let sessionReleased = false
+async function releaseSession() {
+  const id = sessionId.value
+  if (!id || sessionReleased) return
+  sessionReleased = true
+  try {
+    await http.delete(`/practice-sessions/${id}`)
+  } catch {
+    /* 释放失败不应影响离开：最长由 2 小时 TTL 兜底 */
+  }
+}
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', onKeydown)
+  void releaseSession()
+})
 
 onMounted(async () => {
   try {

@@ -141,26 +141,59 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => document.addEventListener('keydown', onKeydown))
-onUnmounted(() => document.removeEventListener('keydown', onKeydown))
+onUnmounted(() => {
+  document.removeEventListener('keydown', onKeydown)
+  void releaseSession()
+})
+
+async function createSession(): Promise<number> {
+  const created = await http.post<{ practice_session_id: number }>('/practice-sessions', {
+    mode: 'browse',
+    bank_id: route.query.bank_id ? Number(route.query.bank_id) : null,
+    types: route.query.types ? String(route.query.types).split(',').filter(Boolean) : [],
+    order: 'sequential',
+    limit: Number(route.query.limit) || 100,
+    single_answer: route.query.single_answer ? String(route.query.single_answer).split(',') : [],
+    exclude_all_correct_multi: route.query.exclude_all_correct_multi === 'true',
+    judge_answer: route.query.judge_answer || null,
+  })
+  return created.data.practice_session_id
+}
+
+/**
+ * 释放本页会话。
+ *
+ * 本页是会话终端：没有"续做"入口，离开就再也回不到这个会话，而
+ * `PRACTICE_SESSION_MAX_ACTIVE` 是**按用户跨模式**计数的——不释放的话进 3 次
+ * 背题/练习就会把练习模式一起堵死（且只能等 2 小时 TTL）。
+ * 删除会话不影响练习记录：`practice_attempts` 与 `practice_sessions` 之间没有外键。
+ */
+let sessionReleased = false
+async function releaseSession() {
+  const id = sessionId.value
+  if (!id || sessionReleased) return
+  sessionReleased = true
+  try {
+    await http.delete(`/practice-sessions/${id}`)
+  } catch {
+    /* 释放失败不应影响离开：最长由 2 小时 TTL 兜底 */
+  }
+}
 
 onMounted(async () => {
   try {
     let id = Number(route.query.session_id)
-    if (!Number.isInteger(id) || id <= 0) {
-      const created = await http.post<{ practice_session_id: number }>('/practice-sessions', {
-        mode: 'browse',
-        bank_id: route.query.bank_id ? Number(route.query.bank_id) : null,
-        types: route.query.types ? String(route.query.types).split(',').filter(Boolean) : [],
-        order: 'sequential',
-        limit: Number(route.query.limit) || 100,
-        single_answer: route.query.single_answer ? String(route.query.single_answer).split(',') : [],
-        exclude_all_correct_multi: route.query.exclude_all_correct_multi === 'true',
-        judge_answer: route.query.judge_answer || null,
-      })
-      id = created.data.practice_session_id
-    }
+    if (!Number.isInteger(id) || id <= 0) id = await createSession()
     sessionId.value = id
-    const summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[] }>(`/practice-sessions/${id}`)
+    let summary
+    try {
+      summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[] }>(`/practice-sessions/${id}`)
+    } catch {
+      // 会话可能已被释放（上次离开时 DELETE）或 TTL 到期——退回新建，而不是报错。
+      id = await createSession()
+      sessionId.value = id
+      summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[] }>(`/practice-sessions/${id}`)
+    }
     pageSize.value = summary.data.page_size || 50
     totalCount.value = summary.data.total ?? summary.data.question_ids.length
     questions.value = summary.data.question_ids.map((questionId, index) => ({
