@@ -1141,4 +1141,10 @@ compileall/unittest、PostgreSQL Alembic 升级、前端 type-check/build/audit�
 - **残余**：关闭标签页/浏览器不触发卸载钩子，该会话仍占用配额至 TTL；仍无回收入口（彻底解法见 DEVELOPMENT.md）。
 - **门禁**：前端 `pnpm test -- --run` 122 passed / 10 files、`type-check` 通过；无后端与迁移改动。
 
+### 2026-10-13 修复路由切换不重置滚动位置（页面"白屏"）
+
+- **问题**：路由未配置 `scrollBehavior`，切换页面后保留原滚动位置 → 从长页面切到短页面时视口停在空白区，表现为「点击后白屏、刷新才可见」。
+- **修复**：普通导航回到顶部；浏览器前进/后退恢复原位置。
+- **门禁**：前端 `pnpm test -- --run` 124 passed / 11 files、`type-check` 通过；无后端与迁移改动。
+
 最后更新：2026-10-13

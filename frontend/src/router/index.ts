@@ -11,6 +11,12 @@ import { useUserStore } from '../store/user'
 
 const router = createRouter({
   history: createWebHistory(),
+  // 路由切换必须重置滚动位置：否则从长页面切到短页面时会停在下方空白区，
+  // 表现为「点击后白屏、刷新才可见」（vue-router 默认不改变滚动位置）。
+  // 浏览器前进/后退则恢复原位置。
+  scrollBehavior(_to, _from, savedPosition) {
+    return savedPosition ?? { top: 0 }
+  },
   routes: [
     { path: '/login', name: 'Login', component: () => import('../pages/Login.vue'), meta: { title: '登录' } },
     { path: '/', name: 'Home', component: () => import('../pages/Home.vue'), meta: { requiresAuth: true, title: '首页' } },
