@@ -17,8 +17,16 @@
 
         <el-form-item label="题目数量">
           <div class="count-row">
-            <el-slider v-model="limit" :min="1" :max="maxCount" style="width:300px" />
-            <span class="count-label">{{ limit }} / {{ maxCount }} 题</span>
+            <!-- 与练习页同源：maxCount 为 0 时 :max 必须兜底为 1，否则滑块抛错。 -->
+            <el-slider
+              v-model="limit"
+              :min="1"
+              :max="Math.max(1, maxCount)"
+              :disabled="maxCount === 0"
+              style="width:300px"
+            />
+            <span v-if="maxCount === 0" class="count-label">该题库暂无符合条件的题目</span>
+            <span v-else class="count-label">{{ limit }} / {{ maxCount }} 题</span>
           </div>
         </el-form-item>
 
@@ -43,7 +51,7 @@
       </el-form>
 
       <div class="actions">
-        <el-button type="primary" size="large" @click="start" :disabled="selectedTypes.length === 0">
+        <el-button type="primary" size="large" @click="start" :disabled="selectedTypes.length === 0 || maxCount === 0">
           开始背题
         </el-button>
       </div>
@@ -99,14 +107,14 @@ async function updateCount() {
   Object.assign(params, filterParams())
   const res = await http.get('/questions', { params })
   const total = parseInt(String(res.headers['x-total-count'] || res.headers['x-total'] || '0'), 10)
-  maxCount.value = Math.max(total, 1)
-  limit.value = maxCount.value
+  maxCount.value = total
+  limit.value = Math.max(total, 1)
 }
 
 watch([bankId, selectedTypes, singleAnswer, excludeAllCorrect, judgeAnswer], () => { updateCount() })
 
 async function start() {
-  if (starting.value || selectedTypes.value.length === 0) return
+  if (starting.value || selectedTypes.value.length === 0 || maxCount.value === 0) return
   starting.value = true
   try {
     const res = await http.post<{ practice_session_id: number }>('/practice-sessions', {

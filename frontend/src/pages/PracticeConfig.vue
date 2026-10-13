@@ -30,8 +30,17 @@
 
         <el-form-item label="题目数量">
           <div class="count-row">
-            <el-slider v-model="count" :min="1" :max="maxCount" style="width:300px" />
-            <span class="count-label">{{ count }} 题（题库共 {{ maxCount }} 题）</span>
+            <!-- maxCount 可能为 0（未选题库或题库无题）：:max 必须兜底为 1，否则
+                 min(1) > max(0) 会让 Element Plus 抛错、整个页面渲染失败。 -->
+            <el-slider
+              v-model="count"
+              :min="1"
+              :max="Math.max(1, maxCount)"
+              :disabled="maxCount === 0"
+              style="width:300px"
+            />
+            <span v-if="maxCount === 0" class="count-label">该题库暂无符合条件的题目</span>
+            <span v-else class="count-label">{{ count }} 题（题库共 {{ maxCount }} 题）</span>
           </div>
         </el-form-item>
 
@@ -94,7 +103,10 @@ const singleAnswer = ref<string[]>([])
 const excludeAllCorrect = ref(false)
 const judgeAnswer = ref('')
 
-const canStart = computed(() => Boolean(bankId.value && selectedTypes.value.length > 0 && count.value > 0))
+// maxCount 为 0 时不允许开始：否则会创建一个没有题目的空会话。
+const canStart = computed(() =>
+  Boolean(bankId.value && selectedTypes.value.length > 0 && count.value > 0 && maxCount.value > 0),
+)
 const starting = ref(false)
 
 function filterParams(): Record<string, string> {
@@ -127,8 +139,8 @@ async function updateCount() {
   Object.assign(params, filterParams())
   const res = await http.get('/questions', { params })
   const total = parseInt(String(res.headers['x-total-count'] || res.headers['x-total'] || '0'), 10)
-  maxCount.value = Math.max(total, 1)
-  count.value = maxCount.value
+  maxCount.value = total
+  count.value = Math.max(total, 1)
 }
 
 watch([selectedTypes, singleAnswer, excludeAllCorrect, judgeAnswer], () => { updateCount() })

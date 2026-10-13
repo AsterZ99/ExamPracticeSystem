@@ -5,6 +5,17 @@
 
 ---
 
+## 2026-10-13（续）修复练习/背题配置页 el-slider 崩溃（页面白屏真因，已浏览器实测）
+
+纯前端修复。**这是所有者所见「页面白屏」的真正原因**（前一轮按"滚动位置"处理的那次判断有误，已在下方对应记录中更正）。
+
+- **根因**：`PracticeConfig.vue` 的 `maxCount` 初值为 `0`，而滑块写死 `:min="1"` —— **首帧**即 `min(1) > max(0)`，Element Plus 抛 `[Slider] min should not be greater than max.`，该组件渲染失败并进一步**让整个应用失去响应**：此后点击任何导航都白屏，只有刷新能恢复；而练习页刷新后仍然白屏（再次崩溃）。该初值可追溯到自由练习模式的引入提交 `1c61858`（历史遗留，非本轮改动引入）。
+- **浏览器实测证据**（Windows 侧 Edge；修复前 → 修复后）：练习配置页可见文本 `117 → 291` 且出现「自由练习」；在练习页之后再点「首页」`117 → 873`、点「考试模式」`117 → 245`；控制台错误由 `[Slider] min should not be greater than max.` + `Cannot read properties of null (reading 'parentNode')` → **清空**。
+- **修复**：两个配置页的滑块 `:max` 兜底为 `Math.max(1, maxCount)`，无题时 `:disabled`；`maxCount` 改为记录**真实题量**（可为 0），无题时提示「该题库暂无符合条件的题目」；`canStart` / 开始按钮 / `start()` 增加题量判断，避免创建没有题目的空会话。
+- **加固**：`main.ts` 增加 `app.config.errorHandler` —— 单个页面渲染出错不再让整个应用失去响应（记录日志 + 提示用户），即使将来再出现同类渲染错误，用户仍可继续导航而不必刷新。
+- **测试**：新增 `PracticeConfig.test.ts` / `BrowseConfig.test.ts` 共 4 项。**先在未修复代码上运行这 4 项会失败 3 项**（报错即 `[Slider] min should not be greater than max.`），证明用例确实钉住了该缺陷。
+- **门禁**：前端 `pnpm run type-check` 通过，`pnpm test -- --run` **128 passed / 13 files**。无后端与迁移改动（head 保持 `043`）。
+
 ## 2026-10-13（续）修复路由切换不重置滚动位置（点击白屏、刷新才可见）
 
 纯前端修复，无后端改动、无迁移（head 保持 `043`）。来源：所有者实测「首页/考试模式点击后白屏，刷新才可见；练习模式刷新仍不可见」。
@@ -12,7 +23,8 @@
 - **根因**：`router/index.ts` 未配置 `scrollBehavior` —— vue-router 默认**不改变滚动位置**。从长页面（首页、管理页等）切到较短页面时，视口停在下方空白区，看起来就是白屏；重新加载会回到顶部，所以表现为「刷新才可见」。截图证据：页面右侧滚动条滑块停在页面中部。
 - **修复**：`scrollBehavior` 返回 `savedPosition ?? { top: 0 }` —— 普通导航回到顶部，浏览器前进/后退恢复原位置。
 - **门禁**：前端 `pnpm run type-check` 通过，`pnpm test -- --run` **124 passed / 11 files**（新增 2 项路由滚动行为用例）。无后端与迁移改动。
-- **环境说明**：已下载 Playwright Chromium 到 `~/.cache/ms-playwright`（供 e2e 使用），但本机缺少运行库（`libnspr4` 等）且 `sudo` 需要密码，故本次未做浏览器实测；该修复以单元测试与代码路径为准。
+- **环境说明**：已下载 Playwright Chromium 到 `~/.cache/ms-playwright`（供 e2e 使用），但本机缺少运行库（`libnspr4` 等）且 `sudo` 需要密码，故本次未做浏览器实测。
+- **⚠️ 归因更正（2026-10-13 续，经 Windows 侧真实浏览器实测）**：本文所述的滚动位置**并非**所有者所见白屏的成因 —— 那些页面自身并没有滚动条（实测 `window.scrollY` 恒为 0），**真因是下一节的 `el-slider` 渲染抛错**。`scrollBehavior` 作为正确的 SPA 行为予以保留，但它不是该缺陷的修复。
 
 ## 2026-10-13（续）修复练习/背题会话泄漏（活跃会话配额被占满）
 
