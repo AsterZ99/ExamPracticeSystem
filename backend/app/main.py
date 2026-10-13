@@ -82,6 +82,10 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # 分页总数走响应头（`x-total-count`），浏览器的 CORS 默认**不暴露**非安全列表
+    # 里的响应头 —— 不显式暴露的话，前端读到的永远是 undefined（曾表现为练习/背题
+    # 配置页「题目数量」恒为 1 题，只能练 1 道题）。
+    expose_headers=["x-total-count", "x-total"],
 )
 
 

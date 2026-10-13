@@ -5,6 +5,16 @@
 
 ---
 
+## 2026-10-13（续）修复 CORS 未暴露分页总数头（题目数量永远是 1 题）
+
+后端一行修复（`backend/app/main.py`），无迁移。来源：排查配置页白屏时，实测练习配置页显示「题库共 1 题」，而该题库实际有 5 题。
+
+- **根因**：分页总数走响应头 `x-total-count`，而 `CORSMiddleware` 未配置 `expose_headers` —— 浏览器的 CORS **默认不暴露**非安全列表里的响应头，前端 `res.headers['x-total-count']` 永远是 `undefined`，`total` 因此恒为 0；配置页再用 `Math.max(total, 1)` 兜底，于是「题目数量」永远显示 1 题，**练习一次只能练 1 道题**。
+- **修复**：`CORSMiddleware(..., expose_headers=["x-total-count", "x-total"])`。实测响应头由无 → `access-control-expose-headers: x-total-count, x-total`，浏览器端配置页显示「题库共 5 题」。
+- **注意**：这是**主系统**缺陷（生产同样受影响，`main.py` 为共用文件），不是 AI 分支引入；本次在 `feature/ai-foundation` 上修复，合入主干后即生效。
+- **测试**：新增 `tests/test_cors_expose_headers.py`（断言应用注册的 CORS 中间件暴露了该头）。
+- **门禁**：后端 `ruff` 通过、新测试通过；前端 `type-check` 通过、`pnpm test -- --run` **128 passed / 13 files**；head 保持 `043`。
+
 ## 2026-10-13（续）修复练习/背题配置页 el-slider 崩溃（页面白屏真因，已浏览器实测）
 
 纯前端修复。**这是所有者所见「页面白屏」的真正原因**（前一轮按"滚动位置"处理的那次判断有误，已在下方对应记录中更正）。

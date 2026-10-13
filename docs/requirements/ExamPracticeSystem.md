@@ -1141,6 +1141,15 @@ compileall/unittest、PostgreSQL Alembic 升级、前端 type-check/build/audit�
 - **残余**：关闭标签页/浏览器不触发卸载钩子，该会话仍占用配额至 TTL；仍无回收入口（彻底解法见 DEVELOPMENT.md）。
 - **门禁**：前端 `pnpm test -- --run` 122 passed / 10 files、`type-check` 通过；无后端与迁移改动。
 
+### 2026-10-13 修复 CORS 未暴露分页总数头（题目数量永远 1 题）
+
+- **问题**：`CORSMiddleware` 未配置 `expose_headers`，浏览器读不到 `x-total-count` → 前端总数恒为 0 → 练习/背题配置页「题目数量」永远显示 1 题，练习一次只能练 1 道题。
+- **修复**：后端暴露 `x-total-count` / `x-total`；实测浏览器端恢复显示真实题数（题库 5 题）。
+- **说明**：属主系统缺陷（生产同样受影响），本次在 AI 分支一并修复。
+- **门禁**：后端 `ruff` + 新增 CORS 测试通过；前端 128 passed / 13 files。
+
+最后更新：2026-10-13
+
 ### 2026-10-13 修复练习/背题配置页滑块崩溃（页面白屏真因）
 
 - **问题**：`PracticeConfig.vue` 的题目数量滑块 `:max="maxCount"` 而 `maxCount` 初值为 `0`，首帧即 `min(1) > max(0)`，Element Plus 抛 `[Slider] min should not be greater than max.` 并让**整个应用失去响应** → 此后点击任何页面都白屏、只有刷新恢复，而练习模式刷新后仍白屏（再次崩溃）。
