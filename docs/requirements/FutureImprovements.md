@@ -1616,6 +1616,59 @@ backend 冷启动先跑一轮 `uv run` 依赖解析（日志含 `Downloading ruf
 （慢启动成功、有界放弃并报尝试次数、`0` 预算退回单次行为、应答但状态码错不重试、默认预算有界）。
 ⚠️ 该脚本被 `backend/Dockerfile` 烧进 backend 镜像，**必须重新出包**才会在 release-check 容器内生效。详见 `R11S3AcceptancePlan.md` §8.5；**重出包后的实跑验证**见同文档 §9（`attempts: 3`）。
 
+### Q118: `OPTIONS_EMPTY` 对所有选择题恒定误报（P2，新增，2026-10-12）
+
+**现象**：AI 接入实测中两条独立链路（无原文题库 / 有原文题库）都报告同一件事——所有 `single` / `multiple`
+题目都被确定性规则报「选择题缺少选项」，而题目选项齐全；设计上的「干净对照题」同样中招。该误报还会以
+`AFTER_PREEXISTING_ISSUE` 的形式**传染进候选校验的 warnings**，让 Agent 误以为是自己候选引入的新问题。
+
+**诊断**：`backend/app/services/ai_audit.py::rule_issues()` 用
+`options = question.options if isinstance(question.options, dict) else None` 取选项，而 `questions.options`
+是 SQLAlchemy `JSON` 列、**实际存储与读回都是 `list`**（如 `["北京","上海","广州","深圳"]`）——判定恒假，
+`options` 恒为 `None`，于是恒报 `OPTIONS_EMPTY`。隔离库 8 题实测复现：q1/q2/q3/q5/q6/q7 全部报该码，
+判断题（不在 `_OPTIONS_TYPES`）不受影响。同批还发现规则**覆盖缺口**：`100 ℃`（数值与单位间空格）
+`rule_issues()` 完全漏报，由 Agent 自检才发现。
+
+**建议方案**：规则层接受 `list` 形态（按 index→字母映射）或在读取处统一规范化；补 `list`/`dict` 双形态
+正反用例与「数值+单位空格」用例。在误报关闭前，`suspected_count` 与候选 warnings 的语义**不可作为验收依据**。
+
+### Q119: 引用相关性未被校验，「张冠李戴」可为任意事实修改背书（P1，新增，2026-10-12）
+
+**现象**：隔离库实测（题库 2，有原文）。把**地理**段落摘录「中华人民共和国的首都是北京。」作为**生物**题
+「判断：海龟是哺乳动物」答案修改（正确→错误）的引用提交，服务端返回 `staged`（proposal 10）；反向
+（用生物摘录支持地理题答案修改）同样 `staged`（proposal 9）。数据库里可直接看到 `ai_proposal_citations.chunk_id`
+与题目所属领域不匹配。
+
+**诊断**：服务端只校验两件事——摘录**逐字**属于该 chunk（缺失/编造分别返回 `CITATION_EXCERPT_EMPTY` /
+`CITATION_EXCERPT_MISMATCH`）、chunk 属于本次运行资料快照（`CITATION_OUT_OF_SNAPSHOT`）；**不校验引用与
+题目/被改字段的相关性**。因此任何 Agent（含被提示注入影响的）都能用一段真实但语义不相干的原文给任意
+事实性改动提供「证据」并进入人工审核队列；审核者若只确认「摘录在原文里存在」就会被误导。与需求 §18
+风险 5/6 的防线预期存在落差。
+
+**建议方案**：在证据规则层加最低相关性判据（例如被改字段/题目的关键实体须出现在引用片段或其相邻 chunk），
+或在审核页对被改字段与引用做「域不匹配」提示；至少把「引用只证明原文存在、不证明支持结论」写进工具描述
+与审核提示。需补负向用例：**excerpt 逐字正确但语义不相干**必须被拦或至少被标记。
+
+### Q120: 候选与提交契约不自描述，Agent 只能靠试错拼出（P2，新增，2026-10-12）
+
+**现象**：两个独立 Agent 一致反馈——`submit_audit_proposals.items` 在 `inputSchema` 里只有
+`{"type":"array","maxItems":50}`，条目结构与**条目级 `idempotency_key`** 均未声明（首次提交即
+`INVALID_INPUT`）；`candidate` 只声明 `type:object`，实际需要 `base_question_hash` + `after`，而
+`base_question_hash` **不在 schema 却必填**、且必须嵌在 `candidate` **内部**（放顶层报同一个
+`BASE_HASH_REQUIRED`）；citation 字段名 `excerpt` 无从得知（按常见约定试 `quote` 被**静默忽略**）；
+**读写形态不对称**：`after.options` 必须是 `dict`，而 `get_audit_page` 返回的 `options` 是 `list`。
+另有文案与行为不一致：`CITATION_REQUIRED_FOR_EVIDENCE` 称「纯排版修正可无引用」，但无原文题库中
+`explanation` 的**纯空白**修正仍被拒（与 `revise_explanation=false` 一致）；错误形态也不统一
+（批次级顶层 `error` 对象 vs 条目级 `results[].status="rejected"`）。
+
+**诊断**：`backend/app/api/mcp.py` 的工具 schema 只描述到容器层，未描述元素契约；服务端校验
+（`CITATION_REQUIRED_FOR_EVIDENCE`、`BASE_HASH_REQUIRED`、`PAYLOAD_REQUIRED`）能拦住错误，但不提供正向契约，
+Agent 只能靠错误码反推（实测其中一个 Agent 用 6 次探测调用才拼出契约）。
+
+**建议方案**：把 `items` / `candidate` / `citations` 的元素 schema 写进 `inputSchema`（含条目级幂等键与
+`base_question_hash` 的位置），统一 `options` 的读写形态；修正 `CITATION_REQUIRED_FOR_EVIDENCE` 文案
+（写明无原文题库的 `explanation` 一律不可改）；统一错误形态；补一项 JSON Schema 自描述性断言。
+
 ### 2026-09-15 第四轮复审施工基线
 
 - 新增 `Review4ConstructionPlan.md`，以 S0～S6、AC-REV4-1～28 取代第三轮文档中的当前发布判断。

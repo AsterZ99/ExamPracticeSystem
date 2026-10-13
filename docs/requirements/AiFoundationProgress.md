@@ -1217,6 +1217,35 @@ P4 新发现 Q75～Q79：`risk_flags` 为 PostgreSQL `json` 却用于 GROUP BY�
 - **门禁**：后端 `ruff check app tests ../scripts`、`compileall -q app` 通过，`pytest`（注入隔离库）**814 passed / 23 skipped / 266 subtests**；前端 `pnpm run type-check` 通过，`pnpm test -- --run` **110 passed / 7 files**（+3：定位可读化、PDF/旧 locator 兼容、预览高亮与缺失提示）。无新迁移（head 保持 `042`）。
   - 门禁环境说明：本次全量 `pytest` 需显式提供 `DATABASE_URL`/`SECRET_KEY`/`ADMIN_PASSWORD`，且 `DATABASE_URL` 必须**不等于**测试库（`test_ai_test_env_live.py` 正在断言这一点）。另：隔离库里存有本次实测的试用数据（bank 2 绑定的资料版本无向量），会让 `test_ai_search_live.py` 的 profile 启用因覆盖不全而失败——临时解绑该资料后该项通过（20 passed），与本次代码改动无关。
 
+### 3.60 解析生成实测 + 实测发现登记（2026-10-12）
+
+> 由子代理作为真实 Agent 本体驱动 MCP 完成；判定权在审计方。**不涉代码改动**（本次只补文档与证据）。
+
+- **`generate_explanation` 能力实测打通**（此前从未被真实执行过）：Agent 自主完成
+  `start_bank_audit` → `get_audit_page` → `search_bank_sources` / `read_source_chunks` →
+  `validate_question_candidate` → `submit_audit_proposals` → `finish_bank_audit`，为 bank 2 的 3 道题
+  各产出一条**带原文引用**的解析候选：`#123` Q6（首都）引用 chunk 2、`#124` Q7（沸点）引用 chunk 3、
+  `#125` Q8（海龟）引用 chunk 4，三条均为 `pending`（待人工审批；审批后题目即有解析）。
+  服务端旁证：MCP 审计 `validate_question_candidate` 19 次 ok、`submit_audit_proposals` 4 次 ok，
+  运行 124/125 均正常收尾。**结论**：该能力对有原文题库真实可用，此前题目无解析的原因是
+  **没有任何候选包含 `explanation` 字段**（10 条候选只有 `format_fix` / `answer_fix`），
+  解析不会在接受时自动生成，须由 Agent 显式提交该 kind。
+- **实测发现登记**：三条未解决问题已按 `AGENTS.md` §8 记入
+  [`FutureImprovements.md`](./FutureImprovements.md)——**Q118**（`OPTIONS_EMPTY` 对所有选择题恒定误报，
+  根因是规则层要求 `dict` 而 `questions.options` 实际为 `list`）、**Q119**（引用相关性未被校验，
+  张冠李戴的逐字摘录可为任意事实修改背书；P1）、**Q120**（候选/提交契约不自描述，Agent 只能试错拼出）。
+- **附带澄清（非缺陷）**：分块为**有意重叠**设计——`CHUNK_TARGET_CHARS=1000` /
+  `CHUNK_OVERLAP_CHARS=150`，与 §6.3「相邻块重叠约 150 个字符」一致；实测资料仅 152 字，故各 chunk
+  因小标题强制切块且长度远小于目标值，看起来"内容重复"。**不作为问题登记**。
+- **门禁**：本次仅文档改动，未改代码，前端/后端门禁与 `042` head 保持不变（最近一次全量：
+  后端 814 passed / 23 skipped / 266 subtests；前端 114 passed / 8 files）。
+- **环境事件（已修复，如实记录）**：施工期间 WSL 发生一次**非正常重启**，把 Q124 的提交对象
+  （`95ee607`）及其 4 个文件对象截断为 0 字节——`git fsck` 报 `bad object HEAD`，索引 cache-tree
+  指向损坏对象。**工作区文件完整**（截断只发生在 git 对象层），修复过程：删除 12 个 0 字节对象 →
+  分支 `git update-ref` 回退到上一个好提交 `9723834` → 重建索引与 reflog。修复后 `git fsck`
+  **无输出**，`9723834` 及之前的提交**未受影响**，Q124 以同一内容重新提交。**结论**：该事件属
+  环境故障，不改变任何验收判定；但说明本机 WSL 在长任务期间存在非正常重启风险。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
