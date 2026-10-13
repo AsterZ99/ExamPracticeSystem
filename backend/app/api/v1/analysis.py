@@ -551,6 +551,7 @@ def generate_mistake_bank(
             options=src.options,
             answer=src.answer,
             explanation=src.explanation,
+            explanation_origin=src.explanation_origin,
             tags=list(src.tags or []),
             bank_id=bank.id,
         ))
@@ -1039,6 +1040,7 @@ def _record_practice_attempt(
             "options": question.options,
             "answer": question.answer,
             "explanation": question.explanation,
+            "explanation_origin": question.explanation_origin,
             "tags": list(question.tags or []),
             "bank_id": question.bank_id,
             "bank_name": bank_names.get(question.bank_id) or bank_name,

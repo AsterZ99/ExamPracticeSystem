@@ -13,6 +13,9 @@ class QuestionCreate(BaseModel):
 
 class QuestionOut(QuestionCreate):
     id: int
+    #: 解析来源标记（'ai' / 'human' / None）。只读：由写入路径维护，不接受客户端提交
+    #: （因此加在 QuestionOut 而不是 QuestionCreate 上）。
+    explanation_origin: str | None = None
 
     model_config = {"from_attributes": True}
 

@@ -449,6 +449,8 @@ def _snapshot_question(question: Question, score: int, shuffle_options: bool) ->
         "options": options,
         "answer": question.answer,
         "explanation": question.explanation,
+        # 结果详情读的是快照：来源标记必须与快照里的解析文本同源。
+        "explanation_origin": question.explanation_origin,
         "score": score,
         "tags": list(question.tags or []),
         "bank_id": question.bank_id,
@@ -499,6 +501,7 @@ def _attempt_result_from_record(attempt: Attempt) -> AttemptResult:
                 score=max_score if correct else 0,
                 max_score=max_score,
                 explanation=item.get("explanation"),
+                explanation_origin=item.get("explanation_origin"),
             )
         )
     return AttemptResult(

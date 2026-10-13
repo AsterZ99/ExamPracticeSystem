@@ -13,6 +13,8 @@ export interface Question {
   options: string[] | null
   answer: string
   explanation: string | null
+  /** 解析来源：'ai'（AI 生成）| 'human' | null（历史数据）。 */
+  explanation_origin?: string | null
   tags: string[]
   bank_id: number | null
 }
@@ -94,6 +96,8 @@ export interface QuestionDetail {
   correct_answer: string
   correct: boolean
   explanation: string | null
+  /** 解析来源（来自不可变快照）。 */
+  explanation_origin?: string | null
 }
 
 export interface AttemptDetail {

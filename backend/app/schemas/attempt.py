@@ -32,6 +32,8 @@ class QuestionResult(BaseModel):
     score: int
     max_score: int
     explanation: str | None = None
+    #: 解析来源标记（'ai' / 'human' / None）——来自不可变快照。
+    explanation_origin: str | None = None
 
 
 class AttemptResult(BaseModel):
@@ -52,6 +54,8 @@ class QuestionDetail(BaseModel):
     correct_answer: str
     correct: bool
     explanation: str | None = None
+    #: 解析来源标记（'ai' / 'human' / None）——来自不可变快照。
+    explanation_origin: str | None = None
 
 
 class AttemptDetailOut(BaseModel):

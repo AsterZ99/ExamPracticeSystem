@@ -366,6 +366,9 @@ def _apply_to_question(question: Question, after: dict) -> list[str]:
     for key, value in after.items():
         setattr(question, key, value)
         touched.append(key)
+    if "explanation" in touched:
+        # 解析由 AI 候选经审批写入——打来源标记；管理员日后改写会由题目接口改回 human。
+        question.explanation_origin = "ai"
     return touched
 
 

@@ -512,6 +512,7 @@ def create_question(body: QuestionCreate, db: Session = Depends(get_db), _=Depen
     qdict = body.model_dump()
     _normalize_answer(qdict)
     qdict["answer"] = _validate_and_normalize_answer(qdict["type"], qdict.get("options"), qdict.get("answer"))
+    qdict["explanation_origin"] = "human" if str(qdict.get("explanation") or "").strip() else None
     q = Question(**qdict)
     db.add(q)
     db.commit()
@@ -530,8 +531,13 @@ def update_question(question_id: int, body: QuestionCreate, db: Session = Depend
     qdict = body.model_dump()
     _normalize_answer(qdict)
     qdict["answer"] = _validate_and_normalize_answer(qdict["type"], qdict.get("options"), qdict.get("answer"))
+    previous_explanation = q.explanation
     for k, v in qdict.items():
         setattr(q, k, v)
+    # PUT 是全量提交：只有解析正文真的变了才算「人工改写」。否则（例如只改答案、
+    # 解析原样回传）不能把 AI 来源标记误刷成 human。
+    if (q.explanation or None) != (previous_explanation or None):
+        q.explanation_origin = "human" if str(q.explanation or "").strip() else None
     db.commit()
     db.refresh(q)
     invalidate_statistics_cache()
@@ -814,12 +820,14 @@ def import_questions(
         elif r.get("tags"):
             tags = [tag.strip() for tag in _cell_text(r["tags"]).split(",") if tag.strip()]
 
+        explanation_text = _cell_text(r.get("explanation")) or None
         q = Question(
             type=r["type"],
             content=_cell_text(r["content"]),
             options=opts,
             answer=_cell_text(r["answer"]),
-            explanation=_cell_text(r.get("explanation")) or None,
+            explanation=explanation_text,
+            explanation_origin="human" if explanation_text else None,
             tags=tags,
             bank_id=bank_id,
         )

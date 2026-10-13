@@ -48,6 +48,7 @@ def get_attempt_detail(attempt_id: int, db: Session = Depends(get_db), current_u
             correct_answer=question_data["answer"],
             correct=correct,
             explanation=question_data.get("explanation"),
+            explanation_origin=question_data.get("explanation_origin"),
         )
 
     details: list[QuestionDetail] = []

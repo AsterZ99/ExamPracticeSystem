@@ -672,6 +672,13 @@ ZIP 炸弹、非受支持类型、损坏文件、PDF 页数超限都在**上传�
   DOCX 块区间，按分块器的索引口径换算），预览**以摘录为中心**取窗口并高亮摘录，预览不含摘录时
   显式提示；弹窗加宽以容纳预览。
 
+- **解析来源标记 `[AI生成]`（2026-10-13，迁移 `043`）**：题目新增 `explanation_origin`
+  （`'ai'` / `'human'` / NULL）。AI 候选经审批写入解析记 `'ai'`，人工路径（新建/编辑/导入/
+  知识补充采纳）记 `'human'`，解析清空记 NULL；`PUT` 为全量提交，按解析正文是否真的变化判定。
+  展示覆盖练习、考试、背题、练习记录、错题重做、复习弹窗与管理端列表/查看弹窗、知识补充页
+  （`AiOriginTag.vue`：仅 `'ai'` 时渲染）。考试与练习记录读的是不可变快照，因此快照写入时
+  一并复制该字段，标记与快照内的解析文本同源。
+
 题库无原文时在页面明确显示：“可进行格式和结构纠错，不能生成基于原文的解析”。
 
 ### 11.3 审批事务
@@ -1109,6 +1116,20 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 > 2026-09-24 第七轮审计：Q72～Q74 的指定整改与 14 项演练证据维持关闭；P4 新增 Q75～Q79（PostgreSQL JSON 统计、快照检索、游标与计数、并发幂等、候选有效性），见 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md)。AC-AI-21～27 完整判定暂缓，生产开关保持关闭。
 
 ## 20. 变更记录
+
+### 2026-10-13
+
+**新增迁移 `043`（head `042` → `043`）**。需求来源：所有者要求「AI 生成的解析要有 `[AI生成]` 标识」，并明确**所有页面（含学生端）**都要显示。
+
+- **数据模型**：新增 `questions.explanation_origin`（`'ai'` / `'human'` / NULL）与只读输出字段 `QuestionOut.explanation_origin`（加在 `QuestionOut` 而非 `QuestionCreate`，客户端不能自行声明来源）。
+- **写入语义**：
+  - AI 候选经审批写入解析 → `'ai'`（`ai_review._apply_to_question`，**仅当 `explanation` 出现在候选 after 里**时才打标）；
+  - 管理员新建 / 编辑 / 导入题目、知识补充被采纳 → `'human'`；解析被清空 → NULL。
+  - `PUT /questions/{id}` 是**全量提交**，因此更新时按「解析正文是否真的变化」判定——解析原样回传不会把 `ai` 误刷成 `human`。
+- **历史数据（证据回填）**：043 带一次回填——已接受且 `after_payload.explanation` 与当前题目解析**逐字一致**的 `generate_explanation` / `revise_explanation` 候选，回填 `'ai'`；没有这条证据的历史数据保持 NULL（不猜来源）。
+- **快照一致性**：考试提交详情、练习记录详情读的是**不可变快照**，因此 `_snapshot_question`、练习快照（`analysis` 落库处）、`QuestionResult` / `QuestionDetail` / `PracticeAnswerResult` 三个响应模型都带上 `explanation_origin` —— 标记与快照里的解析文本同源，**不回查实时题目**（历史快照未改写，只是新写入的带该字段）。生成题库时克隆题目也保留该字段。
+- **前端**：新增共用组件 `AiOriginTag.vue`（仅 `origin === 'ai'` 时渲染 `[AI生成]`，人工与历史数据不占位），接入 **9 处**解析展示：练习、考试、背题、练习记录、错题重做、复习弹窗、管理端题目列表、管理端查看弹窗、知识补充页。
+- **门禁**：后端 `ruff` / `compileall` 通过，`pytest`（隔离库）**823 passed / 23 skipped / 266 subtests**；前端 `pnpm run type-check` 通过、`pnpm test -- --run` **119 passed / 9 files**（+3 标签组件用例、+2 管理端用例、+9 后端来源语义用例）。迁移 `042 → 043` 升级与 `043 → 042` 降级均通过，**head 现为 `043`**。
 
 ### 2026-10-12
 

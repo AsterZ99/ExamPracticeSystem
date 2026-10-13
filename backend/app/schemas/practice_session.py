@@ -76,4 +76,6 @@ class PracticeAnswerResult(BaseModel):
     correct: bool
     answer: str
     explanation: str | None = None
+    #: 解析来源标记（'ai' / 'human' / None）——练习反馈展示实时题目的解析。
+    explanation_origin: str | None = None
     user_answer: str | list[str]

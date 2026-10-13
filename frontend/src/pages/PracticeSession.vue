@@ -143,7 +143,9 @@
         </div>
 
         <div v-if="answered && currentQuestion.explanation" class="explanation-box">
-          <div class="explanation-title">解析</div>
+          <div class="explanation-title">
+            解析<AiOriginTag :origin="currentQuestion.explanation_origin" />
+          </div>
           <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" /></div>
         </div>
 
@@ -174,6 +176,7 @@ import SupplementSubmit from '../components/SupplementSubmit.vue'
 import QuestionNavigator from '../components/QuestionNavigator.vue'
 import type { NavigatorItem } from '../utils/questionNavigator'
 import { MdPreview } from 'md-editor-v3'
+import AiOriginTag from '../components/AiOriginTag.vue'
 import { formatAnswerLines } from '../utils/answers'
 import 'md-editor-v3/lib/style.css'
 
@@ -349,12 +352,12 @@ function restoreQuestion(index: number) {
   }
 }
 
-async function submitAnswer(q: Question, userAnswer: UserAnswer): Promise<{ correct: boolean; answer: string; explanation: string | null } | null> {
+async function submitAnswer(q: Question, userAnswer: UserAnswer): Promise<{ correct: boolean; answer: string; explanation: string | null; explanation_origin: string | null } | null> {
   if (!sessionId.value) return null
   const eventId = eventIds.value[q.id] ?? `practice-session-${sessionId.value}-${q.id}`
   eventIds.value[q.id] = eventId
   try {
-    const res = await http.post<{ correct: boolean; answer: string; explanation: string | null }>(`/practice-sessions/${sessionId.value}/answers`, {
+    const res = await http.post<{ correct: boolean; answer: string; explanation: string | null; explanation_origin: string | null }>(`/practice-sessions/${sessionId.value}/answers`, {
       question_id: q.id,
       user_answer: userAnswer,
       event_id: eventId,
@@ -377,6 +380,7 @@ async function recordAnswer(userAnswer: UserAnswer) {
     if (!result) return
     q.answer = result.answer
     q.explanation = result.explanation
+    q.explanation_origin = result.explanation_origin
     const correct = result.correct
     answerStates.value[answerIndex] = { correct, userAnswer }
     refreshNavigatorItem(answerIndex)

@@ -74,7 +74,9 @@
         </div>
 
         <div v-if="currentQuestion.explanation" class="explanation-box">
-          <div class="explanation-title">解析</div>
+          <div class="explanation-title">
+            解析<AiOriginTag :origin="currentQuestion.explanation_origin" />
+          </div>
           <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" /></div>
         </div>
 
@@ -97,6 +99,7 @@ import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { AttemptDetail, QuestionDetail } from '../types'
 import { MdPreview } from 'md-editor-v3'
+import AiOriginTag from '../components/AiOriginTag.vue'
 import QuestionNavigator from '../components/QuestionNavigator.vue'
 import type { NavigatorItem } from '../utils/questionNavigator'
 import { formatBeijingDateTime } from '../utils/time'

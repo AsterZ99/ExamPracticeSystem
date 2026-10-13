@@ -5,6 +5,22 @@
 
 ---
 
+## 2026-10-13 解析来源标记 [AI生成]（迁移 043）
+
+分支 `feature/ai-foundation`，三个 AI 开关继续 `false`，判定权在审计方。
+
+**新增迁移 `043`（head `042` → `043`）**。需求来源：所有者要求「AI 生成的解析要有 `[AI生成]` 标识」，并明确**所有页面（含学生端）**都要显示。
+
+- **数据模型**：新增 `questions.explanation_origin`（`'ai'` / `'human'` / NULL）与只读输出字段 `QuestionOut.explanation_origin`（加在 `QuestionOut` 而非 `QuestionCreate`，客户端不能自行声明来源）。
+- **写入语义**：
+  - AI 候选经审批写入解析 → `'ai'`（`ai_review._apply_to_question`，**仅当 `explanation` 出现在候选 after 里**时才打标）；
+  - 管理员新建 / 编辑 / 导入题目、知识补充被采纳 → `'human'`；解析被清空 → NULL。
+  - `PUT /questions/{id}` 是**全量提交**，因此更新时按「解析正文是否真的变化」判定——解析原样回传不会把 `ai` 误刷成 `human`。
+- **历史数据（证据回填）**：043 带一次回填——已接受且 `after_payload.explanation` 与当前题目解析**逐字一致**的 `generate_explanation` / `revise_explanation` 候选，回填 `'ai'`；没有这条证据的历史数据保持 NULL（不猜来源）。
+- **快照一致性**：考试提交详情、练习记录详情读的是**不可变快照**，因此 `_snapshot_question`、练习快照（`analysis` 落库处）、`QuestionResult` / `QuestionDetail` / `PracticeAnswerResult` 三个响应模型都带上 `explanation_origin` —— 标记与快照里的解析文本同源，**不回查实时题目**（历史快照未改写，只是新写入的带该字段）。生成题库时克隆题目也保留该字段。
+- **前端**：新增共用组件 `AiOriginTag.vue`（仅 `origin === 'ai'` 时渲染 `[AI生成]`，人工与历史数据不占位），接入 **9 处**解析展示：练习、考试、背题、练习记录、错题重做、复习弹窗、管理端题目列表、管理端查看弹窗、知识补充页。
+- **门禁**：后端 `ruff` / `compileall` 通过，`pytest`（隔离库）**823 passed / 23 skipped / 266 subtests**；前端 `pnpm run type-check` 通过、`pnpm test -- --run` **119 passed / 9 files**（+3 标签组件用例、+2 管理端用例、+9 后端来源语义用例）。迁移 `042 → 043` 升级与 `043 → 042` 降级均通过，**head 现为 `043`**。
+
 ## 2026-10-12（续）管理端题目列表显示答案与解析（Q124）
 
 分支 `feature/ai-foundation`。前端改动，无后端与迁移变更（head 保持 `042`），三个 AI 开关继续 `false`。来源：实测审批流程后「查看原题看不到解析」的反馈。

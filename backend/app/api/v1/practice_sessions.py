@@ -291,6 +291,7 @@ def answer_practice_session_question(
             correct=bool(existing["correct"]),
             answer=question.answer,
             explanation=question.explanation,
+            explanation_origin=question.explanation_origin,
             user_answer=existing.get("user_answer", body.user_answer),
         )
 
@@ -354,6 +355,7 @@ def answer_practice_session_question(
         correct=correct,
         answer=question.answer,
         explanation=question.explanation,
+        explanation_origin=question.explanation_origin,
         user_answer=stored_user_answer,
     )
 

@@ -127,3 +127,72 @@ describe('Questions 列表直接显示答案与解析（Q124）', () => {
     wrapper.unmount()
   })
 })
+
+
+describe('Questions 列表显示解析来源标记（[AI生成]）', () => {
+  const aiQuestion = {
+    id: 11,
+    type: 'single',
+    content: 'AI 生成解析的题',
+    options: ['A', 'B'],
+    answer: 'A',
+    explanation: '由 AI 生成的解析',
+    explanation_origin: 'ai',
+    tags: [],
+    bank_id: 2,
+  }
+
+  const humanQuestion = {
+    id: 12,
+    type: 'single',
+    content: '人工解析的题',
+    options: ['A', 'B'],
+    answer: 'A',
+    explanation: '管理员手写的解析',
+    explanation_origin: 'human',
+    tags: [],
+    bank_id: 2,
+  }
+
+  function mountWith(questions: unknown[]) {
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/questions') {
+        return Promise.resolve({ data: questions, headers: { 'x-total-count': String(questions.length) } })
+      }
+      if (url === '/banks/2') return Promise.resolve({ data: { id: 2, name: '测试题库' } })
+      return Promise.resolve({ data: [] })
+    })
+    return mount(Questions, {
+      global: {
+        plugins: [ElementPlus],
+        stubs: {
+          MdEditor: true,
+          MdPreview: { props: ['modelValue'], template: '<div class="md-preview">{{ modelValue }}</div>' },
+        },
+      },
+    })
+  }
+
+  it('AI 生成的解析带 [AI生成] 标记，人工解析不带', async () => {
+    const wrapper = mountWith([aiQuestion, humanQuestion])
+    await flushPromises()
+
+    const tags = wrapper.findAll('.el-tag').filter((t) => t.text() === '[AI生成]')
+    expect(tags.length).toBe(1)
+    expect(wrapper.text()).toContain('由 AI 生成的解析')
+    expect(wrapper.text()).toContain('管理员手写的解析')
+    wrapper.unmount()
+  })
+
+  it('查看弹窗里也带标记', async () => {
+    const wrapper = mountWith([aiQuestion])
+    await flushPromises()
+
+    const viewButton = wrapper.findAll('button').find((b) => b.text() === '查看')
+    await viewButton!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('[AI生成]')
+    wrapper.unmount()
+  })
+})

@@ -197,9 +197,12 @@ tags: 地理</pre>
           <span v-for="line in answerLines(row)" :key="line" class="answer-line">{{ line }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="解析" min-width="200" show-overflow-tooltip>
+      <el-table-column label="解析" min-width="200">
         <template #default="{ row }">
-          <span v-if="row.explanation">{{ row.explanation }}</span>
+          <template v-if="row.explanation">
+            <AiOriginTag :origin="row.explanation_origin" />
+            <span class="explanation-cell">{{ row.explanation }}</span>
+          </template>
           <el-tag v-else size="small" type="info">无解析</el-tag>
         </template>
       </el-table-column>
@@ -323,6 +326,7 @@ tags: 地理</pre>
           </el-descriptions-item>
           <el-descriptions-item label="解析">
             <div v-if="viewRow.explanation" class="explanation-content">
+              <AiOriginTag :origin="viewRow.explanation_origin" />
               <MdPreview :modelValue="viewRow.explanation" />
             </div>
             <el-tag v-else size="small" type="info">该题暂无解析</el-tag>
@@ -379,6 +383,7 @@ import { ElMessage } from 'element-plus'
 import { MdEditor, MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
 import { answerValues, formatAnswerLines } from '../../utils/answers'
+import AiOriginTag from '../../components/AiOriginTag.vue'
 
 const route = useRoute()
 const typeLabels: Record<string, string> = {
@@ -1019,6 +1024,15 @@ onMounted(fetchQuestions)
 .questions-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .page-header h1 { display: flex; align-items: center; gap: 4px; font-size: 20px; }
 .answer-line { display: block; }
+/* 列表里的解析：单行省略（hover 全文由单元格 tooltip 负责），标签不被压掉。 */
+.explanation-cell {
+  display: inline-block;
+  max-width: calc(100% - 72px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
 .view-pre {
   margin: 0;
   font-family: inherit;

@@ -114,7 +114,9 @@
         </div>
 
         <div v-if="submitted && question.explanation" class="explanation-box">
-          <div class="explanation-title">解析</div>
+          <div class="explanation-title">
+            解析<AiOriginTag :origin="question.explanation_origin" />
+          </div>
           <div class="explanation-content"><MdPreview :modelValue="question.explanation" /></div>
         </div>
 
@@ -143,6 +145,7 @@ import SupplementSubmit from '../components/SupplementSubmit.vue'
 import QuestionNavigator from '../components/QuestionNavigator.vue'
 import type { NavigatorFilter, NavigatorItem } from '../utils/questionNavigator'
 import { MdPreview } from 'md-editor-v3'
+import AiOriginTag from '../components/AiOriginTag.vue'
 import { formatAnswerLines } from '../utils/answers'
 import {
   acceptServerDraftState,
@@ -179,6 +182,7 @@ interface Detail {
   correct_answer: string
   score: number
   explanation: string | null
+  explanation_origin: string | null
 }
 
 interface ExamDraft {
@@ -723,7 +727,12 @@ async function doSubmit() {
     questions.value = questions.value.map((item) => {
       const submittedDetail = detailByQuestion.get(item.id)
       return submittedDetail
-        ? { ...item, answer: submittedDetail.correct_answer, explanation: submittedDetail.explanation }
+        ? {
+            ...item,
+            answer: submittedDetail.correct_answer,
+            explanation: submittedDetail.explanation,
+            explanation_origin: submittedDetail.explanation_origin,
+          }
         : item
     })
     submitted.value = true

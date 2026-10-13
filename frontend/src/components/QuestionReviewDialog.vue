@@ -33,7 +33,9 @@
       </el-alert>
 
       <div class="explanation-section">
-        <div class="section-title">解析</div>
+        <div class="section-title">
+          解析<AiOriginTag :origin="question?.explanation_origin" />
+        </div>
         <MdPreview v-if="question.explanation" :modelValue="question.explanation" />
         <el-empty v-else description="暂无解析" :image-size="50" />
       </div>
@@ -60,6 +62,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { MdPreview } from 'md-editor-v3'
+import AiOriginTag from './AiOriginTag.vue'
 import 'md-editor-v3/lib/style.css'
 import type { Question } from '../types'
 import SupplementSubmit from './SupplementSubmit.vue'
