@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
+import re
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -25,6 +27,23 @@ from starlette.datastructures import Headers, UploadFile
 # 让 SQLite 能对 `bigint PK` 自增（PostgreSQL 侧渲染不变）。必须在使用
 # sqlite_session() 之前导入，`@compiles` 是导入即生效的注册。
 from tests.ai import sqlite_compat  # noqa: F401  # isort: skip
+
+
+#: 第二十六轮审计 Q123 回归用的**真实旧算法**（HEAD `d337ad7` 被 Q122 替换
+#: 前的 `source_extract.normalize_for_hash`）：宽度折叠（仅全角 ASCII 变体
+#: U+FF01–FF5E）+ 空白折叠。旧候选快照的裸摘要可能由它产生 —— 当刷新后的
+#: 新正文恰好等于旧正文的规范化结果时，它与新逐字哈希**同值**，字符串相等
+#: 不能证明正文未变，必须由算法身份区分。
+_LEGACY_WIDTH_FOLD = {cp: chr(cp - 0xFEE0) for cp in range(0xFF01, 0xFF5F)}
+_LEGACY_WHITESPACE_RUN = re.compile(r"\s+")
+
+
+def legacy_folded_hash(text: str) -> str:
+    """旧口径（宽度+空白折叠）SHA-256 —— 仅供构造历史候选快照的回归。"""
+
+    folded = (text or "").translate(_LEGACY_WIDTH_FOLD)
+    normalized = _LEGACY_WHITESPACE_RUN.sub(" ", folded).strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def build_pdf(pages_of_lines: list[list[str]]) -> bytes:

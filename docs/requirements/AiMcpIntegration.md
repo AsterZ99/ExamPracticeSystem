@@ -202,7 +202,7 @@
 | source_version_id | bigint FK | 所属资料版本 |
 | ordinal | int | 版本内稳定顺序 |
 | content | text | 原文文本 |
-| content_hash | char(64) | 规范化文本哈希 |
+| content_hash | char(64) | 落库正文的**逐字** SHA-256（Q122；检索所需宽度/空白规范化须独立实现，不得复用本哈希） |
 | locator | jsonb | 页码、段落号、表格号、单元格等定位 |
 | char_count | int | 字符数 |
 | created_at | timestamptz | 创建时间 |
@@ -283,7 +283,7 @@
 - 状态：`pending/accepted/rejected/conflict/invalid`。
 - Agent 幂等键、创建时间、审核人、审核意见和审核时间。
 
-`ai_proposal_citations` 保存 proposal item 与 source chunk 的关联、原文摘录及排序。
+`ai_proposal_citations` 保存 proposal item 与 source chunk 的关联、原文摘录及排序。其中 `chunk_content_hash`（迁移 `042`）为提交时从**实际正文**现场取得的逐字 SHA-256 快照，`chunk_content_hash_algo`（迁移 `043`，Q123）记录该快照的**算法身份**（`source_extract.LITERAL_HASH_ALGO`）；旧行该列为 NULL 表示口径不可证明，审批一律拒绝（`CITATION_HASH_LEGACY`）并走驳回重提，**不回填**成当前正文哈希。
 
 `question_source_citations` 保存被接受建议对应的正式题目出处；删除候选批次不能删除正式引用。
 
@@ -336,8 +336,8 @@
 - 以自然段为优先边界，目标约 1000 个字符。
 - 相邻块重叠约 150 个字符。
 - 超长段落按句子边界继续拆分；仍超长时才按字符边界拆分。
-- 每个 chunk 保留原始顺序、locator 和内容哈希。
-- 文档更新时仅对文本哈希变化的 chunk 重新生成向量。
+- 每个 chunk 保留原始顺序、locator 和内容哈希；内容哈希是**落库正文的逐字 SHA-256**（Q122，不折叠宽度/空白，检索规范化独立实现）。
+- 文档更新时仅对文本哈希变化的 chunk 重新生成向量；同版本重抽取按正文**逐字比较**刷新（仅全/半角宽度差异也算变化），正文不同才整行换新、chunk ID 保持不动。
 
 > **落地（2026-09-23，Q54/Q57/Q58）**：`chunk_embeddings.text_hash` 是
 > **模板渲染之后**的文本哈希（`render_template(profile.document_template, chunk.content)` →
@@ -630,10 +630,11 @@ OpenAI 官方 MCP 文档建议限制可用工具、为敏感操作保留审批�
   **（P5 已实现；重复 item ID 入口拒绝 → `DUPLICATE_ITEM_IDS` 422（Q106）；原计划的
   `batches/{id}/items` 分页未单列 —— 候选列表已带 run/batch 筛选）**
 - 冲突语义（AC-AI-30）：单项决策遇到 `QUESTION_CHANGED` / `CITATION_STALE`（Q99 引用失效）/
-  `CITATION_HASH_MISSING`（Q107 旧候选引用无提交时哈希）/ `CITATION_EXCERPT_EMPTY` /
+  `CITATION_HASH_MISSING`（Q107 旧候选引用无提交时哈希）/ `CITATION_HASH_LEGACY`（Q123 旧候选
+  快照算法身份缺失、口径不可证明）/ `CITATION_EXCERPT_EMPTY` /
   `CITATION_EXCERPT_MISMATCH`（Q110 摘录核验未过）返回 **409** 且不覆盖当前题目内容、
   不写正式引用；`NOT_FOUND` → 404；其余输入错误 → 422。
-  **（P5 已实现；`CITATION_STALE` 为 Q99 整改新增，后三码为第十五轮整改新增）**
+  **（P5 已实现；`CITATION_STALE` 为 Q99 整改新增，后四码为第十五轮与第二十六轮整改新增）**
 - 审核接口**不挂 AI 开关**：历史暂存数据在开关关闭后仍可审核（与 P4「关闭开关只挡新增」口径一致）。**（P5 已实现）**
 
 **上传期与处理期的校验分工**（AC-AI-05 的判定点，P1 实现口径）：超限字节、伪造 MIME、
@@ -660,13 +661,13 @@ ZIP 炸弹、非受支持类型、损坏文件、PDF 页数超限都在**上传�
   **Q112 更新（第十六轮整改）**：候选请求递增序号守卫——发请求与清空视图都推进序号，
   晚到的旧响应按序号丢弃，不再覆盖当前视图；组件交互用例共 5 项（含 2 项乱序返回））**
 - **MCP 访问**：创建、复制一次、查看最后使用和撤销令牌。
-- **审阅弹窗的完整题目上下文（2026-10-12，Q121/Q122）**：审阅候选时弹窗**固定展示题目当前完整内容**
+- **审阅弹窗的完整题目上下文（2026-10-12，Q127/Q128）**：审阅候选时弹窗**固定展示题目当前完整内容**
   （题型、标签、题干、选项并标注当前正确答案、当前答案、当前解析），字段 diff 退为「本次候选的字段 diff」
   附在其后——不再因为 `after_payload` 只含个别字段而看不到题干。决策文案改为自解释：「接受候选内容」/
   「保存编辑并接受」，弹窗内写明后果（接受 = 写入正式题库 + 落正式引用 + 失效统计缓存；驳回 = 仅关闭候选），
   「接受」模式字段只读、仅「编辑后接受」可编辑，批量按钮标注逐项独立处理。
 
-- **原文定位可读化（2026-10-12 续，Q123）**：引用表格的「定位」列原样 `JSON.stringify` locator
+- **原文定位可读化（2026-10-12 续，Q129）**：引用表格的「定位」列原样 `JSON.stringify` locator
   （docx 多 span 会撑出十几行 JSON），「原文预览」固定取 `content[:200]` 头部截断并配单行省略号——
   摘录落在 chunk 后段时，预览里根本没有被引用的那句话。现改为：定位渲染为可读描述（PDF 页码 /
   DOCX 块区间，按分块器的索引口径换算），预览**以摘录为中心**取窗口并高亮摘录，预览不含摘录时
@@ -679,11 +680,28 @@ ZIP 炸弹、非受支持类型、损坏文件、PDF 页数超限都在**上传�
   （`AiOriginTag.vue`：仅 `'ai'` 时渲染）。考试与练习记录读的是不可变快照，因此快照写入时
   一并复制该字段，标记与快照内的解析文本同源。
 
-题库无原文时在页面明确显示：“可进行格式和结构纠错，不能生成基于原文的解析”。
+题库无原文时的目标页面提示应为：“可检查结构和疑似问题；AI 候选仅可修改标签，其他修改请人工编辑题目”。本轮未验证此提示已在页面落地，不能将本节文案修订作为前端实施证据。**Q121 更新（2026-10-04 第二十四轮整改）**：排版豁免机制整体移除后，题干/答案/解析/选项的任何改写均要求有效 citation（`CITATION_REQUIRED_FOR_EVIDENCE`），无原文题库在 AI 流程内可修正的只剩非证据字段（如 `tags`）；原「格式纠错」覆盖的题干排版需求改由管理员在题目编辑页人工处理（见 §11.3 与 §20）。
 
 ### 11.3 审批事务
 
+> **2026-10-05 第二十六轮独立审计**：Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指定路径通过；新增 Q123（P1）：旧规范化哈希与新正文逐字哈希可确定性同值，普通/编辑后/批量审批均漏判 `CITATION_STALE`。隔离 PostgreSQL 全量 **818 passed / 23 skipped / 255 subtests**、前端 **102 passed**，Ruff/compileall/type-check 通过，Alembic `042`。 Q122 指定正文刷新关闭，哈希升级引用时效缺口以 Q123 跟踪。独立真库的真实旧摘要在“Ａ”→“A”刷新后与新逐字摘要同值，三条审批路径误接受并落正式题目/引用；从逐字快照初始化的对照正确拒绝。不能把当前 chunk 完整性值与历史候选提交时快照混为同一记录；需算法身份/正文版本及旧候选显式处理，当前新提交不得复制未升级分块的弱摘要。AC-AI-32 完整引用时效不通过；真实浏览器/模型/Agent 与生产开关边界不变。见 [第二十六轮审计报告](AiFoundationTwentySixthAuditReport.md)、台账 §3.68。
+
+> **2026-10-04 第二十五轮整改**：Q122 把正文完整性哈希改为**落库正文逐字 SHA-256**——`source_extract.content_hash_of()` 删除 `_WIDTH_FOLD`/`_WHITESPACE_RUN`/`normalize_for_hash`（检索所需宽度/空白规范化必须独立实现），`source_documents.store_chunks()` 更新判定改为正文逐字比较：宽度差异必写入、同正文零写**不回填**（哈希口径升级的行保持历史值，旧候选"提交时快照"不被改写成当前证据；旧候选引用新正文走驳回重提流程）、locator 单独变化只补定位、正文变化保留 chunk ID。引用时效在锁内与逐字哈希比对，同版本重抽取仅宽度变化即 `CITATION_STALE`。测试：SQLite 哈希契约翻转（`test_hash_is_literal_any_whitespace_or_width_change_counts`）+ 真库 `ChunkRefreshLiteralHashLiveTests`（写入/幂等/ID 稳定/向量刷新、旧哈希不回填）与 `test_citation_stale_after_width_only_refresh_on_postgres`；按审计 §3 补强 `test_no_citation_literal_stem_rewrite_rejected_on_postgres` e) 正例（引用匹配新字面量的 93158、题干与答案同改，审批后题干/答案/正式摘录一致更新）。后端全量 818 passed / 23 skipped / 255 subtests、前端 102 passed、Ruff/compileall/vue-tsc 通过（台账 §3.67）。
+
+> **2026-10-04 第二十五轮独立审计**：Q121 排版豁免移除通过独立复核并关闭；新增 Q122（P2）：原文哈希仍折叠全角字面量，同版本刷新“Ａ”→“A”时哈希相同，`store_chunks()` 返回 `(0, 0)` 并保留旧正文。本轮无新 P1。隔离 PostgreSQL 全量 **815 passed / 23 skipped / 255 subtests**、前端 **102 passed**，Ruff/compileall/type-check 通过，Alembic `042`。 原始句号路径在 validate/submit、旧候选接受、编辑后接受、批量接受均拒绝且零部分写入；tags 正例和匹配新引用的题干/答案修改及正式引用替换通过。Q122 为既存同版本刷新问题，普通新版本上传不在复现范围；需修订 §6.3 增量刷新与正文完整性哈希契约，既有 locator 与上传期错误验收不受此结论替代。AC-AI-32 的 Q121 指定子项通过，完整证据正确性及整体启用仍按剩余问题/外部验收推进。见 [第二十五轮审计报告](AiFoundationTwentyFifthAuditReport.md)、台账 §3.66。
+
+> **2026-10-04 第二十四轮整改**：Q121 把 `ai_audit` 的排版豁免机制**整体移除**——`_typography_shape()`/`_is_typography_only()`/`_expression_context()` 及全部白名单常量删除，`_changed_evidence_fields()` 简化为「`content` 任何改变即证据变更」（引号内 `好。`→`好`、`a b`→`ab`、全角 `Ａ`→`A` 都是被考察字面量，字符邻居证明不了排版等价），`content` 与 `answer`/`explanation`/`options` 同等要求 citation；无引用候选可修改的只剩 `tags`，无原文题库的纯排版需求由管理员在题目编辑页人工处理（§11.2 文案要求随之收窄（非页面已落地证明））。提交侧 `_validate_item` 与审批侧 `decide_proposal`（含 `accept_edited` 终稿、旧候选、批量）继续共用 `_changed_evidence_fields`，检查点在改题/写引用之前，拒绝零部分写入。测试：SQLite `test_literal_stem_rewrites_require_citations_zero_write`（四字面量对，提交/旧候选/编辑后/批量拒绝与零写入 + 带引用正例）、真库 `test_no_citation_literal_stem_rewrite_rejected_on_postgres` 五形态（提交/旧候选接受/编辑后接受/批量拒绝与零部分写入 + 携带 93157 引用的同一改写可暂存对照）；真库双车道 38 passed / 8 subtests、后端全量 814 passed / 23 skipped / 255 subtests（1 条 embedding DNS 环境用例红）、前端 102 passed。判定权在审计方，台账 §3.65。
+
+> **2026-10-04 第二十四轮独立审计**：Q120 指定 `汉?` 路径已拦截；新增 Q121（P1）：题干中引号内的句读、空白与宽度变化仍可被无引用排版白名单放行。专用 PostgreSQL 复现“好。”→“好”后提交与审批均成功，答案 2 和支持旧字面量的正式来源保留。AC-AI-32 与 P5 整体仍不签收，见 [第二十四轮审计报告](AiFoundationTwentyFourthAuditReport.md)。
+
+> **2026-10-04 第二十三轮整改**：Q120 把 ASCII `?`/`!` 的 CJK 断句例外摘出——`ai_audit._expression_context()` 的 CJK 分支改为 `return char in "?!"`，汉字在正则/代码里也是普通字符（`汉?` 量词、`值!` 逻辑非的书写变体），不再当断句丢弃；可忽略句读只剩两条：左邻 CJK 汉字的**全角** `！？`（`什么？`/`对的！`），或全角 `？` 且左邻全角 `）`（`（已修正）？`）。按审计裁决**弃 `？`→`?` 换算正例、保全角句读正例**。提交侧 `_validate_item` 与审批侧 `decide_proposal`（含 `accept_edited` 终稿、旧候选、批量）继续共用 `_changed_evidence_fields`，检查点在改题/写引用之前，拒绝零部分写入；正则 `汉?`→`汉` 题干改写两层同源 `CITATION_REQUIRED_FOR_EVIDENCE`。SQLite 白名单表 3 反例翻转/收窄与 `test_cjk_char_regex_quantifier_stem_rewrite_rejected`（validate/submit 拒且 `staged_count=0`、旧候选 accept 与 accept_edited 双拒且零写入）、真库 `test_no_citation_cjk_quantifier_rewrite_rejected_on_postgres` 五形态（提交/旧候选接受/编辑后接受/批量拒绝与零部分写入 + 删全角 `？` 放行且 93156 保留）。全量 814 passed / 23 skipped / 286 subtests、前端 102 passed。判定权在审计方，台账 §3.63。
+
+> **2026-10-04 第二十三轮独立审计**：Q119 指定 `(a)?`、`!(x)` 路径已拦截；新增 Q120（P1）：左邻 CJK 汉字的断句例外使正则 `汉?`→`汉` 仍被无引用排版白名单误放行。专用 PostgreSQL 复现删除 `?` 后提交与审批均成功，旧答案和正式来源保留。AC-AI-32 与 P5 整体仍不签收，见 [第二十三轮审计报告](AiFoundationTwentyThirdAuditReport.md)。
+> **2026-10-04 第二十二轮整改**：Q119 把 `！？!?` 判定**翻转为默认保留**，断句装饰例外收窄为两条（左邻 CJK 汉字；字符为全角 `？` 且左邻为全角 `）`）；`!`/`！` 表达式符号邻接集合（`_EXPRESSION_NEIGHBORS`）补入开括号（`!(x)`）；判定改为**基于原字符**（不再先整体宽度折叠），保留字符输出时才 `_fold_width` 折叠——ASCII/全角区别不再被提前抹掉。提交侧 `_validate_item` 与审批侧 `decide_proposal`（含 `accept_edited` 终稿、旧候选）继续共用 `_changed_evidence_fields`，检查点在改题/写引用之前，拒绝零部分写入。正则 `(a)?`→`(a)`、逻辑 `!(x)`→`(x)` 题干改写两层同源 `CITATION_REQUIRED_FOR_EVIDENCE`。SQLite 白名单表 3 反例/3 正例 + 专用拒绝用例 + 真库 `test_no_citation_regex_quantifier_rewrite_rejected_on_postgres` 六形态（提交/旧候选接受/编辑后接受/批量拒绝与零部分写入 + 白名单放行且 93155 保留）。全量 812 passed / 23 skipped / 281 subtests、前端 102 passed。判定权在审计方，台账 §3.61。
+> **2026-10-04 第二十二轮独立审计**：Q118 指定阶乘反例已拦截，但新增 Q119（P1）：正则量词 `(a)?`→`(a)` 和前置否定 `!(x)`→`(x)` 仍被无引用排版白名单误放行。专用 PostgreSQL 复现无引用删除 `?` 后审批接受、旧答案与旧正式来源保留。AC-AI-32 与 P5 整体仍不签收，见 [第二十二轮审计报告](AiFoundationTwentySecondAuditReport.md)。
 > **2026-09-29 独立验收修正**：P5 整体不签收，详见 [P5 验收报告](AiFoundationP5AcceptanceReport.md)。§11.2/§11.3 下方标注的「P5 已实现」是施工记录，不代表验收通过：题目锁定与引用有效性复核缺失（Q98/Q99），跨 run 批量决策、数组编辑、正式引用读取及筛选分页存在 Q100～Q103。合成容量阈值与预设 HTTP 客户端恢复路径通过；真实模型延迟及真实外部 Agent 续跑待补证。生产 AI 开关维持 `false`。
+> **2026-10-04 第二十一轮整改**：Q118 给排版白名单的 `！？!?` 补**表达式符号语境**（`ai_audit._expression_context`）——ASCII 字母/数字、任意数字（含非 ASCII `٥` 与上下标 `²`/`₂`）、非 CJK 字母（`α`）邻接即按符号保留；**仅 `!`** 在括号与比较/数学运算符（`) ] } = < > + - * / ^ %`，frozenset）邻接时保守保留（阶乘 `(5)!`、不等号 `(5)!=120`、句中括注后 `！`）；`?` 不套用该规则（括注后的 `（已修正）？` 仍是断句装饰，非对称设计）。提交与审批继续共用 `_changed_evidence_fields`，检查点在改题/写引用之前，拒绝零部分写入。SQLite 白名单表 6 反例/3 正例 + 阶乘复现路径 + 真库 `(5)!` 三形态回归；Q117 真库夹具初始来源改为与题干一致（专用 chunk 93153）。全量 810 passed / 23 skipped / 275 subtests、前端 102 passed。判定权在审计方，台账 §3.59。
+> **2026-10-04 第二十一轮独立审计**：Q117 负号/上标指定路径通过，哈希归一化收窄方向合理；新增 Q118（P1）：括号后阶乘 `(5)!` 的 `!` 被排版白名单忽略。真库复现无引用候选删除该符号后仍获接受并继承旧正式来源。AC-AI-32 与 P5 整体不签收，见 [第二十一轮审计报告](AiFoundationTwentyFirstAuditReport.md)。
 > **2026-10-03 第二十轮整改**：Q117 把「纯排版」收紧为**安全变换白名单**（`ai_audit._typography_shape`，返回值简化为 `str`）——宽度折叠仅全角 ASCII 变体（U+FF01–U+FF5E→ASCII）；空白按 run 折叠，唯数字间按数值分隔符保留标记（`1 000`≠`1000`）；句读装饰 `。` 仅数字间保留（`0。5`≠`05`）、`！？!?` 仅两侧均非 ASCII 字母/数字时忽略（`n!` 保留）；负号、小数点、千分位、℃、上下标（`²`/`₂`）一律保留语义（`-5°C`≠`5°C`、`2²=4`≠`22=4`、`H₂O`≠`H2O`、`0.5`≠`05`、`1,000`≠`1000`、`20℃`≠`20°C`）。提交与审批继续共用 `_changed_evidence_fields`，检查点在改题/写引用之前，拒绝零部分写入。SQLite 13 例白名单表 + 审计复现路径 + 真库 `-5°C` 三形态回归；全量 807 passed / 23 skipped / 260 subtests、前端 102 passed。判定权在审计方，台账 §3.56。
 > **2026-10-03 第二十轮独立审计**：Q116 普通改字/改考点的指定路径通过；新增 Q117（P1）：`_is_typography_only` 误把删除负号和平方上标变化视为纯排版。真库复现无引用 `-5°C`→`5°C` 被接受并保留旧正式来源。AC-AI-32 与 P5 整体不签收，见 [第二十轮审计报告](AiFoundationTwentiethAuditReport.md)。
 > **2026-10-01 第十九轮整改**：Q116 将 `content` 按**潜在事实字段**纳入同源证据判定——无引用候选仅允许服务端可机械判定的**纯排版变换**（`_is_typography_only`：`NFKC` 折叠 + 去空白/标点后「信息字符序列」与「数字串切分」完全一致，`S*` 符号保留拦截 `=`→`*`），其余题干变化与 `answer`/`explanation`/`options` 同等要求 citation；提交侧 `_validate_item` 与审批侧 `decide_proposal`（accept 取载荷、accept_edited 取终稿）复用 `_changed_evidence_fields`，普通接受/编辑后接受/批量/旧候选同源复拦、拒绝零部分写入。SQLite 五路径 + 真库三形态回归，全量 804 passed / 23 skipped / 247 subtests、前端 102 passed。判定权在审计方，台账 §3.54。
@@ -715,16 +733,21 @@ ZIP 炸弹、非受支持类型、损坏文件、PDF 页数超限都在**上传�
   按**潜在事实字段**同样纳入——无引用候选只允许 `_is_typography_only` 判定的**纯排版变换**
   （`NFKC` 折叠 + 去空白/标点后信息字符与数字串切分一致，`S*` 符号保留），题干改写与证据字段
   同等要求 citation；提交/普通接受/编辑后接受/批量/旧候选同源复拦、拒绝零部分写入）**
-- 校验所有 citation 仍属于 proposal 的运行快照且资料未被禁用。**（Q99/Q105/Q107/Q110 已落地：
+- 校验所有 citation 仍属于 proposal 的运行快照且资料未被禁用。**（Q99/Q105/Q107/Q110/Q123 已落地：
   `_ensure_citations_current()` 在改题前，按 chunk ID 稳定排序逐一 `FOR UPDATE` 锁住引用
   chunk 行，锁内按序校验：快照归属、版本归属、**NULL 哈希拒绝**（Q107：041 旧行无提交时
-  哈希 → `CITATION_HASH_MISSING`，不再是"跳过比对"）、提交时正文哈希（迁移 `042` 的
-  `chunk_content_hash`；迁移前的 041 行只能驳回后重新提交候选）、**摘录真实性**（Q110：
+  哈希 → `CITATION_HASH_MISSING`，不再是"跳过比对"）、**算法身份**（Q123：`chunk_content_hash_algo`
+  ≠ `LITERAL_HASH_ALGO` → `CITATION_HASH_LEGACY`，旧口径裸摘要即使与新逐字摘要同值也不放行，
+  走驳回重提、不改写快照）、**提交时正文哈希**（迁移 `042` 的 `chunk_content_hash` 为落库正文
+  **逐字** SHA-256，审批侧以 `content_hash_of(chunk.content)` 在锁内**重算**比对而非读 chunk 行
+  可能仍是历史口径的 `content_hash`——否则反向误杀 → `CITATION_STALE`；迁移前的 041/043 前旧行
+  只能驳回后重新提交候选）、**摘录真实性**（Q110：
   `_excerpt_issue` 核实摘录为 chunk 正文逐字连续子串（仅允许首尾省略号），空 →
   `CITATION_EXCERPT_EMPTY`、不符 → `CITATION_EXCERPT_MISMATCH`）与题库绑定启用
   （绑定行 `FOR UPDATE`）；锁持有至审批提交——校验到提交的窗口关闭。失败抛对应 409 码且
   零部分写入；真库覆盖禁用/解绑/重挂/恢复四态与先改后审/先审后改双顺序（`pg_blocking_pids`
-  钉锁等待方向）。`_copy_citations` 为**替换整题引用集合**（Q111：整表即题目当前依据，
+  钉锁等待方向）。Q123 真库另覆盖"旧口径快照 + 真实 `store_chunks()` 宽度刷新后新旧摘要同值"
+  的普通/编辑后/批量三路径拒绝与零部分写入。`_copy_citations` 为**替换整题引用集合**（Q111：整表即题目当前依据，
   历次接受的行级历史不保留、溯源走审计记录）：新插入计 `citations_copied`；同
   `(question_id, chunk_id, ordinal)` 已存在则**替换** `excerpt`/`source_version_id` 并计
   `citations_updated`（Q109）；本次未使用的旧行删除并计 `citations_removed`。Q113：空引用
@@ -1027,15 +1050,19 @@ pnpm run type-check
 
 ## 19. 当前进度
 
+**环境范围确认（2026-10-13，所有者说明）**：上游隔离库用于实机测试 Agent 生成题目解析，相关 AI 改动尚未融入生产环境。本地 Q131 也仅记录隔离测试库迁移履历差异，不是生产故障，不阻断本次代码提交；后续测试前仍须处理该库履历或建立新隔离库。
+
+> **2026-10-13 合并基线**：当前功能分支已快进至 `origin/feature/ai-foundation@57ac2b3`，合入上游 10 个提交并恢复本地未提交改动。三处文档冲突已合并，双方功能与审计记录均保留；合并后的代码与文档纳入本次提交。迁移单链为 `042 → 043`（解析来源）`→ 044`（本地引用算法身份），本地合并前引用算法迁移编号 `043` 已改为 `044`。 当前引用算法迁移是 **044**，上游解析来源迁移保持 **043**；旧施工记录的 043 不作为合并后修订图。上游重复 Q 编号及章节已映射，见 [2026-10-13 上游合并记录](AiFoundationUpstreamMerge20261013.md)、台账 §3.74。只读发现隔离库旧 043 履历冲突（Q131），需新隔离库或修复履历后做合并回归；本轮仅静态检查通过，整体启用与 Q123 独立验收结论不变。
+
 | 模块 | 状态 | 说明 |
 |---|---|---|
 | 产品与架构决策 | 已完成 | 确定外部 Agent、系统 Embedding、MCP 暂存建议和人工审核 |
 | 有/无原文能力边界 | 已完成 | 无原文可纠错但禁止事实性修改和解析生成 |
 | 数据模型与接口契约 | **P1 已落地（资料库部分）** | 迁移 `031` 建出 `source_documents` / `source_document_versions` / `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表；`032` 建出 `vector` 扩展（§14.2 要求迁移负责扩展）。§11.1 的资料库接口与 §11.2 的「AI 资料库」页面已实现；MCP 令牌与 AI 审核接口仍为规划 |
 | llama.cpp 与 pgvector | **P2 服务层已实现；AC-AI-14 容量基线已实测（§3.39）** | 迁移 `033` 建出 `embedding_profiles` / `chunk_embeddings`（`halfvec(2560)` + 余弦 HNSW；实测 `vector(2560)` 建不出 HNSW，`halfvec` 是硬约束）。embedding 客户端、维度探针、keyword/semantic/hybrid 检索、重建与原子切换均已实现并有自动化测试（台账 §3.13）。AC-AI-09～13 代码侧就绪；**AC-AI-09 未判通过**（缺 base URL 与**实测**维度）；AC-AI-14 于 2026-09-29 在隔离库 10,000 资料 / 100,000 chunks 上实测 semantic P95 15.93ms < 500ms（台账 §3.39） |
-| 资料库与文本抽取 | **P1 已实现；AC-AI-08 完整判定通过** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的既有测试记录见台账 §3.11；Q70/Q71 指定路径已整改并经第五轮复核；双 worker 全链路演练 14 项判定全 PASS（台账 §3.24/§3.26，两类冻结分支确定性取证；复评 Q72～Q74 已整改） |
+| 资料库与文本抽取 | **P1 已实现；AC-AI-08 完整判定通过** | 安全文件存储（内容寻址 + 三重校验）、PDF/DOCX 抽取与分块、`FOR UPDATE SKIP LOCKED` 任务队列、管理侧 REST API 与真实进度页。AC-AI-04～08 的既有测试记录见台账 §3.11；Q70/Q71 指定路径已整改并经第五轮复核；双 worker 全链路演练 14 项判定全 PASS（台账 §3.24/§3.26，两类冻结分支确定性取证；复评 Q72～Q74 已整改） ；**第二十五轮整改（Q122）**：`content_hash` 改落库正文逐字 SHA-256，同版本重抽取按正文逐字比较刷新（宽度差异必写入、同文零写不回填、chunk ID 稳定、向量随正文刷新），引用时效逐字比对；真库与 SQLite 回归通过，待审计复核（台账 §3.67） ；**第二十六轮审计**：Q122 正文刷新/向量/ID 指定路径通过，旧哈希升级引用时效由 Q123 跟踪（台账 §3.68） ；**第二十六轮整改（Q123）**：引用快照补算法身份（迁移 `043`）、提交现场取逐字快照、审批三段判定拒绝旧口径快照（台账 §3.69） |
 | MCP 服务 | **P3 只读面已实现；P4 审计运行与候选暂存已开工**（`/mcp` + 令牌 + 审计 + run 快照 + 暂存区），审核页面与正式引用属 P5 | Streamable HTTP（手写最小 JSON-RPC，零新依赖）、`mcp_access_tokens` / `mcp_audit_events`（迁移 `034`）、四个只读工具与五态上下文均实现并有自动化测试（台账 §3.14）。`MCP_ENABLED` 已接闸门（503 + `FEATURE_DISABLED`）。另有 **Agent 实测**（台账 §3.27）与**自由接入实测**（台账 §3.28）。P4：迁移 `037` 四张表、工具面 10 个、scope 层级与两层同源校验已提交；第七轮整改有隔离 PG 用例；第八轮整改有隔离 PG 证据；第九轮整改有隔离 PG 与 HTTP 断线证据；第十轮复核新增 Q93～Q95，**AC-AI-21～28 完整判定暂缓**（台账 §3.35） |
-| 管理员审核 | **第二十轮整改已落地（Q117），P5 整体不签收（待复核）** | 迁移 `041` 正式引用表及 `042` 暂存引用哈希；服务层 `ai_review.py`（单项决策 / 编辑后接受 / 驳回、base hash 冲突 409、批量 SAVEPOINT 部分成功、统计缓存失效、Q115/Q116 两层同源证据规则）+ REST `/api/v1/ai-review/*` + 前端 `AdminAiReview.vue`（`/admin/ai-review`）。第十八轮整改全量 803 passed / 23 skipped / 239 subtests、前端 102 passed；Q115 无引用候选改 `answer`/`explanation`/`options` 在提交与审批两层被 `CITATION_REQUIRED_FOR_EVIDENCE` 拒绝（`accept_edited` 按终稿重判，拒绝零部分写入），真库 A→B 全链回归通过。**第十九轮整改（Q116）**：`content` 按潜在事实字段纳入同一判定，无引用候选仅允许 `_is_typography_only` 纯排版变换，题干事实变化被拒；提交/普通接受/编辑后接受/批量/旧候选同源复拦、零部分写入，SQLite 五路径 + 真库三形态通过；全量 804 passed / 23 skipped / 247 subtests、前端 102 passed。**第二十轮整改（Q117）**：`_typography_shape` 改为安全变换白名单——宽度折叠仅全角 ASCII 变体（U+FF01–U+FF5E），空白按 run 折叠、唯数字间按数值分隔符保留标记，`。` 仅数字间保留、`！？!?` 仅两侧均非 ASCII 字母/数字时忽略，负号/上下标/数学式/单位一律保留语义（`-5°C`≠`5°C`、`2²=4`≠`22=4`）；提交与审批继续共用 `_changed_evidence_fields`，拒绝零部分写入；SQLite 13 例白名单表 + 审计复现路径 + 真库 `-5°C` 三形态全绿；全量 807 passed / 23 skipped / 260 subtests、前端 102 passed，详见台账 §3.56 |
+| 管理员审核 | **Q123 整改（第二十六轮）待审计复核；AC-AI-32 完整引用时效由其收口** | 迁移 `041` 正式引用表及 `042` 暂存引用哈希、`043` 快照算法身份；服务层 `ai_review.py`（单项决策 / 编辑后接受 / 驳回、base hash 冲突 409、批量 SAVEPOINT 部分成功、统计缓存失效、Q115/Q116 两层同源证据规则）+ REST `/api/v1/ai-review/*` + 前端 `AdminAiReview.vue`（`/admin/ai-review`）。第十八轮整改全量 803 passed / 23 skipped / 239 subtests、前端 102 passed；Q115 无引用候选改 `answer`/`explanation`/`options` 在提交与审批两层被 `CITATION_REQUIRED_FOR_EVIDENCE` 拒绝（`accept_edited` 按终稿重判，拒绝零部分写入），真库 A→B 全链回归通过。**第十九轮整改（Q116）**：`content` 按潜在事实字段纳入同一判定，无引用候选仅允许 `_is_typography_only` 纯排版变换，题干事实变化被拒；提交/普通接受/编辑后接受/批量/旧候选同源复拦、零部分写入，SQLite 五路径 + 真库三形态通过；全量 804 passed / 23 skipped / 247 subtests、前端 102 passed。**第二十轮整改（Q117）**：`_typography_shape` 改为安全变换白名单——宽度折叠仅全角 ASCII 变体（U+FF01–U+FF5E），空白按 run 折叠、唯数字间按数值分隔符保留标记，`。` 仅数字间保留、`！？!?` 仅两侧均非 ASCII 字母/数字时忽略，负号/上下标/数学式/单位一律保留语义（`-5°C`≠`5°C`、`2²=4`≠`22=4`）；提交与审批继续共用 `_changed_evidence_fields`，拒绝零部分写入；SQLite 13 例白名单表 + 审计复现路径 + 真库 `-5°C` 三形态全绿；全量 807 passed / 23 skipped / 260 subtests、前端 102 passed；**第二十一轮整改（Q118）**：`_typography_shape` 的 `！？!?` 保留条件补表达式符号语境——任意数字（含非 ASCII `٥`、上下标 `²`/`₂`）与非 CJK 字母（`α`）邻接即保留，`!` 额外在括号/比较/数学运算符邻接时保守保留（`(5)!`/`(5)!=120`/括注后 `！`），`?` 不套用（括注后 `？` 仍断句）；SQLite 白名单表 6 反例/3 正例 + 阶乘复现路径（提交/普通接受双拒零写入）、真库 `(5)!` 三形态（白名单变换接受且 `removed=0`），Q117 真库夹具初始来源与题干对齐（chunk 93153）；全量 810 passed / 23 skipped / 275 subtests、前端 102 passed，详见台账 §3.59；**第二十二轮整改（Q119）**：`！？!?` 判定翻转为默认保留（断句装饰例外收窄为左邻 CJK 汉字或「全角 `？` + 左邻全角 `）`」两条），`!`/`！` 表达式符号邻接集合补入开括号，判定基于原字符（不先折叠）；正则 `(a)?`→`(a)`、逻辑 `!(x)`→`(x)` 题干改写两层同源拒绝、零部分写入；SQLite 3 反例/3 正例 + 专用用例、真库六形态（提交/旧候选接受/编辑后接受/批量拒绝 + 白名单放行且 93155 保留）；全量 812 passed / 23 skipped / 281 subtests、前端 102 passed，详见台账 §3.61；**第二十三轮整改（Q120）**：ASCII `?`/`!` 在汉字后翻转为默认保留（CJK 分支 `return char in "?!"`），可忽略句读只剩全角两条（左邻 CJK 汉字的全角 `！？`；全角 `？` + 左邻全角 `）`），按审计裁决弃 `？`→`?` 换算正例、保全角句读正例；正则 `汉?`→`汉` 题干改写提交/审批两层同源拒绝、零部分写入；SQLite 3 反例翻转/收窄 + 专用用例、真库五形态（提交/旧候选/编辑后/批量拒绝 + 删全角 `？` 放行且 93156 保留）；全量 814 passed / 23 skipped / 286 subtests、前端 102 passed，详见台账 §3.63 ；**第二十五轮整改（Q122）**：引用时效统一逐字哈希（原文仅宽度刷新即 `CITATION_STALE`），§3 正例补强为引用匹配新字面量的 93158 并验证审批后题干/答案/正式摘录一致更新；整体启用边界不变（台账 §3.67）；**第二十六轮整改（Q123）**：`chunk_content_hash_algo`（迁移 `043`）记录快照算法身份，提交现场取逐字快照（不复制 chunk 行历史值），审批三段判定（NULL → `CITATION_HASH_MISSING`、身份不符 → `CITATION_HASH_LEGACY`、锁内 `content_hash_of` 重算不符 → `CITATION_STALE`）；旧口径裸摘要与新逐字摘要同值不再误接受，普通/编辑后/批量三路径拒绝零部分写入、旧快照不回填；全量 823 passed / 23 skipped / 255 subtests、前端 102 passed（台账 §3.69） |
 | 自动化及真实 Agent 验收 | 未施工 | 验收项 AC-AI-01～37 已定义 |
 
 > 2026-09-22：P0 已在独立分支 `feature/ai-foundation` 上开工（授权与边界见 §1.1）。
@@ -1119,6 +1146,8 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 
 ### 2026-10-13
 
+- **合并上游与本地未提交工作**：当前功能分支已快进至 `origin/feature/ai-foundation@57ac2b3`，合入上游 10 个提交并恢复本地未提交改动。三处文档冲突已合并，双方功能与审计记录均保留；合并后的代码与文档纳入本次提交。迁移单链为 `042 → 043`（解析来源）`→ 044`（本地引用算法身份），本地合并前引用算法迁移编号 `043` 已改为 `044`。 原本地 Q118～Q123 保留；上游 Q118～Q124→Q124～Q130，进度 §3.58～§3.61→§3.70～§3.73。代码自动合并、三处文档冲突保留双方记录；Ruff/compileall/type-check、单 head 044、差异检查通过。Q131 为既有隔离库旧 043 履历不一致，未进行数据库写操作或功能回归。详见 [2026-10-13 上游合并记录](AiFoundationUpstreamMerge20261013.md)、台账 §3.74。
+
 **新增迁移 `043`（head `042` → `043`）**。需求来源：所有者要求「AI 生成的解析要有 `[AI生成]` 标识」，并明确**所有页面（含学生端）**都要显示。
 
 - **数据模型**：新增 `questions.explanation_origin`（`'ai'` / `'human'` / NULL）与只读输出字段 `QuestionOut.explanation_origin`（加在 `QuestionOut` 而非 `QuestionCreate`，客户端不能自行声明来源）。
@@ -1133,29 +1162,54 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 
 ### 2026-10-12
 
-- **修复 AI 审核页两处可用性缺陷（Q121/Q122，前端 `AdminAiReview.vue`）**——来源：项目所有者在本机
+- **修复 AI 审核页两处可用性缺陷（Q127/Q128，前端 `AdminAiReview.vue`）**——来源：项目所有者在本机
   隔离环境实测审核页时的反馈；改动不涉后端与迁移（head 保持 `042`）。
-  - **Q121 题目详情显示不完全**：详情弹窗按 `after_payload` 的键生成 diff 行，`question_current` 仅用于
+  - **Q127 题目详情显示不完全**：详情弹窗按 `after_payload` 的键生成 diff 行，`question_current` 仅用于
     填「当前值」，因此候选只改一个字段时题干、选项、解析、标签全部不可见，审阅者无法判断改动是否正确。
     现固定渲染题目当前完整内容（题型/标签/题干/选项含当前正确答案标记/当前答案/当前解析），
     字段 diff 退为「本次候选的字段 diff」附在其后；题目已删除时显式提示；多选答案的 JSON 数组字符串
     与逗号分隔文本统一归一化为逐项可读形式。
-  - **Q122 审批表述不明确**：「按载荷接受」属开发术语，且「接受」模式渲染可编辑输入框却没有提交编辑的
+  - **Q128 审批表述不明确**：「按载荷接受」属开发术语，且「接受」模式渲染可编辑输入框却没有提交编辑的
     按钮，与「编辑后接受」入口行为不一致。现改为「接受候选内容」/「保存编辑并接受」，「接受」模式字段
     只读（`canEditField`），并写明接受/驳回后果与「候选尚未写入题库」；批量按钮加 `title` 标注逐项独立处理。
-  - **Q123 原文定位显示不完全（同日续）**：「定位」列原样输出 locator JSON（docx 多 span 撑出
+  - **Q129 原文定位显示不完全（同日续）**：「定位」列原样输出 locator JSON（docx 多 span 撑出
     十几行，整列被折叠成 JSON 墙），「原文预览」固定头部截断 200 字 + 单行省略号，摘录在 chunk
     后段时预览里没有被引用的那句话。现定位渲染为可读描述（PDF 页码 / DOCX 块区间），预览以摘录
     为中心取窗口并高亮摘录，预览不含摘录时显式提示，弹窗加宽至 960px。
-- **MCP 接入实测补记（Q118～Q120）**：以子代理作为真实 Agent 本体驱动 MCP，完成两条链路
+- **MCP 接入实测补记（Q124～Q126）**：以子代理作为真实 Agent 本体驱动 MCP，完成两条链路
   （无原文 / 有原文）的自主审计与一次「解析生成」实测——`generate_explanation` 能力**实测打通**
   （3 条带原文引用的解析候选 staged）。同时发现三条未解决问题并按 `AGENTS.md` §8 记入
-  [`FutureImprovements.md`](./FutureImprovements.md)：**Q118** `OPTIONS_EMPTY` 恒定误报、
-  **Q119** 引用相关性未被校验（P1）、**Q120** 候选/提交契约不自描述。分块重叠经核对为
-  §6.3 的有意设计，不作为问题登记。详见台账 §3.60。
-- 门禁与复现见 [`DEVELOPMENT.md`](../DEVELOPMENT.md) 的 2026-10-12 条目与台账 §3.58/§3.59/§3.60。
+  [`FutureImprovements.md`](./FutureImprovements.md)：**Q124** `OPTIONS_EMPTY` 恒定误报、
+  **Q125** 引用相关性未被校验（P1）、**Q126** 候选/提交契约不自描述。分块重叠经核对为
+  §6.3 的有意设计，不作为问题登记。详见台账 §3.72。
+- 门禁与复现见 [`DEVELOPMENT.md`](../DEVELOPMENT.md) 的 2026-10-12 条目与台账 §3.70/§3.71/§3.72。
+### 2026-10-05
+
+- **第二十六轮独立审计（Q122 整改复核）**：Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指定路径通过；新增 Q123（P1）：旧规范化哈希与新正文逐字哈希可确定性同值，普通/编辑后/批量审批均漏判 `CITATION_STALE`。隔离 PostgreSQL 全量 **818 passed / 23 skipped / 255 subtests**、前端 **102 passed**，Ruff/compileall/type-check 通过，Alembic `042`。 Q122 原正文刷新遗漏归档关闭；Q123 登记待解决。独立真库使用真实旧算法摘要与未变化摘录，确认宽度刷新后普通/编辑后/批量审批误接受；逐字快照对照正确拒绝。升级后新提交也可能继承旧分块裸摘要。需明确哈希身份与旧快照处理，补真实旧摘要回归，AC-AI-32 完整引用时效不通过；整体发布与启用边界不变。见 [第二十六轮审计报告](AiFoundationTwentySixthAuditReport.md)、台账 §3.68。本轮只更新文档。
+
+- **第二十六轮审计整改（工作树）**：Q123 给引用快照补**算法身份**并拦截跨口径同值——`source_extract.LITERAL_HASH_ALGO = "literal-sha256-v1"`，`AiProposalCitation` 新增 `chunk_content_hash_algo`（迁移 `043`，nullable，旧行 NULL = 口径不可证明、不回填）。提交侧 `ai_audit.submit_proposals` 改为对 `chunk_row.content` 现场 `content_hash_of()` 取逐字哈希并连同算法身份落库（不复制 chunk 行可能仍是历史口径的 `content_hash`）。审批侧 `ai_review._ensure_citations_current` 三段判定：NULL → `CITATION_HASH_MISSING`、身份 ≠ 逐字 → `CITATION_HASH_LEGACY`（显式拒绝、驳回重提、不改写快照）、锁内 `content_hash_of(chunk.content)` 重算不符 → `CITATION_STALE`（不读 chunk 行的历史哈希，避免反向误杀）。测试用 `fixtures.legacy_folded_hash()` 复刻真实旧算法：SQLite 覆盖提交现场快照、跨口径同值拒绝、编辑后/批量拒绝、未刷新旧行不继承弱快照；真库以真实 `store_chunks()` 刷新后旧快照与新逐字摘要同值，普通/编辑后/批量三路径 `CITATION_HASH_LEGACY`、候选 pending、零正式引用，另有旧行新提交正常接受正例。后端全量 823 passed / 23 skipped / 255 subtests、前端 102 passed、Ruff/compileall/vue-tsc 通过，Alembic `043`（台账 §3.69）。
 
 ### 2026-10-04
+
+- **第二十五轮审计整改（工作树）**：Q122 把正文完整性哈希改为**落库正文逐字 SHA-256**——`source_extract.content_hash_of()` 删除 `_WIDTH_FOLD`/`_WHITESPACE_RUN`/`normalize_for_hash`（检索宽度/空白规范化须独立实现），`source_documents.store_chunks()` 更新判定改为正文逐字比较（宽度差异必写入、同文零写**不回填**哈希口径升级的行、locator 单独变化只补定位、正文变化保留 chunk ID），引用时效随逐字哈希自然拦截宽度刷新。测试：SQLite 契约翻转、真库 `ChunkRefreshLiteralHashLiveTests` 两用例与 `test_citation_stale_after_width_only_refresh_on_postgres`；按审计 §3 补强 `test_no_citation_literal_stem_rewrite_rejected_on_postgres` e) 正例（93158、题干/答案同改、审批后一致更新）。后端全量 818 passed / 23 skipped / 255 subtests、前端 102 passed、Ruff/compileall/vue-tsc 通过（台账 §3.67）。
+
+- **第二十五轮独立审计（Q121 整改复核）**：Q121 排版豁免移除通过独立复核并关闭；新增 Q122（P2）：原文哈希仍折叠全角字面量，同版本刷新“Ａ”→“A”时哈希相同，`store_chunks()` 返回 `(0, 0)` 并保留旧正文。本轮无新 P1。隔离 PostgreSQL 全量 **815 passed / 23 skipped / 255 subtests**、前端 **102 passed**，Ruff/compileall/type-check 通过，Alembic `042`。 Q121 关闭记录移入报告 §1 与台账 §3.66；四条无引用拒绝路径零部分写入、tags 接受及匹配引用修改题干/答案正例通过。Q122 登记为待解决问题，建议落库正文逐字哈希与检索规范化分离，补同版本刷新、向量与引用时效链路。本轮未重演实际抽取器升级、浏览器或真实 Agent，不改变整体启用与 R11-S3 边界。见 [第二十五轮审计报告](AiFoundationTwentyFifthAuditReport.md)。
+
+- **第二十四轮审计整改（工作树）**：Q121 把 `ai_audit` 排版豁免机制**整体移除**——`_typography_shape()`/`_is_typography_only()`/`_expression_context()`/`_nearest_non_space()`/`_fold_width()`/`_is_cjk()`/`_ascii_alnum()` 及全部白名单常量（`_CJK_RANGES`/`_WIDTH_FOLD`/`_IGNORABLE_ALWAYS`/`_IGNORABLE_IF_SENTENCE`/`_EXPRESSION_NEIGHBORS`）删除；`_changed_evidence_fields()` 简化为「`content` 任何改变即证据变更」——引号内 `好。`→`好`、`a b`→`ab`、全角 `Ａ`→`A` 都是被考察字面量，字符邻居证明不了排版等价，`content` 与 `answer`/`explanation`/`options` 同等要求 citation；无引用候选可修改的只剩 `tags`（无原文题库的纯排版需求由管理员在题目编辑页人工处理，§11.2 文案要求随之收窄（非页面已落地证明））。提交侧 `_validate_item` 与审批侧 `decide_proposal`（含 `accept_edited` 终稿、旧候选、批量）继续共用 `_changed_evidence_fields`，检查点在改题/写引用之前，拒绝零部分写入。测试：SQLite 删除白名单表用例、新增 `test_literal_stem_rewrites_require_citations_zero_write`（四字面量对：句号/问号/空白/全角宽度，提交/旧候选/编辑后/批量拒绝与零写入 + 带 citation 正例），minus/factorial/regex/CJK 四用例放行正例翻转；`test_ai_mcp_audit.py` 无引用候选取材改 `tags`。真库新增 `test_no_citation_literal_stem_rewrite_rejected_on_postgres` 五形态（提交/旧候选接受/编辑后接受/批量拒绝与零部分写入 + 携带 93157 引用的同一改写暂存对照），Q113/Q115/stem/minus/factorial/regex/CJK 七个既有用例放行步骤翻转为拒绝或改 `tags` 载荷；`test_ai_mcp_audit_live.py` 两处候选改 `tags`。审计要求的「纯函数反例」随判定通道移除适配为端到端用例（供审计复核）。真库双车道 38 passed / 8 subtests；后端全量 814 passed / 23 skipped / 255 subtests（1 条 embedding DNS 环境用例红，与 Q121 无关）、前端 102 passed、Ruff/compileall/vue-tsc 通过（台账 §3.65）。
+
+- **第二十四轮独立审计（Q120 整改复核）**：专用真库全量 814 passed / 23 skipped / 286 subtests、前端 102 passed，Ruff/compileall/vue-tsc 通过；Q120 `汉?`→`汉` 指定路径通过。新增 Q121（P1）：引号内句读、空白、宽度变化均可能被 `_is_typography_only` 误判为纯排版；真库复现无引用 `format_fix` 删除 `。` 后暂存与审批成功，答案 2 与支持“好。”的旧正式来源仍在。AC-AI-32 与 P5 整体不签收，见 [第二十四轮审计报告](AiFoundationTwentyFourthAuditReport.md)。
+
+- **第二十三轮审计整改（工作树）**：Q120 把 ASCII `?`/`!` 的 CJK 断句例外摘出——`ai_audit._expression_context()` 的 CJK 分支改为 `return char in "?!"`，汉字在正则/代码里也是普通字符（`汉?` 量词、`值!` 逻辑非的书写变体），不再当断句丢弃；可忽略句读只剩两条：左邻 CJK 汉字的**全角** `！？`（`什么？`/`对的！`），或全角 `？` 且左邻全角 `）`（`（已修正）？`）。按审计裁决弃 `？`→`?` 换算正例、保全角句读正例。提交侧 `_validate_item` 与审批侧 `decide_proposal`（含 `accept_edited` 终稿、旧候选、批量）继续共用 `_changed_evidence_fields`，检查点在改题/写引用之前，拒绝零部分写入；正则 `汉?`→`汉` 题干改写两层同源 `CITATION_REQUIRED_FOR_EVIDENCE`。测试：SQLite 白名单表 3 反例翻转/收窄与 `test_cjk_char_regex_quantifier_stem_rewrite_rejected`（validate/submit 拒且 `staged_count=0`、旧候选 accept 与 accept_edited 双拒且零写入）、真库 `test_no_citation_cjk_quantifier_rewrite_rejected_on_postgres` 五形态（提交/旧候选接受/编辑后接受/批量拒绝与零部分写入 + 删全角 `？` 放行且 93156 保留）。全量 814 passed / 23 skipped / 286 subtests、前端 102 passed、Ruff/compileall/vue-tsc 通过（台账 §3.63）。
+
+- **第二十三轮独立审计（Q119 整改复核）**：专用真库全量 812 passed / 23 skipped / 281 subtests、前端 102 passed，Ruff/compileall/vue-tsc 通过；Q119 `(a)?`→`(a)`、`!(x)`→`(x)` 指定路径通过。新增 Q120（P1）：正则 `汉?`→`汉` 被 `_is_typography_only` 误判为纯排版；真库复现无引用 `format_fix` 删除 `?` 后暂存与审批成功，答案 A 与支持 `汉?` 的旧正式来源仍在。AC-AI-32 与 P5 整体不签收，见 [第二十三轮审计报告](AiFoundationTwentyThirdAuditReport.md)。
+
+- **第二十二轮审计整改（工作树）**：Q119 把 `_typography_shape` 的 `！？!?` 判定**翻转为默认保留**，断句装饰例外收窄为两条（左邻 CJK 汉字；字符为全角 `？` 且左邻为全角 `）`）；`!`/`！` 表达式符号邻接集合（`_EXPRESSION_NEIGHBORS`）补入开括号（`!(x)`）；判定改为**基于原字符**（不再先整体宽度折叠），保留字符输出时才 `_fold_width` 折叠——ASCII/全角区别不再被提前抹掉。提交侧 `_validate_item` 与审批侧 `decide_proposal`（含 `accept_edited` 终稿、旧候选）继续共用 `_changed_evidence_fields`，检查点在改题/写引用之前，拒绝零部分写入。测试：SQLite 白名单表 3 反例/3 正例与专用拒绝用例（validate/submit 拒且 `staged_count=0`、旧候选 accept 拒且零写入）、真库 `test_no_citation_regex_quantifier_rewrite_rejected_on_postgres` 六形态（提交/旧候选接受/编辑后接受/批量拒绝与零部分写入、白名单放行且 93155 保留）。全量 812 passed / 23 skipped / 281 subtests、前端 102 passed、Ruff/compileall/vue-tsc 通过（台账 §3.61）。
+
+- **第二十二轮独立审计（Q118 整改复核）**：专用真库全量 810 passed / 23 skipped / 275 subtests、前端 102 passed，Ruff/compileall/vue-tsc 通过；Q118 `(5)!`→`(5)` 指定路径通过。新增 Q119（P1）：正则 `(a)?`→`(a)`、前置否定 `!(x)`→`(x)` 被 `_is_typography_only` 误判为纯排版；真库复现无引用 `format_fix` 删除 `?` 后暂存和审批均成功，答案 A 与支持 `(a)?` 的旧正式来源仍在。AC-AI-32 与 P5 整体不签收，见 [第二十二轮审计报告](AiFoundationTwentySecondAuditReport.md)。
+
+- **第二十一轮审计整改（工作树）**：Q118 给排版白名单的 `！？!?` 补**表达式符号语境**（`ai_audit._expression_context`，邻居取最近非空白字符）——ASCII 字母/数字、任意数字（含非 ASCII 数字 `٥` 与上标/下标 `²`/`₂`）、非 CJK 字母（`α`）邻接即按符号保留；**仅 `!`** 在括号与比较/数学运算符（`) ] } = < > + - * / ^ %`，frozenset）邻接时保守保留（阶乘 `(5)!`、不等号 `(5)!=120`、句中括注后 `！`）；`?` 不套用该规则（括注后的 `（已修正）？` 仍是断句装饰，非对称设计）。提交侧 `_validate_item` 与审批侧 `decide_proposal`（含 `accept_edited` 终稿、旧候选）继续共用 `_changed_evidence_fields`，检查点在改题/写引用之前，拒绝零部分写入。测试：SQLite 白名单表 6 反例/3 正例与阶乘复现路径（`staged_count=0`、题干/答案/引用零写入）、真库 `test_no_citation_factorial_stem_rewrite_rejected_on_postgres` 三形态（提交/普通接受双拒零写入、白名单变换接受且 `citations_removed=0`）；Q117 真库夹具初始来源改用 chunk 93153 与题干对齐。全量 810 passed / 23 skipped / 275 subtests、前端 102 passed、Ruff/compileall/vue-tsc 通过（台账 §3.59）。
+
+- **第二十一轮独立审计（复核 `eece863`、`d337ad7`）**：专用真库全量 808 passed / 23 skipped / 266 subtests、前端 102 passed，Ruff/compileall/vue-tsc 通过。Q117 负号/上标指定路径通过，哈希归一化收窄方向合理；真库复现 Q118：无引用候选删除 `(5)!` 的阶乘符号后仍被接受，答案与旧正式来源不一致。AC-AI-32 与 P5 整体不签收，见 [第二十一轮审计报告](AiFoundationTwentyFirstAuditReport.md)。
 
 - **复核前自查加固（工作树，非审计要求）**：同类 NFKC 扫雷——`source_extract.normalize_for_hash` 收窄为与 Q117 同一条白名单（全角 ASCII 宽度折叠 U+FF01–U+FF5E + 空白折叠，不再广义 NFKC），`℃`/`²`/罗马数字等兼容折叠改按内容变化处理；Q117 白名单边界用例 13→19 例（U+2212 减号、U+2010/U+2011 连字符、NBSP 数值分隔、`×`/`*` 码位、U+FF0D/U+FF05 宽度折叠），哈希补 3 例兼容折叠反例与表意空格容差。全量 808 passed / 23 skipped / 266 subtests、前端 102 passed、Ruff/compileall/vue-tsc 通过（台账 §3.57）。
 

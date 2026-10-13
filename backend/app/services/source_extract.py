@@ -39,7 +39,6 @@ MAX_WARNINGS = 20
 
 _SENTENCE_BOUNDARY = re.compile(r"(?<=[。！？；!?;…])")
 _INLINE_SPACE_RUN = re.compile(r"[ \t\u3000\u00a0]+")
-_WHITESPACE_RUN = re.compile(r"\s+")
 
 #: PDF 文本里的软连字符/零宽字符，属于抽取噪声，统一清掉。
 _ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\ufeff\u00ad]")
@@ -86,30 +85,32 @@ def normalize_block_text(text: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
-#: 内容哈希的宽度折叠白名单 —— **仅**全角 ASCII 变体（U+FF01–U+FF5E）
-#: 折叠为对应 ASCII，与 `ai_audit._WIDTH_FOLD` 同一条安全清单。不做广义
-#: NFKC：上标/下标（`²`/`₂`）、罗马数字（`Ⅲ`）、单位连字（`℃`）等兼容
-#: 分解会把有语义的字符折成普通数字/字母（`2²` → `22`），属于内容变化
-#: 而不是排版（第二十轮审计 Q117 的同类问题，2026-10-04 收窄）。
-_WIDTH_FOLD = {cp: chr(cp - 0xFEE0) for cp in range(0xFF01, 0xFF5F)}
-
-
-def normalize_for_hash(text: str) -> str:
-    """计算内容哈希前的规范化：宽度折叠（仅全角 ASCII 变体，U+FF01–FF5E
-    折叠为对应 ASCII）+ 所有空白折叠成单个空格。
-
-    这样"同一段文字因为换行/缩进/全角变体不同"不会被当成内容变化，
-    文档更新时才能只重建真正变化的 chunk（§6.3）。
-    不做广义 NFKC：上标/下标、单位连字等兼容分解会把有语义的字符折成
-    普通数字/字母（`2²` 会变成 `22`），必须按内容变化处理。
-    """
-
-    folded = (text or "").translate(_WIDTH_FOLD)
-    return _WHITESPACE_RUN.sub(" ", folded).strip()
+#: 逐字哈希的算法身份（Q123，第二十六轮审计）。引用快照必须与它一起落库：
+#: 旧口径（宽度+空白折叠）的裸摘要在"新正文恰好等于旧正文的规范化结果"时
+#: 与新逐字哈希**同值**，只有算法身份能区分快照取自哪一版口径，字符串相等
+#: 本身不能证明"正文未变"。未来若再改口径，递增版本号让旧快照自然失效。
+LITERAL_HASH_ALGO = "literal-sha256-v1"
 
 
 def content_hash_of(text: str) -> str:
-    return hashlib.sha256(normalize_for_hash(text).encode("utf-8")).hexdigest()
+    """落库正文的**逐字** SHA-256（Q122，第二十五轮审计）。
+
+    只收一个字面量、算一个哈希，不做任何宽度折叠或空白折叠。这个哈希同时服务
+    三处，三处要的是同一个语义 —— "这段正文还是不是当初那段"：
+
+    - `store_chunks()` 的更新判定（正文变了就必须重写，哪怕只差全/半角）；
+    - 引用时效快照比对（`AiProposalCitation.chunk_content_hash` 与 chunk 行比对，
+      只有逐字一致才允许审批引用；快照须连同 `LITERAL_HASH_ALGO` 记录算法
+      身份，Q123）；
+    - 向量刷新（`ai_indexing` 按当前正文重算 `text_hash`，正文本体变了自然落旧）。
+
+    曾经这里折叠全角 ASCII 与空白，导致"正文不同但折叠后同形"的改写被当成
+    "内容未变"而留旧正文、引用时效也被误判为新鲜（Q122）。检索若需要宽度/空白
+    规范化，属于**另一件事**，必须独立实现并使用独立的哈希，不得复用本函数 ——
+    否则又会把"内容变化"折叠成"排版变化"。
+    """
+
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
 def _check_char_budget(chars: int, limit: int) -> None:

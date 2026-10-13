@@ -289,10 +289,15 @@ class AiProposalCitation(Base):
     )
     #: 提交时的版本快照值（P5 审批时还要核对该版本仍在运行快照内）。
     source_version_id = Column(Integer, nullable=False)
-    #: 提交时 chunk 的 content_hash 快照（Q105，迁移 042）：审批在 chunk
-    #: 行锁内比对，发现"版本没变但正文被重建原地改写"的变更。041 期间
-    #: 落库的旧行为 NULL，审批侧跳过正文比对（其余检查仍生效）。
+    #: 提交时正文的逐字哈希快照（Q105 迁移 042；Q123 起取自**实际正文**
+    #: 现场重算，不再复制 chunk 行的历史哈希）。审批在 chunk 行锁内用
+    #: 当前正文重算比对，发现"版本没变但正文被重建原地改写"的变更。
     chunk_content_hash = Column(String(64), nullable=True)
+    #: 快照的算法身份（Q123，迁移 044）：值为 `source_extract.LITERAL_HASH_ALGO`
+    #: 表示摘要取自实际正文的逐字 SHA-256；NULL 表示 044 之前落库、口径
+    #: 不可证明的历史快照 —— 审批一律拒绝（CITATION_HASH_LEGACY）并走
+    #: 驳回重提流程，绝不回填成当前正文哈希（那会把旧证据伪装成新证据）。
+    chunk_content_hash_algo = Column(String(32), nullable=True)
     ordinal = Column(Integer, nullable=False, default=0)
     #: Agent 给的原文摘录（供审核页对照，不是审计表 —— AC-AI-19 约束的是
     #: `mcp_audit_events`，暂存引用本来就要求保存原文定位与摘录）。

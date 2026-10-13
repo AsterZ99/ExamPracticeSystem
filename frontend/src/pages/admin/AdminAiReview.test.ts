@@ -364,7 +364,7 @@ describe('AdminAiReview 批次/运行列表乱序守卫（Q114）', () => {
   })
 })
 
-describe('AdminAiReview 详情弹窗：完整题目上下文与决策文案（Q121/Q122）', () => {
+describe('AdminAiReview 详情弹窗：完整题目上下文与决策文案（Q127/Q128）', () => {
   const proposal = {
     item_id: 6,
     run_id: 11,
@@ -499,7 +499,7 @@ describe('AdminAiReview 详情弹窗：完整题目上下文与决策文案（Q1
 })
 
 
-describe('AdminAiReview 原文定位可读化与预览高亮（Q123）', () => {
+describe('AdminAiReview 原文定位可读化与预览高亮（Q129）', () => {
   const proposal = {
     item_id: 6,
     run_id: 11,

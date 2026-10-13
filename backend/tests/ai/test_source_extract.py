@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import unittest
 
 from app.services.source_extract import (
@@ -225,15 +226,27 @@ class TextNormalizationTests(unittest.TestCase):
         self.assertEqual(normalize_block_text("a\u200cb\u200dc"), "abc")
         self.assertEqual(normalize_block_text("软\u00ad连字符"), "软连字符")
 
-    def test_hash_ignores_whitespace_and_fullwidth_forms(self) -> None:
-        self.assertEqual(content_hash_of("第一段\n\n第二段"), content_hash_of("第一段 第二段"))
-        self.assertEqual(content_hash_of("ＡＢＣ"), content_hash_of("ABC"))
-        self.assertEqual(content_hash_of("甲\u3000乙"), content_hash_of("甲 乙"))
+    def test_hash_is_literal_any_whitespace_or_width_change_counts(self) -> None:
+        """Q122（第二十五轮审计）：内容哈希是落库正文的**逐字**哈希。
+
+        宽度折叠与空白折叠已整体移除 —— 折叠会把"正文不同但折叠后同形"的
+        改写当成"内容未变"，导致重抽取留旧正文、引用时效被误判为新鲜。此后
+        任何字面量差异（含全/半角、空白）都必须产生不同哈希。
+        """
+
+        self.assertNotEqual(content_hash_of("第一段\n\n第二段"), content_hash_of("第一段 第二段"))
+        self.assertNotEqual(content_hash_of("ＡＢＣ"), content_hash_of("ABC"))
+        self.assertNotEqual(content_hash_of("甲\u3000乙"), content_hash_of("甲 乙"))
+        # 逐字性由 sha256 直接背书，防止有人把折叠"顺手"加回来。
+        self.assertEqual(
+            content_hash_of("ＡＢＣ"), hashlib.sha256("ＡＢＣ".encode("utf-8")).hexdigest()
+        )
+        self.assertEqual(content_hash_of(""), hashlib.sha256(b"").hexdigest())
 
     def test_hash_treats_compat_folds_as_content_changes(self) -> None:
-        """复核前加固（2026-10-04）：哈希归一化收窄为**宽度折叠白名单**，
-        不再做广义 NFKC —— 上标/下标、单位连字等兼容分解会改变语义，
-        必须按内容变化处理（重跑抽取重建与引用时效都依赖它）。"""
+        """复核前加固（2026-10-04）：上标/下标、单位连字等兼容分解会改变语义，
+        必须按内容变化处理（重跑抽取重建与引用时效都依赖它）。逐字哈希下
+        它们是更宽原则的特例，反例保留以防口径回退。"""
 
         self.assertNotEqual(content_hash_of("2²"), content_hash_of("22"))
         self.assertNotEqual(content_hash_of("H₂O"), content_hash_of("H2O"))

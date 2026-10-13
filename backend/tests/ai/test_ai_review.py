@@ -21,8 +21,9 @@ from app.models.question_citation import QuestionSourceCitation
 from app.models.source_chunk import SourceChunk
 from app.services import ai_audit, ai_review
 from app.services.ai_audit import ToolInputError, base_question_hash
+from app.services.source_extract import LITERAL_HASH_ALGO, content_hash_of
 
-from .fixtures import sqlite_session
+from .fixtures import legacy_folded_hash, sqlite_session
 from .test_ai_mcp_audit import BANK, TOKEN, seed_ready
 
 
@@ -30,6 +31,7 @@ def submit_format_fix(
     db, run_id: int, *, question_id: int = 1, key: str = "item-1",
     kind: str = "format_fix", risk_flags: list[str] | None = None,
     content_suffix: str = "（已修正）",
+    excerpt: str = "牛顿第二定律 F=ma。",
 ) -> dict:
     """构造并提交一个候选（默认 format_fix，带当前基线哈希与引用）。"""
 
@@ -41,7 +43,7 @@ def submit_format_fix(
             "idempotency_key": key,
             "summary": "测试候选",
             "risk_flags": risk_flags or [],
-            "citations": [{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}],
+            "citations": [{"chunk_id": 101, "excerpt": excerpt}],
             "candidate": {
                 "base_question_hash": base_question_hash(question),
                 "after": {"content": question.content + content_suffix},
@@ -361,9 +363,10 @@ class DecideTests(unittest.TestCase):
             self.assertEqual([c["chunk_id"] for c in view["citations"]], [102])
 
     def test_accept_without_citations_keeps_existing_citation_set(self) -> None:
-        """Q113：无引用的非事实候选（接受/编辑后接受）保留原正式引用 ——
+        """Q113/Q121：无引用的非事实候选（接受/编辑后接受）保留原正式引用 ——
         不能因空引用集合把题目已有全部来源清空（第十七轮审计复现：
-        removed=1、正式引用 1 → 0 行），覆盖结构/语言与编辑后接受。"""
+        removed=1、正式引用 1 → 0 行）。Q121 起无引用候选能动的只剩
+        tags（题干任何改写都是证据变更），覆盖结构/语言与编辑后接受。"""
 
         for kind, decision in (
             ("format_fix", "accept"),
@@ -384,8 +387,8 @@ class DecideTests(unittest.TestCase):
                     )
                     self.assertEqual(first.citations_copied, 1)
 
-                    # 第二步：无 citation 的非事实候选（只改标点排布 —— Q116
-                    # 起无引用候选能动的题干只剩纯排版，信息字符不变）。
+                    # 第二步：无 citation 的非事实候选（Q121 起无引用候选
+                    # 只能改 tags —— 题干任何改写都被判证据变更）。
                     question = db.get(Question, 1)
                     ai_audit.submit_proposals(
                         db, run_id=run_id, token_id=TOKEN,
@@ -393,10 +396,10 @@ class DecideTests(unittest.TestCase):
                         items=[{
                             "question_id": 1, "kind": kind,
                             "idempotency_key": "item-nocit",
-                            "summary": "仅格式修正",
+                            "summary": "仅标签整理",
                             "candidate": {
                                 "base_question_hash": base_question_hash(question),
-                                "after": {"content": question.content + "。"},
+                                "after": {"tags": ["力学", "复习"]},
                             },
                         }],
                     )
@@ -407,7 +410,7 @@ class DecideTests(unittest.TestCase):
                         .first()
                     )
                     edited = (
-                        {"content": question.content + "？"}
+                        {"tags": ["复习"]}
                         if decision == "accept_edited" else None
                     )
                     second = ai_review.decide_proposal(
@@ -415,6 +418,7 @@ class DecideTests(unittest.TestCase):
                         decision=decision, edited_after=edited,
                     )
                     self.assertTrue(second.ok)
+                    self.assertEqual(second.applied_fields, ["tags"])
                     self.assertEqual(second.citations_copied, 0)
                     self.assertEqual(second.citations_updated, 0)
                     self.assertEqual(second.citations_removed, 0, "不得删除旧来源")
@@ -423,6 +427,11 @@ class DecideTests(unittest.TestCase):
                     self.assertEqual(rows[0].chunk_id, 101)
                     view = ai_review.list_question_citations(db, question_id=1)
                     self.assertEqual([c["chunk_id"] for c in view["citations"]], [101])
+                    expected_tags = (
+                        ["复习"] if decision == "accept_edited"
+                        else ["力学", "复习"]
+                    )
+                    self.assertEqual(db.get(Question, 1).tags, expected_tags)
 
 
 class ConflictTests(unittest.TestCase):
@@ -623,14 +632,133 @@ class CitationValidityTests(unittest.TestCase):
             db.commit()
             self._assert_stale(db, item, db.get(Question, 1).content)
 
-    def test_citation_records_submit_time_chunk_hash(self) -> None:
-        """Q105（迁移 042）：提交时把 chunk 的 content_hash 记进暂存引用。"""
+    def test_citation_records_submit_time_literal_snapshot(self) -> None:
+        """Q105（迁移 042）/Q123：提交时从**实际正文**现场取逐字哈希并入
+        算法身份 —— 不复制 chunk 行的历史值（seed 夹具的 `content_hash`
+        是占位旧值 `c0`），弱快照进不了新候选。"""
 
         with sqlite_session() as db:
             self._prepare(db)
-            stored_hash = db.get(SourceChunk, 101).content_hash
+            content = db.get(SourceChunk, 101).content
             citation = db.query(AiProposalCitation).one()
-            self.assertEqual(citation.chunk_content_hash, stored_hash)
+            self.assertEqual(citation.chunk_content_hash, content_hash_of(content))
+            self.assertEqual(citation.chunk_content_hash_algo, LITERAL_HASH_ALGO)
+
+    def _make_legacy_collision(self, db, item) -> str:
+        """把候选快照改成 042 旧行形状：真实旧算法摘要 + 算法身份缺失，
+        并确认它与当前正文的逐字哈希**同值**（Q123 的跨口径碰撞结构）。"""
+
+        citation = (
+            db.query(AiProposalCitation).filter_by(item_id=int(item.id)).one()
+        )
+        chunk = db.get(SourceChunk, 101)
+        # 旧正文（全角 Ｆ＝ｍａ）与当前正文（半角 F=ma）只差宽度：旧口径
+        # 折叠后恰好等于当前正文，于是旧裸摘要 == 新逐字摘要。
+        legacy_digest = legacy_folded_hash("牛顿第二定律 Ｆ＝ｍａ。")
+        self.assertEqual(
+            legacy_digest,
+            content_hash_of(chunk.content),
+            "夹具必须命中跨口径同值：旧规范化摘要 == 新正文逐字摘要",
+        )
+        citation.chunk_content_hash = legacy_digest
+        citation.chunk_content_hash_algo = None
+        db.commit()
+        return legacy_digest
+
+    def _assert_refused_code(self, db, item, code: str) -> None:
+        """接受被拒：指定错误码、保持 pending、零正式引用、题干不变。"""
+
+        content_before = db.get(Question, 1).content
+        with self.assertRaises(ToolInputError) as ctx:
+            ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7, decision="accept"
+            )
+        self.assertEqual(ctx.exception.code, code)
+        db.expire(item)
+        self.assertEqual(item.status, "pending", "拒绝不落终态")
+        self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+        self.assertEqual(db.get(Question, 1).content, content_before)
+
+    def test_legacy_folded_snapshot_refused_even_on_cross_algo_collision(self) -> None:
+        """Q123（第二十六轮审计）：旧口径裸摘要与新逐字摘要**同值**时，
+        仅凭字符串相等会误接受；算法身份缺失必须显式拒绝
+        （CITATION_HASH_LEGACY）、保持 pending、零正式引用、题干不变。"""
+
+        with sqlite_session() as db:
+            _, item = self._prepare(db)
+            self._make_legacy_collision(db, item)
+            self._assert_refused_code(db, item, "CITATION_HASH_LEGACY")
+
+    def test_legacy_folded_snapshot_refused_on_edited_and_batch(self) -> None:
+        """Q123：编辑后接受同样拒绝；批量逐项失败（SAVEPOINT 回滚本项、
+        accepted_count=0）—— 三条决策路径都不能用旧口径快照放行。"""
+
+        with sqlite_session() as db:
+            run_id, item = self._prepare(db)
+            self._make_legacy_collision(db, item)
+            content_before = db.get(Question, 1).content
+
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(item.id), admin_user_id=7,
+                    decision="accept_edited",
+                    edited_after={"content": content_before + "（编辑）"},
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_HASH_LEGACY")
+
+            batch = ai_review.batch_decide(
+                db, run_id=run_id, item_ids=[int(item.id)],
+                admin_user_id=7, decision="accept",
+            )
+            self.assertEqual(batch["accepted_count"], 0)
+            self.assertEqual(batch["results"][0]["code"], "CITATION_HASH_LEGACY")
+            db.expire(item)
+            self.assertEqual(item.status, "pending")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+            self.assertEqual(db.get(Question, 1).content, content_before)
+
+    def test_fresh_submit_takes_literal_snapshot_from_legacy_chunk(self) -> None:
+        """Q123：chunk 行还留着旧口径哈希（未刷新的旧行）时，新提交不继承
+        弱快照 —— 快照从实际正文取逐字哈希并带算法身份；正文未变，
+        新口径引用正常接受。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            chunk = db.get(SourceChunk, 101)
+            # 未刷新的旧行：正文未变，行上哈希仍是旧折叠口径产物。正文含
+            # 全角 Ｆ＝ｍａ，旧口径折叠后是半角 F=ma —— 旧摘要与新正文的
+            # 逐字摘要因此**不同**（若相同就证明不了"没有继承行上的值"）。
+            chunk.content = "牛顿第二定律 Ｆ＝ｍａ。"
+            chunk.content_hash = legacy_folded_hash(chunk.content)
+            db.commit()
+            self.assertNotEqual(
+                chunk.content_hash, content_hash_of(chunk.content),
+                "夹具前提：旧口径摘要必须与逐字摘要不同",
+            )
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            item = make_proposal(
+                db, run_id, key="item-q123-fresh",
+                excerpt="牛顿第二定律 Ｆ＝ｍａ。",
+            )
+
+            citation = db.query(AiProposalCitation).one()
+            self.assertEqual(
+                citation.chunk_content_hash, content_hash_of(chunk.content),
+                "快照必须取自实际正文的逐字哈希",
+            )
+            self.assertNotEqual(
+                citation.chunk_content_hash, chunk.content_hash,
+                "不得继承 chunk 行上的旧口径哈希",
+            )
+            self.assertEqual(citation.chunk_content_hash_algo, LITERAL_HASH_ALGO)
+
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7, decision="accept"
+            )
+            self.assertTrue(outcome.ok)
+            self.assertEqual(outcome.citations_copied, 1)
 
     def test_accept_refuses_when_chunk_content_rewritten(self) -> None:
         """Q105：版本归属没变但正文被重建原地改写（哈希变化）→ 拒绝。"""
@@ -977,8 +1105,9 @@ class EvidenceRequirementTests(unittest.TestCase):
 
     def test_submit_rejects_evidence_change_without_citations(self) -> None:
         """提交侧：answer/explanation/options 任一实际变更都需要引用；
-        值相等视为未变。Q116 起题干也是潜在事实字段 —— 无引用候选只能做
-        纯排版变换，改字/改数字/改考点一律被拒。"""
+        值相等视为未变。Q116 起题干也是潜在事实字段；Q121 起题干**任何**
+        改写（含宽度折叠/空白/句读装饰）都是证据变更 —— 无引用候选能改
+        的只剩 tags。"""
 
         with sqlite_session() as db:
             run_id = self._run(db)
@@ -994,6 +1123,11 @@ class EvidenceRequirementTests(unittest.TestCase):
                 {"content": question.content.replace("牛顿", "爱因斯坦")},
                 # Q116：标点搬运改变数值 —— 数字串切分不同。
                 {"content": "波长约为 0.5 米。"},
+                # Q121：题干任何改写都是证据变更 —— 句末句读的追加/删除、
+                # 宽度折叠（`1`→`１`）都不再有无引用的排版豁免。
+                {"content": question.content + "。"},
+                {"content": question.content.replace("？", "")},
+                {"content": question.content.replace("1", "１")},
             ):
                 with self.subTest(rejected=after):
                     if "content" in after and "0.5" in after["content"]:
@@ -1041,16 +1175,12 @@ class EvidenceRequirementTests(unittest.TestCase):
                 rewritten["results"][0]["errors"][0]["code"],
                 "CITATION_REQUIRED_FOR_EVIDENCE",
             )
-            # 放行：值未变的 answer；tags（纯展示字段）；题干纯排版变换
-            # （标点替换/追加、宽度折叠）。注意：给题干加首尾空白会引入
-            # WHITESPACE_EDGE 规则违规，不属于"纯排版"放行样本。
+            # 放行：值未变的 answer；tags（纯展示字段）。Q121 起排版豁免
+            # 整体移除 —— 题干任何改写（含宽度折叠/空白/句读装饰）都要求
+            # citation，无引用候选能改的只剩 tags。
             for allowed_after in (
                 {"answer": "A"},
                 {"tags": ["力学"]},
-                {"content": question.content + "。"},
-                {"content": question.content.replace("？", "?")},
-                # 宽度折叠：ASCII → 全角（NFKC 归一后信息字符与数字串一致）。
-                {"content": question.content.replace("1", "１")},
             ):
                 with self.subTest(allowed=allowed_after):
                     result = ai_audit.validate_candidate(
@@ -1076,21 +1206,23 @@ class EvidenceRequirementTests(unittest.TestCase):
     ) -> None:
         """审批侧：无引用候选 accept_edited 改答案按最终载荷拒绝（题目与
         引用零部分写入、候选仍 pending）；提交侧防线之前落库的旧候选在
-        普通 accept 路径同样被拦。Q116 起题干事实改写走同一判定。"""
+        普通 accept 路径同样被拦。Q116 起题干事实改写走同一判定，Q121
+        起题干**任何**改写（含排版）都按证据变更处理。"""
 
         with sqlite_session() as db:
             run_id = self._run(db)
             question = db.get(Question, 1)
             original_content = question.content
-            # 无引用的纯排版候选（合法暂存，Q116 起无引用只能改到这个程度）。
+            # 无引用的 tags 候选（合法暂存，Q121 起无引用只能改到这个
+            # 程度 —— 题干任何改写都要求 citation）。
             ai_audit.submit_proposals(
                 db, run_id=run_id, token_id=TOKEN, idempotency_key="batch-nocit",
                 items=[{
                     "question_id": 1, "kind": "format_fix",
-                    "idempotency_key": "item-nocit", "summary": "无引用格式候选",
+                    "idempotency_key": "item-nocit", "summary": "无引用标签候选",
                     "candidate": {
                         "base_question_hash": base_question_hash(question),
-                        "after": {"content": original_content + "。"},
+                        "after": {"tags": ["力学"]},
                     },
                 }],
             )
@@ -1128,14 +1260,15 @@ class EvidenceRequirementTests(unittest.TestCase):
             db.expire(item)
             self.assertEqual(item.status, "pending")
             self.assertEqual(db.get(Question, 1).content, original_content)
-            # 原载荷（纯排版）接受仍可 —— Q113 的无引用语义保留。
+            # 原载荷（tags）接受仍可 —— Q113 的无引用语义保留。
             accepted = ai_review.decide_proposal(
                 db, item_id=int(item.id), admin_user_id=7, decision="accept"
             )
             self.assertTrue(accepted.ok)
-            self.assertEqual(accepted.applied_fields, ["content"])
+            self.assertEqual(accepted.applied_fields, ["tags"])
             self.assertEqual(accepted.citations_copied, 0)
-            self.assertEqual(db.get(Question, 1).content, original_content + "。")
+            self.assertEqual(db.get(Question, 1).tags, ["力学"])
+            self.assertEqual(db.get(Question, 1).content, original_content)
 
             # 旧候选（直接插入、无引用、载荷改答案）：普通 accept 同样拦。
             legacy = self._insert_legacy_item(
@@ -1175,55 +1308,127 @@ class EvidenceRequirementTests(unittest.TestCase):
                     self.assertEqual(legacy_stem.status, "pending")
                     self.assertEqual(db.get(Question, 1).content, current)
 
-    def test_typography_whitelist_keeps_semantic_characters(self) -> None:
-        """Q117：无引用可接受的"纯排版"是**安全变换白名单**（宽度折叠 +
-        空白/句读装饰的上下文忽略）。负号、上标/下标、数学式（阶乘）与
-        单位连字保留语义 —— 删除/折叠这些字符的题干改写必须携带引用
-        （第二十轮审计复现：`-5°C`→`5°C`、`2²=4`→`22=4` 曾被误判为
-        纯排版）。"""
+    def test_literal_stem_rewrites_require_citations_zero_write(self) -> None:
+        """第二十四轮审计 Q121（SQLite 车道）：引号内被考察的字面量不是
+        排版 —— 删句号、删问号、删空白、宽度折叠（`Ａ`→`A`）都改变题目
+        要问的对象。白名单整体移除后四类无引用改写全线被拒；拒绝发生在
+        改题之前（题干、答案、候选终态与正式引用零部分写入），带引用的
+        同一改写仍可提交（正例）。"""
 
-        cases = (
-            # 负样本：语义字符被删除/折叠 —— 必须拒绝。
-            ("气温为 -5°C，是否低于零度？", "气温为 5°C，是否低于零度？", False),
-            ("判断：2² = 4 是否正确？", "判断：22 = 4 是否正确？", False),
-            ("水的化学式是 H₂O。", "水的化学式是 H2O。", False),
-            ("波长约为 0.5 米。", "波长约为 05 米。", False),
-            ("样本共 1,000 个。", "样本共 1000 个。", False),
-            ("样本共 1 000 个。", "样本共 1000 个。", False),
-            ("求 n! 的值。", "求 n 的值。", False),
-            # 单位连字（℃）不做兼容分解：变化同样要求引用（保守）。
-            ("温度 20℃。", "温度 20°C。", False),
-            # 复核前加固（2026-10-04）：码位不同的减号（U+2212）、连字符
-            # （U+2010/U+2011）、乘号（U+00D7）一律不予等价（保守方向），
-            # NBSP 与空格一样按数值分隔符保留。
-            ("气温为 −5°C。", "气温为 -5°C。", False),
-            ("间隔 a‐b‑c。", "间隔 a-b-c。", False),
-            ("样本 1\u00a0000 个。", "样本 1000 个。", False),
-            ("压强 2×3 帕。", "压强 2*3 帕。", False),
-            # 正样本：白名单内的排版变换 —— 放行。
-            ("气温为 -5°C，是否低于零度？", "气温为 -5°C，是否低于零度?", True),
-            ("温度 20 ℃", "温度 20℃", True),
-            ("第 1 题：牛顿第二定律。", "第1题:牛顿第二定律", True),
-            ("第 1 题。", "第 １ 题", True),
-            ("-5°C 与 5°C 不同。", "-5°C与5°C不同", True),
-            # 全角 ASCII 变体仍按宽度折叠放行（U+FF0D / U+FF05）。
-            ("气温为 －5°C。", "气温为 -5°C。", True),
-            ("占比 50％", "占比 50%", True),
+        rewritten_sentence = "字符串“好”共有两个字符。"
+        literals = (
+            ("字符串“好。”共有两个字符。", rewritten_sentence),
+            ("字符串“好？”共有两个字符。", rewritten_sentence),
+            ("字符串“a b”共有三个字符。", "字符串“ab”共有三个字符。"),
+            ("字符串“Ａ”是单个字符。", "字符串“A”是单个字符。"),
         )
-        for before, after, expected in cases:
-            with self.subTest(before=before, after=after):
-                self.assertEqual(
-                    ai_audit._is_typography_only(before, after),
-                    expected,
-                    "纯排版判定与白名单预期不一致",
-                )
+        with sqlite_session() as db:
+            run_id = self._run(db, questions=2)
+            question = db.get(Question, 1)
+            for before, after in literals:
+                with self.subTest(before=before, after=after):
+                    question.content = before
+                    db.commit()
+                    question = db.get(Question, 1)
+                    base = {"base_question_hash": base_question_hash(question)}
+                    result = ai_audit.validate_candidate(
+                        db, run_id=run_id, token_id=TOKEN, question_id=1,
+                        kind="format_fix",
+                        candidate={**base, "after": {"content": after}},
+                        citations=[],
+                    )
+                    self.assertFalse(result["can_submit"])
+                    self.assertIn(
+                        "CITATION_REQUIRED_FOR_EVIDENCE",
+                        {e["code"] for e in result["errors"]},
+                    )
+            # 句号路径：提交侧整项拒绝、不落暂存区。
+            question = db.get(Question, 1)
+            question.content = "字符串“好。”共有两个字符。"
+            db.commit()
+            question = db.get(Question, 1)
+            base = {"base_question_hash": base_question_hash(question)}
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="q121-bad",
+                items=[{
+                    "idempotency_key": "q121-bad-item", "question_id": 1,
+                    "kind": "format_fix", "citations": [],
+                    "candidate": {
+                        **base, "after": {"content": rewritten_sentence},
+                    },
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"],
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+            )
+            # 审批侧：旧候选普通 accept 与 accept_edited（最终载荷）都被拦。
+            legacy = self._insert_legacy_item(
+                db, run_id, question_id=1, key="legacy-q121",
+                after={"content": rewritten_sentence},
+            )
+            for decision, edited in (
+                ("accept", None),
+                ("accept_edited", {"content": rewritten_sentence}),
+            ):
+                with self.subTest(decision=decision):
+                    with self.assertRaises(ToolInputError) as ctx:
+                        ai_review.decide_proposal(
+                            db, item_id=int(legacy.id), admin_user_id=7,
+                            decision=decision, edited_after=edited,
+                        )
+                    self.assertEqual(
+                        ctx.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE"
+                    )
+                    db.expire(legacy)
+                    self.assertEqual(legacy.status, "pending", "拒绝不落终态")
+            # 批量接受：非法项按 SAVEPOINT 隔离，合法项照常落定。
+            legal = make_proposal(db, run_id, key="q121-ok", question_id=2)
+            decided = ai_review.batch_decide(
+                db, run_id=run_id,
+                item_ids=[int(legal.id), int(legacy.id)],
+                admin_user_id=7, decision="accept",
+            )
+            self.assertEqual(decided["accepted_count"], 1)
+            self.assertEqual(decided["failed_count"], 1)
+            by_id = {r["item_id"]: r for r in decided["results"]}
+            self.assertEqual(
+                by_id[int(legacy.id)]["code"], "CITATION_REQUIRED_FOR_EVIDENCE"
+            )
+            db.expire(legacy)
+            self.assertEqual(legacy.status, "pending")
+            self.assertEqual(
+                db.get(Question, 1).content, "字符串“好。”共有两个字符。",
+                "题干零写入",
+            )
+            self.assertEqual(db.get(Question, 1).answer, "A", "答案零写入")
+            self.assertEqual(
+                db.query(QuestionSourceCitation)
+                .filter_by(question_id=1).count(),
+                0,
+            )
+            self.assertIn("（已修正）", db.get(Question, 2).content)
+            # 正例：携带引用的同一改写可以提交（证据随候选携带）。
+            question = db.get(Question, 1)
+            base = {"base_question_hash": base_question_hash(question)}
+            with_citation = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="factual_fix",
+                candidate={
+                    **base, "after": {"content": rewritten_sentence},
+                },
+                citations=[{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}],
+            )
+            self.assertEqual(with_citation["errors"], [])
+            self.assertTrue(with_citation["can_submit"])
 
     def test_minus_sign_stem_rewrite_without_citations_rejected(self) -> None:
         """第二十轮审计 Q117 复现（SQLite 车道）：题干为"气温为 -5°C，
         是否低于零度？"时，无引用候选把负号删掉改成 "气温为 5°C..."
         在提交侧与审批侧都被拒；拒绝发生在改题之前 —— 题干、答案、
-        候选终态与正式引用零部分写入。无引用能做的只剩白名单内的排版
-        变换（`？`→`?`）。"""
+        候选终态与正式引用零部分写入。Q121 起排版豁免整体移除 ——
+        无引用候选能改的只剩 tags。"""
 
         with sqlite_session() as db:
             run_id = self._run(db)
@@ -1277,18 +1482,294 @@ class EvidenceRequirementTests(unittest.TestCase):
             )
             self.assertEqual(db.get(Question, 1).answer, "A", "答案零写入")
             self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
-            # 白名单内的排版变换（仅 `？`→`?`）无引用仍可提交。
+            # Q121：排版豁免整体移除 —— 删除句末全角 `？` 的无引用改写
+            # 同样被拒，旧"排版放行面"不复存在。
             layout = ai_audit.validate_candidate(
                 db, run_id=run_id, token_id=TOKEN, question_id=1,
                 kind="format_fix",
                 candidate={
                     **base,
-                    "after": {"content": "气温为 -5°C，是否低于零度?"},
+                    "after": {"content": "气温为 -5°C，是否低于零度"},
                 },
                 citations=[],
             )
-            self.assertEqual(layout["errors"], [])
-            self.assertTrue(layout["can_submit"])
+            self.assertFalse(layout["can_submit"])
+            self.assertIn(
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+                {e["code"] for e in layout["errors"]},
+            )
+
+    def test_factorial_stem_rewrite_without_citations_rejected(self) -> None:
+        """第二十一轮审计 Q118 复现（SQLite 车道）：题干"求 (5)! 的值。"
+        时，无引用候选把阶乘符号删掉改成 "求 (5) 的值。" 在提交侧与审批
+        侧都被拒；拒绝发生在改题之前 —— 题干、答案、候选终态与正式引用
+        零部分写入。Q121 起排版豁免整体移除 —— 无引用候选能改的只剩
+        tags。"""
+
+        with sqlite_session() as db:
+            run_id = self._run(db)
+            question = db.get(Question, 1)
+            question.content = "求 (5)! 的值。"
+            db.commit()
+            question = db.get(Question, 1)
+            base = {"base_question_hash": base_question_hash(question)}
+            rewritten = "求 (5) 的值。"
+            # 提交侧：validate 与 submit 同源拒绝。
+            result = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix",
+                candidate={**base, "after": {"content": rewritten}},
+                citations=[],
+            )
+            self.assertFalse(result["can_submit"])
+            self.assertIn(
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+                {e["code"] for e in result["errors"]},
+            )
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="q118-bad",
+                items=[{
+                    "idempotency_key": "q118-bad-item", "question_id": 1,
+                    "kind": "format_fix", "citations": [],
+                    "candidate": {**base, "after": {"content": rewritten}},
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"],
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+            )
+            # 审批侧：提交侧防线之前落库的旧候选（普通 accept）同样被拦。
+            legacy = self._insert_legacy_item(
+                db, run_id, question_id=1, key="legacy-q118",
+                after={"content": rewritten},
+            )
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(legacy.id), admin_user_id=7,
+                    decision="accept",
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE")
+            db.expire(legacy)
+            self.assertEqual(legacy.status, "pending", "拒绝不落终态")
+            self.assertEqual(
+                db.get(Question, 1).content, "求 (5)! 的值。", "题干零写入",
+            )
+            self.assertEqual(db.get(Question, 1).answer, "A", "答案零写入")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+            # Q121：排版豁免整体移除 —— 删空白/句号的折叠同样被拒，
+            # 旧"排版放行面"不复存在。
+            layout = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix",
+                candidate={
+                    **base,
+                    "after": {"content": "求(5)!的值"},
+                },
+                citations=[],
+            )
+            self.assertFalse(layout["can_submit"])
+            self.assertIn(
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+                {e["code"] for e in layout["errors"]},
+            )
+
+    def test_regex_quantifier_and_negation_stem_rewrites_rejected(self) -> None:
+        """第二十二轮审计 Q119 复现（SQLite 车道）：`(a)?` 的正则量词与
+        `!(x)` 的前置否定都承载表达式语义，无引用候选删除 `?`/`!` 在提交侧
+        与审批侧都被拒 —— 拒绝发生在改题之前（题干、答案、候选终态与正式
+        引用零部分写入）。Q121 起排版豁免整体移除 —— 表达式碎片周身的
+        空白/句读折叠同样要求引用。"""
+
+        with sqlite_session() as db:
+            run_id = self._run(db, questions=2)
+            # a) 正则量词 `(a)?`：删除 `?` 把可选分组变成必选 —— 必须拒绝。
+            question = db.get(Question, 1)
+            question.content = "正则表达式 (a)? 可以匹配空串吗？"
+            db.commit()
+            question = db.get(Question, 1)
+            base = {"base_question_hash": base_question_hash(question)}
+            rewritten = "正则表达式 (a) 可以匹配空串吗？"
+            result = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix",
+                candidate={**base, "after": {"content": rewritten}},
+                citations=[],
+            )
+            self.assertFalse(result["can_submit"])
+            self.assertIn(
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+                {e["code"] for e in result["errors"]},
+            )
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="q119-bad",
+                items=[{
+                    "idempotency_key": "q119-bad-item", "question_id": 1,
+                    "kind": "format_fix", "citations": [],
+                    "candidate": {**base, "after": {"content": rewritten}},
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"],
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+            )
+            # 审批侧：提交侧防线之前落库的旧候选（普通 accept）同样被拦。
+            legacy = self._insert_legacy_item(
+                db, run_id, question_id=1, key="legacy-q119",
+                after={"content": rewritten},
+            )
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(legacy.id), admin_user_id=7,
+                    decision="accept",
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE")
+            db.expire(legacy)
+            self.assertEqual(legacy.status, "pending", "拒绝不落终态")
+            self.assertEqual(
+                db.get(Question, 1).content, "正则表达式 (a)? 可以匹配空串吗？",
+                "题干零写入",
+            )
+            self.assertEqual(db.get(Question, 1).answer, "A", "答案零写入")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+            # b) 前置否定 `!(x)`：删除 `!` 改变逻辑含义 —— 同样被拒。
+            question2 = db.get(Question, 2)
+            question2.content = "判断 !(x) 是否为真。"
+            db.commit()
+            question2 = db.get(Question, 2)
+            base2 = {"base_question_hash": base_question_hash(question2)}
+            result2 = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=2,
+                kind="format_fix",
+                candidate={
+                    **base2, "after": {"content": "判断 (x) 是否为真。"},
+                },
+                citations=[],
+            )
+            self.assertFalse(result2["can_submit"])
+            self.assertIn(
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+                {e["code"] for e in result2["errors"]},
+            )
+            # c) 表达式碎片周身/全角句末括注的排版折叠：Q121 起白名单整体
+            #    移除，删空白与删除句末 `？` 的无引用改写同样被拒。
+            layout = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix",
+                candidate={
+                    **base,
+                    "after": {"content": "正则表达式(a)?可以匹配空串吗"},
+                },
+                citations=[],
+            )
+            self.assertFalse(layout["can_submit"])
+            question2 = db.get(Question, 2)
+            question2.content = "判断 !(x) 是否为真（已核验）？"
+            db.commit()
+            question2 = db.get(Question, 2)
+            base2 = {"base_question_hash": base_question_hash(question2)}
+            layout2 = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=2,
+                kind="format_fix",
+                candidate={
+                    **base2,
+                    "after": {"content": "判断!(x)是否为真（已核验）"},
+                },
+                citations=[],
+            )
+            self.assertFalse(layout2["can_submit"])
+            for result in (layout, layout2):
+                self.assertIn(
+                    "CITATION_REQUIRED_FOR_EVIDENCE",
+                    {e["code"] for e in result["errors"]},
+                )
+
+    def test_cjk_char_regex_quantifier_stem_rewrite_rejected(self) -> None:
+        """第二十三轮审计 Q120 复现（SQLite 车道）：汉字在正则里也是普通
+        字符（`re.fullmatch('汉?','')` 命中而 `'汉'` 不命中），CJK 左邻
+        不再是 ASCII `?`/`!` 的断句依据 —— 无引用候选删除 `汉?` 的量词
+        改成 `汉` 在提交、批量、旧候选 accept 与 accept_edited 四态都被
+        拒；拒绝发生在改题之前（题干、答案、候选终态与正式引用零部分
+        写入）。Q121 起排版豁免整体移除 —— 全角 `？` 删除的无引用改写
+        同样被拒。"""
+
+        with sqlite_session() as db:
+            run_id = self._run(db)
+            question = db.get(Question, 1)
+            question.content = "正则表达式 汉? 可以匹配空串吗？"
+            db.commit()
+            question = db.get(Question, 1)
+            base = {"base_question_hash": base_question_hash(question)}
+            rewritten = "正则表达式 汉 可以匹配空串吗？"
+            # 提交侧：validate 与 submit（批量）同源拒绝。
+            result = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix",
+                candidate={**base, "after": {"content": rewritten}},
+                citations=[],
+            )
+            self.assertFalse(result["can_submit"])
+            self.assertIn(
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+                {e["code"] for e in result["errors"]},
+            )
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="q120-bad",
+                items=[{
+                    "idempotency_key": "q120-bad-item", "question_id": 1,
+                    "kind": "format_fix", "citations": [],
+                    "candidate": {**base, "after": {"content": rewritten}},
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"],
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+            )
+            # 审批侧：提交侧防线之前落库的旧候选，普通 accept 与
+            # accept_edited 都被拦，候选不落终态。
+            legacy = self._insert_legacy_item(
+                db, run_id, question_id=1, key="legacy-q120",
+                after={"content": rewritten},
+            )
+            for decision, edited in (
+                ("accept", None),
+                ("accept_edited", {"content": rewritten}),
+            ):
+                with self.subTest(decision=decision):
+                    with self.assertRaises(ToolInputError) as ctx:
+                        ai_review.decide_proposal(
+                            db, item_id=int(legacy.id), admin_user_id=7,
+                            decision=decision, edited_after=edited,
+                        )
+                    self.assertEqual(
+                        ctx.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE"
+                    )
+                    db.expire(legacy)
+                    self.assertEqual(legacy.status, "pending", "拒绝不落终态")
+            self.assertEqual(
+                db.get(Question, 1).content, "正则表达式 汉? 可以匹配空串吗？",
+                "题干零写入",
+            )
+            self.assertEqual(db.get(Question, 1).answer, "A", "答案零写入")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+            # Q121：排版豁免整体移除 —— 真实中文句末的全角 `？` 删除
+            # 同样被拒（旧"正例"翻转）。
+            layout = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="format_fix",
+                candidate={
+                    **base,
+                    "after": {"content": "正则表达式 汉? 可以匹配空串吗"},
+                },
+                citations=[],
+            )
+            self.assertFalse(layout["can_submit"])
+            self.assertIn(
+                "CITATION_REQUIRED_FOR_EVIDENCE",
+                {e["code"] for e in layout["errors"]},
+            )
 
     def test_accept_with_citations_allows_evidence_change_and_replaces_set(
         self,
@@ -1388,7 +1869,7 @@ if __name__ == "__main__":
 
 
 class ChunkPreviewWindowTests(unittest.TestCase):
-    """Q123：原文预览必须以摘录为中心，不能把摘录截在头部 200 字之外。"""
+    """Q129：原文预览必须以摘录为中心，不能把摘录截在头部 200 字之外。"""
 
     def test_excerpt_beyond_head_is_included(self) -> None:
         content = "前" * 300 + "关键摘录句。" + "后" * 300

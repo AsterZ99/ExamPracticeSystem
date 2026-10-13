@@ -191,7 +191,7 @@ tags: 地理</pre>
       <el-table-column label="题型" width="100">
         <template #default="{ row }">{{ typeLabel(row.type) }}</template>
       </el-table-column>
-      <!-- Q124：列表原先既无答案列也无解析列，不点「编辑」看不到解析。 -->
+      <!-- Q130：列表原先既无答案列也无解析列，不点「编辑」看不到解析。 -->
       <el-table-column label="答案" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-for="line in answerLines(row)" :key="line" class="answer-line">{{ line }}</span>
@@ -406,7 +406,7 @@ const dialogVisible = ref(false)
 const editingId = ref<number | null>(null)
 const saving = ref(false)
 
-// Q124：只读查看（列表看不到解析时容易误判成"没有解析"）。
+// Q130：只读查看（列表看不到解析时容易误判成"没有解析"）。
 const viewVisible = ref(false)
 const viewRow = ref<Question | null>(null)
 

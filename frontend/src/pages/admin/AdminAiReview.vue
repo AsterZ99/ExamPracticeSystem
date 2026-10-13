@@ -547,7 +547,7 @@ const questionView = computed(() => {
 })
 
 /**
- * 定位可读化（Q123）：locator 的 `block`/`row`/`column` 是 0 基，`page`/`table` 是 1 基
+ * 定位可读化（Q129）：locator 的 `block`/`row`/`column` 是 0 基，`page`/`table` 是 1 基
  * （见 `backend/app/services/source_extract.py`），显示时统一换算成人类口径。
  */
 function locatorText(locator: unknown): string {

@@ -331,9 +331,16 @@ def store_chunks(
 ) -> tuple[int, int]:
     """把分块结果写入该版本，返回 (写入/更新条数, 删除条数)。
 
-    **内容哈希相同的 chunk 保留原行**（因而保留 chunk ID）：
-    §6.3 要求"只对文本哈希变化的 chunk 重新生成向量"，而 P4 之后的引用是挂在
-    chunk ID 上的，所以重跑抽取必须尽量少动行。
+    **更新判定以落库正文的逐字比较为准**（Q122，第二十五轮审计）：正文哪怕
+    只差一个全/半角也必须重写，否则"重抽取同版本"会留下旧正文、引用时效
+    快照也会被误判为新鲜。`content_hash` 一律取 `chunk.content_hash`（逐字
+    SHA-256），正文不变时**不写任何列**——含哈希口径升级的行也不回填：
+    回填会把"旧候选提交时的快照"改写成当前证据，破坏"正文没变 ⟺ 哈希相等"
+    的不变量（旧候选要引用新正文，走驳回重提流程）。
+
+    **正文相同的 chunk 保留原行**（因而保留 chunk ID）：§6.3 要求"只对文本
+    哈希变化的 chunk 重新生成向量"，而 P4 之后的引用是挂在 chunk ID 上的，
+    所以重跑抽取必须尽量少动行。
     """
 
     existing = {
@@ -361,7 +368,9 @@ def store_chunks(
             )
             changed += 1
             continue
-        if row.content_hash != chunk.content_hash:
+        if row.content != chunk.content:
+            # 逐字正文变了：正文、哈希、定位、字数一起换新；ID 保持不动
+            # （引用挂在 ID 上，正文变化由引用时效比对去拦截）。
             row.content = chunk.content
             row.content_hash = chunk.content_hash
             row.locator = chunk.locator

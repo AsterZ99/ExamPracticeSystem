@@ -37,7 +37,7 @@ from app.core.time import now_utc
 from app.models.ai_job import AiJob
 from app.models.embedding import EMBEDDING_DIMENSION, EmbeddingProfile
 from app.models.source_chunk import SourceChunk
-from app.models.source_document import SourceDocument
+from app.models.source_document import SourceDocument, SourceDocumentVersion
 from app.services import ai_indexing
 from app.services import source_documents as sources
 from app.services.ai_jobs import (
@@ -48,9 +48,10 @@ from app.services.ai_jobs import (
     execute_claimed,
 )
 from app.services.source_documents import process_extract
+from app.services.source_extract import ExtractedBlock, chunk_blocks, content_hash_of
 from app.services.upload_limits import UploadValidationError
 
-from .fixtures import build_pdf
+from .fixtures import build_pdf, legacy_folded_hash
 from .guard import AI_TEST_DATABASE_URL_ENV, require_ai_test_target
 from .storage import temporary_storage_root
 
@@ -683,6 +684,166 @@ class ExtractLeaseLiveTests(_LiveBase):
             ).scalar_one()
         self.assertEqual(int(vectors), 0, "被接管的批次不得写入任何向量")
         self.assertGreater(int(chunk_count), 0)
+
+
+@unittest.skipUnless(os.getenv(AI_TEST_DATABASE_URL_ENV), SKIP_REASON)
+class ChunkRefreshLiteralHashLiveTests(_LiveBase):
+    """Q122（第二十五轮审计）：重抽取的正文刷新以**逐字比较**为准。
+
+    缺陷链：`content_hash` 旧口径折叠全角 ASCII 与空白 → `store_chunks()`
+    只看哈希 → "同版本重抽取正文仅宽度不同"被当成"内容未变"，库留旧正文、
+    引用时效快照比对误判新鲜、向量也不会重新生成。这里在真库上验收审计
+    要求的四条：全角字面量变化必须写入、完全相同正文幂等零写、chunk ID
+    稳定、向量随正文刷新。
+    """
+
+    #: 全角与半角只差一个字符宽度 —— 旧口径会把两者折叠成同一哈希。
+    FULLWIDTH_TEXT = "字符“Ａ”示例。"
+    HALFWIDTH_TEXT = "字符“A”示例。"
+
+    def _version_id(self, marker: str) -> int:
+        document_id = self.new_document(f"Q122 刷新验证 {marker}")
+        with Session(self.engine) as db:
+            document = db.get(SourceDocument, document_id)
+            assert document is not None
+            ingest = sources.add_document_version(
+                db,
+                document,
+                filename=f"q122-{marker}.pdf",
+                raw=self.pdf(f"q122 {marker}"),
+                declared_content_type="application/pdf",
+                storage_root=str(self.root),
+            )
+            return int(ingest.version.id)
+
+    @staticmethod
+    def _blocks(text: str):
+        return chunk_blocks(
+            [ExtractedBlock(index=0, text=text, locator={"kind": "pdf_page", "page": 1})],
+            extension="pdf",
+        )
+
+    def _store(self, version_id: int, text: str) -> tuple[int, int]:
+        with Session(self.engine) as db:
+            version = db.get(SourceDocumentVersion, version_id)
+            assert version is not None
+            return sources.store_chunks(db, version, self._blocks(text))
+
+    def _stored(self, version_id: int) -> tuple[int, str, str]:
+        with self.engine.begin() as connection:
+            row = connection.execute(
+                text(
+                    "SELECT id, content, content_hash FROM source_chunks "
+                    "WHERE source_version_id = :id AND ordinal = 0"
+                ),
+                {"id": version_id},
+            ).one()
+        return int(row[0]), str(row[1]), str(row[2])
+
+    def _index(self, version_id: int, profile_id: int) -> ai_indexing.IndexOutcome:
+        with Session(self.engine) as db:
+            profile = db.get(EmbeddingProfile, profile_id)
+            assert profile is not None
+            chunks = (
+                db.query(SourceChunk)
+                .filter(SourceChunk.source_version_id == version_id)
+                .order_by(SourceChunk.ordinal)
+                .all()
+            )
+            return ai_indexing.index_chunks(
+                db, chunks=chunks, profile=profile, embedder=self._embed, probe=False
+            )
+
+    @staticmethod
+    def _embed(_text: str) -> tuple[list[float], float]:
+        return [0.25] * EMBEDDING_DIMENSION, 1.0
+
+    def _profile_id(self) -> int:
+        """复用固定 fingerprint 的 profile，避免真库里越堆越多。"""
+
+        with Session(self.engine) as db:
+            existing = (
+                db.query(EmbeddingProfile)
+                .filter(EmbeddingProfile.model_fingerprint == "q122-live-v1")
+                .first()
+            )
+            if existing is not None:
+                return int(existing.id)
+            profile = ai_indexing.create_profile(
+                db, model_name="stub", model_fingerprint="q122-live-v1"
+            )
+            return int(profile.id)
+
+    def test_width_only_change_refreshes_content_hash_and_vector(self) -> None:
+        version_id = self._version_id("width")
+
+        # 1) 首存：一行 chunk，哈希就是逐字 SHA-256。
+        self.assertEqual(self._store(version_id, self.FULLWIDTH_TEXT), (1, 0))
+        chunk_id, content, digest = self._stored(version_id)
+        self.assertEqual(content, self.FULLWIDTH_TEXT)
+        self.assertEqual(digest, content_hash_of(self.FULLWIDTH_TEXT))
+
+        # 2) 相同正文重存：幂等零写（不写任何列、不动 ID）。
+        self.assertEqual(
+            self._store(version_id, self.FULLWIDTH_TEXT), (0, 0), "完全相同正文必须零写"
+        )
+        self.assertEqual(self._stored(version_id), (chunk_id, self.FULLWIDTH_TEXT, digest))
+
+        # 3) 建向量：首次必是重算。
+        profile_id = self._profile_id()
+        first = self._index(version_id, profile_id)
+        self.assertEqual((first.embedded, first.reused), (1, 0))
+
+        # 4) 全角 → 半角重存：旧口径在这里折叠成同哈希、留旧正文；现在必须重写。
+        self.assertEqual(
+            self._store(version_id, self.HALFWIDTH_TEXT), (1, 0), "仅宽度不同的正文也必须重写"
+        )
+        after_id, after_content, after_digest = self._stored(version_id)
+        self.assertEqual(after_id, chunk_id, "正文刷新必须保留 chunk ID（引用挂在 ID 上）")
+        self.assertEqual(after_content, self.HALFWIDTH_TEXT)
+        self.assertEqual(after_digest, content_hash_of(self.HALFWIDTH_TEXT))
+        self.assertNotEqual(after_digest, digest)
+
+        # 5) 向量刷新：正文已换、模板文本哈希随之改变 → 重跑索引必须重算。
+        refreshed = self._index(version_id, profile_id)
+        self.assertEqual(
+            (refreshed.embedded, refreshed.reused), (1, 0), "正文变化后重跑索引必须重算向量"
+        )
+
+    def test_literal_rehash_of_unchanged_content_is_not_written_back(self) -> None:
+        """旧口径哈希的行在正文不变时**不回填**（审计 §2："旧候选提交时哈希
+        不能回填成当前证据"）。正文变了才整行换新；正文没变就零写，哪怕
+        库里留着的哈希是历史口径产物。
+
+        Q123：历史哈希用**真实旧算法**（d337ad7 的宽度+空白折叠）生成，
+        不是占位值 —— 并验证跨口径同值：旧正文的规范化摘要恰好等于
+        半角新正文的逐字摘要，回填会直接破坏证据链，零写是唯一安全解。"""
+
+        version_id = self._version_id("keep")
+        self.assertEqual(self._store(version_id, self.FULLWIDTH_TEXT), (1, 0))
+        chunk_id, _, _ = self._stored(version_id)
+
+        # 模拟"库里是旧口径哈希"：换成旧算法的**真实摘要**，正文不动。
+        legacy_digest = legacy_folded_hash(self.FULLWIDTH_TEXT)
+        with self.engine.begin() as connection:
+            connection.execute(
+                text("UPDATE source_chunks SET content_hash = :hash WHERE id = :id"),
+                {"hash": legacy_digest, "id": chunk_id},
+            )
+
+        # 跨口径同值：旧全角正文的折叠摘要 == 半角正文的逐字摘要。
+        self.assertEqual(legacy_digest, content_hash_of(self.HALFWIDTH_TEXT))
+
+        # 同正文重存：逐字比较判定"没变" → 零写，历史哈希原样保留。
+        self.assertEqual(self._store(version_id, self.FULLWIDTH_TEXT), (0, 0))
+        self.assertEqual(self._stored(version_id), (chunk_id, self.FULLWIDTH_TEXT, legacy_digest))
+
+        # 正文一旦变化，整行换新，哈希回到当前逐字口径。
+        self.assertEqual(self._store(version_id, self.HALFWIDTH_TEXT), (1, 0))
+        self.assertEqual(
+            self._stored(version_id),
+            (chunk_id, self.HALFWIDTH_TEXT, content_hash_of(self.HALFWIDTH_TEXT)),
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover - manual invocation

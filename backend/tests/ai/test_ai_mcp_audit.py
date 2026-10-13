@@ -77,14 +77,14 @@ def run_id_of(db: Session, *, bank: int = BANK, token: int = TOKEN, **kw: object
 def fix_candidate(db: Session, run_id: int, question_id: int = 1) -> dict:
     """构造一个合法的 format_fix 候选（带当前题目基线哈希）。
 
-    Q116 起无引用候选只能做纯排版变换，故默认载荷是追加句末标点
-    （信息字符与数字串不变），保证本文件的"放行"用例仍然成立。
+    Q121 起无引用候选只能改非证据字段，故默认载荷是 tags（题干任何
+    改写都要求 citation），保证本文件的"放行"用例仍然成立。
     """
 
     question = db.get(Question, question_id)
     return {
         "base_question_hash": base_question_hash(question),
-        "after": {"content": question.content + "。"},
+        "after": {"tags": ["力学"]},
     }
 
 
@@ -1327,8 +1327,8 @@ class AfterPayloadTests(unittest.TestCase):
             current_hash = base_question_hash(question)
             candidate = {
                 "base_question_hash": current_hash,
-                # Q116：无引用候选只能做纯排版变换（追加句末标点）。
-                "after": {"content": question.content + "。"},
+                # Q121：无引用候选只能改 tags（题干任何改写都要求 citation）。
+                "after": {"tags": ["力学"]},
                 "before": {"content": "完全伪造的原题"},
             }
             validated = ai_audit.validate_candidate(

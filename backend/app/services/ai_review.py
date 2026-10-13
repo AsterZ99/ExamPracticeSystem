@@ -26,11 +26,11 @@ AC-AI-29～33：
 两端不会漂移。Q115 起"无引用候选不得改动证据字段（answer/explanation/
 options）"也按同一判定（`_changed_evidence_fields`）在两端复拦，且
 `accept_edited` 按**最终载荷**重新判定 —— 编辑后接受不能绕过证据要求。
-Q116 把题干（`content`）按**潜在事实字段**纳入同一判定：无引用候选只
-允许服务端可机械判定的纯排版变换，其余题干改写与证据字段同等要求
-citation，两处同源。Q117 把"纯排版"收紧为**安全变换白名单**：宽度折叠
-（仅全角 ASCII 变体）+ 空白/句读装饰的上下文忽略，负号、上标/下标、
-数学式与单位字符保留语义（删负号、折上标的题干改写要引用）。
+Q116 把题干（`content`）按**潜在事实字段**纳入同一判定；Q117-Q120 曾以
+"安全变换白名单"放行宽度折叠/空白/句读装饰，第二十四轮审计 Q121 证明
+字符邻居区分不了排版与**被考察字面量**（引号内的 `好。`→`好`、`a b`→
+`ab`、全角 `Ａ`→`A` 都改变题目要问的对象），白名单整体移除：Q121 起
+题干任何改写都是证据变更、与证据字段同等要求 citation，两处同源。
 """
 
 from __future__ import annotations
@@ -65,6 +65,7 @@ from app.services.ai_audit import (
     rule_issues,
 )
 from app.services.statistics_cache import invalidate_statistics_cache
+from app.services.source_extract import LITERAL_HASH_ALGO, content_hash_of
 
 __all__ = [
     "REVIEW_DECISIONS",
@@ -150,7 +151,7 @@ def list_runs(db: Session, *, limit: int = 20, offset: int = 0) -> dict[str, Any
     }
 
 
-#: 原文预览窗口：以摘录为中心取上下文（Q123）。
+#: 原文预览窗口：以摘录为中心取上下文（Q129）。
 _PREVIEW_LEAD = 60
 _PREVIEW_TAIL = 140
 _PREVIEW_HEAD = _PREVIEW_LEAD + _PREVIEW_TAIL
@@ -161,7 +162,7 @@ def _chunk_preview(content: str | None, excerpt: str | None) -> str | None:
 
     原先固定取 `content[:200]`：摘录落在 chunk 后段时，预览里根本没有被引用的
     那句话，审阅者只能靠 tooltip 猜——「摘录是否真的在原文里、上下文是否支持
-    结论」这两件事就核对不了（Q123）。窗口保证摘录整体出现在预览内，
+    结论」这两件事就核对不了（Q129）。窗口保证摘录整体出现在预览内，
     首尾被裁掉时补 `…` 让读者知道这里不是全文开头/结尾。
     """
 
@@ -204,7 +205,7 @@ def _citation_views(db: Session, item_ids: list[int]) -> dict[int, list[dict[str
                 # 原文定位（AC-AI-29）：chunk 存在时带 locator/预览，
                 # chunk 已被资料重建删掉的场合引用行仍保留（快照值）。
                 "chunk_locator": chunk.locator if chunk is not None else None,
-                # Q123：预览围绕摘录取窗口，不保证是全量正文。
+                # Q129：预览围绕摘录取窗口，不保证是全量正文。
                 "chunk_preview": (
                     _chunk_preview(chunk.content, citation.excerpt)
                     if chunk is not None
@@ -399,6 +400,13 @@ def _ensure_citations_current(
     证明证据未被原地改写，一律抛 `CITATION_HASH_MISSING` 拒绝接受且不
     落终态（保持 pending），走"驳回后重新提交候选"的受控流程；绝不把
     升级时的当前哈希回填成"提交时哈希"（那会把已变更内容伪装成旧证据）。
+    Q123（第二十六轮审计）：快照还须带**算法身份**（`chunk_content_hash_algo`）
+    —— 旧口径（宽度+空白折叠）的裸摘要在"刷新后新正文恰好等于旧正文的
+    规范化结果"时与新逐字哈希同值，字符串相等本身不能证明正文未变。
+    044 之前落库的行算法身份为 NULL（口径不可证明），一律抛
+    `CITATION_HASH_LEGACY` 显式拒绝接受并走驳回重提；比对必须用**锁内
+    从当前正文现场重算**的逐字哈希，不读 chunk 行上可能仍是历史口径的
+    `content_hash`。
     Q110：摘录真实性在锁内再核一遍（旧候选的摘录早于提交侧防线落库）。
     """
 
@@ -432,13 +440,25 @@ def _ensure_citations_current(
                 "本次接受未生效，请驳回该候选并对照当前资料重新提交，"
                 "或由管理员核对原文后新建候选",
             )
-        # Q105（迁移 042）：提交时正文哈希与当前不一致 —— 版本没变但
-        # 原文被重建原地改写，引用所依据的证据已不成立。
-        if chunk.content_hash != citation.chunk_content_hash:
+        # Q123：快照缺少逐字算法身份（044 之前落库，口径不可证明）——
+        # 旧口径裸摘要不能证明"正文自提交以来未变"，显式拒绝接受且不落
+        # 终态，走驳回重提；绝不把快照回填成当前正文哈希。
+        if citation.chunk_content_hash_algo != LITERAL_HASH_ALGO:
+            raise ToolInputError(
+                "CITATION_HASH_LEGACY",
+                f"引用 chunk {citation.chunk_id} 的提交快照来自旧哈希口径"
+                "（未携带逐字算法身份），无法证明原文自提交以来逐字未变；"
+                "本次接受未生效，请驳回该候选并对照当前资料重新提交",
+            )
+        # Q105（迁移 042）/Q123：提交快照与**锁内从当前正文现场重算**的
+        # 逐字哈希比对 —— 版本没变但原文被重建原地改写即拒绝；不读 chunk
+        # 行上可能仍是历史口径的 content_hash，否则未刷新的旧行会把
+        # "正文未变"误报成"已改写"（反向误杀合法候选）。
+        if content_hash_of(chunk.content) != citation.chunk_content_hash:
             raise ToolInputError(
                 "CITATION_STALE",
                 f"引用 chunk {citation.chunk_id} 的正文已被重建改写"
-                "（内容哈希不一致），本次接受未生效；请对照当前资料重新处置",
+                "（逐字哈希不一致），本次接受未生效；请对照当前资料重新处置",
             )
         # Q110：摘录必须在 chunk 正文中逐字可核对 —— 提交侧已拦一道，
         # 审批侧在锁内对**旧候选**（防线之前落的库）再复核一次。
@@ -497,9 +517,9 @@ def _copy_citations(
     在提交时强制携带 citation（`CITATION_REQUIRED_KINDS`），因此其
     incoming 必非空，仍走上方整组替换。
 
-    Q116：无引用候选能改的题干只剩**纯排版**（信息字符与数字串切分不变），
-    所以"保留原引用集合"与"题干事实未变"是同一件事——空引用早退不再可能
-    把支持旧内容的来源挂到新内容上。
+    Q116/Q121：无引用候选不再能改动题干（content 任何改写都要求
+    citation），所以"保留原引用集合"与"题干事实未变"是同一件事——空引用
+    早退不再可能把支持旧内容的来源挂到新内容上。
     """
 
     stored = db.execute(
@@ -675,12 +695,12 @@ def decide_proposal(
                     "PAYLOAD_REQUIRED", "修改类候选缺少可应用的载荷",
                 )
             _validate_after_payload(after)
-            # Q115/Q116：编辑后的最终载荷重新判定同源证据 —— accept_edited
-            # 不能绕过提交侧的 CITATION_REQUIRED_FOR_EVIDENCE 防线，提交侧
-            # 防线之前落库的旧候选也在这里补拦。无引用候选改动证据字段
-            # （answer/explanation/options 或超出纯排版范围的 content）一律
-            # 拒绝；检查在改题/写引用之前，失败时零部分写入（批量按
-            # SAVEPOINT 记单项失败）。
+            # Q115/Q116/Q121：编辑后的最终载荷重新判定同源证据 ——
+            # accept_edited 不能绕过提交侧的 CITATION_REQUIRED_FOR_EVIDENCE
+            # 防线，提交侧防线之前落库的旧候选也在这里补拦。无引用候选改动
+            # 证据字段（answer/explanation/options 或 content 的**任何**
+            # 改写）一律拒绝；检查在改题/写引用之前，失败时零部分写入
+            # （批量按 SAVEPOINT 记单项失败）。
             if (
                 db.execute(
                     select(AiProposalCitation.id)
@@ -694,8 +714,8 @@ def decide_proposal(
                     return fail(
                         "CITATION_REQUIRED_FOR_EVIDENCE",
                         f"载荷修改了证据字段 {changed}，但该候选没有引用支撑"
-                        "新内容；无引用的候选只能做不改变信息内容的纯排版修正"
-                        "或修改 tags。请驳回后携带匹配新内容的 citation 重新提交",
+                        "新内容；无引用的候选只能修改 tags，题干或其他内容"
+                        "字段的改正请驳回后携带匹配新内容的 citation 重新提交",
                     )
             # Q99：引用有效性复核必须在改题**之前** —— 校验失败时零部分
             # 写入（载荷不碰正式题，会话不留脏对象，重复决策不漂移）。
@@ -810,7 +830,7 @@ def list_question_citations(db: Session, *, question_id: int) -> dict[str, Any]:
                 "ordinal": int(row.ordinal),
                 "excerpt": row.excerpt,
                 "chunk_locator": chunk.locator if chunk is not None else None,
-                # Q123：预览围绕摘录取窗口，不保证是全量正文。
+                # Q129：预览围绕摘录取窗口，不保证是全量正文。
                 "chunk_preview": (
                     _chunk_preview(chunk.content, row.excerpt)
                     if chunk is not None

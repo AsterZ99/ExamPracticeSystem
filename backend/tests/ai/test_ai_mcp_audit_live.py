@@ -206,8 +206,8 @@ class AuditClosureLiveTests(McpLiveBase):
                 "kind": "format_fix",
                 "candidate": {
                     "base_question_hash": base_question_hash(question),
-                    # Q116：无引用候选只能做纯排版变换（追加句末标点）。
-                    "after": {"content": question.content + "。"},
+                    # Q121：无引用候选只能改非证据字段（题干改写要 citation）。
+                    "after": {"tags": ["力学"]},
                 },
                 "citations": [],
             }
@@ -370,8 +370,8 @@ class AuditClosureLiveTests(McpLiveBase):
                 "kind": "format_fix",
                 "candidate": {
                     "base_question_hash": base_question_hash(question),
-                    # Q116：无引用候选只能做纯排版变换。
-                    "after": {"content": question.content + "。"},
+                    # Q121：无引用候选只能改非证据字段。
+                    "after": {"tags": ["力学"]},
                 },
                 "citations": [],
             }
