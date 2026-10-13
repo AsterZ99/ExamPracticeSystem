@@ -16,15 +16,17 @@
   </div>
 
   <div v-else class="browse-layout">
-    <div class="browse-sidebar">
-      <div class="sidebar-header">题目列表</div>
+    <!-- 与考试页的题目导航保持一致：卡片容器（自带内边距）+ 内部超出时滚动，
+         而不是 `overflow: hidden` 把内容压缩裁剪。 -->
+    <el-card class="browse-sidebar" shadow="never">
+      <template #header>题目列表</template>
       <QuestionNavigator
         :items="navigatorItems"
         :current-index="currentIndex"
         :group-by-type="true"
         @select="goTo"
       />
-    </div>
+    </el-card>
 
     <div class="browse-main">
       <div class="top-bar">
@@ -214,7 +216,7 @@ async function fetchPage(page: number): Promise<void> {
   if (!sessionId.value || page < 0 || page >= totalPages || loadedPages.has(page)) return
   const existing = pageRequests.get(page)
   if (existing) return existing
-  const request = http.get<{ items: Array<{ index: number; id: number; type: string; content: string; options: string[] | null; answer: string | null; explanation: string | null; tags: string[]; bank_id: number | null }> }>(`/practice-sessions/${sessionId.value}/items`, {
+  const request = http.get<{ items: Array<{ index: number; id: number; type: string; content: string; options: string[] | null; answer: string | null; explanation: string | null; explanation_origin: string | null; tags: string[]; bank_id: number | null }> }>(`/practice-sessions/${sessionId.value}/items`, {
     params: { offset: page * pageSize.value, limit: pageSize.value },
   }).then((res) => {
     for (const item of res.data.items) {
@@ -226,6 +228,7 @@ async function fetchPage(page: number): Promise<void> {
         options: item.options,
         answer: item.answer ?? old?.answer ?? '',
         explanation: item.explanation ?? old?.explanation ?? null,
+        explanation_origin: item.explanation_origin ?? old?.explanation_origin ?? null,
         tags: item.tags || [],
         bank_id: item.bank_id,
       }
@@ -253,10 +256,10 @@ async function ensurePage(index: number, token: number): Promise<void> {
 
 <style scoped>
 .loading-container { max-width: min(700px, calc(100% - 32px)); margin: 40px auto; padding: 20px; }
-.browse-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; gap: 20px; align-items: flex-start; }
-.browse-sidebar { width: clamp(180px, 25vw, 400px); flex-shrink: 0; border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; }
+.browse-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; gap: 12px; align-items: flex-start; }
+/* 与考试页 `.nav-panel` 同口径：宽度、最大高度、内部滚动方式都一致。 */
+.browse-sidebar { width: clamp(220px, 28vw, 420px); flex-shrink: 0; max-height: calc(100vh - 160px); overflow-y: auto; position: sticky; top: 12px; }
 .browse-main { flex: 1; min-width: 0; }
-.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-light); flex-shrink: 0; color: var(--el-text-color-primary); }
 .top-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .q-position { font-size: 16px; font-weight: 600; }
 .question-card { margin-bottom: 16px; }

@@ -50,6 +50,9 @@ class PracticeSessionItem(BaseModel):
     # after POST /answers, while browse mode may display them immediately.
     answer: str | None = None
     explanation: str | None = None
+    #: 解析来源标记（'ai' / 'human' / None）。与 `explanation` 同进同出：
+    #: 练习模式未作答时不返回解析，也就没有来源可言。
+    explanation_origin: str | None = None
     tags: list[str] = Field(default_factory=list)
     bank_id: int | None = None
     user_answer: str | list[str] | None = None

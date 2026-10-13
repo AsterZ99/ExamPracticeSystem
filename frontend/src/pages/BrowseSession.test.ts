@@ -45,10 +45,10 @@ function mountPage() {
     global: {
       plugins: [ElementPlus],
       stubs: {
-        MdPreview: true,
+        // 解析正文由 MdPreview 渲染，stub 必须把 modelValue 渲染出来，否则内容断言无从谈起。
+        MdPreview: { props: ['modelValue'], template: '<div class="md-preview">{{ modelValue }}</div>' },
         SupplementSubmit: true,
         QuestionNavigator: true,
-        AiOriginTag: true,
       },
     },
   })
@@ -104,5 +104,39 @@ describe('BrowseSession 会话生命周期（不再泄漏活跃会话）', () =>
     wrapper.unmount()
     await flushPromises()
     expect(httpMock.delete).toHaveBeenCalledWith('/practice-sessions/7')
+  })
+
+  it('接口返回 explanation_origin=ai 时解析旁显示 [AI生成]', async () => {
+    httpMock.get.mockImplementation((url: string) => {
+      if (url.includes('/items')) {
+        return Promise.resolve({
+          data: {
+            items: [
+              {
+                index: 0,
+                id: 6,
+                type: 'single',
+                content: '题干',
+                options: ['A', 'B'],
+                answer: 'A',
+                explanation: 'AI 写的解析',
+                explanation_origin: 'ai',
+                tags: [],
+                bank_id: 2,
+              },
+            ],
+          },
+        })
+      }
+      if (url.startsWith('/practice-sessions/')) return Promise.resolve(summaryBody([6]))
+      return Promise.resolve({ data: {} })
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('AI 写的解析')
+    expect(wrapper.text()).toContain('[AI生成]')
+    wrapper.unmount()
   })
 })

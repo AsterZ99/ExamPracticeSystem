@@ -1141,6 +1141,14 @@ compileall/unittest、PostgreSQL Alembic 升级、前端 type-check/build/audit�
 - **残余**：关闭标签页/浏览器不触发卸载钩子，该会话仍占用配额至 TTL；仍无回收入口（彻底解法见 DEVELOPMENT.md）。
 - **门禁**：前端 `pnpm test -- --run` 122 passed / 10 files、`type-check` 通过；无后端与迁移改动。
 
+### 2026-10-13 修复练习/背题会话页（[AI生成] 标记缺失、侧栏布局过于紧凑）
+
+- **标记缺失**：`GET /practice-sessions/{id}/items` 未返回 `explanation_origin`，且前端逐字段重建题目对象 → 背题/练习会话页的解析旁永远没有 `[AI生成]`。已让接口按「与解析同进同出」返回来源，并在两个页面的映射中带出。
+- **布局过紧**：背题/练习的题目列表侧栏是裸 div + `overflow: hidden` + 无内边距，内容贴边且超出被裁剪；考试页用的是 `el-card` + `overflow-y: auto`。已统一为考试页口径（宽度 `clamp(220px,28vw,420px)`、`max-height: calc(100vh - 160px)`、内部滚动、`gap: 12px`）。浏览器实测侧栏由 402×274（hidden）变为 422×334（auto），与考试页一致。
+- **门禁**：后端 `ruff` + 新增 4 项测试通过；前端 `type-check` 通过、129 passed / 13 files。
+
+最后更新：2026-10-13
+
 ### 2026-10-13 修复 CORS 未暴露分页总数头（题目数量永远 1 题）
 
 - **问题**：`CORSMiddleware` 未配置 `expose_headers`，浏览器读不到 `x-total-count` → 前端总数恒为 0 → 练习/背题配置页「题目数量」永远显示 1 题，练习一次只能练 1 道题。

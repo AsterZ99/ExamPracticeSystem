@@ -33,15 +33,16 @@
   </div>
 
   <div v-else class="practice-layout">
-    <div class="practice-sidebar">
-      <div class="sidebar-header">题目列表</div>
+    <!-- 与考试页的题目导航保持一致：卡片容器（自带内边距）+ 内部超出时滚动。 -->
+    <el-card class="practice-sidebar" shadow="never">
+      <template #header>题目列表</template>
       <QuestionNavigator
         :items="navigatorItems"
         :current-index="currentIndex"
         :group-by-type="true"
         @select="goTo"
       />
-    </div>
+    </el-card>
 
     <div class="practice-main">
       <div class="top-bar">
@@ -459,6 +460,7 @@ async function fetchPage(page: number): Promise<void> {
         options: item.options,
         answer: item.answer ?? existingQuestion?.answer ?? '',
         explanation: item.explanation ?? existingQuestion?.explanation ?? null,
+        explanation_origin: item.explanation_origin ?? existingQuestion?.explanation_origin ?? null,
         tags: item.tags || [],
         bank_id: item.bank_id,
       }
@@ -585,11 +587,11 @@ onMounted(async () => {
 .summary-stat .num { display: block; font-size: 32px; font-weight: 700; color: #409eff; }
 .summary-stat .lbl { font-size: 14px; color: #909399; }
 
-.practice-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; gap: 20px; align-items: flex-start; }
-.practice-sidebar { width: clamp(180px, 25vw, 400px); flex-shrink: 0; border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; background: var(--el-bg-color); }
+.practice-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; gap: 12px; align-items: flex-start; }
+/* 与考试页 `.nav-panel` 同口径：宽度、最大高度、内部滚动方式都一致。 */
+.practice-sidebar { width: clamp(220px, 28vw, 420px); flex-shrink: 0; max-height: calc(100vh - 160px); overflow-y: auto; position: sticky; top: 12px; }
 .practice-main { flex: 1; min-width: 0; }
 
-.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-light); flex-shrink: 0; color: var(--el-text-color-primary); }
 
 .top-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .progress-info { display: flex; align-items: center; gap: 12px; }

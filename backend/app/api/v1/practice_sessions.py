@@ -102,6 +102,10 @@ def _item(session: PracticeSession, question: Question, index: int, *, reveal_an
         options=_ordered_options(question, session),
         answer=question.answer if reveal_answer or answered else None,
         explanation=question.explanation if reveal_answer or answered else None,
+        # 来源与解析同进同出：未揭示解析时也不该透露它是 AI 写的。
+        explanation_origin=(
+            question.explanation_origin if reveal_answer or answered else None
+        ),
         tags=list(question.tags or []),
         bank_id=question.bank_id,
         user_answer=answered.get("user_answer") if answered else None,
