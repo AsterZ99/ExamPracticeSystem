@@ -207,46 +207,67 @@ def search_bank_sources_tool(
         raise ToolInputError("INVALID_QUERY", "query 里没有任何可用的检索词")
     if mode is not None and not isinstance(mode, str):
         raise ToolInputError("INVALID_INPUT", f"mode 必须是字符串，收到 {mode!r}")
+    requested_mode = str(mode) if mode is not None else ai_search.MODE_HYBRID
+    if requested_mode not in ai_search.MODES:
+        raise ToolInputError(
+            "INVALID_INPUT",
+            f"mode 只能是 {list(ai_search.MODES)} 之一，收到 {requested_mode!r}",
+        )
     top_k_value = _int_arg(top_k, field="top_k") if top_k is not None else None
     run = ai_audit.get_run(db, run_id=run_id, token_id=token_id)
     snapshot = {int(v) for v in (run.source_version_ids or [])}
-    if not snapshot:
+
+    def unavailable_payload(unavailable: dict[str, object]) -> dict[str, object]:
+        """Q133：检索失败也返回与成功**同一套信封**。
+
+        此前 unavailable 分支只有 `{unavailable, results, degraded}`，缺
+        `bank_id`/`mode`/`requested_mode`/`degraded_reason`/`source_status`，
+        按统一结构解析的客户端会取不到字段。`unavailable` 现在只作附加字段。
+        """
+
         return {
-            "unavailable": {
-                "code": ai_search.BANK_SOURCE_NOT_CONFIGURED,
-                "message": f"本次运行启动时无可检索资料（状态 {run.source_status!r}）",
-                "status": run.source_status,
-                "context": {"run_id": int(run.id), "bank_id": run.bank_id},
-            },
-            "results": [],
+            "bank_id": int(run.bank_id),
+            "mode": requested_mode,
+            "requested_mode": requested_mode,
             "degraded": True,
+            "degraded_reason": unavailable.get("code"),
+            "source_status": run.source_status,
+            "embedding_ms": 0.0,
+            "search_ms": 0.0,
+            "total_ms": 0.0,
+            "results": [],
+            "unavailable": unavailable,
         }
+
+    if not snapshot:
+        return unavailable_payload({
+            "code": ai_search.BANK_SOURCE_NOT_CONFIGURED,
+            "message": f"本次运行启动时无可检索资料（状态 {run.source_status!r}）",
+            "status": run.source_status,
+            "context": {"run_id": int(run.id), "bank_id": run.bank_id},
+        })
     try:
         outcome = ai_search.search_bank_sources(
             db,
             bank_id=int(run.bank_id),
             query=query,
-            mode=str(mode) if mode is not None else ai_search.MODE_HYBRID,
+            mode=requested_mode,
             limit=top_k_value if top_k_value is not None else ai_search.DEFAULT_LIMIT,
             snapshot_version_ids=sorted(snapshot),
             snapshot_strict=True,
         )
     except ai_search.SourceUnavailable as exc:
         # 运行启动后有资料、但当前绑定整体不可用：同样结构化上报。
-        return {"unavailable": exc.as_dict(), "results": [], "degraded": True}
+        return unavailable_payload(exc.as_dict())
     except EmbeddingError as exc:
         # 语义腿的 embedding 服务本身不可用（关闸/未配置/超时…）：
         # semantic 模式走到这里说明服务层判定不能降级，如实上报。
-        return {
-            "unavailable": {
-                "code": exc.code,
-                "message": str(exc),
-                "status": ai_search.SOURCE_READY,
-                "context": exc.context or {},
-            },
-            "results": [],
-            "degraded": True,
-        }
+        return unavailable_payload({
+            "code": exc.code,
+            "message": str(exc),
+            "status": ai_search.SOURCE_READY,
+            "context": exc.context or {},
+        })
     payload = outcome.as_dict()
     # 快照语义：响应里的资料状态以运行启动时的五态为准，不回显实时绑定状态。
     payload["source_status"] = run.source_status

@@ -43,6 +43,31 @@
   新增 19 项后零失败）；`ruff check app tests ../scripts` 通过；`compileall -q app tests` rc 0；
   `alembic heads` 唯一 `044 (head)`。前端无改动。完整判定待审计方复核。
 
+## 2026-10-21 第二十七轮整改：Q133 契约收口（schema 共用、检索信封统一、summary 回显）
+
+> 分支 `feature/ai-foundation`。无新迁移（head 保持 `044`）。来源为两轮仿真实测（[报告](requirements/AiFoundationMcpSimulation20261021.md)）。
+
+- **候选契约共用**：`app/api/mcp.py` 新增 `_KIND_SCHEMA` / `_AFTER_SCHEMA` / `_CANDIDATE_SCHEMA` /
+  `_CITATION_ITEM_SCHEMA` / `_CITATIONS_SCHEMA`，`validate_question_candidate` 与
+  `submit_audit_proposals` 引用**同一份**对象（测试用 `assertIs` 钉住），validate 不再是
+  `{"type":"object"}` 空壳。`citations.items.required` 补 `excerpt`（与描述一致）；省略号规则明确为
+  单个 `…`（U+2026）仅可出现在首/尾、不支持 `...`、中间不得出现。
+- **语义澄清**：`answer` 形态（判断题 `对`/`错`、选择题填选项原文、也接受字母、多选 JSON 数组或逗号
+  分隔）；`kind` 的 `answer_fix` / `factual_fix` / 三种修复类 / `generate_explanation` /
+  `revise_explanation` / `suspected_issue` 边界；`suspected_issue` 不传 candidate（required 不生效）；
+  `after` 加 `minProperties: 1` 并说明可只传部分字段；`rule_issues` 同名不同域；`can_batch_accept`
+  只是提示、submit 不接受；`limit` 不得超过 `page_size`（超出 `INVALID_PAGE_SIZE`）。
+- **`summary` 回显**：`ai_audit._run_view()` 增加 `summary`，start/status/finish 响应原样回显 finish
+  传入的摘要（此前只落库不回显）。
+- **检索信封统一**：`ai_mcp_tools.search_bank_sources_tool` 的三个 `unavailable` 分支改为与成功同一套
+  字段（`bank_id`/`mode`/`requested_mode`/`degraded`/`degraded_reason`/`source_status`/三段耗时/
+  `results`），`unavailable` 只作附加字段；未知 `mode` 改报结构化 `INVALID_INPUT`（此前落到
+  `ValueError`）。工具描述补「keyword 是字面匹配、英文原文请用英文关键词」（Q134 提示层缓解）。
+- **用例**：新增 13 项（schema 自描述 10 + 检索信封/未知 mode 3），既有 finish 用例补 summary 回显断言。
+- **门禁（实测）**：后端 `pytest -q` **763 passed / 135 skipped / 210 subtests**（基线 750 + 13）；
+  `ruff check app tests ../scripts` 通过；`compileall -q app tests` rc 0；`alembic heads` 唯一
+  `044 (head)`；前端无改动（Vitest 129 passed 复核）。完整判定待审计方复核。
+
 ## 2026-10-13 上游与本地未提交工作合并
 
 **环境范围确认（2026-10-13，所有者说明）**：上游隔离库用于实机测试 Agent 生成题目解析，相关 AI 改动尚未融入生产环境。本地 Q131 也仅记录隔离测试库迁移履历差异，不是生产故障，不阻断本次代码提交；后续测试前仍须处理该库履历或建立新隔离库。

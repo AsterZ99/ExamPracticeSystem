@@ -708,5 +708,100 @@ class SubmitSchemaSelfDescriptionTests(unittest.TestCase):
 
 
 
+class Q133ContractSelfDescriptionTests(unittest.TestCase):
+    """Q133：第二轮仿真实测发现的契约缺口。
+
+    - `validate_question_candidate` 的 candidate/citations 不再是空壳，
+      且与 submit 共用同一份元素契约；
+    - `citations.items.required` 补齐 `excerpt`（schema 与描述一致）；
+    - `answer` 形态、`after` 允许部分字段、`kind` 边界、`limit`/`page_size`
+      关系、`finish.summary` 回显、`chunk_ids` 非空都要能从 schema 读到。
+    """
+
+    @staticmethod
+    def _tool(name: str) -> dict:
+        return next(t for t in mcp_module.TOOL_DEFINITIONS if t["name"] == name)
+
+    def _item_properties(self) -> dict:
+        return (
+            self._tool("submit_audit_proposals")["inputSchema"]
+            ["properties"]["items"]["items"]["properties"]
+        )
+
+    def test_validate_inlines_candidate_and_citations(self) -> None:
+        schema = self._tool("validate_question_candidate")["inputSchema"]
+        candidate = schema["properties"]["candidate"]
+        self.assertEqual(candidate["required"], ["base_question_hash", "after"])
+        self.assertIn("after", candidate["properties"])
+        citations = schema["properties"]["citations"]
+        self.assertEqual(citations["type"], "array")
+        self.assertIn("items", citations)
+        self.assertEqual(citations["items"]["required"], ["chunk_id", "excerpt"])
+
+    def test_validate_and_submit_share_the_same_element_contract(self) -> None:
+        """两处必须是**同一份**定义，而不是两份逐渐漂移的拷贝。"""
+
+        item = self._item_properties()
+        validate = self._tool("validate_question_candidate")["inputSchema"]["properties"]
+        self.assertIs(validate["candidate"], item["candidate"])
+        self.assertIs(validate["citations"], item["citations"])
+
+    def test_citation_requires_excerpt_and_defines_ellipsis(self) -> None:
+        citations = self._item_properties()["citations"]
+        self.assertIn("excerpt", citations["items"]["required"])
+        excerpt = citations["items"]["properties"]["excerpt"]
+        self.assertIn("必填", excerpt["description"])
+        self.assertIn("…", excerpt["description"])
+        self.assertIn("不支持 `...`", excerpt["description"])
+
+    def test_answer_form_is_documented(self) -> None:
+        answer = (
+            self._item_properties()["candidate"]["properties"]["after"]
+            ["properties"]["answer"]
+        )
+        self.assertIn("选项原文", answer["description"])
+        self.assertIn("对", answer["description"])
+        self.assertIn("错", answer["description"])
+
+    def test_after_accepts_partial_payload(self) -> None:
+        after = (
+            self._item_properties()["candidate"]["properties"]["after"]
+        )
+        self.assertEqual(after["minProperties"], 1)
+        self.assertIn("只传", after["description"])
+
+    def test_kind_enum_documents_boundary(self) -> None:
+        kind = self._item_properties()["kind"]
+        for name in ("answer_fix", "factual_fix", "suspected_issue"):
+            self.assertIn(name, kind["description"])
+
+    def test_page_limit_is_bounded_by_page_size(self) -> None:
+        limit = self._tool("get_audit_page")["inputSchema"]["properties"]["limit"]
+        self.assertIn("page_size", limit["description"])
+        page_size = (
+            self._tool("start_bank_audit")["inputSchema"]["properties"]["page_size"]
+        )
+        self.assertIn("limit", page_size["description"])
+
+    def test_finish_summary_declares_echo(self) -> None:
+        summary = (
+            self._tool("finish_bank_audit")["inputSchema"]["properties"]["summary"]
+        )
+        self.assertIn("回显", summary["description"])
+
+    def test_chunk_ids_require_non_empty_list(self) -> None:
+        chunk_ids = (
+            self._tool("read_source_chunks")["inputSchema"]["properties"]["chunk_ids"]
+        )
+        self.assertEqual(chunk_ids["minItems"], 1)
+
+    def test_search_documents_degradation_and_envelope(self) -> None:
+        tool = self._tool("search_bank_sources")
+        self.assertIn("unavailable", tool["description"])
+        self.assertIn("英文", tool["description"])
+        mode = tool["inputSchema"]["properties"]["mode"]
+        self.assertIn("degraded", mode["description"])
+
+
 if __name__ == "__main__":
     unittest.main()

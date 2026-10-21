@@ -608,6 +608,10 @@ class StatusFinishTests(unittest.TestCase):
                 summary={"note": "提前结束"},
             )
             self.assertTrue(done["is_partial"])
+            # Q133：summary 原样保存并回显（此前只落库不回显）。
+            self.assertEqual(done["summary"], {"note": "提前结束"})
+            status_after = ai_audit.audit_status(db, run_id=run_id, token_id=TOKEN)
+            self.assertEqual(status_after["summary"], {"note": "提前结束"})
             self.assertEqual(done["checked_count"], 0)
             with self.assertRaises(ToolInputError) as ctx2:
                 ai_audit.submit_proposals(

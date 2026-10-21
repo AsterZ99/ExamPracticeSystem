@@ -86,6 +86,123 @@ def _tool_schema(
     }
 
 
+#: Q133：候选类型枚举与边界说明（submit 与 validate 共用）。
+_KIND_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "enum": [
+        "format_fix", "structural_fix", "language_fix",
+        "factual_fix", "answer_fix", "generate_explanation",
+        "revise_explanation", "suspected_issue",
+    ],
+    "description": "改哪个字段决定 kind：只改 `answer` 用 "
+    "`answer_fix`；改题干/选项/解析等事实性内容用 `factual_fix`"
+    "（`format_fix`/`structural_fix`/`language_fix` 用于纯排版、"
+    "结构与语言表述）；生成解析用 `generate_explanation`、"
+    "修订已有解析用 `revise_explanation`；只提出问题、不改动"
+    "题目用 `suspected_issue`（此时不要传 candidate）。",
+}
+
+#: Q133：候选载荷与引用列表的元素契约。`submit_audit_proposals` 与
+#: `validate_question_candidate` 原先只有后者靠一句「与 submit 相同」指回
+#: 前者，调用方必须先读另一个工具才能构造参数；现在两处引用**同一份**
+#: 定义，validate 也带完整的元素 schema。
+_AFTER_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "minProperties": 1,
+    "description": "要修改的字段与值，只允许 "
+    "content/options/answer/explanation/tags；可以只传要改的字段"
+    "（至少一个，只传 explanation 生成/修订解析是合法的）。"
+    "options 写入侧**同时接受 list 与 dict**："
+    "list 是字符串数组，校验时按下标 0→A、1→B…"
+    "映射为字母键，落库保持提交形态；dict 的键"
+    "为非空字符串（如 \"A\"）、值为字符串。读取"
+    "侧（get_audit_page）恒返回题库存储形态"
+    "（现网为 list）。修改证据字段（answer/"
+    "explanation/options）或题干任何改写必须"
+    "携带 citations，否则 "
+    "CITATION_REQUIRED_FOR_EVIDENCE；无原文"
+    "题库的 explanation 一律不可修改，纯空白"
+    "修正同样被拒",
+    "properties": {
+        "content": {"type": "string"},
+        "options": {
+            "type": ["object", "array"],
+            "description": "dict 形态：键为非空"
+            "字符串、值为字符串；list 形态："
+            "字符串数组，下标 0→A、1→B… 映射为"
+            "字母键参与校验，落库保持提交形态；"
+            "读取侧（get_audit_page）恒返回"
+            "题库存储形态（现网 list）",
+        },
+        "answer": {
+            "type": "string",
+            "description": "判断题填 `对`/`错`；选择题填**选项原文**"
+            "（与题库现网存储一致，如 `F=ma`），也接受选项字母"
+            "（如 `B`）；多选可用 JSON 数组或英文逗号分隔的选项文本",
+        },
+        "explanation": {"type": "string"},
+        "tags": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+    },
+}
+
+_CANDIDATE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": "修改载荷：修改类候选必填（缺失报 "
+    "PAYLOAD_REQUIRED）；`kind=\"suspected_issue\"` 时**不要传** "
+    "candidate（传了报 PAYLOAD_NOT_ALLOWED；不传时候选内部 required "
+    "不生效）。base_question_hash 必须"
+    "嵌在 candidate **内部**（放顶层无效），与读取时"
+    "的题目基线不一致报 QUESTION_CHANGED；candidate."
+    "before 由服务端构造，客户端提供的值一律忽略",
+    "required": ["base_question_hash", "after"],
+    "properties": {
+        "base_question_hash": {
+            "type": "string",
+            "description": "读取该题时 get_audit_page "
+            "返回的基线哈希（修改类候选必填）",
+        },
+        "after": _AFTER_SCHEMA,
+    },
+}
+
+_CITATION_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["chunk_id", "excerpt"],
+    "properties": {
+        "chunk_id": {
+            "type": "integer",
+            "description": "原文块 ID"
+            "（search_bank_sources/"
+            "read_source_chunks 返回），必填",
+        },
+        "excerpt": {
+            "type": "string",
+            "description": "该 chunk 正文里逐字连续的原文摘录，**必填**"
+            "（缺失报 CITATION_EXCERPT_EMPTY，正文里找不到报 "
+            "CITATION_EXCERPT_MISMATCH）。省略号只允许单个 `…`"
+            "（U+2026）出现在首/尾表示截断，不支持 `...`，"
+            "中间不得出现省略号",
+        },
+    },
+}
+
+_CITATIONS_SCHEMA: dict[str, Any] = {
+    "type": "array",
+    "description": "证据引用列表。excerpt 必须是 chunk "
+    "正文中逐字连续的一段（仅首尾可带单个 `…`；缺失/"
+    "不符分别报 CITATION_EXCERPT_EMPTY/"
+    "CITATION_EXCERPT_MISMATCH）；chunk 必须在本次运行"
+    "的资料快照内（CITATION_OUT_OF_SNAPSHOT）；摘录与"
+    "题目明显无关会被拒绝（CITATION_IRRELEVANT）。"
+    "引用只证明原文存在，不证明支持结论",
+    "items": _CITATION_ITEM_SCHEMA,
+}
+
+
 #: tools/list 的返回。白名单即边界（AC-AI-17 的 P4 收窄口径）：
 #: 暂存候选工具（submit_audit_proposals）可以有 —— 它只写审核暂存区；
 #: 正式题目写入/删除/审批永远没有。列表就是全部能力面。
@@ -108,8 +225,10 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "相同 resume key 幂等返回原运行。",
         {
             "bank_id": {"type": "integer"},
-            "page_size": {"type": "integer", "minimum": 1, "maximum": 50,
-                          "default": 20},
+            "page_size": {
+                "type": "integer", "minimum": 1, "maximum": 50, "default": 20,
+                "description": "每页题目数；同时是 get_audit_page.limit 的上限",
+            },
             "resume_key": {"type": "string", "maxLength": 64},
         },
         ["bank_id"],
@@ -117,6 +236,8 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     _tool_schema(
         "get_audit_page",
         "分页读取运行范围内的题目：内容、base hash 与确定性规则问题。"
+        "items[].rule_issues 是**题目自身**的确定性规则问题；候选引入的"
+        "规则问题见 validate_question_candidate 的 rule_issues（同名不同域）。"
         "只能读取运行启动时冻结成员范围内的题目。游标为确认制：首次读页"
         "传 0；之后回传上一页的 next_cursor 表示已处理并索取下一页；响应"
         "丢失时重传已知游标会幂等重取同一页（redelivered=true，进度不动）；"
@@ -125,14 +246,23 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         {
             "run_id": {"type": "integer"},
             "cursor": {"type": "integer", "minimum": 0},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            "limit": {
+                "type": "integer", "minimum": 1, "maximum": 50,
+                "description": "本页条数；不得超过启动时的 page_size"
+                "（超出报 INVALID_PAGE_SIZE），不传则等于 page_size",
+            },
         },
         ["run_id", "cursor"],
     ),
     _tool_schema(
         "search_bank_sources",
         "在**本次运行快照**的资料里检索，返回带 locator 的原文摘录。"
-        "运行启动时无可用资料时返回结构化 unavailable 状态，而不是空结果。",
+        "keyword 是字面匹配（ilike）：原文为英文时请改用**英文关键词**"
+        "检索，无 embedding 时 hybrid 会降级为 keyword、无法跨语言召回。"
+        "响应信封统一含 bank_id/mode/requested_mode/degraded/"
+        "degraded_reason/source_status/results；运行启动时无可用资料或"
+        "语义通道不可用时另带 unavailable 对象并保持 degraded=true，"
+        "绝不用空结果冒充「没有证据」。",
         {
             "run_id": {"type": "integer"},
             "query": {"type": "string"},
@@ -140,6 +270,9 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "type": "string",
                 "enum": list(ai_search.MODES),
                 "default": "hybrid",
+                "description": "keyword=字面匹配；semantic=语义检索"
+                "（无 embedding profile 时返回 unavailable，不降级）；"
+                "hybrid=两条腿融合，语义不可用时降级 keyword 并置 degraded=true",
             },
             "top_k": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
         },
@@ -153,7 +286,9 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
             "chunk_ids": {
                 "type": "array",
                 "items": {"type": "integer"},
+                "minItems": 1,
                 "maxItems": 20,
+                "description": "要读取的原文块 ID（非空，一次最多 20 条）",
             },
         },
         ["run_id", "chunk_ids"],
@@ -161,20 +296,21 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     _tool_schema(
         "validate_question_candidate",
         "校验一个候选（不落库）：返回 errors/warnings/风险标记/规范化结果，"
-        "以及是否可提交、是否可批量接受。candidate/citations 的元素契约与"
-        "submit_audit_proposals 的 inputSchema 相同；引用只证明原文存在，"
+        "以及是否可提交（can_submit）、是否可批量接受（can_batch_accept）。"
+        "can_batch_accept 只是给调用方的布尔提示，submit_audit_proposals "
+        "不接受该字段。candidate/citations 与 submit_audit_proposals 共用"
+        "同一份元素 schema（本工具的 inputSchema 已内联，无需跨工具反推）；"
+        "引用只证明原文存在，"
         "不证明支持结论，与被改内容明显无关的引用会被拒绝"
-        "（CITATION_IRRELEVANT）。",
+        "（CITATION_IRRELEVANT）。返回的 rule_issues 指**候选引入**的规则"
+        "问题，与 get_audit_page.items[].rule_issues（题目自身的问题）同名"
+        "不同域。",
         {
             "run_id": {"type": "integer"},
             "question_id": {"type": "integer"},
-            "kind": {"type": "string", "enum": [
-                "format_fix", "structural_fix", "language_fix", "factual_fix",
-                "answer_fix", "generate_explanation", "revise_explanation",
-                "suspected_issue",
-            ]},
-            "candidate": {"type": "object"},
-            "citations": {"type": "array"},
+            "kind": _KIND_SCHEMA,
+            "candidate": _CANDIDATE_SCHEMA,
+            "citations": _CITATIONS_SCHEMA,
             "risk_flags": {"type": "array",
                            "items": {"type": "string",
                                      "enum": ["insufficient_evidence",
@@ -208,11 +344,7 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "required": ["question_id", "kind", "idempotency_key"],
                     "properties": {
                         "question_id": {"type": "integer"},
-                        "kind": {"type": "string", "enum": [
-                            "format_fix", "structural_fix", "language_fix",
-                            "factual_fix", "answer_fix", "generate_explanation",
-                            "revise_explanation", "suspected_issue",
-                        ]},
+                        "kind": _KIND_SCHEMA,
                         "idempotency_key": {
                             "type": "string", "maxLength": 64,
                             "description": "条目级幂等键，必填；重复提交该项"
@@ -225,86 +357,8 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                                 "insufficient_evidence", "source_conflict",
                             ]},
                         },
-                        "citations": {
-                            "type": "array",
-                            "description": "证据引用列表。excerpt 必须是 chunk "
-                            "正文中逐字连续的一段（仅首尾可带省略号标记；缺失/"
-                            "不符分别报 CITATION_EXCERPT_EMPTY/"
-                            "CITATION_EXCERPT_MISMATCH）；chunk 必须在本次运行"
-                            "的资料快照内（CITATION_OUT_OF_SNAPSHOT）；摘录与"
-                            "题目明显无关会被拒绝（CITATION_IRRELEVANT）。"
-                            "引用只证明原文存在，不证明支持结论",
-                            "items": {
-                                "type": "object",
-                                "required": ["chunk_id"],
-                                "properties": {
-                                    "chunk_id": {
-                                        "type": "integer",
-                                        "description": "原文块 ID"
-                                        "（search_bank_sources/"
-                                        "read_source_chunks 返回），必填",
-                                    },
-                                    "excerpt": {
-                                        "type": "string",
-                                        "description": "该 chunk 正文里逐字连续"
-                                        "的原文摘录，必填（缺失报 "
-                                        "CITATION_EXCERPT_EMPTY）",
-                                    },
-                                },
-                            },
-                        },
-                        "candidate": {
-                            "type": "object",
-                            "description": "修改载荷：修改类候选必填（缺失报 "
-                            "PAYLOAD_REQUIRED），suspected_issue 禁止携带"
-                            "（PAYLOAD_NOT_ALLOWED）。base_question_hash 必须"
-                            "嵌在 candidate **内部**（放顶层无效），与读取时"
-                            "的题目基线不一致报 QUESTION_CHANGED；candidate."
-                            "before 由服务端构造，客户端提供的值一律忽略",
-                            "required": ["base_question_hash", "after"],
-                            "properties": {
-                                "base_question_hash": {
-                                    "type": "string",
-                                    "description": "读取该题时 get_audit_page "
-                                    "返回的基线哈希（修改类候选必填）",
-                                },
-                                "after": {
-                                    "type": "object",
-                                    "additionalProperties": False,
-                                    "description": "要修改的字段与值，只允许 "
-                                    "content/options/answer/explanation/tags。"
-                                    "options 写入侧**同时接受 list 与 dict**："
-                                    "list 是字符串数组，校验时按下标 0→A、1→B…"
-                                    "映射为字母键，落库保持提交形态；dict 的键"
-                                    "为非空字符串（如 \"A\"）、值为字符串。读取"
-                                    "侧（get_audit_page）恒返回题库存储形态"
-                                    "（现网为 list）。修改证据字段（answer/"
-                                    "explanation/options）或题干任何改写必须"
-                                    "携带 citations，否则 "
-                                    "CITATION_REQUIRED_FOR_EVIDENCE；无原文"
-                                    "题库的 explanation 一律不可修改，纯空白"
-                                    "修正同样被拒",
-                                    "properties": {
-                                        "content": {"type": "string"},
-                                        "options": {
-                                            "type": ["object", "array"],
-                                            "description": "dict 形态：键为非空"
-                                            "字符串、值为字符串；list 形态："
-                                            "字符串数组，下标 0→A、1→B… 映射为"
-                                            "字母键参与校验，落库保持提交形态；"
-                                            "读取侧（get_audit_page）恒返回"
-                                            "题库存储形态（现网 list）",
-                                        },
-                                        "answer": {"type": "string"},
-                                        "explanation": {"type": "string"},
-                                        "tags": {
-                                            "type": "array",
-                                            "items": {"type": "string"},
-                                        },
-                                    },
-                                },
-                            },
-                        },
+                        "citations": _CITATIONS_SCHEMA,
+                        "candidate": _CANDIDATE_SCHEMA,
                     },
                 },
             },
@@ -327,7 +381,11 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         {
             "run_id": {"type": "integer"},
             "cursor": {"type": "integer", "minimum": 0},
-            "summary": {"type": "object"},
+            "summary": {
+                "type": "object",
+                "description": "可选的运行摘要，自由结构；服务端原样保存，"
+                "并在 start/status/finish 响应中以 summary 字段回显",
+            },
             "partial": {"type": "boolean", "default": False},
         },
         ["run_id", "cursor"],

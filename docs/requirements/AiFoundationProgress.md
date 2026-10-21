@@ -58,6 +58,11 @@
 >   复核：Q124 页面 4 题 `rule_issues` 全空；Q125 跨域引用两层 `CITATION_IRRELEVANT` 且零写入；跨语言引用
 >   成功暂存；Q126 下 Agent 32 次调用零 `INVALID_INPUT`。新发现登记 Q133（契约自描述缺口）、Q134（无
 >   embedding 时跨语言检索盲区）。本轮未改代码
+> - 2026-10-21 **Q133 契约收口（§3.77）**：`validate_question_candidate` 与 submit 共用同一份候选/引用
+>   schema（validate 不再空壳）；`citations.required` 补 `excerpt`、省略号规则明确；`answer`/`kind`/
+>   `suspected_issue`/`after`/`limit` 语义澄清；`summary` 原样回显；`search_bank_sources` 三个
+>   `unavailable` 分支统一信封、未知 `mode` 报 `INVALID_INPUT`。门禁 763 passed / 135 skipped /
+>   210 subtests；无新迁移（head 保持 `044`）。完整判定待审计方复核
 > - 最后更新：2026-10-21
 
 ---
@@ -1478,6 +1483,27 @@ Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指
 - 验收方审批：两条 `accepted`；`explanation_origin` 题 9 `null→ai`、题 10 `human→ai`；正式引用 3 条，摘录逐字命中。独立复现「无引用解析必被拒」同样通过（零写入、题目解析未动）。
 - 能力矩阵在无 embedding 下 `generate_explanation` / `revise_explanation` 均为 true；`hybrid` 降级 `degraded=true`，`semantic` 结构化 `unavailable`；同义查询「乌龟 龟鳖目」0 命中。
 - **结论**：无 embedding **不影响**解析生成链路的可用性，代价是检索质量（同义/跨语言）与部分响应契约一致性。本轮新增契约缺陷（`citations.items.required` 缺 `excerpt`）已并入 **Q133「第二轮补充」**；本轮未改代码。
+
+### 3.77 Q133 契约收口：schema 共用、检索信封统一、summary 回显（2026-10-21）
+
+**来源**：§3.76 两轮仿真实测登记的 Q133（工具契约自描述缺口）。
+
+- **候选契约共用**：`app/api/mcp.py` 新增 `_KIND_SCHEMA` / `_AFTER_SCHEMA` / `_CANDIDATE_SCHEMA` /
+  `_CITATION_ITEM_SCHEMA` / `_CITATIONS_SCHEMA`，`validate_question_candidate` 与
+  `submit_audit_proposals` **引用同一份**对象（测试 `assertIs` 钉住同一性），validate 不再是空壳；
+  `citations.items.required` 补 `excerpt`，省略号规则明确为单个 `…`（U+2026）仅首/尾、不支持 `...`。
+- **语义澄清**：`answer` 形态、`kind` 边界、`suspected_issue` 不传 candidate、`after` 允许部分载荷
+  （`minProperties: 1`）、`limit ≤ page_size`（`INVALID_PAGE_SIZE`）、`rule_issues` 同名不同域、
+  `can_batch_accept` 只是提示。
+- **`summary` 回显**：`ai_audit._run_view()` 增加 `summary`，start/status/finish 原样回显。
+- **检索信封统一**：三个 `unavailable` 分支改为与成功同一套字段（`bank_id`/`mode`/`requested_mode`/
+  `degraded`/`degraded_reason`/`source_status`/三段耗时/`results`），`unavailable` 只作附加字段；
+  未知 `mode` 报结构化 `INVALID_INPUT`。工具描述补英文关键词检索指引（Q134 提示层缓解，Q134 仍打开）。
+- **用例**：新增 13 项（`Q133ContractSelfDescriptionTests` 10 + 检索信封/未知 mode 3），既有 finish
+  用例补 `summary` 回显断言。
+- **门禁（实测）**：后端 `pytest -q` **763 passed / 135 skipped / 210 subtests**（基线 750 + 13）；
+  `ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`；前端无改动（Vitest 129 passed）。
+  无新迁移。完整判定待审计方复核。
 
 ## 4. AC 映射
 

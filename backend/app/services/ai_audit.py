@@ -517,6 +517,9 @@ def _run_view(run: AiAuditRun) -> dict[str, object]:
         "cursor": int(run.cursor_question_id),
         "confirmed_cursor": int(run.confirmed_cursor_question_id),
         "is_partial": bool(run.is_partial),
+        # Q133：finish 传入的 summary 原样保存并回显（此前只落库不回显，
+        # 调用方无法确认服务端是否采用）。
+        "summary": dict(run.summary) if isinstance(run.summary, dict) else None,
     }
 
 

@@ -179,6 +179,61 @@ class SearchToolTests(unittest.TestCase):
             )
             self.assertEqual(out["unavailable"]["status"], "none")
 
+    def test_unavailable_response_keeps_uniform_envelope(self) -> None:
+        """Q133：失败分支也要有成功分支那套信封字段，`unavailable` 只是附加项。
+
+        此前只有 `{unavailable, results, degraded}`，按统一结构解析的客户端
+        取不到 bank_id/mode/degraded_reason。
+        """
+
+        with sqlite_session() as db:
+            db.add(QuestionBank(id=7, name="未绑定的库", sort_order=0, is_default=False))
+            db.commit()
+            run_id = _run(db, bank=7)
+            out = ai_mcp_tools.search_bank_sources_tool(
+                db, run_id=run_id, token_id=TOKEN_ID, query="牛顿", mode="keyword", top_k=8
+            )
+            self.assertLessEqual(
+                {
+                    "bank_id", "mode", "requested_mode", "degraded",
+                    "degraded_reason", "source_status", "results", "unavailable",
+                },
+                set(out),
+            )
+            self.assertEqual(out["bank_id"], 7)
+            self.assertEqual(out["mode"], "keyword")
+            self.assertEqual(out["requested_mode"], "keyword")
+            self.assertTrue(out["degraded"])
+            self.assertEqual(out["degraded_reason"], out["unavailable"]["code"])
+
+    def test_semantic_unavailable_keeps_uniform_envelope(self) -> None:
+        """Q133：语义通道不可用时同样保持统一信封（不降级、不静默）。"""
+
+        with sqlite_session() as db:
+            seed(db)
+            run_id = _run(db)
+            out = ai_mcp_tools.search_bank_sources_tool(
+                db, run_id=run_id, token_id=TOKEN_ID, query="牛顿",
+                mode="semantic", top_k=8,
+            )
+            self.assertIn("unavailable", out)
+            self.assertEqual(out["mode"], "semantic")
+            self.assertEqual(out["requested_mode"], "semantic")
+            self.assertTrue(out["degraded"])
+            self.assertEqual(out["degraded_reason"], out["unavailable"]["code"])
+            self.assertEqual(out["results"], [])
+            self.assertEqual(out["source_status"], "ready")
+
+    def test_unknown_mode_is_rejected_as_invalid_input(self) -> None:
+        with sqlite_session() as db:
+            seed(db)
+            run_id = _run(db)
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_mcp_tools.search_bank_sources_tool(
+                    db, run_id=run_id, token_id=TOKEN_ID, query="牛顿", mode="fuzzy"
+                )
+            self.assertEqual(ctx.exception.code, "INVALID_INPUT")
+
     def test_keyword_search_returns_hits_with_locator(self) -> None:
         with sqlite_session() as db:
             seed(db)

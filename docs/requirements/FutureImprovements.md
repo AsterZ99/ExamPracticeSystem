@@ -268,6 +268,20 @@
 
 **建议方案**：① `validate_question_candidate` 内联 `$ref`/`items`（或与 submit 共用同一 schema 常量）；② `answer` 描述明确「填选项原文，与题库存量一致」，或服务端接受字母并归一化后再校验；③ `kind` 枚举补一句边界（改 `answer` 用 `answer_fix`，改题干/选项/解析用 `factual_fix`）；④ 用 `oneOf`/条件约束表达「`suspected_issue` 不携带 candidate」；⑤ 明确省略号字符集与匹配算法，或直接禁止省略号（要求完整逐字摘录）；⑥ 统一 `search_bank_sources` 响应信封，`unavailable` 只作附加字段；⑦ 其余按需补。均无需新迁移。
 
+**整改（2026-10-21，第二十七轮）**：
+- **契约共用**：新增 `_KIND_SCHEMA` / `_AFTER_SCHEMA` / `_CANDIDATE_SCHEMA` / `_CITATION_ITEM_SCHEMA` / `_CITATIONS_SCHEMA`，`submit_audit_proposals` 与 `validate_question_candidate` **引用同一份定义**（测试用 `assertIs` 钉住同一性）；`validate` 不再是空壳。
+- **`excerpt` 必填**：`citations.items.required` 补 `excerpt`，与描述一致；省略号规则明确为**单个 `…`（U+2026）仅可出现在首/尾**，不支持 `...`，中间不得出现（与 `_excerpt_issue` 的实现对齐）。
+- **`answer` 形态**：描述明确「判断题填 `对`/`错`；选择题填**选项原文**（与题库现网一致），也接受选项字母；多选可用 JSON 数组或英文逗号分隔文本」。
+- **`kind` 边界**：描述说明「只改 `answer` 用 `answer_fix`；改题干/选项/解析等事实性内容用 `factual_fix`；纯排版/结构/语言用另外三种；生成/修订解析用 `generate_explanation`/`revise_explanation`；只提问不改动题目用 `suspected_issue`（此时不要传 candidate）」。
+- **部分载荷**：`after` 增加 `minProperties: 1` 并说明「可以只传要改的字段（只传 explanation 生成/修订解析是合法的）」。
+- **`suspected_issue` 矛盾**：`candidate` 描述改为「suspected_issue 时**不要传** candidate；不传时候选内部 required 不生效」，消除 required 与「禁止携带」的表述冲突。
+- **分页语义**：`start_bank_audit.page_size` 注明「同时是 `get_audit_page.limit` 的上限」；`limit` 注明「不得超过 page_size，超出报 `INVALID_PAGE_SIZE`，不传则等于 page_size」。
+- **`summary` 回显**：`finish_bank_audit.summary` 补描述；`_run_view` 增加 `summary` 字段，start/status/finish 响应原样回显（此前只落库不回显）。
+- **检索信封**：`search_bank_sources_tool` 的三个 `unavailable` 分支统一为与成功同一套字段（`bank_id`/`mode`/`requested_mode`/`degraded`/`degraded_reason`/`source_status`/`embedding_ms`/`search_ms`/`total_ms`/`results`），`unavailable` 只作附加字段；未知 `mode` 改报结构化 `INVALID_INPUT`（此前会落到 `ValueError`）。
+- **其余**：`read_source_chunks.chunk_ids` 补 `minItems: 1`；`get_audit_page` 与 `validate` 的描述写明 `rule_issues` 同名不同域；`can_batch_accept` 说明「只是提示，submit 不接受该字段」。
+- **用例**：新增 13 项（`Q133ContractSelfDescriptionTests` 10 项 + 检索信封/未知 mode 3 项），并在既有 finish 用例补 `summary` 回显断言。
+- **门禁（实测）**：后端 `pytest -q` **763 passed / 135 skipped / 210 subtests**（基线 750 + 新增 13）；`ruff`、`compileall` 通过；`alembic heads` 唯一 `044 (head)`；前端无改动（Vitest 129 passed 复核）。无新迁移。
+
 ### Q134: 无 embedding 时中文查询检索英文资料返回 0 结果（P2，新增，2026-10-21）
 
 **现象**：仿真中 Agent 用中文查询「作者离开家乡的原因」检索英文原文块返回 0 条；改用英文 `hometown` 才命中。`keyword` 走 `ilike` 字面子串匹配，中英文无共享字符，**跨语言召回必然为 0**。本环境 `AI_EMBEDDING_ENABLED=false`，`hybrid` 自动降级为 keyword（`degraded=true` / `EMBEDDING_PROFILE_MISSING`）。
@@ -275,6 +289,8 @@
 **诊断**：跨语言检索依赖语义向量；无 embedding 时字面检索对「中文提问 × 英文原文」的题库（英语阅读、翻译类）存在系统性盲区。Q125 的脚本门控只解决了「引用被误拒」，没有解决「检索不到」。
 
 **建议方案**：① 在 `search_bank_sources` 描述与审核指引中明确「原文为英文时请改用英文关键词检索」，并建议中英双语各查一次；② 题库若含英文资料，在 `get_bank_ai_context` 或审核页提示该语种；③ 中期用 embedding 语义检索解决（与容量规划一并考虑）；④ 不建议内网首发做词典/转写类补丁（成本高、效果差）。
+
+**缓解（2026-10-21）**：`search_bank_sources` 的工具描述与 `mode` 描述已补「keyword 是字面匹配，原文为英文时请改用英文关键词检索；无 embedding 时 hybrid 降级 keyword、无法跨语言召回」。这是**提示层**缓解，不改变字面检索的事实；②③ 仍未做，Q134 保持打开。
 
 ### Q132: 宿主重启后前后端容器丢失网络挂载崩溃循环约 23 小时，且无可用性监控告警（P1，新增，2026-10-21）
 
