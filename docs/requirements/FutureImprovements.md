@@ -247,6 +247,14 @@
 
 ## 新增待解决问题
 
+### Q132: 宿主重启后前后端容器丢失网络挂载崩溃循环约 23 小时，且无可用性监控告警（P1，新增，2026-10-21）
+
+**现象**：2026-10-21 08:30 排查发现生产 `exampracticesystem-backend-1`（exit 3）与 `exampracticesystem-frontend-1`（exit 1）处于崩溃重启循环，分别已重启 **1364 / 1376 次**；`docker ps` 显示两者 Restarting，`db-1` 正常 Up（healthy）。backend 日志根因：`could not translate host name "db" to address: Temporary failure in name resolution`。按重启退避估算（约 60s/次），崩溃自 **2026-10-20 09:17（宿主/WSL 重启，db 容器同刻启动）** 起持续约 23 小时，期间前后端对局域网完全不可达，无人发现。2026-10-21 08:42 经 `docker compose up -d --force-recreate backend frontend` 恢复（db 与数据卷未动），三容器 Up、backend `/docs` 200、frontend 4074 返回 SPA、`backend:8000` 业务接口 401（鉴权与 DB 连接正常）。
+
+**诊断**：容器以 restart 策略在宿主重启后自动拉起，但 **Docker 网络端点损坏**——backend `NetworkSettings.Networks={}`（完全未挂网），frontend 网络条目存在但 `EndpointID` 为空；每轮自动重启均未能重建网络沙箱，与 §3.72 记录的 WSL 非正常重启风险同类环境故障。另两个次生观察：① frontend nginx entrypoint 的 `apk manifest` 首次执行耗时约 2 分钟（冷缓存 IO，自愈，未再复现）；② 宿主自身 curl 局域网 IP（192.168.5.5:4074/8000）会收到 RST，但容器经宿主 IP 的 DNAT 路径（等价真实局域网客户端路径）实测 200 正常，前者是 WSL mirrored 网络下宿主 hairpin 的伪象，**不能用宿主 curl 自测局域网可达性**。系统性缺口：**无任何可用性监控/告警**，23 小时故障零发现。
+
+**建议方案**：① 增加最小可用性监控——定时探测 `4074`/`8000`（可在局域网另一节点或本机 cron 跑 `scripts/smoke-api.py`），连续失败即告警（邮件/IM/webhook），或部署 Uptime Kuma 类工具；② 运维手册补「宿主重启后标准恢复动作」：`docker compose ps` 检查 + 必要时 `docker compose up -d --force-recreate`；③ 在 WSL 侧评估 systemd 单元在 boot 完成后主动执行一次 compose 状态校验，把「restart 策略拉起但无网络」这类状态兜住；④ 勿用宿主 curl 局域网 IP 作为发布/巡检探针（会误报 RST），探针须从容器或外部节点发起（现有 `release_check.py` 的容器内探针口径已正确）。
+
 ### Q131: 隔离库已执行本地旧 043，与合并后上游 043 的迁移履历不一致（2026-10-13）
 
 **环境范围确认（2026-10-13，所有者说明）**：上游隔离库用于实机测试 Agent 生成题目解析，相关 AI 改动尚未融入生产环境。本地 Q131 也仅记录隔离测试库迁移履历差异，不是生产故障，不阻断本次代码提交；后续测试前仍须处理该库履历或建立新隔离库。
@@ -1742,4 +1750,4 @@ Agent 只能靠错误码反推（实测其中一个 Agent 用 6 次探测调用�
 - **当前剩余阻断（第七轮决策覆盖历史范围）**：Chromium 真实业务回归、本地/容器 `release-check`、S6 数据/容量/灰度/签字（AC-REV4-26～28）。Firefox/WebKit 和完整 GitHub CI 后移，不阻断当前上线。本批未新增数据库迁移，head 仍为 030；所有回填与迁移破坏性验证只在一次性隔离库执行，业务库零写入。
 - **2026-09-16 第七轮施工追加**：`release-check` 编排入口已施工（`scripts/release_check.py`）；014 正常/重复车道自动化；统计三条路径有界化与 1×/10× 证据；多选状态闭环。剩余阻断收敛为：Chromium 真实业务回归、生产备份副本演练与 S6 数据/容量/灰度/签字（AC-REV4-26～28）。
 
-最后更新：2026-09-16
+最后更新：2026-10-21
