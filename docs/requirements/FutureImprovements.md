@@ -262,6 +262,8 @@
 9. `finish_bank_audit.summary` 是无 `properties` 的裸 object，且服务端接受后不回显；
 10. `rule_issues` 在 `get_audit_page.items[]` 与 `validate_question_candidate` 顶层同名却语义不同（题目规则问题 vs 候选引入的规则问题）。
 
+**第二轮补充（同日「解析生成」实测）**：① `submit_audit_proposals.citations.items.required` 只含 `chunk_id`，而 `excerpt` 的描述写「必填（缺失报 `CITATION_EXCERPT_EMPTY`）」——**schema 与描述矛盾**，依赖 `required` 的客户端会漏传摘录（服务端仍会拒，但契约自相矛盾）；② `generate_explanation` / `revise_explanation` 没有独立工具，只是 `kind` 枚举值（设计如此），但 `validate_question_candidate` 的 `candidate`/`citations` 仍是空壳，契约只能跨工具拼装；③ `after` 无 `minProperties`，能否只传 `explanation` 未声明（实测合法）；④ `kind` 与题目现状不联动（`generate_explanation` 能否覆盖已有解析、`revise_explanation` 能否写空解析均未约束）；⑤ `summary` 只存在于 submit 的 `items[]`，`validate` 却回显 `null`；⑥ `can_batch_accept` 只在 `validate` 输出，没有对应的提交入口；⑦ `degraded` / `requested_mode` / `unavailable` / `staged_count` / `replayed` 等响应字段均未在 schema 声明，只能从实测推断。
+
 **诊断**：Q126 只补齐了 `submit_audit_proposals` 的元素级契约，`validate_question_candidate` 仍靠文字指回另一工具；`answer` 形态由题库现网数据决定（`answers.py` 写入口径为选项原文），但工具契约未声明；其它多属描述精度问题。Agent 本次凭经验与实测规避了全部歧义，但换一个模型/提示词未必能一次到位。
 
 **建议方案**：① `validate_question_candidate` 内联 `$ref`/`items`（或与 submit 共用同一 schema 常量）；② `answer` 描述明确「填选项原文，与题库存量一致」，或服务端接受字母并归一化后再校验；③ `kind` 枚举补一句边界（改 `answer` 用 `answer_fix`，改题干/选项/解析用 `factual_fix`）；④ 用 `oneOf`/条件约束表达「`suspected_issue` 不携带 candidate」；⑤ 明确省略号字符集与匹配算法，或直接禁止省略号（要求完整逐字摘录）；⑥ 统一 `search_bank_sources` 响应信封，`unavailable` 只作附加字段；⑦ 其余按需补。均无需新迁移。

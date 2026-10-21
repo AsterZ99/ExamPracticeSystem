@@ -1472,6 +1472,13 @@ Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指
 
 **复现要点**：容器内 `CREATE DATABASE exam_system_sim` → 该库 `alembic upgrade head` → 以 `AI_SOURCE_ENABLED=true / MCP_ENABLED=true / AI_EMBEDDING_ENABLED=false` 拉起 uvicorn → 经服务层建资料/题库/绑定/令牌 → Agent 走 MCP。证据见 [仿真实测报告](AiFoundationMcpSimulation20261021.md)（含 32 次调用流水与 Agent 视角的歧义清单）。
 
+**同日第二轮：无 embedding 的解析生成与审批落库**（详见报告「附」节）：
+- 新增题库 `bank_id=3`（题 9 无解析、题 10 解析错误且 `origin='human'`），复用同一批资料；**不建任何 embedding profile**。
+- Agent 提交 `generate_explanation`（题 9，引用 chunk 3/4）与 `revise_explanation`（题 10，引用 chunk 7），`run_id=3` 收尾；无引用解析负向验证被拒（`CITATION_REQUIRED_FOR_EVIDENCE` + `SOURCE_CITATION_REQUIRED`，`staged_count=0`）。
+- 验收方审批：两条 `accepted`；`explanation_origin` 题 9 `null→ai`、题 10 `human→ai`；正式引用 3 条，摘录逐字命中。独立复现「无引用解析必被拒」同样通过（零写入、题目解析未动）。
+- 能力矩阵在无 embedding 下 `generate_explanation` / `revise_explanation` 均为 true；`hybrid` 降级 `degraded=true`，`semantic` 结构化 `unavailable`；同义查询「乌龟 龟鳖目」0 命中。
+- **结论**：无 embedding **不影响**解析生成链路的可用性，代价是检索质量（同义/跨语言）与部分响应契约一致性。本轮新增契约缺陷（`citations.items.required` 缺 `excerpt`）已并入 **Q133「第二轮补充」**；本轮未改代码。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |

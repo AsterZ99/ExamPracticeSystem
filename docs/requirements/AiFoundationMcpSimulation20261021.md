@@ -398,3 +398,33 @@ CITATION_IRRELEVANT
 3. 第 3 题答案正确，**服务端未标记为疑似问题**（`rule_issues=[]`、`suspected_count=0`）；本题库 4 题全部未触发确定性规则问题。
 4. 无 embedding 环境下 `degraded=true` + `EMBEDDING_PROFILE_MISSING`，语义检索不可用、hybrid 静默降级为 keyword，跨语言检索需改写查询词。
 5. 协议侧的游标确认、重投递幂等、运行关闭保护、`resume_key` / 批次键 / 条目键幂等均按文档行为得到验证。
+
+---
+
+## 附：第二轮——无 embedding 的解析生成与审批落库（2026-10-21 下午）
+
+> 目的：验证「自动解析」全链路在**没有真实 embedding** 时是否可用：Agent 生成/修订解析 → 带原文引用暂存 → 人工审批 → 落库并打来源标记。
+>
+> 环境：同一仿真库新增题库「无 embedding 解析生成仿真」（`bank_id=3`；题 9 无解析、题 10 解析错误且 `explanation_origin='human'`），复用同一批 4 份资料与既有 chunk；`AI_EMBEDDING_ENABLED=false`，**未创建任何 embedding profile**；隔离 uvicorn `127.0.0.1:8123`。
+
+### Agent 侧结果（仅走 MCP）
+
+| 题 | kind | 结果 | 引用 |
+|---|---|---|---|
+| 9 牛顿第二定律的公式是？ | `generate_explanation` | staged（proposal 4） | chunk 3、chunk 4（物理讲义） |
+| 10 海龟属于哪一类动物？ | `revise_explanation` | staged（proposal 5） | chunk 7（生物讲义） |
+
+- 运行 `run_id=3`：`checked_count=2`、`candidate_count=2`、`remaining=0`、`suspected=0`，`status=completed`。
+- 无引用解析负向验证：`validate` 返回 `can_submit=false`；`submit` 条目级 `status="rejected"`、`staged_count=0`，错误码 **`CITATION_REQUIRED_FOR_EVIDENCE`** 与 **`SOURCE_CITATION_REQUIRED`**（条目级拒绝，顶层无 error）。
+- 检索：`hybrid` 静默降级 `mode="keyword"`、`degraded=true`、`degraded_reason=EMBEDDING_PROFILE_MISSING`；`semantic` 返回结构化 `unavailable`；同义查询「乌龟 龟鳖目」**0 命中**（字面检索无同义召回）。
+
+### 验收方审批与独立复核
+
+- 两条候选 `accepted`。`explanation_origin`：题 9 由 `null` → **`ai`**，题 10 由 `human` → **`ai`**（审批写入解析即打 AI 来源标记）。
+- 正式引用 3 条：题 9 → chunk 3、4；题 10 → chunk 7；三条摘录均**逐字命中** chunk 正文。
+- 独立复现无引用解析：`staged_count=0`、错误码含 `CITATION_REQUIRED_FOR_EVIDENCE`、候选零写入、题目解析未被改动。
+- 结论：**无 embedding 不影响解析生成链路的可用性**；代价是检索质量（同义/跨语言召回）与部分响应字段的契约一致性。
+
+### 本轮新增契约缺陷（并入 Q133）
+
+`submit_audit_proposals.citations.items.required` 只列 `chunk_id`，而 `excerpt` 的描述写「必填（缺失报 `CITATION_EXCERPT_EMPTY`）」——**schema 与描述矛盾**，依赖 `required` 的客户端会漏传摘录。其余见 Q133「第二轮补充」。
