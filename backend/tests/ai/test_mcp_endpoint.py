@@ -802,6 +802,14 @@ class Q133ContractSelfDescriptionTests(unittest.TestCase):
         mode = tool["inputSchema"]["properties"]["mode"]
         self.assertIn("degraded", mode["description"])
 
+    def test_idempotency_key_scopes_are_documented(self) -> None:
+        props = self._tool("submit_audit_proposals")["inputSchema"]["properties"]
+        batch = props["idempotency_key"]["description"]
+        self.assertIn("独立", batch)
+        self.assertIn("原样返回", batch)
+        item = props["items"]["items"]["properties"]["idempotency_key"]
+        self.assertIn("独立", item["description"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -278,9 +278,10 @@
 - **分页语义**：`start_bank_audit.page_size` 注明「同时是 `get_audit_page.limit` 的上限」；`limit` 注明「不得超过 page_size，超出报 `INVALID_PAGE_SIZE`，不传则等于 page_size」。
 - **`summary` 回显**：`finish_bank_audit.summary` 补描述；`_run_view` 增加 `summary` 字段，start/status/finish 响应原样回显（此前只落库不回显）。
 - **检索信封**：`search_bank_sources_tool` 的三个 `unavailable` 分支统一为与成功同一套字段（`bank_id`/`mode`/`requested_mode`/`degraded`/`degraded_reason`/`source_status`/`embedding_ms`/`search_ms`/`total_ms`/`results`），`unavailable` 只作附加字段；未知 `mode` 改报结构化 `INVALID_INPUT`（此前会落到 `ValueError`）。
+- **幂等键作用域**：批次键描述补「同键重放**原样返回首次结果**、不处理本次新增条目；批次键与条目键是两套独立命名空间」，条目键描述同步标注独立。
 - **其余**：`read_source_chunks.chunk_ids` 补 `minItems: 1`；`get_audit_page` 与 `validate` 的描述写明 `rule_issues` 同名不同域；`can_batch_accept` 说明「只是提示，submit 不接受该字段」。
-- **用例**：新增 13 项（`Q133ContractSelfDescriptionTests` 10 项 + 检索信封/未知 mode 3 项），并在既有 finish 用例补 `summary` 回显断言。
-- **门禁（实测）**：后端 `pytest -q` **763 passed / 135 skipped / 210 subtests**（基线 750 + 新增 13）；`ruff`、`compileall` 通过；`alembic heads` 唯一 `044 (head)`；前端无改动（Vitest 129 passed 复核）。无新迁移。
+- **用例**：新增 14 项（`Q133ContractSelfDescriptionTests` 11 项 + 检索信封/未知 mode 3 项），并在既有 finish 用例补 `summary` 回显断言。
+- **门禁（实测）**：后端 `pytest -q` **764 passed / 135 skipped / 210 subtests**（基线 750 + 新增 14）；`ruff`、`compileall` 通过；`alembic heads` 唯一 `044 (head)`；前端无改动（Vitest 129 passed 复核）。无新迁移。
 
 ### Q134: 无 embedding 时中文查询检索英文资料返回 0 结果（P2，新增，2026-10-21）
 

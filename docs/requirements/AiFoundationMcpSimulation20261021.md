@@ -434,5 +434,5 @@ CITATION_IRRELEVANT
 Q133 的实质项已在第二十七轮修复：候选/引用 schema 由 submit 与 validate 共用（validate 不再空壳）、
 `citations.items.required` 补 `excerpt`、省略号规则明确、`answer`/`kind`/`suspected_issue`/`after`/
 `limit` 语义澄清、`summary` 原样回显、`search_bank_sources` 三个 `unavailable` 分支统一信封、未知
-`mode` 报 `INVALID_INPUT`。新增 13 项契约用例，门禁 763 passed / 0 failed。Q134 只在工具描述补了
+`mode` 报 `INVALID_INPUT`。新增 14 项契约用例，门禁 764 passed / 0 failed。Q134 只在工具描述补了
 英文关键词检索指引（提示层缓解），字面检索的跨语言盲区仍在，保持打开。

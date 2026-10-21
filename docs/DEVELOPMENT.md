@@ -63,8 +63,9 @@
   字段（`bank_id`/`mode`/`requested_mode`/`degraded`/`degraded_reason`/`source_status`/三段耗时/
   `results`），`unavailable` 只作附加字段；未知 `mode` 改报结构化 `INVALID_INPUT`（此前落到
   `ValueError`）。工具描述补「keyword 是字面匹配、英文原文请用英文关键词」（Q134 提示层缓解）。
-- **用例**：新增 13 项（schema 自描述 10 + 检索信封/未知 mode 3），既有 finish 用例补 summary 回显断言。
-- **门禁（实测）**：后端 `pytest -q` **763 passed / 135 skipped / 210 subtests**（基线 750 + 13）；
+- **幂等键作用域**：批次键描述补「同键重放原样返回首次结果、不处理新增条目；批次键与条目键独立命名空间」。
+- **用例**：新增 14 项（schema 自描述 11 + 检索信封/未知 mode 3），既有 finish 用例补 summary 回显断言。
+- **门禁（实测）**：后端 `pytest -q` **764 passed / 135 skipped / 210 subtests**（基线 750 + 14）；
   `ruff check app tests ../scripts` 通过；`compileall -q app tests` rc 0；`alembic heads` 唯一
   `044 (head)`；前端无改动（Vitest 129 passed 复核）。完整判定待审计方复核。
 

@@ -331,7 +331,10 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
             "run_id": {"type": "integer"},
             "idempotency_key": {
                 "type": "string", "maxLength": 64,
-                "description": "批次级幂等键（非空；同键重放返回原批次结果）",
+                "description": "批次级幂等键（非空）。同键重放会**原样返回"
+                "首次结果**（replayed=true），不会处理本次请求里新增或变化的"
+                "条目；要提交新条目请换批次键。批次键与条目键是两套独立"
+                "命名空间：批次键去重整批，条目键去重单条",
             },
             "items": {
                 "type": "array",
@@ -347,7 +350,8 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                         "kind": _KIND_SCHEMA,
                         "idempotency_key": {
                             "type": "string", "maxLength": 64,
-                            "description": "条目级幂等键，必填；重复提交该项"
+                            "description": "条目级幂等键，必填（与批次键是"
+                            "**独立命名空间**）；重复提交该项"
                             "报 duplicate 并回带原 proposal_id",
                         },
                         "summary": {"type": "string"},

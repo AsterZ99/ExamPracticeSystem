@@ -61,7 +61,7 @@
 > - 2026-10-21 **Q133 契约收口（§3.77）**：`validate_question_candidate` 与 submit 共用同一份候选/引用
 >   schema（validate 不再空壳）；`citations.required` 补 `excerpt`、省略号规则明确；`answer`/`kind`/
 >   `suspected_issue`/`after`/`limit` 语义澄清；`summary` 原样回显；`search_bank_sources` 三个
->   `unavailable` 分支统一信封、未知 `mode` 报 `INVALID_INPUT`。门禁 763 passed / 135 skipped /
+>   `unavailable` 分支统一信封、未知 `mode` 报 `INVALID_INPUT`。门禁 764 passed / 135 skipped /
 >   210 subtests；无新迁移（head 保持 `044`）。完整判定待审计方复核
 > - 最后更新：2026-10-21
 
@@ -1499,9 +1499,10 @@ Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指
 - **检索信封统一**：三个 `unavailable` 分支改为与成功同一套字段（`bank_id`/`mode`/`requested_mode`/
   `degraded`/`degraded_reason`/`source_status`/三段耗时/`results`），`unavailable` 只作附加字段；
   未知 `mode` 报结构化 `INVALID_INPUT`。工具描述补英文关键词检索指引（Q134 提示层缓解，Q134 仍打开）。
-- **用例**：新增 13 项（`Q133ContractSelfDescriptionTests` 10 + 检索信封/未知 mode 3），既有 finish
+- **幂等键作用域**：批次键/条目键描述补「独立命名空间」与「同键重放原样返回首次结果、不处理新增条目」。
+- **用例**：新增 14 项（`Q133ContractSelfDescriptionTests` 11 + 检索信封/未知 mode 3），既有 finish
   用例补 `summary` 回显断言。
-- **门禁（实测）**：后端 `pytest -q` **763 passed / 135 skipped / 210 subtests**（基线 750 + 13）；
+- **门禁（实测）**：后端 `pytest -q` **764 passed / 135 skipped / 210 subtests**（基线 750 + 14）；
   `ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`；前端无改动（Vitest 129 passed）。
   无新迁移。完整判定待审计方复核。
 
