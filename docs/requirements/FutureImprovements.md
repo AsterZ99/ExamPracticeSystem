@@ -247,6 +247,33 @@
 
 ## 新增待解决问题
 
+### Q133: MCP 工具契约仍有自描述缺口，Agent 需跨工具反推（P2，新增，2026-10-21）
+
+**现象**：仿真题库端到端实测中，外部 Agent **仅凭 `tools/list` 的 `inputSchema`** 完成 32 次调用、**零 `INVALID_INPUT`**（Q126 的提交契约修复有效），但仍记录 15 条歧义（完整清单见 [仿真实测报告](AiFoundationMcpSimulation20261021.md) §8），其中实质项：
+
+1. `validate_question_candidate` 的 `candidate` / `citations` 只有 `{"type":"object"}` / `{"type":"array"}`，元素契约仅靠描述「与 submit 相同」指向另一个工具，必须先读 `submit_audit_proposals` 才能构造；
+2. `answer` 的取值形态未定义（选项字母 `B` 还是选项原文 `F=ma`）——实测题库现网存**选项原文**，服务端原样接受、不归一化为字母；这是最容易产生存量不一致的一处；
+3. `kind` 枚举中 `answer_fix` 与 `factual_fix` 语义重叠，无选择指引；
+4. `candidate.required` 要求 `base_question_hash`+`after`，而 `suspected_issue` 又描述为「禁止携带 candidate」，两者自相矛盾；
+5. `excerpt` 的省略号规则不精确（字符集 `...`/`…`/`……`、是否两端可带、与正文的匹配算法均未定义）；
+6. `search_bank_sources` 的 `semantic` 失效响应信封与 keyword/hybrid **结构不同**（缺 `bank_id`/`mode`/`degraded_reason`），错误信息塞进 `unavailable`，统一解析会取不到字段；
+7. 两级 `idempotency_key`（批次/条目）的作用域未说明，「批次键相同但条目集合不同」的行为未定义；`validate_question_candidate` 又没有该参数，校验与提交契约不对称；
+8. `get_audit_page.limit` 与 `start_bank_audit.page_size` 的关系未定义（不一致时以谁为准）；
+9. `finish_bank_audit.summary` 是无 `properties` 的裸 object，且服务端接受后不回显；
+10. `rule_issues` 在 `get_audit_page.items[]` 与 `validate_question_candidate` 顶层同名却语义不同（题目规则问题 vs 候选引入的规则问题）。
+
+**诊断**：Q126 只补齐了 `submit_audit_proposals` 的元素级契约，`validate_question_candidate` 仍靠文字指回另一工具；`answer` 形态由题库现网数据决定（`answers.py` 写入口径为选项原文），但工具契约未声明；其它多属描述精度问题。Agent 本次凭经验与实测规避了全部歧义，但换一个模型/提示词未必能一次到位。
+
+**建议方案**：① `validate_question_candidate` 内联 `$ref`/`items`（或与 submit 共用同一 schema 常量）；② `answer` 描述明确「填选项原文，与题库存量一致」，或服务端接受字母并归一化后再校验；③ `kind` 枚举补一句边界（改 `answer` 用 `answer_fix`，改题干/选项/解析用 `factual_fix`）；④ 用 `oneOf`/条件约束表达「`suspected_issue` 不携带 candidate」；⑤ 明确省略号字符集与匹配算法，或直接禁止省略号（要求完整逐字摘录）；⑥ 统一 `search_bank_sources` 响应信封，`unavailable` 只作附加字段；⑦ 其余按需补。均无需新迁移。
+
+### Q134: 无 embedding 时中文查询检索英文资料返回 0 结果（P2，新增，2026-10-21）
+
+**现象**：仿真中 Agent 用中文查询「作者离开家乡的原因」检索英文原文块返回 0 条；改用英文 `hometown` 才命中。`keyword` 走 `ilike` 字面子串匹配，中英文无共享字符，**跨语言召回必然为 0**。本环境 `AI_EMBEDDING_ENABLED=false`，`hybrid` 自动降级为 keyword（`degraded=true` / `EMBEDDING_PROFILE_MISSING`）。
+
+**诊断**：跨语言检索依赖语义向量；无 embedding 时字面检索对「中文提问 × 英文原文」的题库（英语阅读、翻译类）存在系统性盲区。Q125 的脚本门控只解决了「引用被误拒」，没有解决「检索不到」。
+
+**建议方案**：① 在 `search_bank_sources` 描述与审核指引中明确「原文为英文时请改用英文关键词检索」，并建议中英双语各查一次；② 题库若含英文资料，在 `get_bank_ai_context` 或审核页提示该语种；③ 中期用 embedding 语义检索解决（与容量规划一并考虑）；④ 不建议内网首发做词典/转写类补丁（成本高、效果差）。
+
 ### Q132: 宿主重启后前后端容器丢失网络挂载崩溃循环约 23 小时，且无可用性监控告警（P1，新增，2026-10-21）
 
 **现象**：2026-10-21 08:30 排查发现生产 `exampracticesystem-backend-1`（exit 3）与 `exampracticesystem-frontend-1`（exit 1）处于崩溃重启循环，分别已重启 **1364 / 1376 次**；`docker ps` 显示两者 Restarting，`db-1` 正常 Up（healthy）。backend 日志根因：`could not translate host name "db" to address: Temporary failure in name resolution`。按重启退避估算（约 60s/次），崩溃自 **2026-10-20 09:17（宿主/WSL 重启，db 容器同刻启动）** 起持续约 23 小时，期间前后端对局域网完全不可达，无人发现。2026-10-21 08:42 经 `docker compose up -d --force-recreate backend frontend` 恢复（db 与数据卷未动），三容器 Up、backend `/docs` 200、frontend 4074 返回 SPA、`backend:8000` 业务接口 401（鉴权与 DB 连接正常）。

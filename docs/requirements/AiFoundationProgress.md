@@ -53,6 +53,11 @@
 >   跨书写系统跳过判定、同脚本英文虚词不计内容片段，提交/审批两层同源、零部分写入）；MCP
 >   `submit_audit_proposals` inputSchema 自描述元素契约 + options 读写口径收口。门禁 750 passed /
 >   135 skipped / 210 subtests；无新迁移（head 保持 `044`）。完整判定待审计复核
+> - 2026-10-21 **MCP 仿真题库端到端实测（§3.76）**：新建仿真库 `exam_system_sim`（head `044`），4 份 DOCX
+>   走真实抽取管线（无 embedding）产 13 chunk、4 题（选择题 list options）交外部 Agent 走完 MCP 闭环。
+>   复核：Q124 页面 4 题 `rule_issues` 全空；Q125 跨域引用两层 `CITATION_IRRELEVANT` 且零写入；跨语言引用
+>   成功暂存；Q126 下 Agent 32 次调用零 `INVALID_INPUT`。新发现登记 Q133（契约自描述缺口）、Q134（无
+>   embedding 时跨语言检索盲区）。本轮未改代码
 > - 最后更新：2026-10-21
 
 ---
@@ -1443,6 +1448,29 @@ Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指
   `.venv/bin/alembic heads` 唯一 `044 (head)`。前端无改动。真库车道（`AI_TEST_DATABASE_URL`）本环境未执行，
   上述真库用例为静态修改。
 - 完整判定待审计方复核。
+
+### 3.76 MCP 仿真题库端到端实测：Q124/Q125/Q126 真链路复核与新发现（2026-10-21）
+
+**目的**：Q124～Q126 的修复此前只有 SQLite 用例与静态检查背书，缺一次「真实 HTTP + 真实 Agent」的链路验证。本节记录用**独立仿真库**自造题库与参考文档、由外部 Agent 仅凭端点与令牌走完审计闭环的实测。
+
+**环境**（不触碰 Q131 旧库与生产）：
+- 新建库 `exam_system_sim`（隔离 pgvector 容器 `127.0.0.1:55436` 内新库，`upgrade head` → `044`）；
+- 4 份 DOCX（物理/生物/地理各 3～4 段、英文阅读 2 段）经 `create_document_with_version` + extract 任务走**真实抽取管线**，产出 13 个 chunk；`AI_EMBEDDING_ENABLED=false`（无向量）；
+- 1 个题库、4 道题（3 道选择题 `options` 均为题库现网 **list** 形态；1 道判断题），其中 Q1/Q2/Q4 答案有错、Q3 完全正确；
+- 令牌 scope `proposals:write`；隔离 uvicorn `127.0.0.1:8123`（`MCP_ENABLED=true`、`AI_SOURCE_ENABLED=true`）。
+
+**结果**（验收方独立复核 DB，不采信 Agent 自报）：
+- **Q124**：页面 4 题 `rule_issues` 全为空、`suspected_count=0` —— 含 list options 完整的 Q3 不再误报 `OPTIONS_EMPTY`，真链路确认修复。
+- **Q125**：跨域引用（地理 chunk 给生物题背书、摘录**逐字真实存在**）在 `validate` 阶段 `can_submit=false`、`submit` 阶段 `rejected` + `CITATION_IRRELEVANT`，`staged_count=0`，暂存区零污染；同域中文引用正常暂存。
+- **跨语言**：中文题干 + 中文选项引用**英文** chunk 成功暂存（脚本门控生效），证明跨脚本不再被误杀。
+- **Q126**：Agent 32 次调用**零 `INVALID_INPUT`**，全部参数由 `inputSchema` 一次推导到位；协议层拒绝 3 次均为业务/状态语义（`CITATION_IRRELEVANT`/`INVALID_CURSOR`/`RUN_CLOSED`）。
+- **无 embedding 路径**：`source_status=ready`（无 active profile 时 ready 资料全部可检索）；`hybrid` 返回 `degraded=true`/`EMBEDDING_PROFILE_MISSING` 并降级 keyword；`semantic` 返回结构化 `unavailable`。**跨语言检索盲区**：中文查询英文块返回 0 条，须改英文关键词（已登记 Q134）。
+- **落库完整性**：3 条暂存候选的 `chunk_content_hash`（`literal-sha256-v1`）与 chunk 正文逐一比对一致、摘录逐字命中；题目答案保持原值、正式引用表 0 行（未审批）；被拒负向项 0 行、0 引用。
+- **协议行为**：`resume_key` 幂等、游标确认制（重传 `redelivered=true`、确认水位不前进）、倒退 `INVALID_CURSOR`、结束后取页 `RUN_CLOSED`、`finish` 重放 `replayed=true`。
+
+**新发现**：工具契约自描述仍有 15 条歧义（登记 **Q133**），无 embedding 时跨语言检索盲区（登记 **Q134**）。两者均为待办，本轮未改代码。
+
+**复现要点**：容器内 `CREATE DATABASE exam_system_sim` → 该库 `alembic upgrade head` → 以 `AI_SOURCE_ENABLED=true / MCP_ENABLED=true / AI_EMBEDDING_ENABLED=false` 拉起 uvicorn → 经服务层建资料/题库/绑定/令牌 → Agent 走 MCP。证据见 [仿真实测报告](AiFoundationMcpSimulation20261021.md)（含 32 次调用流水与 Agent 视角的歧义清单）。
 
 ## 4. AC 映射
 
