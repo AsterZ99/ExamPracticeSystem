@@ -48,7 +48,14 @@ def seed_ready(db: Session, *, questions: int = 2, status: str = "ready") -> Non
         db.add(
             BankSourceVersion(bank_id=BANK, source_version_id=11, is_active=True, priority=0)
         )
-        for ordinal, content in ((0, "牛顿第二定律 F=ma。"), (1, "电场强度与电势。")):
+        # Q125 夹具对齐：chunk 102 原是"电场强度与电势。"—— 与题目（牛顿
+        # 第二定律）零词面重叠，在新引用相关性判据下属"明显无关"被拒；
+        # 换成同域第二块原文（不含检索词"牛顿"，避免改变 search 用例的
+        # 命中集合），保留"不同 chunk"的替换语义。
+        for ordinal, content in (
+            (0, "牛顿第二定律 F=ma。"),
+            (1, "第二定律的另一种表述：合外力等于质量与加速度的乘积。"),
+        ):
             db.add(
                 SourceChunk(
                     id=101 + ordinal, source_version_id=11, ordinal=ordinal,
@@ -1075,6 +1082,92 @@ class RuleIssueTests(unittest.TestCase):
         issues = rule_issues(self._question(content="  有空白  "))
         edge = next(i for i in issues if i.code == "WHITESPACE_EDGE")
         self.assertEqual(edge.suggestion, "有空白")
+
+    # ------------------------------------------------ Q124：options 双形态
+
+    def test_list_options_complete_reports_nothing(self) -> None:
+        """Q124 正例：现网 list 形态（选项文本数组）的齐全选择题不再恒报
+        OPTIONS_EMPTY —— 答案按现网写入口径（answers.py）是选项文本，
+        字母键答案（AI 内部契约）与 multiple 的 JSON 数组答案同样放行。"""
+
+        self.assertEqual(
+            rule_issues(
+                self._question(
+                    content="中国的首都是哪里？",
+                    options=["北京", "上海", "广州", "深圳"],
+                    answer="北京",
+                )
+            ),
+            [],
+        )
+        self.assertEqual(
+            rule_issues(self._question(options=["北京", "上海"], answer="A")),
+            [],
+        )
+        self.assertEqual(
+            rule_issues(
+                self._question(
+                    type="multiple",
+                    content="哪些是直辖市？",
+                    options=["北京", "上海"],
+                    answer='["北京","上海"]',
+                )
+            ),
+            [],
+        )
+
+    def test_list_options_empty_item_reports_option_empty_at_letter(self) -> None:
+        """Q124 反例：list 形态的空选项按下标映射的字母键定位（0→A、
+        1→B…），复用既有 OPTION_EMPTY/空白检查语义；dict 形态的既有
+        用例（test_option_and_answer_checks）继续覆盖回归不退化。"""
+
+        issues = rule_issues(
+            self._question(
+                content="题干", options=["北京", "", "广州", "深圳"], answer="北京"
+            )
+        )
+        empty = [i for i in issues if i.code == "OPTION_EMPTY"]
+        self.assertEqual(
+            [(i.field, i.message) for i in empty],
+            [("options.B", "选项内容为空")],
+        )
+        # 空白选项文本（非空字符串）按字母键字段定位报既有 WHITESPACE_EDGE。
+        issues = rule_issues(
+            self._question(content="题干", options=[" 北京 ", "上海"], answer="北京")
+        )
+        self.assertIn(
+            ("WHITESPACE_EDGE", "options.A"),
+            [(i.code, i.field) for i in issues],
+        )
+
+    def test_list_options_duplicate_value_still_reports(self) -> None:
+        """list 形态复用既有「选项内容重复」语义（反例：不因形态切换漏报）。"""
+
+        issues = rule_issues(
+            self._question(content="题干", options=["相同", "相同"], answer="A")
+        )
+        self.assertIn("OPTION_DUPLICATED", {i.code for i in issues})
+
+    def test_numeric_unit_space_is_deliberately_not_flagged(self) -> None:
+        """Q124 同批登记的覆盖缺口：数值与单位间的单空格（100 ℃）**有意
+        不判为问题** —— 中文语境内数字与单位/汉字之间的空格是常见合法
+        排版，机械化规则区分不了「100 ℃」与「第 1 题」「3 个学生」，新增
+        SPACE 类规则会把误报面重新扩大（正是 Q124 的教训）。该场景由
+        Agent 自检与管理员人工复核兜底；本用例钉住现状，未来若收紧应作为
+        显式决策同步修改用例与文档。"""
+
+        issues = rule_issues(
+            self._question(
+                type="fill",
+                content="标准大气压下水的沸点是 100 ℃，密度 1 g/cm³。",
+                options=None,
+                answer="100 ℃",
+            )
+        )
+        self.assertEqual(
+            [i for i in issues if i.field == "content"], [],
+            "数值与单位间的单空格不在确定性规则覆盖范围（Q124 整改决策）",
+        )
 
 
 class ToolLayerTests(unittest.TestCase):

@@ -16,6 +16,13 @@ MCP 层不得直接操作 ORM —— 本模块是审计域的 service 层，`/mc
   字面量**：引号内的 `好。`→`好`、`a b`→`ab`、全角 `Ａ`→`A` 都改变了
   题目要问的对象，白名单整体移除 —— content 的任何改写都是证据变更、
   必须携带支撑新内容的 citation，纯排版需求由管理员在题目编辑页处理。
+  Q125 起引用还要过最低相关性判据（`citation_relevance_issue`，提交与
+  审批两层共用）：摘录逐字正确但与题目明显无关（张冠李戴）以
+  CITATION_IRRELEVANT 结构化拒绝，检查点在改题/写引用之前 ⇒ 零部分写入；
+  主题与证据分属不同书写系统（一方含 CJK、另一方完全不含）时跳过判定
+  —— 跨脚本词面不可比（中文题干引用英文原文），保守放行；同脚本英文
+  另滤英文虚词（the/is/of 等，见 `_RELEVANCE_EN_STOPWORDS`），虚词不算
+  内容证据。
 - **确定性规则只报告不修改**（§9.1）：`rule_issues()` 给出 code/field/
   message/suggestion，绝不直接产出正式修改；一切修改都要走暂存 + 人工审核。
 - **幂等靠唯一索引兜底**（AC-AI-28）：批次与条目键的重放在这里是先查后返，
@@ -30,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -59,6 +67,8 @@ __all__ = [
     "ToolInputError",
     "AuditRuleIssue",
     "base_question_hash",
+    "citation_relevance_issue",
+    "evidence_subject_text",
     "rule_issues",
     "start_run",
     "get_run",
@@ -144,6 +154,87 @@ _JUDGE_ANSWERS = frozenset({"对", "错", "正确", "错误", "t", "f", "true", 
 #: 需要结构化 options 的题型。
 _OPTIONS_TYPES = frozenset({"single", "multiple"})
 
+
+def _option_letter(index: int) -> str:
+    """list 形态 options 的下标 → 字母键（0→A、1→B…，26 之后 AA、AB…）。"""
+
+    letters = ""
+    index += 1
+    while index > 0:
+        index, rem = divmod(index - 1, 26)
+        letters = chr(ord("A") + rem) + letters
+    return letters
+
+
+def _options_view(raw: object) -> tuple[dict[str, str] | None, bool]:
+    """Q124：把 options 的两种形态统一映射为「字母键 → 选项文本」视图。
+
+    `questions.options` 现网存取都是 **list**（选项文本数组，见
+    `answers.py` 的写入口径），旧数据与 AI 内部契约用 ``{"A": ...}``
+    dict —— 确定性规则此前只认 dict，导致所有选择题恒报
+    ``OPTIONS_EMPTY``。规则层两种形态都接受：
+
+    - dict：键值原样（值转字符串），`from_list=False`；
+    - list：按下标映射为字母键（0→A、1→B…），`from_list=True`；
+    - 其余（None/字符串等）：`(None, False)`，按"没有结构化选项"处理。
+
+    映射只发生在**校验视图**层，落库与读取形态不变（Q126）。
+    """
+
+    if isinstance(raw, dict):
+        return {
+            str(key): "" if value is None else str(value)
+            for key, value in raw.items()
+        }, False
+    if isinstance(raw, list):
+        return {
+            _option_letter(index): "" if value is None else str(value)
+            for index, value in enumerate(raw)
+        }, True
+    return None, False
+
+
+def _list_answer_option_keys(answer: str, options: dict[str, str]) -> list[str]:
+    """list 形态 options 的答案解析（现网写入口径见 `answers.py`）。
+
+    解析优先级：① 纯字母键串（AI 内部契约兼容，如 ``"AB"``）；
+    ② JSON 数组的选项文本（multiple 现网口径）；③ 旧式逗号/顿号分隔
+    文本。每个片段按键字母或选项文本（忽略大小写与首尾空白）映射回
+    键；任一片段解析失败返回空列表，由调用方按既有错误码报告。
+    """
+
+    if not answer:
+        return []
+    keys = list(options.keys())
+    by_letter = {key: key for key in keys if len(key) == 1}
+    if all(ch in by_letter for ch in answer):
+        return [by_letter[ch] for ch in answer]
+
+    tokens: list[str]
+    try:
+        parsed = json.loads(answer)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, list) and all(isinstance(t, str) for t in parsed):
+        tokens = parsed
+    else:
+        tokens = re.split(r"[,，、]", answer)
+    # 选项文本（忽略首尾空白与大小写）→ 字母键。
+    by_text = {value.strip().casefold(): key for key, value in options.items()}
+    resolved: list[str] = []
+    for token in tokens:
+        text = token.strip()
+        if not text:
+            continue
+        if text in by_letter:
+            resolved.append(by_letter[text])
+            continue
+        key = by_text.get(text.casefold())
+        if key is None:
+            return []
+        resolved.append(key)
+    return resolved
+
 _PUNCT = "，。；：！？、）】」》"
 
 
@@ -214,7 +305,11 @@ def _text_issues(field: str, text: str | None) -> list[AuditRuleIssue]:
 
 
 def rule_issues(question: Question) -> list[AuditRuleIssue]:
-    """§9.1 服务端确定性检查。只报告问题、建议值与字段级定位。"""
+    """§9.1 服务端确定性检查。只报告问题、建议值与字段级定位。
+
+    Q124：`options` 同时接受 list（现网存储形态，按下标映射为字母键）
+    与 dict（AI 内部契约形态）两种输入，两种形态跑同一套空键/空值检查。
+    """
 
     issues: list[AuditRuleIssue] = []
     issues.extend(_text_issues("content", question.content))
@@ -227,17 +322,20 @@ def rule_issues(question: Question) -> list[AuditRuleIssue]:
         issues.append(AuditRuleIssue("REQUIRED_EMPTY", "answer", "答案为空"))
 
     qtype = str(question.type or "")
-    options = question.options if isinstance(question.options, dict) else None
+    options, options_from_list = _options_view(question.options)
     if qtype in _OPTIONS_TYPES:
         if not options:
             issues.append(AuditRuleIssue("OPTIONS_EMPTY", "options", "选择题缺少选项"))
         else:
             keys = [str(k) for k in options.keys()]
+            if not options_from_list:
+                # 空键只可能出现在 dict 形态：list 形态的键是生成的字母。
+                for key in keys:
+                    if not key.strip():
+                        issues.append(
+                            AuditRuleIssue("OPTION_EMPTY", "options", "存在空选项键")
+                        )
             for key in keys:
-                if not key.strip():
-                    issues.append(
-                        AuditRuleIssue("OPTION_EMPTY", "options", "存在空选项键")
-                    )
                 value = str(options[key]) if options[key] is not None else ""
                 if not value.strip():
                     issues.append(
@@ -261,7 +359,19 @@ def rule_issues(question: Question) -> list[AuditRuleIssue]:
                 )
             answer = str(question.answer or "").strip()
             if qtype == "single":
-                if len(answer) != 1 or (options and answer not in keys):
+                if options_from_list:
+                    # Q124：list 形态（现网写入口径）的答案可以是选项文本，
+                    # 也可以是字母键；两者都解析不出才报。
+                    if len(_list_answer_option_keys(answer, options)) != 1:
+                        issues.append(
+                            AuditRuleIssue(
+                                "ANSWER_NOT_IN_OPTIONS",
+                                "answer",
+                                f"单选答案 {question.answer!r} 不是 options {keys}"
+                                " 中的键，也不匹配任何选项文本",
+                            )
+                        )
+                elif len(answer) != 1 or (options and answer not in keys):
                     issues.append(
                         AuditRuleIssue(
                             "ANSWER_NOT_IN_OPTIONS",
@@ -270,26 +380,51 @@ def rule_issues(question: Question) -> list[AuditRuleIssue]:
                         )
                     )
             else:  # multiple
-                chars = list(answer)
                 if not answer:
                     issues.append(AuditRuleIssue("ANSWER_EMPTY", "answer", "答案为空"))
-                elif len(set(chars)) != len(chars):
-                    issues.append(
-                        AuditRuleIssue(
-                            "ANSWER_DUPLICATED",
-                            "answer",
-                            f"多选答案有重复键：{answer!r}",
+                elif options_from_list:
+                    # Q124：list 形态的 multiple 答案按现网口径是选项文本的
+                    # JSON 数组/逗号分隔文本（或字母键串），不能按字符检查。
+                    resolved = _list_answer_option_keys(answer, options)
+                    if not resolved:
+                        issues.append(
+                            AuditRuleIssue(
+                                "ANSWER_NOT_IN_OPTIONS",
+                                "answer",
+                                f"多选答案 {question.answer!r} 含不属于 options {keys}"
+                                " 的项（可用的键或选项文本）",
+                            )
                         )
-                    )
-                elif options and any(c not in keys for c in chars):
-                    issues.append(
-                        AuditRuleIssue(
-                            "ANSWER_NOT_IN_OPTIONS",
-                            "answer",
-                            f"答案 {answer!r} 含不属于 options {keys} 的键",
+                    elif len(set(resolved)) != len(resolved):
+                        issues.append(
+                            AuditRuleIssue(
+                                "ANSWER_DUPLICATED",
+                                "answer",
+                                f"多选答案有重复项：{answer!r}",
+                            )
                         )
-                    )
-    elif options:
+                else:
+                    chars = list(answer)
+                    if len(set(chars)) != len(chars):
+                        issues.append(
+                            AuditRuleIssue(
+                                "ANSWER_DUPLICATED",
+                                "answer",
+                                f"多选答案有重复键：{answer!r}",
+                            )
+                        )
+                    elif options and any(c not in keys for c in chars):
+                        issues.append(
+                            AuditRuleIssue(
+                                "ANSWER_NOT_IN_OPTIONS",
+                                "answer",
+                                f"答案 {answer!r} 含不属于 options {keys} 的键",
+                            )
+                        )
+    elif options and not options_from_list:
+        # 仅 dict 形态报题型/选项不匹配：Q124 前的既有行为如此（list 在
+        # 旧实现里根本读不出来），本整改不扩大报告面 —— list 形态选项
+        # 挂在非选择题上是否算问题，属 question_integrity 的职责范围。
         issues.append(
             AuditRuleIssue(
                 "TYPE_STRUCTURE_MISMATCH",
@@ -937,13 +1072,25 @@ def _parse_item(raw: object, index: int | str) -> _ItemInput:
 
 #: candidate.after 的可修改字段白名单与各自类型（Q79）。题库结构本身
 #: （题型、题库归属、选项以外的键）不在 Agent 的暂存修改范围内。
-_AFTER_FIELD_TYPES: dict[str, type] = {
+#: Q126：`options` 写入侧同时接受 dict（{"A": ...} 内部契约）与 list
+#: （现网存储形态，字符串数组）—— list 在校验视图层按下标映射为字母
+#: 键（`_options_view`），落库保持提交形态，读取侧（get_audit_page）
+#: 恒返回题库存储形态（现网为 list）。
+_AFTER_FIELD_TYPES: dict[str, object] = {
     "content": str,
-    "options": dict,
+    "options": (dict, list),
     "answer": str,
     "explanation": str,
     "tags": list,
 }
+
+
+def _type_label(expected: object) -> str:
+    """类型/类型元组的可读名（错误信息用）。"""
+
+    if isinstance(expected, tuple):
+        return " 或 ".join(t.__name__ for t in expected)
+    return expected.__name__  # type: ignore[attr-defined]
 
 #: Q115：修改这些字段就改变了题目的**事实含义** —— 候选必须携带支撑
 #: 新内容的 citation 作为同源证据。标签（tags）是纯展示字段，无引用的
@@ -987,7 +1134,10 @@ def _after_structure_issues(after: dict) -> list[dict]:
     P5 直接接受会把混合类型写进正式题（`base_question_hash` 对 tags
     做 `sorted()` 也会炸）。与 `rule_issues` 的读取 schema 对齐：
     options 的键是非空字符串、值是字符串；tags 的每个元素是字符串。
-    validate 与 submit 共用 `_validate_item`，这里天然两层同源。
+    Q126：options 写入侧同时接受 dict 与 list —— list 的每个元素必须
+    是字符串（空元素不在这里拦，交给确定性规则按 index→字母定位报
+    `OPTION_EMPTY`），落库保持提交形态。validate 与 submit 共用
+    `_validate_item`，这里天然两层同源。
     """
 
     issues: list[dict] = []
@@ -1008,6 +1158,17 @@ def _after_structure_issues(after: dict) -> list[dict]:
                         "code": "AFTER_FIELD_STRUCTURE_INVALID",
                         "message": f"candidate.after.options.{key} 的选项值"
                         f"必须是字符串，收到 {type(value).__name__}",
+                    }
+                )
+    elif isinstance(options, list):
+        for no, value in enumerate(options):
+            if not isinstance(value, str):
+                issues.append(
+                    {
+                        "code": "AFTER_FIELD_STRUCTURE_INVALID",
+                        "message": f"candidate.after.options[{no}] 的选项值"
+                        f"必须是字符串（list 形态按下标映射为 A/B/C… 字母键），"
+                        f"收到 {type(value).__name__}",
                     }
                 )
     tags = after.get("tags")
@@ -1072,6 +1233,140 @@ def _excerpt_issue(content: str | None, excerpt: str | None) -> dict | None:
     return None
 
 
+# ---------------------------------------------------------------- 引用相关性（Q125）
+
+#: 相关性判定的最低素材门槛：任一侧可比较片段少于该值时不判定 ——
+#: 比较素材不足时"零重叠"没有意义，保守放行（宁漏过、不误杀）。
+_RELEVANCE_MIN_FRAGMENTS = 3
+
+#: 可比较片段的字符范围：CJK 统一表意文字（含扩展 A/兼容区）与 ASCII
+#: 字母数字。其余字符（标点/空白/符号）只当分隔符。
+_RELEVANCE_RUN = re.compile(r"[0-9a-z]+|[\u3400-\u9fff\uf900-\ufaff]+")
+
+#: 英文虚词（功能词）集合：只连接句子结构、不承载内容证据。ASCII 片段
+#: 命中即**不计入**内容片段 —— 否则两侧都出现的 `the`/`is`/`of` 会把
+#: 「零重叠」伪造成「有交集」，英文×英文的无关引用反而拦不住（Q125
+#: 复验补充）。CJK 侧不加停用词：双字 bigram 的粒度已天然稀释
+#: 「的是/一个」这类高频组合，且中文虚词与实词边界远比英文模糊。
+_RELEVANCE_EN_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "did", "do",
+    "does", "for", "from", "had", "has", "have", "in", "is", "it", "not",
+    "of", "on", "or", "that", "the", "these", "this", "those", "to", "was",
+    "were", "with",
+})
+
+#: 脚本一致性门控（Q125 复验补充）的 CJK 扫描：NFKC 后判断文本是否含
+#: CJK 统一表意文字。
+_CJK_SCAN = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+
+
+def _contains_cjk(text: str) -> bool:
+    """文本（NFKC 后）是否含 CJK 统一表意文字（脚本门控用）。"""
+
+    return _CJK_SCAN.search(unicodedata.normalize("NFKC", text or "")) is not None
+
+
+def _relevance_fragments(text: str) -> frozenset[str]:
+    """把文本切成可机械比较的「内容片段」集合（Q125 相关性判据）。
+
+    - CJK 连续段取字符 bigram：单字太泛（「的是」「是北」级别的公共字
+      会把无关文本判成相关），只取双字组合；
+    - ASCII 字母数字连续段（NFKC + casefold 后）整段作为一个片段，
+      长度 1 的单字符不取（`5`/`B` 这类单字符不构成主题证据）；英文
+      虚词（`_RELEVANCE_EN_STOPWORDS`）同样不取 —— 它们只连接句子
+      结构，两侧都出现不构成「同域」证据；
+    - 标点/空白只是分隔符，`℃` 经 NFKC 折叠后并入相邻字母数字段。
+    """
+
+    normalized = unicodedata.normalize("NFKC", text or "").casefold()
+    fragments: set[str] = set()
+    for run in _RELEVANCE_RUN.findall(normalized):
+        if run[0].isascii():
+            if len(run) >= 2 and run not in _RELEVANCE_EN_STOPWORDS:
+                fragments.add(run)
+        elif len(run) >= 2:
+            fragments.update(f"{a}{b}" for a, b in zip(run, run[1:]))
+    return frozenset(fragments)
+
+
+def evidence_subject_text(question: Question, after: dict | None = None) -> str:
+    """Q125：引用相关性判定的**主题文本**（提交与审批两层同源）。
+
+    取「应用 after 之后」的题目全文（题干 + 答案 + 解析 + 选项文本 +
+    标签）：被改字段的新值天然在其中；答案类改动（新答案本身没有多少
+    可比较文本）仍以题干为比较基准。提交侧传 `candidate.after`，审批侧
+    （含 `accept_edited`）传最终载荷 —— 两层的比较基准完全一致。
+    """
+
+    applied = _apply_after(question, after or {})
+    parts: list[str] = [
+        str(applied.content or ""),
+        str(applied.answer or ""),
+        str(applied.explanation or ""),
+        *(str(tag) for tag in (applied.tags or [])),
+    ]
+    options = applied.options
+    if isinstance(options, dict):
+        parts.extend(str(value) for value in options.values())
+    elif isinstance(options, list):
+        parts.extend(str(value) for value in options)
+    return "\n".join(part for part in parts if part)
+
+
+def citation_relevance_issue(
+    subject_text: str, evidence_texts: tuple[str, ...] | list[str]
+) -> dict | None:
+    """Q125：引用与题目的最低相关性判据（提交与审批两层共用同一函数，
+    与 `_excerpt_issue` 同一共享模式）。
+
+    判据（机械、保守 —— 只拦「明显无关」）：主题文本与引用摘录及其
+    chunk 正文的内容片段**完全零重叠**（既无共享 CJK bigram、也无共享
+    字母数字段）即判为无关，返回 ``CITATION_IRRELEVANT``；任一侧可比较
+    片段少于 `_RELEVANCE_MIN_FRAGMENTS` 时不判定。
+
+    **脚本一致性门控**（Q125 复验补充）：主题文本与全部证据文本分属
+    不同书写系统时（一方含 CJK、另一方完全不含 CJK，按 NFKC 后扫描
+    判定），词面片段跨脚本不可比 —— 典型如中文题干/指令引用英文原文
+    （英语阅读、翻译类题目的常见形态）。此时**跳过判定**（保守放行），
+    与「宁漏过、不误杀」的既定取向一致；同脚本场景（中文×中文、
+    英文×英文）照常判定，Q125 的拦截能力不变。同脚本英文另做**虚词
+    过滤**（`_RELEVANCE_EN_STOPWORDS`）：`the`/`is`/`of` 等只连接句子
+    结构、不算内容证据，命中即不计入片段 —— 否则两侧共享一个 `the`
+    就会把无关引用误判为相关；中文侧不加停用词，双字 bigram 已天然
+    稀释高频虚词组合。
+
+    摘录与 chunk 正文取**并集**比较是有意的保守设计：摘录只是正文的
+    截取窗口，窗口用词可能与题干不同（改写句/定义句），证据归属是整个
+    chunk；只有「摘录与其正文对题目都零重叠」才拒绝。这挡住的是
+    Q125 的「张冠李戴」（地理摘录给生物题背书），**不**试图判定语义
+    支撑关系 —— 逐字正确且同域弱相关的引用仍会放行，由人工审核把关。
+    """
+
+    # 脚本一致性门控：跨书写系统（一方含 CJK、另一方完全不含）跳过
+    # 判定 —— 词面 bigram 跨脚本不可比，拒绝只会制造误伤。
+    subject_cjk = _contains_cjk(subject_text)
+    evidence_cjk = any(_contains_cjk(text) for text in evidence_texts)
+    if subject_cjk != evidence_cjk:
+        return None
+    subject = _relevance_fragments(subject_text)
+    evidence: set[str] = set()
+    for evidence_text in evidence_texts:
+        evidence |= _relevance_fragments(evidence_text)
+    if len(subject) < _RELEVANCE_MIN_FRAGMENTS or len(evidence) < _RELEVANCE_MIN_FRAGMENTS:
+        return None
+    if subject & evidence:
+        return None
+    return {
+        "code": "CITATION_IRRELEVANT",
+        "message": (
+            "引用与题目明显无关：被改内容/题干与引用摘录及其原文块"
+            "没有任何共享词片段。引用只证明原文存在，不证明支持结论 —— "
+            "请检索并引用与被改字段语义相关的原文，或改为只修改 tags "
+            "的无引用候选"
+        ),
+    }
+
+
 def _validate_item(
     db: Session, run: AiAuditRun, item: _ItemInput
 ) -> tuple[list[dict], list[dict], dict, list[dict]]:
@@ -1128,7 +1423,7 @@ def _validate_item(
             elif not isinstance(value, expected):
                 err(
                     "AFTER_FIELD_TYPE_INVALID",
-                    f"candidate.after.{key} 的类型应为 {expected.__name__}，"
+                    f"candidate.after.{key} 的类型应为 {_type_label(expected)}，"
                     f"收到 {type(value).__name__}",
                 )
         # Q85：容器元素的嵌套结构（options 键/值、tags 元素类型）——
@@ -1178,7 +1473,9 @@ def _validate_item(
                     "CITATION_REQUIRED_FOR_EVIDENCE",
                     f"candidate.after 修改了证据字段 {changed}，必须携带支撑"
                     "新内容的 citation；无引用的候选只能修改 tags（题干与"
-                    "其他内容字段的改正需携带匹配新内容的原文引用）",
+                    "其他内容字段的改正需携带匹配新内容的原文引用）。"
+                    "无原文题库的 explanation 一律不可修改，纯空白修正"
+                    "同样被拒 —— 这类需求请由管理员在题目编辑页人工处理",
                 )
 
     if item.kind in CITATION_REQUIRED_KINDS:
@@ -1194,6 +1491,9 @@ def _validate_item(
                 f"{item.kind} 必须携带至少一条属于本次运行资料快照的有效 citation",
             )
     snapshot_ids = {int(v) for v in (run.source_version_ids or [])}
+    # Q125：相关性判定的主题文本（应用 after 之后的题目全文）在循环外
+    # 算一次；与 `_excerpt_issue` 同一共享模式，提交与审批两层同源。
+    subject_text = evidence_subject_text(question, item.after_payload)
     for citation in item.citations:
         chunk = db.execute(
             select(SourceChunk).where(SourceChunk.id == citation["chunk_id"])
@@ -1209,6 +1509,14 @@ def _validate_item(
         issue = _excerpt_issue(chunk.content, citation["excerpt"])
         if issue is not None:
             errors.append(issue)
+            continue
+        # Q125：摘录逐字正确但与题目明显无关（张冠李戴）同样进不了
+        # 暂存区 —— 检查点在改题/写引用之前 ⇒ 拒绝零部分写入。
+        relevance = citation_relevance_issue(
+            subject_text, (citation["excerpt"] or "", chunk.content)
+        )
+        if relevance is not None:
+            errors.append(relevance)
 
     issues = rule_issues(question)
     normalized = {

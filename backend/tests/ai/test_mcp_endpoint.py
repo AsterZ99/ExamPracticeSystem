@@ -606,5 +606,107 @@ class RouterStructureTests(unittest.TestCase):
         self.assertEqual(ctx.exception.detail["context"]["setting"], "MCP_ENABLED")
 
 
+
+class SubmitSchemaSelfDescriptionTests(unittest.TestCase):
+    """Q126：`submit_audit_proposals` 的 inputSchema 必须自描述元素级契约
+    —— Agent 不再需要读源码就能拼出合法载荷：条目键、candidate 内嵌的
+    base_question_hash、citations 的 chunk_id/excerpt、options 的双形态
+    读写口径都要能在 schema 里找到。"""
+
+    @staticmethod
+    def _submit_schema() -> dict:
+        tool = next(
+            t for t in mcp_module.TOOL_DEFINITIONS
+            if t["name"] == "submit_audit_proposals"
+        )
+        return tool["inputSchema"]
+
+    def _property_names(self, node: object) -> set[str]:
+        found: set[str] = set()
+        if isinstance(node, dict):
+            props = node.get("properties")
+            if isinstance(props, dict):
+                found |= set(props)
+            for value in node.values():
+                found |= self._property_names(value)
+        elif isinstance(node, list):
+            for value in node:
+                found |= self._property_names(value)
+        return found
+
+    def test_key_contract_names_are_findable_in_schema(self) -> None:
+        schema = self._submit_schema()
+        self.assertLessEqual(
+            {"base_question_hash", "idempotency_key", "excerpt", "chunk_id"},
+            self._property_names(schema),
+            "关键契约名（幂等键/基线哈希/摘录）必须能在 schema 中找到",
+        )
+
+    def test_item_schema_requires_question_kind_and_item_key(self) -> None:
+        items = self._submit_schema()["properties"]["items"]
+        self.assertEqual(items["type"], "array")
+        item_schema = items["items"]
+        self.assertEqual(
+            item_schema["required"], ["question_id", "kind", "idempotency_key"]
+        )
+        self.assertIn("idempotency_key", item_schema["properties"])
+        self.assertIn("citations", item_schema["properties"])
+        self.assertIn("candidate", item_schema["properties"])
+
+    def test_candidate_schema_pins_base_hash_inside_candidate(self) -> None:
+        candidate = (
+            self._submit_schema()["properties"]["items"]["items"]
+            ["properties"]["candidate"]
+        )
+        self.assertEqual(candidate["required"], ["base_question_hash", "after"])
+        self.assertIn("base_question_hash", candidate["properties"])
+        self.assertIn("base_question_hash", candidate["description"],
+                      "必须写明 base_question_hash 要嵌在 candidate 内部")
+        after = candidate["properties"]["after"]
+        self.assertFalse(after["additionalProperties"])
+        self.assertLessEqual(
+            {"content", "options", "answer", "explanation", "tags"},
+            set(after["properties"]),
+        )
+
+    def test_options_schema_documents_both_shapes_and_write_read_contract(self) -> None:
+        after = (
+            self._submit_schema()["properties"]["items"]["items"]
+            ["properties"]["candidate"]["properties"]["after"]
+        )
+        options = after["properties"]["options"]
+        self.assertEqual(set(options["type"]), {"object", "array"})
+        self.assertIn("list", options["description"])
+        self.assertIn("dict", options["description"])
+        self.assertIn("字母键", options["description"])
+        self.assertIn("落库保持提交形态", options["description"])
+
+    def test_citation_schema_pins_excerpt_names_and_error_codes(self) -> None:
+        citations = (
+            self._submit_schema()["properties"]["items"]["items"]
+            ["properties"]["citations"]
+        )
+        self.assertIn("chunk_id", citations["items"]["required"])
+        self.assertIn("excerpt", citations["items"]["properties"])
+        for code in (
+            "CITATION_EXCERPT_EMPTY",
+            "CITATION_EXCERPT_MISMATCH",
+            "CITATION_OUT_OF_SNAPSHOT",
+            "CITATION_IRRELEVANT",
+        ):
+            self.assertIn(code, citations["description"])
+        self.assertIn("不证明支持结论", citations["description"])
+
+    def test_tool_description_explains_batch_error_vs_item_results(self) -> None:
+        tool = next(
+            t for t in mcp_module.TOOL_DEFINITIONS
+            if t["name"] == "submit_audit_proposals"
+        )
+        self.assertIn("results[]", tool["description"])
+        self.assertIn("顶层", tool["description"])
+        self.assertIn("CITATION_IRRELEVANT", tool["description"])
+
+
+
 if __name__ == "__main__":
     unittest.main()

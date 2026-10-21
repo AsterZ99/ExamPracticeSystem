@@ -61,7 +61,10 @@ from app.services.ai_audit import (
     _apply_after,
     _changed_evidence_fields,
     _excerpt_issue,
+    _type_label,
     base_question_hash,
+    citation_relevance_issue,
+    evidence_subject_text,
     rule_issues,
 )
 from app.services.statistics_cache import invalidate_statistics_cache
@@ -340,7 +343,8 @@ def _validate_after_payload(after: dict) -> None:
         if not isinstance(value, expected):
             raise ToolInputError(
                 "AFTER_FIELD_TYPE_INVALID",
-                f"载荷 {key} 的类型应为 {expected.__name__}，收到 {type(value).__name__}",
+                f"载荷 {key} 的类型应为 {_type_label(expected)}，"
+                f"收到 {type(value).__name__}",
             )
     for issue in _after_structure_issues(after):
         raise ToolInputError(issue["code"], str(issue["message"]))
@@ -379,6 +383,7 @@ def _ensure_citations_current(
     *,
     bank_id: int | None,
     snapshot_version_ids: frozenset[int],
+    subject_text: str,
 ) -> None:
     """Q99/Q105：接受前逐条复核暂存引用仍然有效（只读，不改任何行）。
 
@@ -408,6 +413,8 @@ def _ensure_citations_current(
     从当前正文现场重算**的逐字哈希，不读 chunk 行上可能仍是历史口径的
     `content_hash`。
     Q110：摘录真实性在锁内再核一遍（旧候选的摘录早于提交侧防线落库）。
+    Q125：摘录正确但与题目**明显无关**的引用同样在锁内按与提交侧共用
+    的 `citation_relevance_issue` 拒绝（CITATION_IRRELEVANT）。
     """
 
     stored = db.execute(
@@ -467,6 +474,19 @@ def _ensure_citations_current(
             raise ToolInputError(
                 issue["code"],
                 f"引用 chunk {citation.chunk_id} 的{issue['message']}；"
+                "本次接受未生效，请驳回该候选并对照当前资料重新提交",
+            )
+        # Q125：摘录逐字正确但与题目明显无关（张冠李戴）在审批侧同样
+        # 拒绝 —— 与提交侧共用 `citation_relevance_issue`（两层同源），
+        # 主题文本按**最终载荷**（accept 用暂存载荷、accept_edited 用
+        # edited_after）构造。检查在改题/写引用之前 ⇒ 零部分写入。
+        relevance = citation_relevance_issue(
+            subject_text, (citation.excerpt or "", chunk.content)
+        )
+        if relevance is not None:
+            raise ToolInputError(
+                relevance["code"],
+                f"引用 chunk {citation.chunk_id} 的{relevance['message']}；"
                 "本次接受未生效，请驳回该候选并对照当前资料重新提交",
             )
         if bank_id is not None:
@@ -715,7 +735,9 @@ def decide_proposal(
                         "CITATION_REQUIRED_FOR_EVIDENCE",
                         f"载荷修改了证据字段 {changed}，但该候选没有引用支撑"
                         "新内容；无引用的候选只能修改 tags，题干或其他内容"
-                        "字段的改正请驳回后携带匹配新内容的 citation 重新提交",
+                        "字段的改正请驳回后携带匹配新内容的 citation 重新提交。"
+                        "无原文题库的 explanation 一律不可修改，纯空白修正"
+                        "同样被拒",
                     )
             # Q99：引用有效性复核必须在改题**之前** —— 校验失败时零部分
             # 写入（载荷不碰正式题，会话不留脏对象，重复决策不漂移）。
@@ -728,6 +750,7 @@ def decide_proposal(
                 item,
                 bank_id=int(question.bank_id) if question.bank_id is not None else None,
                 snapshot_version_ids=snapshot_versions,
+                subject_text=evidence_subject_text(question, after),
             )
             applied_fields = _apply_to_question(question, after)
             # Q111/Q113：带引用候选接受即替换整题引用集合（删掉本次未

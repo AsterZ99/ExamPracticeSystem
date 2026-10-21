@@ -5,6 +5,44 @@
 
 ---
 
+## 2026-10-21 第二十六轮整改：Q124～Q126（options 双形态、引用相关性判据、MCP 契约自描述）
+
+> 分支 `feature/ai-foundation`。生产 AI 开关保持关闭；无新迁移（head 保持 `044`）。判定权在审计方。详细施工记录见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.75，问题登记见 [`requirements/FutureImprovements.md`](./requirements/FutureImprovements.md) Q124～Q126 的「整改记录（2026-10-21）」。
+
+- **Q124（P2）`OPTIONS_EMPTY` 恒定误报**：AI 审计规则层 `_options_view()` 统一 options 读写视图——dict
+  （AI 内部契约）键值原样，list（`questions.options` 现网存储/读取形态）按下标映射为字母键
+  0→A、1→B…（26 之后 AA/AB…），两种形态跑同一套空键/空值/重复/答案检查；list 形态答案按现网写入口径
+  解析（字母键串 / JSON 数组选项文本 / 逗号顿号分隔文本，文本忽略首尾空白与大小写）。空键检查只对 dict
+  形态生效；`TYPE_STRUCTURE_MISMATCH` 维持仅 dict 形态报告（不扩大报告面）。「100 ℃」数值与单位间空格
+  经评估**有意不收编**为规则（中文排版合法形态，机械化规则无法与「第 1 题」区分，避免重新扩大误报面），
+  补钉住现状的用例。
+- **Q125（P1）引用相关性最低判据（新错误码）**：新增共享判定 `citation_relevance_issue()`，提交侧
+  `_validate_item` 与审批侧 `_ensure_citations_current` 两层同源（与 `_excerpt_issue` 同一共享模式）。
+  主题文本 = 应用 after 之后的题目全文（题干+答案+解析+选项文本+标签）；证据文本 = **摘录 ∪ chunk 正文**
+  并集。NFKC+casefold 后 CJK 连续段取字符 bigram、ASCII 字母数字段（长度 ≥2）作内容片段；**两侧片段
+  完全零重叠**才判无关，错误码 **`CITATION_IRRELEVANT`**（结构化 `{code,message}`，REST 映射沿用
+  `ToolInputError` 通道）；任一侧片段少于 3 个不判定（保守放行）。检查点在改题/写引用之前 ⇒ 零部分写入。
+  工具描述补「引用只证明原文存在，不证明支持结论」。判据只拦「明显无关」的跨域引用，不判定语义支撑
+  关系；逐字正确且同域弱相关的引用仍由人工审核把关。复验补充**脚本一致性门控**：主题与全部证据分属
+  不同书写系统（一方含 CJK、另一方完全不含）时跳过判定（跨脚本词面不可比），同脚本（中×中、英×英）
+  照常判定；同脚本英文另滤 `_RELEVANCE_EN_STOPWORDS` 虚词（the/is/of 等 33 个功能词不计入内容片段），
+  避免共享 `the` 的伪重叠，中文侧不加停用词（双字 bigram 已天然缓解）。
+- **Q126（P2）MCP 契约自描述与文案修正**：`submit_audit_proposals` 的 `inputSchema` 补齐元素级契约
+  （items 必填 `question_id/kind/idempotency_key`；citations 必填 `chunk_id`、`excerpt` 必填并列出
+  `CITATION_EXCERPT_EMPTY`/`CITATION_EXCERPT_MISMATCH`/`CITATION_OUT_OF_SNAPSHOT`/`CITATION_IRRELEVANT`；
+  candidate 必填 `base_question_hash+after` 且写明必须嵌在 candidate 内部；after 白名单五字段 +
+  `additionalProperties:false`）。`options` 写入侧同时接受 dict 与 list：list 按下标映射为字母键参与
+  校验，**落库保持提交形态**，读取侧（`get_audit_page`）恒返回题库存储形态（现网 list）。`after.options`
+  类型错误消息随类型元组可读化（`dict 或 list`）。批次级顶层 error 对象与条目级
+  `results[].status="rejected"` 的分工写入工具描述（行为未变）；`CITATION_REQUIRED_FOR_EVIDENCE`
+  两处文案补「无原文题库的 explanation 一律不可修改，纯空白修正同样被拒」。
+- **用例**：新增 19 项——Q124 规则双形态 4 项（含「100 ℃」钉住）、Q125 两层拦截、零误伤与脚本门控
+  7 项、Q126 schema 自描述 6 项 + options list 写入端到端 2 项；既有引用夹具因原值本身是张冠李戴形状
+  而同步改为同域原文（逐项说明见 §3.75 夹具调整说明；真库车道为静态修改、本环境未执行）。
+- **门禁（实测）**：后端 `pytest -q` **750 passed / 135 skipped / 210 subtests**（整改前基线 731 passed，
+  新增 19 项后零失败）；`ruff check app tests ../scripts` 通过；`compileall -q app tests` rc 0；
+  `alembic heads` 唯一 `044 (head)`。前端无改动。完整判定待审计方复核。
+
 ## 2026-10-13 上游与本地未提交工作合并
 
 **环境范围确认（2026-10-13，所有者说明）**：上游隔离库用于实机测试 Agent 生成题目解析，相关 AI 改动尚未融入生产环境。本地 Q131 也仅记录隔离测试库迁移履历差异，不是生产故障，不阻断本次代码提交；后续测试前仍须处理该库履历或建立新隔离库。

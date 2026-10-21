@@ -161,7 +161,10 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     _tool_schema(
         "validate_question_candidate",
         "校验一个候选（不落库）：返回 errors/warnings/风险标记/规范化结果，"
-        "以及是否可提交、是否可批量接受。",
+        "以及是否可提交、是否可批量接受。candidate/citations 的元素契约与"
+        "submit_audit_proposals 的 inputSchema 相同；引用只证明原文存在，"
+        "不证明支持结论，与被改内容明显无关的引用会被拒绝"
+        "（CITATION_IRRELEVANT）。",
         {
             "run_id": {"type": "integer"},
             "question_id": {"type": "integer"},
@@ -181,12 +184,130 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     ),
     _tool_schema(
         "submit_audit_proposals",
-        "提交一批候选进入审核暂存区（一次最多 50 项）；"
-        "批次键与条目键幂等，重复提交不产生重复行。",
+        "提交一批候选进入审核暂存区（一次最多 50 项）；批次键与条目键"
+        "幂等，重复提交不产生重复行。错误形态分工：批次级整体失败"
+        "（INVALID_INPUT/RUN_CLOSED 等，整批不落库）返回**顶层** error "
+        "对象；单个条目校验失败不影响其余条目，以 "
+        "results[].status=\"rejected\" 逐项返回（errors 内是 {code,message}）。"
+        "引用只证明原文存在，不证明支持结论；与被改内容明显无关的引用"
+        "会被拒绝（CITATION_IRRELEVANT）。",
         {
             "run_id": {"type": "integer"},
-            "idempotency_key": {"type": "string", "maxLength": 64},
-            "items": {"type": "array", "maxItems": 50},
+            "idempotency_key": {
+                "type": "string", "maxLength": 64,
+                "description": "批次级幂等键（非空；同键重放返回原批次结果）",
+            },
+            "items": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 50,
+                "description": "候选条目列表；每个条目必须自带条目级 "
+                "idempotency_key（缺失报 INVALID_INPUT）",
+                "items": {
+                    "type": "object",
+                    "required": ["question_id", "kind", "idempotency_key"],
+                    "properties": {
+                        "question_id": {"type": "integer"},
+                        "kind": {"type": "string", "enum": [
+                            "format_fix", "structural_fix", "language_fix",
+                            "factual_fix", "answer_fix", "generate_explanation",
+                            "revise_explanation", "suspected_issue",
+                        ]},
+                        "idempotency_key": {
+                            "type": "string", "maxLength": 64,
+                            "description": "条目级幂等键，必填；重复提交该项"
+                            "报 duplicate 并回带原 proposal_id",
+                        },
+                        "summary": {"type": "string"},
+                        "risk_flags": {
+                            "type": "array",
+                            "items": {"type": "string", "enum": [
+                                "insufficient_evidence", "source_conflict",
+                            ]},
+                        },
+                        "citations": {
+                            "type": "array",
+                            "description": "证据引用列表。excerpt 必须是 chunk "
+                            "正文中逐字连续的一段（仅首尾可带省略号标记；缺失/"
+                            "不符分别报 CITATION_EXCERPT_EMPTY/"
+                            "CITATION_EXCERPT_MISMATCH）；chunk 必须在本次运行"
+                            "的资料快照内（CITATION_OUT_OF_SNAPSHOT）；摘录与"
+                            "题目明显无关会被拒绝（CITATION_IRRELEVANT）。"
+                            "引用只证明原文存在，不证明支持结论",
+                            "items": {
+                                "type": "object",
+                                "required": ["chunk_id"],
+                                "properties": {
+                                    "chunk_id": {
+                                        "type": "integer",
+                                        "description": "原文块 ID"
+                                        "（search_bank_sources/"
+                                        "read_source_chunks 返回），必填",
+                                    },
+                                    "excerpt": {
+                                        "type": "string",
+                                        "description": "该 chunk 正文里逐字连续"
+                                        "的原文摘录，必填（缺失报 "
+                                        "CITATION_EXCERPT_EMPTY）",
+                                    },
+                                },
+                            },
+                        },
+                        "candidate": {
+                            "type": "object",
+                            "description": "修改载荷：修改类候选必填（缺失报 "
+                            "PAYLOAD_REQUIRED），suspected_issue 禁止携带"
+                            "（PAYLOAD_NOT_ALLOWED）。base_question_hash 必须"
+                            "嵌在 candidate **内部**（放顶层无效），与读取时"
+                            "的题目基线不一致报 QUESTION_CHANGED；candidate."
+                            "before 由服务端构造，客户端提供的值一律忽略",
+                            "required": ["base_question_hash", "after"],
+                            "properties": {
+                                "base_question_hash": {
+                                    "type": "string",
+                                    "description": "读取该题时 get_audit_page "
+                                    "返回的基线哈希（修改类候选必填）",
+                                },
+                                "after": {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "description": "要修改的字段与值，只允许 "
+                                    "content/options/answer/explanation/tags。"
+                                    "options 写入侧**同时接受 list 与 dict**："
+                                    "list 是字符串数组，校验时按下标 0→A、1→B…"
+                                    "映射为字母键，落库保持提交形态；dict 的键"
+                                    "为非空字符串（如 \"A\"）、值为字符串。读取"
+                                    "侧（get_audit_page）恒返回题库存储形态"
+                                    "（现网为 list）。修改证据字段（answer/"
+                                    "explanation/options）或题干任何改写必须"
+                                    "携带 citations，否则 "
+                                    "CITATION_REQUIRED_FOR_EVIDENCE；无原文"
+                                    "题库的 explanation 一律不可修改，纯空白"
+                                    "修正同样被拒",
+                                    "properties": {
+                                        "content": {"type": "string"},
+                                        "options": {
+                                            "type": ["object", "array"],
+                                            "description": "dict 形态：键为非空"
+                                            "字符串、值为字符串；list 形态："
+                                            "字符串数组，下标 0→A、1→B… 映射为"
+                                            "字母键参与校验，落库保持提交形态；"
+                                            "读取侧（get_audit_page）恒返回"
+                                            "题库存储形态（现网 list）",
+                                        },
+                                        "answer": {"type": "string"},
+                                        "explanation": {"type": "string"},
+                                        "tags": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
         },
         ["run_id", "idempotency_key", "items"],
     ),

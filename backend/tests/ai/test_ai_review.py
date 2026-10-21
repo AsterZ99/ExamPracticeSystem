@@ -271,8 +271,14 @@ class DecideTests(unittest.TestCase):
             self.assertEqual(first.citations_updated, 0)
 
             # 资料原地改写：版本不变、正文与哈希都变（Q105/Q109 场景）。
+            # Q125 夹具对齐：重写后的正文补上与题干同域的"牛顿第二定律"
+            # 表述（原句与题目零词面重叠，会被 CITATION_IRRELEVANT 拒），
+            # 保留"正文原地改写 → 摘录替换"的场景。
             chunk = db.get(SourceChunk, 101)
-            chunk.content = "新版原文：合外力为零时物体保持匀速直线运动。"
+            chunk.content = (
+                "新版原文：牛顿第二定律的另一表述："
+                "合外力为零时物体保持匀速直线运动。"
+            )
             chunk.content_hash = "c2-new"
             db.commit()
 
@@ -336,7 +342,7 @@ class DecideTests(unittest.TestCase):
                 items=[{
                     "question_id": 1, "kind": "format_fix",
                     "idempotency_key": "item-2", "summary": "改用另一块证据",
-                    "citations": [{"chunk_id": 102, "excerpt": "电场强度与电势。"}],
+                    "citations": [{"chunk_id": 102, "excerpt": "合外力等于质量与加速度的乘积。"}],
                     "candidate": {
                         "base_question_hash": base_question_hash(question),
                         "after": {"content": question.content + "（换证据）"},
@@ -949,7 +955,7 @@ class BatchFilterTests(unittest.TestCase):
                     {
                         "question_id": 2, "kind": "format_fix",
                         "idempotency_key": "item-2", "summary": "测试候选",
-                        "citations": [{"chunk_id": 102, "excerpt": "电场强度与电势。"}],
+                        "citations": [{"chunk_id": 102, "excerpt": "合外力等于质量与加速度的乘积。"}],
                         "candidate": {
                             "base_question_hash": base_question_hash(question2),
                             "after": {"content": question2.content + "（已修正）"},
@@ -1791,7 +1797,7 @@ class EvidenceRequirementTests(unittest.TestCase):
                 items=[{
                     "question_id": 1, "kind": "answer_fix",
                     "idempotency_key": "item-2", "summary": "改答案并换证据",
-                    "citations": [{"chunk_id": 102, "excerpt": "电场强度与电势。"}],
+                    "citations": [{"chunk_id": 102, "excerpt": "合外力等于质量与加速度的乘积。"}],
                     "candidate": {
                         "base_question_hash": base_question_hash(question),
                         "after": {"answer": "B"},
@@ -1902,3 +1908,351 @@ class ChunkPreviewWindowTests(unittest.TestCase):
 
     def test_none_content_stays_none(self) -> None:
         self.assertIsNone(ai_review._chunk_preview(None, "任意摘录"))
+
+
+class CitationRelevanceTests(unittest.TestCase):
+    """Q125：引用相关性最低判据 —— 提交与审批两层共用
+    `citation_relevance_issue`（与 `_excerpt_issue` 同一共享模式），
+    摘录逐字正确但与题目明显无关（张冠李戴）以 CITATION_IRRELEVANT
+    结构化拒绝，拒绝零部分写入。"""
+
+    def _seed_chunk(self, db, chunk_id: int, content: str) -> None:
+        db.add(
+            SourceChunk(
+                id=chunk_id, source_version_id=11, ordinal=chunk_id - 100,
+                content=content, content_hash=f"c{chunk_id}",
+                locator={"page": chunk_id - 99}, char_count=len(content),
+            )
+        )
+        db.commit()
+
+    def test_irrelevant_excerpt_rejected_at_submission_zero_write(self) -> None:
+        """Q125 复现（地理摘录给生物题背书）：提交侧 CITATION_IRRELEVANT、
+        不落暂存区，题目与正式引用零部分写入。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=2)
+            self._seed_chunk(db, 103, "中华人民共和国的首都是北京。")
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            question = db.get(Question, 2)
+            question.content = "海龟是哺乳动物吗？"
+            question.options = {"A": "是", "B": "不是"}
+            question.answer = "A"
+            db.commit()
+            question = db.get(Question, 2)
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="batch-geo",
+                items=[{
+                    "question_id": 2, "kind": "factual_fix",
+                    "idempotency_key": "item-geo", "summary": "张冠李戴",
+                    "citations": [{
+                        "chunk_id": 103,
+                        "excerpt": "中华人民共和国的首都是北京。",
+                    }],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"answer": "B"},
+                    },
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"], "CITATION_IRRELEVANT"
+            )
+            # 零部分写入：候选未落库、题目未动、正式引用没有行。
+            self.assertEqual(db.query(AiProposalItem).count(), 0)
+            self.assertEqual(db.get(Question, 2).content, "海龟是哺乳动物吗？")
+            self.assertEqual(db.get(Question, 2).answer, "A")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+
+    def test_irrelevant_citation_rejected_at_accept_pending_zero_write(self) -> None:
+        """反向（生物摘录给物理题背书）在审批侧同样拒绝：候选保持
+        pending、题目与正式引用零部分写入 —— 提交侧防线之前落库的旧候选
+        也拦（两层同源，同一判定函数）。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            self._seed_chunk(db, 104, "海龟是海洋爬行动物，用肺呼吸。")
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            batch = AiProposalBatch(
+                run_id=run_id, token_id=TOKEN,
+                idempotency_key="legacy-batch-bio", item_count=1,
+            )
+            db.add(batch)
+            db.flush()
+            item = AiProposalItem(
+                batch_id=int(batch.id), run_id=run_id, bank_id=BANK,
+                question_id=1, kind="format_fix",
+                base_question_hash=base_question_hash(db.get(Question, 1)),
+                after_payload={"answer": "B"}, risk_flags=[],
+                agent_idempotency_key="legacy-bio", status="pending",
+                validation_result={},
+            )
+            db.add(item)
+            db.flush()
+            db.add(
+                AiProposalCitation(
+                    item_id=int(item.id), chunk_id=104, source_version_id=11,
+                    ordinal=0, excerpt="海龟是海洋爬行动物，用肺呼吸。",
+                    chunk_content_hash=content_hash_of("海龟是海洋爬行动物，用肺呼吸。"),
+                    chunk_content_hash_algo=LITERAL_HASH_ALGO,
+                )
+            )
+            db.commit()
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(item.id), admin_user_id=7, decision="accept"
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_IRRELEVANT")
+            db.expire(item)
+            self.assertEqual(item.status, "pending", "审批拒绝不落终态")
+            self.assertEqual(db.get(Question, 1).answer, "A", "答案零写入")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+
+    def test_chunk_body_overlap_keeps_citation_with_sparse_excerpt(self) -> None:
+        """判据按「摘录 ∪ chunk 正文」并集比较（保守设计）：摘录窗口本身
+        与题干用词不同、但所属 chunk 同域时放行 —— 只拦"摘录与其正文对
+        题目都零重叠"的明显无关。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            self._seed_chunk(
+                db, 105,
+                "牛顿第二定律的常用推论：合外力为零时物体保持匀速直线运动。",
+            )
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            question = db.get(Question, 1)
+            result = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="factual_fix",
+                candidate={
+                    "base_question_hash": base_question_hash(question),
+                    "after": {"answer": "B"},
+                },
+                citations=[{
+                    "chunk_id": 105,
+                    "excerpt": "合外力为零时物体保持匀速直线运动。",
+                }],
+            )
+            self.assertTrue(result["can_submit"], result["errors"])
+
+    def test_relevance_skipped_when_subject_has_no_fragments(self) -> None:
+        """主题文本没有可比较片段时**不判定**（比较素材不足，保守放行）。"""
+
+        self.assertIsNone(
+            ai_audit.citation_relevance_issue(
+                "？？？", ("中华人民共和国的首都是北京。",)
+            )
+        )
+
+    def test_cross_script_citation_stages_without_relevance_judgement(self) -> None:
+        """Q125 复验（跨脚本放行）：中文题干/中文选项引用英文原文块 ——
+        主题与证据分属不同书写系统时跳过相关性判定（词面 bigram 跨脚本
+        不可比），候选正常暂存，不误伤「中文题干引用英文原文」的题型；
+        暂存阶段题目与正式引用仍零写入。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=2)
+            self._seed_chunk(
+                db, 106,
+                "The author left his hometown to find work in the city.",
+            )
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            question = db.get(Question, 2)
+            question.content = "海龟是哺乳动物吗？"
+            question.options = {"A": "是", "B": "不是"}
+            question.answer = "A"
+            db.commit()
+            question = db.get(Question, 2)
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN,
+                idempotency_key="batch-cross-script",
+                items=[{
+                    "question_id": 2, "kind": "factual_fix",
+                    "idempotency_key": "item-cross-script", "summary": "跨脚本引用",
+                    "citations": [{
+                        "chunk_id": 106,
+                        "excerpt": (
+                            "The author left his hometown to find work "
+                            "in the city."
+                        ),
+                    }],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"answer": "B"},
+                    },
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 1, batch["results"])
+            staged = db.query(AiProposalItem).one()
+            self.assertEqual(staged.after_payload, {"answer": "B"})
+            # 暂存阶段零正式写入：题目未动、正式引用没有行。
+            self.assertEqual(db.get(Question, 2).answer, "A")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+
+    def test_english_irrelevant_citation_rejected_after_stopword_filter(self) -> None:
+        """Q125 复验（英文×英文仍拦截）：题干与无关原文只共享 `the` 一类
+        虚词，虚词过滤后内容片段零重叠 ⇒ CITATION_IRRELEVANT，候选未落库、
+        题目与正式引用零部分写入 —— 脚本门控只跳过跨脚本，未把英文场景
+        整体放空。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=2)
+            self._seed_chunk(db, 107, "The Senate passed the bill yesterday.")
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            question = db.get(Question, 2)
+            question.content = "What is the boiling point of water?"
+            question.options = {"A": "100°C", "B": "0°C"}
+            question.answer = "A"
+            db.commit()
+            question = db.get(Question, 2)
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN,
+                idempotency_key="batch-en-irrelevant",
+                items=[{
+                    "question_id": 2, "kind": "factual_fix",
+                    "idempotency_key": "item-en-irrelevant", "summary": "英文张冠李戴",
+                    "citations": [{
+                        "chunk_id": 107,
+                        "excerpt": "The Senate passed the bill yesterday.",
+                    }],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"answer": "B"},
+                    },
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            self.assertEqual(
+                batch["results"][0]["errors"][0]["code"], "CITATION_IRRELEVANT"
+            )
+            # 零部分写入：候选未落库、题目未动、正式引用没有行。
+            self.assertEqual(db.query(AiProposalItem).count(), 0)
+            self.assertEqual(
+                db.get(Question, 2).content,
+                "What is the boiling point of water?",
+            )
+            self.assertEqual(db.get(Question, 2).answer, "A")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+
+    def test_english_relevant_citation_still_stages(self) -> None:
+        """Q125 复验（虚词过滤不误杀）：英文题干引用英文同域原文（共享
+        内容词 `water`/`100`）照常暂存 —— 过滤只剔除 the/is/of 等结构
+        虚词，不把英文合法引用放空。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=2)
+            self._seed_chunk(
+                db, 108,
+                "Pure water boils at 100 degrees Celsius at standard pressure.",
+            )
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            question = db.get(Question, 2)
+            question.content = "What is the boiling point of water?"
+            question.options = {"A": "100°C", "B": "0°C"}
+            question.answer = "A"
+            db.commit()
+            question = db.get(Question, 2)
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN,
+                idempotency_key="batch-en-relevant",
+                items=[{
+                    "question_id": 2, "kind": "factual_fix",
+                    "idempotency_key": "item-en-relevant", "summary": "英文同域引用",
+                    "citations": [{
+                        "chunk_id": 108,
+                        "excerpt": (
+                            "Pure water boils at 100 degrees Celsius "
+                            "at standard pressure."
+                        ),
+                    }],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"answer": "B"},
+                    },
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 1, batch["results"])
+            staged = db.query(AiProposalItem).one()
+            self.assertEqual(staged.after_payload, {"answer": "B"})
+            # 暂存阶段零正式写入：题目未动、正式引用没有行。
+            self.assertEqual(db.get(Question, 2).answer, "A")
+            self.assertEqual(db.query(QuestionSourceCitation).count(), 0)
+
+
+class OptionsWriteShapeTests(unittest.TestCase):
+    """Q126：options 写入侧同时接受 list 与 dict —— list 按下标映射为
+    字母键参与校验，落库保持提交形态；读取侧（get_audit_page）恒返回
+    题库存储形态（现网 list）。"""
+
+    def test_list_options_candidate_stages_and_keeps_list_shape(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            question = db.get(Question, 1)
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="batch-opts",
+                items=[{
+                    "question_id": 1, "kind": "factual_fix",
+                    "idempotency_key": "item-opts", "summary": "list 形态选项",
+                    "citations": [{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"options": ["北京", "上海"], "answer": "北京"},
+                    },
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 1, batch["results"])
+            item = (
+                db.query(AiProposalItem)
+                .order_by(AiProposalItem.id.desc())
+                .first()
+            )
+            # 落库保持提交形态：list 原样存储，不悄悄转成 dict。
+            self.assertEqual(item.after_payload["options"], ["北京", "上海"])
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7, decision="accept"
+            )
+            self.assertTrue(outcome.ok, outcome.message)
+            accepted = db.get(Question, 1)
+            self.assertEqual(accepted.options, ["北京", "上海"])
+            self.assertEqual(accepted.answer, "北京")
+
+    def test_list_options_structural_error_is_located_by_index(self) -> None:
+        """list 形态的非字符串元素在两层同源的结构校验里报
+        AFTER_FIELD_STRUCTURE_INVALID，且按下标定位。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = ai_audit.start_run(
+                db, token_id=TOKEN, bank_id=BANK, page_size=10
+            )["run_id"]
+            question = db.get(Question, 1)
+            result = ai_audit.validate_candidate(
+                db, run_id=run_id, token_id=TOKEN, question_id=1,
+                kind="factual_fix",
+                candidate={
+                    "base_question_hash": base_question_hash(question),
+                    "after": {"options": ["北京", 2], "answer": "北京"},
+                },
+                citations=[{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}],
+            )
+            self.assertFalse(result["can_submit"])
+            self.assertIn(
+                "AFTER_FIELD_STRUCTURE_INVALID",
+                {e["code"] for e in result["errors"]},
+            )

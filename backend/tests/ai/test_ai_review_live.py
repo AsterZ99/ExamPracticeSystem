@@ -138,7 +138,10 @@ class AiReviewLiveTests(unittest.TestCase):
                 locator={"page": 1}, char_count=len(content),
             )
         )
-        content_b = "本题正确答案为 B。"
+        # Q125 夹具对齐：原正文"本题正确答案为 B。"与题目零词面重叠，
+        # 在新引用相关性判据下属"明显无关"被拒；换同域第二块原文，
+        # 保留"不同 chunk 替换引用集合"的场景。
+        content_b = "第二定律的另一种表述：合外力等于质量与加速度的乘积。"
         db.add(
             SourceChunk(
                 id=CHUNK_ID_B, source_version_id=VERSION_ID, ordinal=1,
@@ -924,7 +927,10 @@ class AiReviewLiveTests(unittest.TestCase):
             # 资料原地改写（版本不变、正文与哈希都变），再把引用哈希置空
             # 模拟 041 留存行 —— 审计复现的输入状态。
             chunk = db.get(ChunkModel, CHUNK_ID)
-            chunk.content = "新版原文：合外力为零时物体保持匀速直线运动。"
+            chunk.content = (
+                "新版原文：牛顿第二定律的另一表述："
+                "合外力为零时物体保持匀速直线运动。"
+            )
             chunk.content_hash = "cp5-new"
             db.commit()
             citation = (
@@ -1024,6 +1030,12 @@ class AiReviewLiveTests(unittest.TestCase):
             run_id = int(
                 ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
             )
+            # Q125 夹具对齐：题干改为与 93159 原文同域（字符宽度示例）——
+            # 原默认题干（牛顿第二定律）与该引用零词面重叠，会在提交侧被
+            # CITATION_IRRELEVANT 先拒；本测试针对的是旧口径快照。
+            question = db.get(Question, QUESTION_A)
+            question.content = "请判断下方示例的字符宽度。"
+            db.commit()
             item = self._submit(
                 db, token_id, run_id, question_id=QUESTION_A, key="q123-legacy",
                 chunk_id=CHUNK_ID_Q123, excerpt="请判断下方示例的字符宽度。",
@@ -1118,6 +1130,11 @@ class AiReviewLiveTests(unittest.TestCase):
             run_id = int(
                 ai_audit.start_run(db, token_id=token_id, bank_id=BANK)["run_id"]
             )
+            # Q125 夹具对齐：题干改为与 93159 原文同域（字符宽度示例），
+            # 避免引用在提交侧被 CITATION_IRRELEVANT 先拒。
+            question = db.get(Question, QUESTION_A)
+            question.content = "请判断下方示例的字符宽度。"
+            db.commit()
             item = self._submit(
                 db, token_id, run_id, question_id=QUESTION_A, key="q123-fresh",
                 chunk_id=CHUNK_ID_Q123, excerpt="请判断下方示例的字符宽度。",
@@ -1167,7 +1184,10 @@ class AiReviewLiveTests(unittest.TestCase):
 
             # 资料原地改写（版本不变）；按新题目基线提交第二候选。
             chunk = db.get(ChunkModel, CHUNK_ID)
-            chunk.content = "新版原文：合外力为零时物体保持匀速直线运动。"
+            chunk.content = (
+                "新版原文：牛顿第二定律的另一表述："
+                "合外力为零时物体保持匀速直线运动。"
+            )
             chunk.content_hash = "cp5-new"
             db.commit()
             item2 = self._submit(
@@ -1211,7 +1231,7 @@ class AiReviewLiveTests(unittest.TestCase):
             # 第二候选改用另一块资料（审计场景：依据从"牛顿定律"换到"答案 B"）。
             item2 = self._submit(
                 db, token_id, run_id, question_id=QUESTION_A, key="q111-b",
-                chunk_id=CHUNK_ID_B, excerpt="本题正确答案为 B。",
+                chunk_id=CHUNK_ID_B, excerpt="合外力等于质量与加速度的乘积。",
             )
             second = ai_review.decide_proposal(
                 db, item_id=int(item2.id), admin_user_id=ADMIN_ID, decision="accept"
@@ -1347,7 +1367,7 @@ class AiReviewLiveTests(unittest.TestCase):
             item3 = self._submit(
                 db, token_id, run_id, question_id=QUESTION_A, key="q115-d",
                 kind="answer_fix", chunk_id=CHUNK_ID_B,
-                excerpt="本题正确答案为 B。",
+                excerpt="合外力等于质量与加速度的乘积。",
                 after_override={"answer": "B"},
             )
             outcome = ai_review.decide_proposal(

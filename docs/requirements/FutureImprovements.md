@@ -1698,6 +1698,18 @@ backend 冷启动先跑一轮 `uv run` 依赖解析（日志含 `Downloading ruf
 **建议方案**：规则层接受 `list` 形态（按 index→字母映射）或在读取处统一规范化；补 `list`/`dict` 双形态
 正反用例与「数值+单位空格」用例。在误报关闭前，`suspected_count` 与候选 warnings 的语义**不可作为验收依据**。
 
+**整改记录（2026-10-21）**：按建议方案第一条落地——`ai_audit.py` 新增 `_options_view()`（dict 形态键值
+原样；list 形态按下标映射为字母键 0→A、1→B…，26 之后 AA/AB…）与 `_list_answer_option_keys()`（list 形态
+答案按现网写入口径解析：字母键串 → JSON 数组选项文本 → 逗号/顿号分隔文本，选项文本忽略首尾空白与大小写），
+`rule_issues()` 两种形态跑同一套检查；空键检查只对 dict 形态生效（list 的键是生成的字母，不可能为空），
+`TYPE_STRUCTURE_MISMATCH` 维持**仅 dict 形态**报告（整改前 list 根本读不出来，本整改不扩大报告面；
+非选择题挂 list 选项是否算问题属 `question_integrity` 职责）。新增 4 项规则用例：齐全 list 选择题零报告
+（文本/字母/JSON 数组答案各一）、空选项按 `options.B` 字母键定位报 `OPTION_EMPTY`、空白选项按 `options.A`
+报既有 `WHITESPACE_EDGE`、list 形态「选项内容重复」不漏报；「100 ℃」场景经评估**有意不收编**为规则——
+中文语境内数字与单位/汉字间的单空格是常见合法排版，机械化规则区分不了「100 ℃」与「第 1 题」「3 个学生」，
+新增 SPACE 类规则会重新扩大误报面（正是本条教训），补钉住现状的用例并在 `AiFoundationProgress.md` §3.75
+记录决策，未来收紧须显式改用例与文档。完整判定待审计方复核。
+
 ### Q125: 引用相关性未被校验，「张冠李戴」可为任意事实修改背书（P1，新增，2026-10-12）
 
 **现象**：隔离库实测（题库 2，有原文）。把**地理**段落摘录「中华人民共和国的首都是北京。」作为**生物**题
@@ -1714,6 +1726,30 @@ backend 冷启动先跑一轮 `uv run` 依赖解析（日志含 `Downloading ruf
 **建议方案**：在证据规则层加最低相关性判据（例如被改字段/题目的关键实体须出现在引用片段或其相邻 chunk），
 或在审核页对被改字段与引用做「域不匹配」提示；至少把「引用只证明原文存在、不证明支持结论」写进工具描述
 与审核提示。需补负向用例：**excerpt 逐字正确但语义不相干**必须被拦或至少被标记。
+
+**整改记录（2026-10-21）**：按建议方案第一、三条落地最低相关性判据。新增共享判定
+`ai_audit.citation_relevance_issue()`（提交侧 `_validate_item` 与审批侧 `_ensure_citations_current` 共用，
+与 `_excerpt_issue` 同一共享模式）：主题文本取「应用 after 之后」的题目全文（题干+答案+解析+选项文本+标签，
+`evidence_subject_text()`；审批侧按最终载荷构造，`accept_edited` 用 edited_after，两层同源），证据文本取
+**摘录 ∪ chunk 正文**的并集（保守设计：摘录只是正文的截取窗口，窗口用词可能与题干不同，证据归属是整个
+chunk）。判据机械且保守：NFKC+casefold 后，CJK 连续段取字符 bigram、ASCII 字母数字段整段（长度 ≥2）作为
+内容片段；**两侧片段完全零重叠**（既无共享 bigram、也无共享字母数字段）才判为无关，返回新错误码
+`CITATION_IRRELEVANT`；任一侧片段少于 3 个（`_RELEVANCE_MIN_FRAGMENTS=3`）不判定。比例带阈值（如重叠率
+<x%）被否决：重叠率对短文本方差极大，误伤面不可控——本判据只拦「明显无关」（跨域张冠李戴），不试图判定
+语义支撑关系，逐字正确且同域弱相关的引用仍放行、由人工审核把关。检查点在改题/写引用之前 ⇒ 零部分写入
+（候选保持 pending、题目与正式引用未动）。工具描述同步写入「引用只证明原文存在，不证明支持结论」。用例：
+地理摘录×生物题提交拒绝零写入、反向在审批侧（旧候选直接落库形状）拒绝保持 pending 零写入、摘录与题干
+零重叠但 chunk 正文同域时放行（并集正例）、主题无片段时跳过判定；既有引用用例夹具同步改为同域原文
+（原夹具本身是张冠李戴形状，见 §3.75 夹具说明）。完整判定待审计方复核。
+
+**复验补充（2026-10-21，脚本一致性门控与英文虚词过滤）**：主题文本与全部证据文本分属不同书写系统时
+（一方含 CJK、另一方完全不含，按 NFKC 后扫描判定）**跳过判定**——跨脚本词面片段不可比（中文题干/指令
+引用英文原文是英语阅读、翻译类题型的常见形态），与「宁漏过、不误杀」的取向一致；同脚本场景（中文×中文、
+英文×英文）**照常判定**，拦截能力不变。同脚本英文另加 `_RELEVANCE_EN_STOPWORDS` 虚词表（the/is/of/and/
+to/in 等 33 个功能词，ASCII 片段命中即不计入内容片段）——虚词只连接句子结构、不承载内容证据，否则两侧
+共享一个 `the` 就会把无关引用误判为相关；中文侧不加停用词，双字 bigram 粒度已天然稀释高频虚词组合。
+对应测试 3 项（中文题×英文块放行、英文题×英文无关块拦截且零写入、英文题×英文同域块照常放行），
+Q125 用例合计 7 项。
 
 ### Q126: 候选与提交契约不自描述，Agent 只能靠试错拼出（P2，新增，2026-10-12）
 
@@ -1734,6 +1770,24 @@ Agent 只能靠错误码反推（实测其中一个 Agent 用 6 次探测调用�
 **建议方案**：把 `items` / `candidate` / `citations` 的元素 schema 写进 `inputSchema`（含条目级幂等键与
 `base_question_hash` 的位置），统一 `options` 的读写形态；修正 `CITATION_REQUIRED_FOR_EVIDENCE` 文案
 （写明无原文题库的 `explanation` 一律不可改）；统一错误形态；补一项 JSON Schema 自描述性断言。
+
+**整改记录（2026-10-21）**：按建议方案全部落地（错误形态「统一」除外，见下）。
+①`submit_audit_proposals` 的 `inputSchema` 写入元素级契约：items 元素必填
+`question_id/kind/idempotency_key`（kind 全枚举）；citations 元素必填 `chunk_id`、`excerpt` 标注必填并
+列出四个错误码（`CITATION_EXCERPT_EMPTY`/`CITATION_EXCERPT_MISMATCH`/`CITATION_OUT_OF_SNAPSHOT`/
+`CITATION_IRRELEVANT`）；candidate 必填 `base_question_hash+after` 并写明「必须嵌在 candidate 内部，
+放顶层无效」；after 白名单五字段 + `additionalProperties:false`，工具描述写明批次级顶层 error 对象与
+条目级 `results[].status="rejected"` 的分工（行为未变，只补文档）。②`options` 写入侧同时接受 dict 与
+list：list 按下标 0→A、1→B… 映射为字母键参与校验，**落库保持提交形态**（不悄悄转 dict），读取侧
+（get_audit_page）恒返回题库存储形态（现网 list）——即「读写形态不对称」按现网口径收口为
+「写入宽、读取窄」，schema 与 after 描述均写明该口径。③`CITATION_REQUIRED_FOR_EVIDENCE` 两处文案
+（提交 `_validate_item` 与审批 `decide_proposal`）补写「无原文题库的 explanation 一律不可修改，纯空白
+修正同样被拒」。④错误形态**不统一**为有意保留：批次级整体失败（如 `INVALID_INPUT`）整批不落库，必须
+用顶层 error 对象表达；条目级失败不影响其余条目，天然属于 `results[]`——两种形态对应两种失败粒度，
+schema 文案写清分工而非强行合并。⑤新增 6 项 schema 自描述断言（`tests/ai/test_mcp_endpoint.py`
+`SubmitSchemaSelfDescriptionTests`：关键契约名可寻、条目必填、candidate 内嵌哈希、options 双形态与
+读写口径、citations 错误码清单、工具描述批次/条目分工），另补 list 形态 options 写入→暂存→接受落库
+保持 list 的端到端用例（`tests/ai/test_ai_review.py` `OptionsWriteShapeTests`）。完整判定待审计方复核。
 
 ### 2026-09-15 第四轮复审施工基线
 
