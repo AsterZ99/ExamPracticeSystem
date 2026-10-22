@@ -7,7 +7,11 @@ x-default-logging: &default-logging
 services:
 
   db:
-    image: postgres:16-alpine
+    # Q135：AI 迁移链从 032 起要求 `CREATE EXTENSION vector`；用与生产同底座
+    # （postgres:16-alpine / musl）的 pgvector 镜像，避免把既有数据卷换到
+    # Debian 镜像导致排序语义静默变化。构建与离线交付见
+    # docker/pgvector-pg16-alpine/build.sh（制品名固定，便于核对身份）。
+    image: ${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}
     logging: *default-logging
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set in .env}

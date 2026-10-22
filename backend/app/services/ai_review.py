@@ -65,6 +65,7 @@ from app.services.ai_audit import (
     base_question_hash,
     citation_relevance_issue,
     evidence_subject_text,
+    formal_choice_payload,
     rule_issues,
 )
 from app.services.statistics_cache import invalidate_statistics_cache
@@ -356,8 +357,13 @@ def _apply_to_question(question: Question, after: dict) -> list[str]:
     接受前用确定性规则对"修改后形状"做一次复核（Q85 的 P5 侧）：
     应用后**新引入**的规则问题会拒绝接受；after 没修掉的原有问题
     不拦（与暂存口径一致 —— 留给人工）。
+
+    Q136：写正式题目前再过一次正式契约（字母答案→选项原文、dict 选项→
+    文本数组）。暂存侧已在提交时规范化，这里覆盖 `accept_edited` 与
+    历史暂存行，确保任何接受路径落到库里的都是主系统能消费的形态。
     """
 
+    after = formal_choice_payload(question, after)
     preexisting = {(i.code, i.field, i.message) for i in rule_issues(question)}
     applied = _apply_after(question, after)
     for issue in rule_issues(applied):

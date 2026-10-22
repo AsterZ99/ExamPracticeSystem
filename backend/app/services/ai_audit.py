@@ -235,6 +235,126 @@ def _list_answer_option_keys(answer: str, options: dict[str, str]) -> list[str]:
         resolved.append(key)
     return resolved
 
+
+def _formal_options(raw: object) -> list[str] | None:
+    """Q136：把 options 统一成正式契约的文本数组。
+
+    dict 形态（AI 内部契约）按键序转 list：字母键按字母序，其余保持
+    插入序（JSON 对象顺序即提交顺序）。非 dict/list 返回 None。
+    """
+
+    if isinstance(raw, list):
+        return ["" if value is None else str(value) for value in raw]
+    if not isinstance(raw, dict):
+        return None
+    items = [(str(key), value) for key, value in raw.items()]
+    if items and all(len(key) == 1 and key.isascii() and key.isalpha() for key, _ in items):
+        items.sort(key=lambda pair: pair[0].upper())
+    return ["" if value is None else str(value) for _, value in items]
+
+
+def _formal_answer(question_type: str, answer: object, options: list[str]) -> object:
+    """Q136：把答案规范化为正式口径（单选原文；多选 JSON 文本数组）。
+
+    已经是正式形态时原样返回；无法解析的字母/文本保持原值，交给
+    `answers.py` 的正式校验器给出结构化拒绝。
+    """
+
+    if question_type not in ("single", "multiple"):
+        return answer
+    view = {_option_letter(index): text for index, text in enumerate(options)}
+    if question_type == "single":
+        resolved = _list_answer_option_keys(str(answer or ""), view)
+        if len(resolved) == 1:
+            return view[resolved[0]]
+        return str(answer).strip() if answer is not None else ""
+    keys = _list_answer_option_keys(str(answer or ""), view)
+    if not keys:
+        return str(answer) if answer is not None else ""
+    values: list[str] = []
+    seen: set[str] = set()
+    for key in keys:
+        value = view[key]
+        folded = value.strip().casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        values.append(value)
+    return json.dumps(values, ensure_ascii=False)
+
+
+def formalize_after(question: Question, after: dict | None) -> dict:
+    """Q136：把候选载荷规范化为主系统正式题目契约。
+
+    只处理选择题（`single` / `multiple`）：
+
+    - `options` 一律转成**文本数组**（dict 按键序展开）；
+    - `answer` 里的选项字母转成**选项原文**；多选转成正式口径的
+      JSON 数组（`answers.py` 的写入口径）。
+
+    非选择题原样返回。规范化是幂等的：已经是正式形态的载荷不会被改动。
+    """
+
+    payload = dict(after or {})
+    if question.type not in ("single", "multiple"):
+        return payload
+    raw_options = payload.get("options", question.options)
+    options = _formal_options(raw_options)
+    if options is None:
+        return payload
+    if "options" in payload:
+        payload["options"] = options
+    # 答案只在**正式形态**下转换：题目本来就是 list，或本次同时提交了
+    # options（转换后即落 list）。dict 选项是历史/AI 内部形态，答案字母
+    # 保持原样留给正式校验器判定。
+    if "answer" in payload and ("options" in payload or isinstance(raw_options, list)):
+        payload["answer"] = _formal_answer(question.type, payload["answer"], options)
+    return payload
+
+
+def formal_choice_payload(question: Question, after: dict | None) -> dict:
+    """Q136：正式契约的最终校验 + 规范化（提交与审批共用）。
+
+    在 `formalize_after` 之后复用主系统 `answers.py` 的选择题校验：
+    单选答案必须是某个选项原文，多选必须是非空、无重复、全部属于
+    options 的文本集合。无法表示成正式数据时抛结构化
+    `AFTER_FORMAL_CONTRACT_VIOLATION`，**不落库**。
+    """
+
+    payload = formalize_after(question, after)
+    if question.type not in ("single", "multiple"):
+        return payload
+    from app.services.answers import (
+        ChoiceAnswerValidationError,
+        validate_choice_answer,
+        validate_choice_options,
+    )
+
+    try:
+        # 先用规则的统一视图把 dict 展开成文本数组，再交给主系统校验器
+        # （`answers.py` 只接受 list；dict 是 AI 内部/历史形态）。既有答案
+        # 可能是字母（旧数据/AI 内部契约），校验前同样先落正式口径。
+        options = validate_choice_options(
+            _formal_options(payload.get("options", question.options))
+        )
+        answer = validate_choice_answer(
+            question.type,
+            options,
+            _formal_answer(
+                question.type, payload.get("answer", question.answer), options
+            ),
+        )
+    except ChoiceAnswerValidationError as exc:
+        raise ToolInputError(
+            "AFTER_FORMAL_CONTRACT_VIOLATION", str(exc)
+        ) from exc
+    # 只要提交了 options 就落正式 list；答案只在提交了 answer 时改写。
+    if "options" in payload:
+        payload["options"] = options
+    if "answer" in payload and ("options" in payload or isinstance(question.options, list)):
+        payload["answer"] = answer
+    return payload
+
 _PUNCT = "，。；：！？、）】」》"
 
 
@@ -1118,11 +1238,25 @@ def _changed_evidence_fields(question: Question, after: dict) -> list[str]:
     accept_edited 的最终载荷）共用本判定，两端不会漂移。
     """
 
-    changed = [
-        key
-        for key in EVIDENCE_REQUIRED_FIELDS
-        if key in after and getattr(question, key) != after[key]
-    ]
+    changed: list[str] = []
+    for key in EVIDENCE_REQUIRED_FIELDS:
+        if key not in after:
+            continue
+        current = getattr(question, key)
+        incoming = after[key]
+        if key == "options":
+            # Q136：dict 与 list 是同一组选项的两种形态；形态差异本身
+            # 不算内容变更（否则 dict→list 的规范化会凭空要求 citation）。
+            current_formal = _formal_options(current)
+            incoming_formal = _formal_options(incoming)
+            if (
+                current_formal is not None
+                and incoming_formal is not None
+                and current_formal == incoming_formal
+            ):
+                continue
+        if current != incoming:
+            changed.append(key)
     content = after.get("content")
     if isinstance(content, str) and content != question.content:
         changed.insert(0, "content")
@@ -1433,6 +1567,19 @@ def _validate_item(
         # 顶层类型对但嵌套值错同样拒绝，嵌套载荷进不了暂存区。
         for issue in _after_structure_issues(item.after_payload):
             errors.append(issue)
+        formal_error: dict | None = None
+        if not errors and item.kind != "suspected_issue":
+            # Q136：选项字母与 dict 选项只是**输入形式** —— 暂存前就规范化为
+            # 主系统正式契约（options 文本数组 + answer 选项原文/JSON 数组），
+            # 审批、diff 展示与实际写入看到的是同一个载荷。
+            try:
+                item.after_payload = formal_choice_payload(
+                    question, item.after_payload
+                )
+            except ToolInputError as exc:
+                # 规范化失败仍继续跑确定性规则：让"非法答案"同时带上规则
+                # 层的定位信息（AFTER_RULE_VIOLATION），再补正式契约错误。
+                formal_error = {"code": exc.code, "message": str(exc)}
         if not errors:
             applied = _apply_after(question, item.after_payload)
             preexisting = {
@@ -1453,6 +1600,8 @@ def _validate_item(
                             "detail": issue.as_dict(),
                         }
                     )
+        if formal_error is not None:
+            errors.append(formal_error)
         server_before = {
             "type": question.type,
             "content": question.content,
@@ -1531,6 +1680,9 @@ def _validate_item(
         "summary": item.summary,
         "risk_flags": item.risk_flags,
         "citations": item.citations,
+        # Q136：规范化后的载荷（提交时已落正式契约；这里回显同一份内容，
+        # 调用方不需要自己把字母翻译成选项原文）。
+        "after": item.after_payload,
         "needs_human_review": bool(item.risk_flags),
     }
     return errors, warnings, normalized, [i.as_dict() for i in issues]

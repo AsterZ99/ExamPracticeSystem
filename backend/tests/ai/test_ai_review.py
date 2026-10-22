@@ -21,10 +21,12 @@ from app.models.question_citation import QuestionSourceCitation
 from app.models.source_chunk import SourceChunk
 from app.services import ai_audit, ai_review
 from app.services.ai_audit import ToolInputError, base_question_hash
+from app.services.answers import is_correct_answer
 from app.services.source_extract import LITERAL_HASH_ALGO, content_hash_of
+from app.schemas.question import QuestionOut
 
 from .fixtures import legacy_folded_hash, sqlite_session
-from .test_ai_mcp_audit import BANK, TOKEN, seed_ready
+from .test_ai_mcp_audit import BANK, TOKEN, run_id_of, seed_ready
 
 
 def submit_format_fix(
@@ -2256,3 +2258,152 @@ class OptionsWriteShapeTests(unittest.TestCase):
                 "AFTER_FIELD_STRUCTURE_INVALID",
                 {e["code"] for e in result["errors"]},
             )
+
+
+class FormalChoiceContractTests(unittest.TestCase):
+    """Q136：AI 接受的候选必须落成主系统正式选择题契约。
+
+    字母答案只是输入形式：正式库里的单选答案是**选项原文**、多选是
+    **选项原文的 JSON 数组**；dict 选项必须转成**文本数组**。否则学生
+    提交正确作答会被判错，或题目读取直接 500。
+    """
+
+    def _prepare(self, db, *, qtype: str, options, answer: str) -> None:
+        question = db.get(Question, 1)
+        question.type = qtype
+        question.content = "牛顿第二定律的公式是什么？"
+        question.options = options
+        question.answer = answer
+        question.explanation = None
+        db.commit()
+
+    def _submit_and_accept(self, db, run_id: int, after: dict, *, kind="answer_fix"):
+        question = db.get(Question, 1)
+        batch = ai_audit.submit_proposals(
+            db, run_id=run_id, token_id=TOKEN, idempotency_key="q136-batch",
+            items=[{
+                "idempotency_key": "q136-item", "question_id": 1, "kind": kind,
+                "citations": [{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}],
+                "candidate": {
+                    "base_question_hash": base_question_hash(question),
+                    "after": after,
+                },
+            }],
+        )
+        self.assertEqual(batch["staged_count"], 1, batch["results"])
+        item = (
+            db.query(AiProposalItem)
+            .filter(AiProposalItem.question_id == 1)
+            .order_by(AiProposalItem.id.desc())
+            .first()
+        )
+        return ai_review.decide_proposal(
+            db, item_id=int(item.id), admin_user_id=7, decision="accept"
+        )
+
+    def test_single_letter_answer_is_written_as_option_text(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._prepare(db, qtype="single", options=["E=mc^2", "F=ma"], answer="E=mc^2")
+            outcome = self._submit_and_accept(db, run_id, {"answer": "B"})
+            self.assertTrue(outcome.ok)
+            question = db.get(Question, 1)
+            self.assertEqual(question.options, ["E=mc^2", "F=ma"])
+            self.assertEqual(question.answer, "F=ma")
+            # 消费端：学生提交选项原文必须判对，字母答案不会漏进正式题。
+            self.assertTrue(is_correct_answer("F=ma", question.answer, question.type))
+            self.assertFalse(is_correct_answer("E=mc^2", question.answer, question.type))
+            QuestionOut.model_validate(question)  # 读取契约不炸
+
+    def test_dict_options_are_written_as_text_array(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._prepare(db, qtype="single", options=["E=mc^2", "F=ma"], answer="E=mc^2")
+            outcome = self._submit_and_accept(
+                db, run_id,
+                {"options": {"A": "E=mc^2", "B": "F=ma"}, "answer": "B"},
+            )
+            self.assertTrue(outcome.ok)
+            question = db.get(Question, 1)
+            self.assertEqual(question.options, ["E=mc^2", "F=ma"])
+            self.assertEqual(question.answer, "F=ma")
+            # 读取端按正式契约序列化（此前 dict 会让 QuestionOut 500）。
+            out = QuestionOut.model_validate(question)
+            self.assertEqual(out.options, ["E=mc^2", "F=ma"])
+
+    def test_multiple_letters_become_json_text_array(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._prepare(
+                db, qtype="multiple",
+                options=["F=ma", "E=mc^2", "W=Fs"], answer='["E=mc^2"]',
+            )
+            outcome = self._submit_and_accept(db, run_id, {"answer": "AC"})
+            self.assertTrue(outcome.ok)
+            question = db.get(Question, 1)
+            self.assertEqual(question.answer, '["F=ma", "W=Fs"]')
+            self.assertTrue(
+                is_correct_answer(["F=ma", "W=Fs"], question.answer, "multiple")
+            )
+            self.assertFalse(
+                is_correct_answer(["E=mc^2"], question.answer, "multiple")
+            )
+
+    def test_accept_edited_is_normalized_too(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._prepare(db, qtype="single", options=["E=mc^2", "F=ma"], answer="E=mc^2")
+            question = db.get(Question, 1)
+            ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="q136-edited",
+                items=[{
+                    "idempotency_key": "q136-edited-item", "question_id": 1,
+                    "kind": "answer_fix",
+                    "citations": [{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"answer": "E=mc^2"},
+                    },
+                }],
+            )
+            item = (
+                db.query(AiProposalItem)
+                .filter(AiProposalItem.question_id == 1)
+                .order_by(AiProposalItem.id.desc()).first()
+            )
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7,
+                decision="accept_edited", edited_after={"answer": "B"},
+            )
+            self.assertTrue(outcome.ok)
+            question = db.get(Question, 1)
+            self.assertEqual(question.answer, "F=ma")
+            self.assertEqual(question.options, ["E=mc^2", "F=ma"])
+
+    def test_unrepresentable_answer_is_rejected_with_zero_write(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._prepare(db, qtype="single", options=["E=mc^2", "F=ma"], answer="E=mc^2")
+            question = db.get(Question, 1)
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="q136-bad",
+                items=[{
+                    "idempotency_key": "q136-bad-item", "question_id": 1,
+                    "kind": "answer_fix",
+                    "citations": [{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"answer": "Z"},
+                    },
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            codes = {e["code"] for e in batch["results"][0]["errors"]}
+            self.assertIn("AFTER_FORMAL_CONTRACT_VIOLATION", codes)
+            self.assertEqual(db.query(AiProposalItem).count(), 0)
+            self.assertEqual(db.get(Question, 1).answer, "E=mc^2")

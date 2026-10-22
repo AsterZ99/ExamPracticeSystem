@@ -247,6 +247,71 @@
 
 ## 新增待解决问题
 
+### Q135: 生产 Compose 未接入 pgvector 底座，AI 全关仍会在迁移 032 阻断启动（P1，主线准入前置，2026-10-22）
+
+**现象**：生产 Compose 的 db 镜像仍为 `postgres:16-alpine`，后端启动无条件 upgrade head。独立同款 Alpine 测试库预置 030 后，三个 AI 开关全 false 升到候选 044，032 的 CREATE EXTENSION vector 报 `extension "vector" is not available`，事务回滚保留 030。并未对生产执行此操作。
+
+**诊断**：032/033 要求底座含 pgvector，而既有选型的 Alpine 等效镜像尚未接入生产 Compose。迁移注释早已声明该前置，属于已有部署接线未完成，本轮准入实测确认；不是最近 CI 提交新引入，也不代表 AI 已融入生产。CI 的 Debian pgvector 测试成功不能背书生产默认 Alpine。
+
+**建议方案**：按已验证选型将固定身份的 Alpine 等效 pgvector 镜像与 Compose/离线交付/迁移同批接线，先换满足扩展前置的兼容底座再迁移；在副本验证 030 或实际线上起点到 044 的全关启动及恢复。勿直接将原 musl 数据卷换到 Debian 底座，既有排序语义风险仍有效。见 [准入审查报告](AiFoundationMainlineReadinessReview20261022.md) §2。
+
+**整改（2026-10-22）**：`docker-compose.yml` 的 `db` 换成与生产同底座的
+`epcs-postgres-pgvector:16-alpine-0.8.6`（可由 `docker/pgvector-pg16-alpine/build.sh`
+离线构建，`POSTGRES_IMAGE` 可覆盖）。验证：① 生产库逻辑副本（`pg_dump`/restore，
+起点 `030`、1 用户、0 题）在新镜像上升级到 `044`，`vector 0.8.6`，用户数据保留；
+② 空库 + 三个 AI 开关全关升级同样到 `044`。CI 新增 `production-image` job：
+构建该镜像 → 空库全关迁移 → 断言 `044` 与 `vector` 扩展，防止 Compose 底座回退。
+**未部署**：生产运行库未迁移、容器未重建，正式升级仍走发布流程。
+
+### Q136: AI 选择题正式写入缺少规范化，字母答案判错、dict 选项读取 500（P1，2026-10-22）
+
+**现象**：独立真库题目 options=[北京,上海]、answer=上海，候选携带真实相关原文修正为 answer=A，validate=true、staged=1、accept 成功；正式 answer 原样为 A，学生提交北京经主系统判分函数得到 false。另一候选提交 dict options={A:北京,B:上海}，同样接受并原样落库；QuestionOut 的 list 校验失败，实际题目 FastAPI ASGI GET 返回 500。夹具结束后清理，未触碰业务库。
+
+**诊断**：规则/schema 允许字母答案与 dict/list 选项，映射仅在校验视图；`ai_review._apply_to_question` 对 after 直接 setattr。主系统要求 options 文本数组，单选答案选项原文、多选答案原文 JSON 数组；AI 写入未复用普通题目 CRUD 的规范化校验。相关性、摘录存真与引用时效不检查这一消费契约。部分直写逻辑此前已存在，本轮在双形态契约与主线准入复核中确认。
+
+**建议方案**：提交和审批（含编辑后接受）共用最终选择题规范化流程；字母转换为原文，dict 按明确键序转正式 list 或在入口拒绝，复用正常题目 CRUD 校验；before/after 与正式落库语义一致。补单/多选、字母/文本、dict/list 的提交→接受→读取→学生判分回归；不要仅放宽 QuestionOut 类型掩盖前端和判分契约。见 [准入审查报告](AiFoundationMainlineReadinessReview20261022.md) §2。
+
+**整改（2026-10-22）**：新增 `ai_audit.formalize_after()` / `formal_choice_payload()`，
+复用主系统 `answers.validate_choice_options` / `validate_choice_answer` 作为唯一正式契约。
+提交侧 `_validate_item` 在暂存前规范化：选项字母 → 选项原文、多选 → 选项原文的 JSON
+数组、dict 选项按键序 → 文本数组；`validate` 响应回显规范化后的 `after`；无法表示成
+正式数据时报 `AFTER_FORMAL_CONTRACT_VIOLATION`（同时保留规则层定位）且零写入。审批侧
+`_apply_to_question` 对 `accept` 与 `accept_edited` 再规范化一次（覆盖历史暂存行）。
+`_changed_evidence_fields` 按正式形态比较 options，dict/list 仅形态差异不再凭空要求
+citation。新增 5 项端到端用例（单选字母、dict 选项、多选字母、accept_edited、不可表示
+零写入），断言落库后的 options/answer、`is_correct_answer` 判分与 `QuestionOut` 读取。
+门禁：默认 `pytest -q` **769 passed / 135 skipped / 210 subtests**；AI 真库车道
+**881 passed / 23 skipped / 255 subtests**；`unittest` 900 项 OK；`ruff` / `compileall`
+通过；`alembic heads` 唯一 `044 (head)`。无新迁移。
+
+### Q137: host CI 使用固定数据库容器名与端口，并发任务可能互删数据库（P2，2026-10-22）
+
+**现象**：backend facts 两个矩阵项及不同 workflow run 共用 ci-pg-backend 与宿主 5432，开始/always 清理都无归属判断地 docker rm -f；integration 的 ci-pg-integration/5433 同类。共享 Docker daemon 时一旦重叠会互删对方数据库。当前 runner 容量未读取，若容量 1 则可能暂时不触发；本轮未在实际 CI 故障注入。
+
+**诊断**：工作流把 GitHub 独立 VM 假设带入 host runner 适配；无 run/attempt/matrix 资源身份、动态端口或 concurrency 约束。静态确认的条件性风险，不将其写为已发生的 CI 事故。
+
+**建议方案**：容器名按 run/attempt/matrix 唯一、端口动态且仅回环、只清理本 job 资源；或实施覆盖矩阵与跨 run 的整体串行。仅 max-parallel=1 不能防跨 workflow run 交叉清理。见 [准入审查报告](AiFoundationMainlineReadinessReview20261022.md) §2。
+
+**整改（2026-10-22）**：backend（含 facts 双矩阵）、postgres-integration、ai-postgres、
+production-image 四个 job 的数据库容器名改为 `ci-pg-<用途>-$(date +%s)-$$-$RANDOM`，
+宿主端口改为 `-p 127.0.0.1::5432` 动态分配，`DATABASE_URL` 由启动步骤写入
+`$GITHUB_ENV`，清理只用本 job 的 `$CI_PG_NAME`。多个 run 重叠时不再互删数据库或抢端口。
+未引入 concurrency 串行约束（按 job 唯一资源已消除互删条件）。
+
+### Q138: CI 未显式启用 AI_TEST_DATABASE_URL，AI PostgreSQL 车道仍默认跳过（P2，2026-10-22）
+
+**现象**：workflow 无 AI_TEST_DATABASE_URL 声明，已有默认记录 764 passed/135 skipped；本轮另建符合 guard 的 AI 库并启用后为 876 passed/23 skipped，多执行 112 项。引用/审批并发、资料刷新等真库用例没有对应的持续 CI 保护。
+
+**诊断**：现有 DATABASE_URL 为主系统 CI 库，不满足 AI guard 的精确库名和显式启用条件；workflow 迁移步骤还位于 pytest 之后，不能只补一个变量就认为真库车道已就绪。上述为仓库配置与实测覆盖差异，不声称已经读取 Gitea 最新 run 全量日志。
+
+**建议方案**：增加独立 AI PostgreSQL job/步骤，使用回环、精确 exam_system_ai_test 库名与独立资源，先 upgrade head 后注入 AI_TEST_DATABASE_URL 执行真库及全量回归，记录并约束这些车道的 skip 数。见 [准入审查报告](AiFoundationMainlineReadinessReview20261022.md) §2。
+
+**整改（2026-10-22）**：新增 `ai-postgres` job：独立实例、库名精确
+`exam_system_ai_test`（回环）、先 `alembic upgrade head` 迁移主库与 AI 库，再注入
+`AI_TEST_DATABASE_URL` 跑 `pytest -q`。实测 **881 passed / 23 skipped / 255 subtests**
+（默认车道 135 skipped，真库车道多执行 112 项 AI 用例 + 本轮新增 5 项）。skip 基线
+从此可对照：默认 135、真库 23。
+
 ### Q133: MCP 工具契约仍有自描述缺口，Agent 需跨工具反推（P2，新增，2026-10-21）
 
 **现象**：仿真题库端到端实测中，外部 Agent **仅凭 `tools/list` 的 `inputSchema`** 完成 32 次调用、**零 `INVALID_INPUT`**（Q126 的提交契约修复有效），但仍记录 15 条歧义（完整清单见 [仿真实测报告](AiFoundationMcpSimulation20261021.md) §8），其中实质项：

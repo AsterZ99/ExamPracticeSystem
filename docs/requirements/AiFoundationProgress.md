@@ -63,7 +63,11 @@
 >   `suspected_issue`/`after`/`limit` 语义澄清；`summary` 原样回显；`search_bank_sources` 三个
 >   `unavailable` 分支统一信封、未知 `mode` 报 `INVALID_INPUT`。门禁 764 passed / 135 skipped /
 >   210 subtests；无新迁移（head 保持 `044`）。完整判定待审计方复核
-> - 最后更新：2026-10-21
+> - 2026-10-22 **主线准入 P1 整改（§3.79）**：Compose db 接入 Alpine+pgvector 0.8.6 底座（生产副本
+>   030→044 验证、CI production-image 回归）；AI 选择题正式写入规范化（字母→原文、dict→list，
+>   复用 answers 契约）；CI 数据库容器/端口按 job 唯一、新增 AI 真库车道。门禁 769 passed（默认）/
+>   881 passed（AI 真库）；无新迁移（head 保持 `044`）
+> - 最后更新：2026-10-22
 
 ---
 
@@ -1506,12 +1510,44 @@ Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指
   `ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`；前端无改动（Vitest 129 passed）。
   无新迁移。完整判定待审计方复核。
 
+### 3.78 主线合并与上线测试准入独立审查（2026-10-22）
+
+复核候选 `feature/ai-foundation@4cc3f23`（与 origin 一致）。独立新 pgvector 库迁移到 044，后端全量 **876 passed / 23 skipped / 255 subtests**、主系统 PostgreSQL 集成 **15 tests OK**、前端 **129 passed** 与 type-check/build 通过、Chromium 既有 smoke **2 passed**。**暂不放行按现有生产 Compose 合入主线上线测试；可以继续独立预发布验证。** 详见 [主线合并与上线测试准入审查](AiFoundationMainlineReadinessReview20261022.md)。
+
+- **Q123 与新增进展**：现场逐字快照/算法身份/旧快照拒绝、options 双形态规则、引用最低相关性及 Q133 schema/信封等既有用例通过，本轮包含 AI PostgreSQL 车道，较默认 764/135 多执行 112 项。不能由规则/提交通过推导正式题目消费正确。
+- **P1 准入阻断**：Q135（P1）：生产 Compose 仍为原版 Alpine PostgreSQL，AI 全关仍在迁移 032 缺 vector 失败；Q136（P1）：AI 正式写入未转换字母答案/dict 选项，独立复现正确答案判错与题目 GET 500；Q137/Q138（P2）：host CI 共享固定容器/端口，以及未显式启用 AI 真库车道。 Q135 在独立原版 Alpine 库先建 030 schema，AI 三开关全 false 升级在 032 报 `extension "vector" is not available`，事务回滚仍 030；是既有镜像接线前置未完成。Q136 真库两组均 validate=true/staged=1/accepted：list 选项+字母 A 原样写入，学生北京判 false；dict 选项原样写入，实际题目 ASGI GET 500。
+- **CI 与发布证据**：Q137 为静态确认的共享 host 并发条件风险，未在真实 runner 故障注入；Q138 workflow 无 AI_TEST_DATABASE_URL 且迁移晚于 pytest，需要独立、先迁移后测的 AI 真库门禁。已有两条 Chromium smoke 只有未登录跳转/时区，不覆盖核心业务。工作区唯一 manifest/service 报告绑定 4b49a99，非 4cc3f23；真实副本恢复、容量、签字仍按新候选补证，生产当前 revision 本轮未读。
+- **环境与边界**：本轮另建 `epcs-ai-review-20261022`（55438，AI/CI 新库）及 `epcs-ai-review-alpine-20261022`（55439），各有独立 network/volume；无生产资源挂载。前端仅回环 4175 预览。Q131 旧库未复用。pnpm registry 身份验证受网络阻断后，用 npm 执行原有 scripts；Chromium 缺 NSS 的首次环境失败经 /tmp 局部运行库修复后通过。
+- **命令与映射**：Ruff、compileall、唯一 head 044、全量 pytest、PostgreSQL unittest、type-check/Vitest/build、Chromium smoke 与 diff 检查；详情及 AC-AI-02/24/30/31/32、AC-R11-09 映射见报告 §3/§5。下一步为生产兼容底座/正式选择题写入→CI 隔离与真库车道→独立预发布候选包证据→主线/切流决策。
+- **文件**：新增本报告，同步 DEVELOPMENT、本台账、AiMcpIntegration、FutureImprovements、ExamPracticeSystem；未修改业务代码或现有测试。
+
+### 3.79 主线准入 P1 整改：Q135 生产 pgvector 底座 + Q136 正式选择题契约（2026-10-22）
+
+**来源**：[主线准入审查](AiFoundationMainlineReadinessReview20261022.md) 的 Q135/Q136；同步处理 CI 的 Q137/Q138。
+
+- **Q135 生产底座接线**：`docker-compose.yml` 的 db 改为 `${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}`
+  （同底座 Alpine + pgvector 0.8.6，构建见 `docker/pgvector-pg16-alpine/build.sh`）。验证：生产库逻辑副本
+  （`pg_dump`/restore；起点 `030`、1 用户、0 题）升级到 `044`、`vector 0.8.6`、用户数据保留；空库 +
+  三 AI 开关全关升级同样 `044`。CI 新增 `production-image` job 做构建+全关迁移+断言，防止底座回退。
+  **未部署**：生产运行库/容器未动。
+- **Q136 正式选择题契约**：`ai_audit.formalize_after` / `formal_choice_payload` 复用
+  `answers.validate_choice_options` / `validate_choice_answer`。提交侧暂存前规范化（字母→选项原文、
+  多选→JSON 文本数组、dict→按键序文本数组），`validate` 回显规范化 `after`；不可表示报
+  `AFTER_FORMAL_CONTRACT_VIOLATION`（保留规则层定位）且零写入。审批侧 `accept` / `accept_edited`
+  再规范化；`_changed_evidence_fields` 按正式形态比较 options，形态差异不再要求 citation。
+- **Q137/Q138 CI**：数据库容器名/端口按 job 唯一并只绑回环、只清理自身资源；新增 `ai-postgres` job
+  （精确 `exam_system_ai_test`、先迁移后注入 `AI_TEST_DATABASE_URL`）。
+- **用例**：新增 5 项 Q136 端到端回归（单选字母、dict 选项、多选字母、accept_edited、不可表示零写入）。
+- **门禁（实测）**：默认 `pytest -q` **769 passed / 135 skipped / 210 subtests**；AI 真库
+  **881 passed / 23 skipped / 255 subtests**；`unittest` 900 项 OK；`ruff` / `compileall` 通过；
+  `alembic heads` 唯一 `044 (head)`。无新迁移。完整判定待审计方复核。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
 |---|---|---|
 | AC-AI-01 | 隔离 PostgreSQL 16 可启用 pgvector 并完成 upgrade；现有题目和成绩数据不变化 | **前半句 ✅**（§3.5：空库 upgrade 到 `030`；§3.11 起为 `031`，§3.12 起为 `032`，且扩展自 `032` 起**由迁移建出**）。**后半句未验**：「现有数据不变化」需要真实数据副本 ⇒ 待 S3-1 的线上 014 副本 |
-| AC-AI-02 | 应用关闭 AI 功能开关后可在保留新增表和 extension 的情况下运行 | **✅**（§3.12）：三个开关全 `false` 起应用、由其 lifespan 跑到 head，主流程全部可用，五张新表与 `vector` 扩展保留；并且关掉 `AI_SOURCE_ENABLED` 时资料库整块接口 503 + `FEATURE_DISABLED` —— §14.2 的「应用回滚靠关开关完成」由此**真的成立** |
+| AC-AI-02 | 应用关闭 AI 功能开关后可在保留新增表和 extension 的情况下运行 | **范围限定（§3.78）：pgvector 测试底座通过；生产默认 Alpine 不满足扩展前置，Q135 待接线。** **✅**（§3.12）：三个开关全 `false` 起应用、由其 lifespan 跑到 head，主流程全部可用，五张新表与 `vector` 扩展保留；并且关掉 `AI_SOURCE_ENABLED` 时资料库整块接口 503 + `FEATURE_DISABLED` —— §14.2 的「应用回滚靠关开关完成」由此**真的成立** |
 | AC-AI-03 | 测试环境无法连接生产数据库或生产原文目录 | **✅（Q72 整改后恢复无保留判定）**：生产库未发布到宿主、测试库在独立 compose 网络与独立卷内、守卫在连接前就拒绝非回环/非测试库名目标；生产原文目录由 `check_storage_root` 拒绝（含父目录与 `/data/` 容器路径）。**Q72 补口**：新演练入口 `ai_fullchain_drill.py` 现在在创建 engine/启动 worker 之前强制 `check_database_target` + `check_storage_root`（负向用例取证，§3.26）。**残余**：本仓库无 CI 强制所有测试入口调用守卫 |
 | AC-AI-04 | 管理员上传合法 PDF/DOCX 后获得 document/version 和 job ID | **✅**：`test_source_documents_api.py::UploadEndpointTests` + 真库冒烟 §3.11 |
 | AC-AI-05 | 上传期结构错误（超限、伪造 MIME、损坏文件、ZIP 炸弹）返回结构化 413/422 且不落任何行；**无文本资料由 worker 在处理期判定**（Q64 修订后的口径，见 `AiMcpIntegration.md` §16.2） | **✅（按修订口径）**：上传期四类负路径逐条断言状态码 + `{code,message,context}` 且不落任何行（`_assert_nothing_persisted`）；无文本资料由 `test_source_documents_api.py::ProcessEndpointTests::test_material_without_text_is_decided_by_the_worker` 与 `test_ai_worker.py::test_failed_extract_does_not_queue_index` 验证 —— 上传/入队成功，worker 落成版本与任务同带的 `SOURCE_TEXT_NOT_FOUND` 结构化失败。旧台账把五类并成"同步 413/422"是实现 Q53 之前的表述 |
@@ -1527,7 +1563,7 @@ Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指
 | AC-AI-29 | 管理员可接受、编辑后接受、驳回，并看到字段 diff 和原文定位 | **指定路径通过、完整判定暂缓（§3.49 → §3.50）**：Q108 题库筛选独立于 run 视图（跨运行查询不带旧批次、批量按钮禁用、两视图互斥），候选/正式引用表补"原文预览"列（组件测试 3 项）；Q110 伪造摘录在提交与审批两处被结构化拒绝；Q112 递增序号守卫——旧请求晚返回不再覆盖当前视图列表（含清空视图失效），组件测试 5 项；Q114 批次/运行列表乱序守卫——旧运行批次响应不再覆盖当前批次（含清空运行失效与运行列表刷新交错），组件测试 8 项（§3.50）；浏览器点击验收仍待进行。 |
 | AC-AI-30 | 题目在 Agent 读取后被修改，审批返回 409 且不覆盖当前内容 | **指定路径通过（§3.44）**：Q104 锁后 `populate_existing` 强制刷新 + status 提交前捕获；同 item 四形态真库用例通过。 |
 | AC-AI-31 | 批量接受逐项事务处理，失败项不回滚其他成功项 | **指定路径通过（§3.44）**：Q106 重复 item ID 入口拒绝（`DUPLICATE_ITEM_IDS`），报告与库内状态一致，缓存失效由真实成功数触发。 |
-| AC-AI-32 | 接受后正式题目和结构化 citation 同事务一致，缓存及时失效 | **Q122 正文刷新指定路径通过；Q123 旧哈希升级导致引用时效不通过（§3.68）**：Q107 旧候选（NULL 哈希）写入被 `CITATION_HASH_MISSING` 拒绝、零部分写入，驳回后重提交全链真库取证；Q109 二次接受**替换**正式摘录并回报 `citations_updated`；Q110 摘录真实性双防线（提交 + 审批同源判定）；Q105 锁等待证据升级为 `pg_blocking_pids` 实测四变体。Q111 定案**当前依据集合**：接受在同一事务替换整题引用集合（未使用旧行删除、回报 `citations_removed`），换用不同 chunk 的真库回归通过；Q113 引用继承规则已落地：无引用非事实候选保留原正式引用集合（零写入）、带引用候选仍整组替换，SQLite 四形态 + 真库回归通过（§3.50）。新候选哈希检查不变（§3.44）。**Q115 整改（§3.52）**：提交与审批两层同源证据规则——无引用候选改动 `answer`/`explanation`/`options`（按实际值不等判定，值相等视为未变）即 `CITATION_REQUIRED_FOR_EVIDENCE`，`accept_edited` 按最终载荷重判；拒绝时题目与正式引用零部分写入，批量路径 SAVEPOINT 逐项隔离。SQLite 4 项 + 真库「先建 A 来源 93151 → 无引用改 B 被拒 → 带 93152 引用改 B 接受」全链回归通过。**Q116 整改（§3.54）**：`content` 按潜在事实字段纳入同一判定——无引用候选仅允许**纯排版变换**（NFKC 折叠 + 去空白/标点后信息字符与数字串切分一致），题干改写与证据字段同等要求 citation；提交/普通接受/编辑后接受/批量/旧候选同源复拦、零部分写入，SQLite 全套 + 真库三形态回归通过。**Q117 整改（§3.56）**：纯排版判据改为**安全变换白名单**——宽度折叠仅全角 ASCII 变体（U+FF01–U+FF5E）+ 空白/句读装饰的上下文忽略（数字间空白与数字间 `。` 按数值分隔符保留；`！？!?` 紧邻 ASCII 字母/数字时按阶乘/运算符语义保留），负号、小数点、数学式、单位连字与上标/下标保留语义；删负号、折上标等题干改写两层同源要求 citation。SQLite 纯函数 13 例 + 审计复现路径（拒绝零部分写入、排版变换放行）、真库 `-5°C` 三形态（提交侧拒、旧候选 accept 拒、白名单变换接受且 `removed=0`）回归通过。**Q118 整改（§3.59）**：句读保留条件补**表达式符号语境**——`(5)!`/`(5)!=120` 的 `!` 与任意数字（`٥`）、非 CJK 字母（`α`）邻接的 `！？!?` 均按符号保留（`?` 不套用表达式符号规则，括注后 `？` 仍断句）；SQLite 白名单表 6 反例/3 正例 + 阶乘复现路径（拒绝零部分写入）、真库 `(5)!` 三形态（提交/普通接受双拒零写入、白名单变换接受且 93154 保留）回归通过；Q117 真库夹具初始来源与题干对齐（chunk 93153）。**Q119 整改（§3.61）**：句读保留翻转为**默认保留**，断句装饰例外收窄为左邻 CJK 汉字或「全角 `？` + 左邻全角 `）`」两条；`!`/`！` 表达式符号邻接集合补入开括号；判定基于原字符（不先折叠）。正则 `(a)?`→`(a)`、逻辑 `!(x)`→`(x)` 题干改写两层同源 `CITATION_REQUIRED_FOR_EVIDENCE`、零部分写入；SQLite 3 反例/3 正例与专用用例、真库六形态（提交/旧候选接受/编辑后接受/批量拒绝 + 白名单放行且 93155 保留）回归通过。**Q120 整改（§3.63）**：ASCII `?`/`!` 在汉字后翻转为**默认保留**（`_expression_context()` CJK 分支改为 `return char in "?!"`），可忽略句读只剩两条——左邻 CJK 汉字的**全角** `！？`（`什么？`/`对的！`）、全角 `？` 且左邻全角 `）`（`（已修正）？`）；按审计裁决弃 `？`→`?` 换算正例、保全角句读正例。正则 `汉?`→`汉` 题干改写两层同源 `CITATION_REQUIRED_FOR_EVIDENCE`、零部分写入；SQLite 3 反例翻转与正例收窄 + `test_cjk_char_regex_quantifier_stem_rewrite_rejected`（validate/submit 拒且 `staged_count=0`、旧候选 accept 与 accept_edited 双拒且题干/答案/引用零写入）、真库五形态（提交/旧候选接受/编辑后接受/批量拒绝 + 删全角 `？` 放行且 93156 保留）回归通过。**Q121 整改（§3.65）**：排版豁免机制整体移除——`content` 任何改写即证据变更，无引用候选只能动 `tags`；引号内句读/空白/宽度四字面量在 validate/submit、旧候选普通接受、编辑后接受、批量四条路径全拒绝且零部分写入，真库句号路径五形态（含携带 93157 引用的正例对照）回归通过；审计要求的纯函数反例随判定通道移除，适配为端到端用例（供审计复核）。**Q122 整改（§3.67）**：引用时效与正文刷新统一逐字哈希——提交后原文仅宽度刷新即 `CITATION_STALE`（候选冻结在提交时快照）；§3 正例补强为引用匹配新字面量的 93158 并验证审批后题干/答案/正式摘录一致更新。**Q123 整改（§3.69）**：引用快照补算法身份 `LITERAL_HASH_ALGO`（迁移 043 的 `chunk_content_hash_algo`）——提交现场取实际正文逐字哈希（不复制 chunk 行历史值），审批三段判定（NULL → `CITATION_HASH_MISSING`、算法身份不符 → `CITATION_HASH_LEGACY`、锁内重算不符 → `CITATION_STALE`）；旧口径裸摘要与新逐字摘要同值不再误接受，三路径拒绝零部分写入、旧快照不回填。 |
+| AC-AI-32 | 接受后正式题目和结构化 citation 同事务一致，缓存及时失效 | **Q123 引用时效指定真库回归通过；Q136 正式选择题写入阻断整体签收（§3.78）**：Q107 旧候选（NULL 哈希）写入被 `CITATION_HASH_MISSING` 拒绝、零部分写入，驳回后重提交全链真库取证；Q109 二次接受**替换**正式摘录并回报 `citations_updated`；Q110 摘录真实性双防线（提交 + 审批同源判定）；Q105 锁等待证据升级为 `pg_blocking_pids` 实测四变体。Q111 定案**当前依据集合**：接受在同一事务替换整题引用集合（未使用旧行删除、回报 `citations_removed`），换用不同 chunk 的真库回归通过；Q113 引用继承规则已落地：无引用非事实候选保留原正式引用集合（零写入）、带引用候选仍整组替换，SQLite 四形态 + 真库回归通过（§3.50）。新候选哈希检查不变（§3.44）。**Q115 整改（§3.52）**：提交与审批两层同源证据规则——无引用候选改动 `answer`/`explanation`/`options`（按实际值不等判定，值相等视为未变）即 `CITATION_REQUIRED_FOR_EVIDENCE`，`accept_edited` 按最终载荷重判；拒绝时题目与正式引用零部分写入，批量路径 SAVEPOINT 逐项隔离。SQLite 4 项 + 真库「先建 A 来源 93151 → 无引用改 B 被拒 → 带 93152 引用改 B 接受」全链回归通过。**Q116 整改（§3.54）**：`content` 按潜在事实字段纳入同一判定——无引用候选仅允许**纯排版变换**（NFKC 折叠 + 去空白/标点后信息字符与数字串切分一致），题干改写与证据字段同等要求 citation；提交/普通接受/编辑后接受/批量/旧候选同源复拦、零部分写入，SQLite 全套 + 真库三形态回归通过。**Q117 整改（§3.56）**：纯排版判据改为**安全变换白名单**——宽度折叠仅全角 ASCII 变体（U+FF01–U+FF5E）+ 空白/句读装饰的上下文忽略（数字间空白与数字间 `。` 按数值分隔符保留；`！？!?` 紧邻 ASCII 字母/数字时按阶乘/运算符语义保留），负号、小数点、数学式、单位连字与上标/下标保留语义；删负号、折上标等题干改写两层同源要求 citation。SQLite 纯函数 13 例 + 审计复现路径（拒绝零部分写入、排版变换放行）、真库 `-5°C` 三形态（提交侧拒、旧候选 accept 拒、白名单变换接受且 `removed=0`）回归通过。**Q118 整改（§3.59）**：句读保留条件补**表达式符号语境**——`(5)!`/`(5)!=120` 的 `!` 与任意数字（`٥`）、非 CJK 字母（`α`）邻接的 `！？!?` 均按符号保留（`?` 不套用表达式符号规则，括注后 `？` 仍断句）；SQLite 白名单表 6 反例/3 正例 + 阶乘复现路径（拒绝零部分写入）、真库 `(5)!` 三形态（提交/普通接受双拒零写入、白名单变换接受且 93154 保留）回归通过；Q117 真库夹具初始来源与题干对齐（chunk 93153）。**Q119 整改（§3.61）**：句读保留翻转为**默认保留**，断句装饰例外收窄为左邻 CJK 汉字或「全角 `？` + 左邻全角 `）`」两条；`!`/`！` 表达式符号邻接集合补入开括号；判定基于原字符（不先折叠）。正则 `(a)?`→`(a)`、逻辑 `!(x)`→`(x)` 题干改写两层同源 `CITATION_REQUIRED_FOR_EVIDENCE`、零部分写入；SQLite 3 反例/3 正例与专用用例、真库六形态（提交/旧候选接受/编辑后接受/批量拒绝 + 白名单放行且 93155 保留）回归通过。**Q120 整改（§3.63）**：ASCII `?`/`!` 在汉字后翻转为**默认保留**（`_expression_context()` CJK 分支改为 `return char in "?!"`），可忽略句读只剩两条——左邻 CJK 汉字的**全角** `！？`（`什么？`/`对的！`）、全角 `？` 且左邻全角 `）`（`（已修正）？`）；按审计裁决弃 `？`→`?` 换算正例、保全角句读正例。正则 `汉?`→`汉` 题干改写两层同源 `CITATION_REQUIRED_FOR_EVIDENCE`、零部分写入；SQLite 3 反例翻转与正例收窄 + `test_cjk_char_regex_quantifier_stem_rewrite_rejected`（validate/submit 拒且 `staged_count=0`、旧候选 accept 与 accept_edited 双拒且题干/答案/引用零写入）、真库五形态（提交/旧候选接受/编辑后接受/批量拒绝 + 删全角 `？` 放行且 93156 保留）回归通过。**Q121 整改（§3.65）**：排版豁免机制整体移除——`content` 任何改写即证据变更，无引用候选只能动 `tags`；引号内句读/空白/宽度四字面量在 validate/submit、旧候选普通接受、编辑后接受、批量四条路径全拒绝且零部分写入，真库句号路径五形态（含携带 93157 引用的正例对照）回归通过；审计要求的纯函数反例随判定通道移除，适配为端到端用例（供审计复核）。**Q122 整改（§3.67）**：引用时效与正文刷新统一逐字哈希——提交后原文仅宽度刷新即 `CITATION_STALE`（候选冻结在提交时快照）；§3 正例补强为引用匹配新字面量的 93158 并验证审批后题干/答案/正式摘录一致更新。**Q123 整改（§3.69）**：引用快照补算法身份 `LITERAL_HASH_ALGO`（迁移 043 的 `chunk_content_hash_algo`）——提交现场取实际正文逐字哈希（不复制 chunk 行历史值），审批三段判定（NULL → `CITATION_HASH_MISSING`、算法身份不符 → `CITATION_HASH_LEGACY`、锁内重算不符 → `CITATION_STALE`）；旧口径裸摘要与新逐字摘要同值不再误接受，三路径拒绝零部分写入、旧快照不回填。 |
 | AC-AI-33 | 未来练习读取新题目内容，既有考试会话和历史成绩快照保持不变 | **代码路径通过，完整场景待验（§3.40）**：接受只改当前题目，既有 Attempt 快照用例通过；实际考试会话与未来练习端到端未独立跑。 |
 | AC-AI-36 | Agent 中断后可从 audit status 和 cursor 继续，不重复提交候选 | **预设 HTTP 客户端恢复 6/6 通过，真实 Agent 判定暂缓（§3.40）**：两处真实丢响应与幂等续跑复现；尚无 Codex/OpenCode 本体中断续跑证据。 |
 | AC-AI-15 | 无令牌、错误 scope、过期或撤销令牌访问 MCP 均被拒绝 | **测试绿（SQLite + 真库双车道；Q62 收口后）**：四种 reason（`MALFORMED`/`UNKNOWN`/`REVOKED`/`EXPIRED`）+ `SCOPE_NOT_ALLOWED`；闸门 503；审计记 `denied`。**Q62 收口**：鉴权提前到**一切协议分类之前** —— 无令牌的 `notifications/initialized`、非法 JSON、非法 JSON-RPC 现在都是 401 + 匿名 `denied` 审计，不再存在拿到 202/400 的旁路。**Q68 收紧匿名审计内容**：未认证路径的审计 `tool` 只可能是白名单协议方法名或 `(unparsed)`，匿名调用者不再有往审计表写自选内容的通道 |

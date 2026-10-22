@@ -5,6 +5,10 @@
 
 ---
 
+## 2026-10-22 主线合并与上线测试准入独立审查
+
+复核候选 `feature/ai-foundation@4cc3f23`（与 origin 一致）。独立新 pgvector 库迁移到 044，后端全量 **876 passed / 23 skipped / 255 subtests**、主系统 PostgreSQL 集成 **15 tests OK**、前端 **129 passed** 与 type-check/build 通过、Chromium 既有 smoke **2 passed**。**暂不放行按现有生产 Compose 合入主线上线测试；可以继续独立预发布验证。** Q135（P1）：生产 Compose 仍为原版 Alpine PostgreSQL，AI 全关仍在迁移 032 缺 vector 失败；Q136（P1）：AI 正式写入未转换字母答案/dict 选项，独立复现正确答案判错与题目 GET 500；Q137/Q138（P2）：host CI 共享固定容器/端口，以及未显式启用 AI 真库车道。 详见 [准入审查报告](./requirements/AiFoundationMainlineReadinessReview20261022.md)、台账 §3.78。生产底座缺口是既有发布前置尚未接线，并非已对生产执行 AI 迁移；Q131 旧隔离库与现有生产库均未触碰。现有 manifest/service 报告绑定 `4b49a99`，不能用于当前候选；须修复后重新出包、补真实副本升级/恢复、核心浏览器链、容量、灰度和签字。CI 的 2 条浏览器 smoke 不覆盖登录组卷交卷链。Q123 指定真库回归通过，整体 AI 正式写入仍被 Q136 阻断；生产开关与 R11-S3 边界不变。本轮只更新审查文档。
+
 ## 2026-10-21 第二十六轮整改：Q124～Q126（options 双形态、引用相关性判据、MCP 契约自描述）
 
 > 分支 `feature/ai-foundation`。生产 AI 开关保持关闭；无新迁移（head 保持 `044`）。判定权在审计方。详细施工记录见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.75，问题登记见 [`requirements/FutureImprovements.md`](./requirements/FutureImprovements.md) Q124～Q126 的「整改记录（2026-10-21）」。
@@ -68,6 +72,34 @@
 - **门禁（实测）**：后端 `pytest -q` **764 passed / 135 skipped / 210 subtests**（基线 750 + 14）；
   `ruff check app tests ../scripts` 通过；`compileall -q app tests` rc 0；`alembic heads` 唯一
   `044 (head)`；前端无改动（Vitest 129 passed 复核）。完整判定待审计方复核。
+
+## 2026-10-22 主线准入 P1 整改：Q135 生产底座 + Q136 正式选择题契约
+
+> 来源：主线准入审查（[报告](requirements/AiFoundationMainlineReadinessReview20261022.md)）。分支 `feature/ai-foundation`，
+> 无新迁移（head 保持 `044`）。**未部署**：生产运行库与容器未动。
+
+- **Q135 生产底座**：`docker-compose.yml` 的 `db.image` 改为
+  `${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}`（与生产同底座 postgres:16-alpine 的
+  pgvector 0.8.6 等效镜像，构建见 `docker/pgvector-pg16-alpine/build.sh`）。验证：生产库逻辑副本
+  （`pg_dump`/restore，030、1 用户、0 题）在新镜像上升级到 `044`、`vector 0.8.6`、用户数据保留；
+  空库 + AI 三开关全关升级同样到 `044`。CI 新增 `production-image` job：构建镜像 → 空库全关迁移 →
+  断言 `044` 与 `vector` 扩展，防止 compose 底座回退。
+- **Q136 正式选择题契约**：`ai_audit` 新增 `formalize_after()` / `formal_choice_payload()`，复用
+  `answers.validate_choice_options` / `validate_choice_answer`。提交侧在暂存前把选项字母转成选项原文、
+  多选转成 JSON 文本数组、dict 选项按键序转文本数组，`validate` 回显规范化后的 `after`；不可表示时
+  报 `AFTER_FORMAL_CONTRACT_VIOLATION`（同时保留规则层定位）且零写入。审批侧对 `accept` /
+  `accept_edited` 再规范化一次（覆盖历史暂存行）；`_changed_evidence_fields` 按正式形态比较 options，
+  dict/list 形态差异不再凭空要求 citation。
+- **CI 资源隔离（Q137）**：backend（含双矩阵）、postgres-integration、ai-postgres、production-image
+  的数据库容器名按 job 唯一（`ci-pg-*-<时间戳>-<pid>-<随机>`）、端口 `-p 127.0.0.1::5432` 动态分配、
+  `DATABASE_URL` 由启动步骤写入 `$GITHUB_ENV`，清理只删本 job 的 `$CI_PG_NAME`。
+- **CI AI 真库车道（Q138）**：新增 `ai-postgres` job，独立实例、精确 `exam_system_ai_test` 库名、
+  先迁移主库与 AI 库再注入 `AI_TEST_DATABASE_URL` 跑 `pytest -q`。
+- **用例**：新增 5 项端到端回归（单选字母、dict 选项、多选字母、accept_edited、不可表示零写入），
+  断言落库 options/answer、`is_correct_answer` 判分与 `QuestionOut` 读取。
+- **门禁（实测）**：默认 `pytest -q` **769 passed / 135 skipped / 210 subtests**；AI 真库车道
+  **881 passed / 23 skipped / 255 subtests**；`unittest discover -s tests` **900 项 OK**；`ruff` /
+  `compileall` 通过；`alembic heads` 唯一 `044 (head)`。前端无改动。
 
 ## 2026-10-22 CI 首次实跑与适配（Gitea Actions，自托管 host-mode runner）
 
