@@ -259,8 +259,9 @@
 `epcs-postgres-pgvector:16-alpine-0.8.6`（可由 `docker/pgvector-pg16-alpine/build.sh`
 离线构建，`POSTGRES_IMAGE` 可覆盖）。验证：① 生产库逻辑副本（`pg_dump`/restore，
 起点 `030`、1 用户、0 题）在新镜像上升级到 `044`，`vector 0.8.6`，用户数据保留；
-② 空库 + 三个 AI 开关全关升级同样到 `044`。CI 新增 `production-image` job：
-构建该镜像 → 空库全关迁移 → 断言 `044` 与 `vector` 扩展，防止 Compose 底座回退。
+② 空库 + 三个 AI 开关全关升级同样到 `044`。CI 在 repository job 增加静态断言：compose 必须引用 `epcs-postgres-pgvector`、
+不得回退到 `postgres:16-alpine`；镜像构建 + 空库全关迁移验证放在发布期执行
+（self-hosted runner 下载 Alpine 包过慢，不适合每次 CI 跑）。
 **未部署**：生产运行库未迁移、容器未重建，正式升级仍走发布流程。
 
 ### Q136: AI 选择题正式写入缺少规范化，字母答案判错、dict 选项读取 500（P1，2026-10-22）
@@ -292,8 +293,7 @@ citation。新增 5 项端到端用例（单选字母、dict 选项、多选字�
 
 **建议方案**：容器名按 run/attempt/matrix 唯一、端口动态且仅回环、只清理本 job 资源；或实施覆盖矩阵与跨 run 的整体串行。仅 max-parallel=1 不能防跨 workflow run 交叉清理。见 [准入审查报告](AiFoundationMainlineReadinessReview20261022.md) §2。
 
-**整改（2026-10-22）**：backend（含 facts 双矩阵）、postgres-integration、ai-postgres、
-production-image 四个 job 的数据库容器名改为 `ci-pg-<用途>-$(date +%s)-$$-$RANDOM`，
+**整改（2026-10-22）**：backend（含 facts 双矩阵）、postgres-integration、ai-postgres 三个 job 的数据库容器名改为 `ci-pg-<用途>-$(date +%s)-$$-$RANDOM`，
 宿主端口改为 `-p 127.0.0.1::5432` 动态分配，`DATABASE_URL` 由启动步骤写入
 `$GITHUB_ENV`，清理只用本 job 的 `$CI_PG_NAME`。多个 run 重叠时不再互删数据库或抢端口。
 未引入 concurrency 串行约束（按 job 唯一资源已消除互删条件）。

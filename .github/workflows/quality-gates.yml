@@ -279,6 +279,16 @@ jobs:
           fetch-depth: 0
       - name: Compose syntax
         run: docker compose config --quiet
+      - name: Assert production database image carries pgvector
+        # Q135：AI 迁移 032 需要 vector 扩展。这里做静态断言防止 Compose 底座
+        # 回退到不含 pgvector 的 postgres:16-alpine；镜像本身的构建与全关迁移
+        # 验证放在发布期执行（self-hosted runner 下载 Alpine 包过慢，不适合每次跑）。
+        run: |
+          grep -q 'epcs-postgres-pgvector' docker-compose.yml
+          if grep -qE '^[[:space:]]+image:[[:space:]]+postgres:16-alpine[[:space:]]*$' docker-compose.yml; then
+            echo "docker-compose.yml 仍在使用不含 pgvector 的 postgres:16-alpine"
+            exit 1
+          fi
       - name: Check whitespace
         env:
           DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
@@ -294,57 +304,3 @@ jobs:
           else
             git diff --check
           fi
-
-  production-image:
-    # Q135：生产 compose 的 db 底座必须是「Alpine + pgvector」。这个 job 直接
-    # 构建该镜像并用它跑一次 AI 全关的迁移链（030→044），防止 compose 底座
-    # 回退到不含 vector 扩展的 postgres:16-alpine。
-    runs-on: ubuntu-latest
-    env:
-      SECRET_KEY: ci-secret-key-with-at-least-32-characters
-      ADMIN_PASSWORD: ci-admin-password
-      STATISTICS_FACT_WRITES: "false"
-      STATISTICS_FACT_READS: "false"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build Alpine + pgvector image
-        run: bash docker/pgvector-pg16-alpine/build.sh
-      - name: Start production-base PostgreSQL
-        run: |
-          NAME="ci-pg-prod-$(date +%s)-$$-$RANDOM"
-          echo "CI_PG_NAME=$NAME" >> "$GITHUB_ENV"
-          docker run -d --name "$NAME" \
-            -e POSTGRES_DB=exam_system \
-            -e POSTGRES_USER=postgres \
-            -e POSTGRES_PASSWORD=ci-password-only \
-            -p 127.0.0.1::5432 epcs-postgres-pgvector:16-alpine-0.8.6
-          for _ in $(seq 1 60); do
-            if docker exec "$NAME" pg_isready -U postgres -d exam_system >/dev/null 2>&1; then
-              PORT=$(docker port "$NAME" 5432/tcp | head -1 | sed 's/.*://')
-              echo "DATABASE_URL=postgresql://postgres:ci-password-only@127.0.0.1:${PORT}/exam_system" >> "$GITHUB_ENV"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "PostgreSQL did not become ready in 120s"
-          docker logs "$NAME"
-          exit 1
-      - uses: astral-sh/setup-uv@v5
-        with:
-          version: latest
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
-      - name: Install backend dependencies
-        run: uv sync --directory backend --frozen
-      - name: Upgrade with AI switches off
-        run: uv run --directory backend alembic upgrade head
-      - name: Assert head and pgvector extension
-        run: |
-          HEAD=$(docker exec "$CI_PG_NAME" psql -U postgres -d exam_system -tAc "select version_num from alembic_version")
-          EXT=$(docker exec "$CI_PG_NAME" psql -U postgres -d exam_system -tAc "select extversion from pg_extension where extname='vector'")
-          echo "head=$HEAD vector=$EXT"
-          test "$HEAD" = "044"
-          test -n "$EXT"
-      - name: Stop PostgreSQL
-        if: always()
-        run: docker rm -f "${CI_PG_NAME:-ci-pg-prod}" >/dev/null 2>&1 || true

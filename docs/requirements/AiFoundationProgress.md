@@ -1528,7 +1528,8 @@ Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指
 - **Q135 生产底座接线**：`docker-compose.yml` 的 db 改为 `${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}`
   （同底座 Alpine + pgvector 0.8.6，构建见 `docker/pgvector-pg16-alpine/build.sh`）。验证：生产库逻辑副本
   （`pg_dump`/restore；起点 `030`、1 用户、0 题）升级到 `044`、`vector 0.8.6`、用户数据保留；空库 +
-  三 AI 开关全关升级同样 `044`。CI 新增 `production-image` job 做构建+全关迁移+断言，防止底座回退。
+  三 AI 开关全关升级同样 `044`。CI 在 repository job 加静态断言（compose 必须引用 `epcs-postgres-pgvector`）；
+  镜像构建 + 空库全关迁移验证放在发布期（runner 下载 Alpine 包过慢）。
   **未部署**：生产运行库/容器未动。
 - **Q136 正式选择题契约**：`ai_audit.formalize_after` / `formal_choice_payload` 复用
   `answers.validate_choice_options` / `validate_choice_answer`。提交侧暂存前规范化（字母→选项原文、

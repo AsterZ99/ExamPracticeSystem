@@ -82,16 +82,16 @@
   `${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}`（与生产同底座 postgres:16-alpine 的
   pgvector 0.8.6 等效镜像，构建见 `docker/pgvector-pg16-alpine/build.sh`）。验证：生产库逻辑副本
   （`pg_dump`/restore，030、1 用户、0 题）在新镜像上升级到 `044`、`vector 0.8.6`、用户数据保留；
-  空库 + AI 三开关全关升级同样到 `044`。CI 新增 `production-image` job：构建镜像 → 空库全关迁移 →
-  断言 `044` 与 `vector` 扩展，防止 compose 底座回退。
+  空库 + AI 三开关全关升级同样到 `044`。CI 在 repository job 加静态断言（`docker-compose.yml` 必须引用
+  `epcs-postgres-pgvector`、不得回退 `postgres:16-alpine`）；镜像构建 + 空库全关迁移验证
+  放在发布期执行（self-hosted runner 下载 Alpine 包过慢，不适合每次 CI 跑）。
 - **Q136 正式选择题契约**：`ai_audit` 新增 `formalize_after()` / `formal_choice_payload()`，复用
   `answers.validate_choice_options` / `validate_choice_answer`。提交侧在暂存前把选项字母转成选项原文、
   多选转成 JSON 文本数组、dict 选项按键序转文本数组，`validate` 回显规范化后的 `after`；不可表示时
   报 `AFTER_FORMAL_CONTRACT_VIOLATION`（同时保留规则层定位）且零写入。审批侧对 `accept` /
   `accept_edited` 再规范化一次（覆盖历史暂存行）；`_changed_evidence_fields` 按正式形态比较 options，
   dict/list 形态差异不再凭空要求 citation。
-- **CI 资源隔离（Q137）**：backend（含双矩阵）、postgres-integration、ai-postgres、production-image
-  的数据库容器名按 job 唯一（`ci-pg-*-<时间戳>-<pid>-<随机>`）、端口 `-p 127.0.0.1::5432` 动态分配、
+- **CI 资源隔离（Q137）**：backend（含双矩阵）、postgres-integration、ai-postgres 的数据库容器名按 job 唯一（`ci-pg-*-<时间戳>-<pid>-<随机>`）、端口 `-p 127.0.0.1::5432` 动态分配、
   `DATABASE_URL` 由启动步骤写入 `$GITHUB_ENV`，清理只删本 job 的 `$CI_PG_NAME`。
 - **CI AI 真库车道（Q138）**：新增 `ai-postgres` job，独立实例、精确 `exam_system_ai_test` 库名、
   先迁移主库与 AI 库再注入 `AI_TEST_DATABASE_URL` 跑 `pytest -q`。
