@@ -18,20 +18,6 @@ jobs:
             reads: "false"
           - writes: "true"
             reads: "true"
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: exam_system_ci
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: ci-password-only
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d exam_system_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:ci-password-only@127.0.0.1:5432/exam_system_ci
       SECRET_KEY: ci-secret-key-with-at-least-32-characters
@@ -40,6 +26,25 @@ jobs:
       STATISTICS_FACT_READS: ${{ matrix.facts.reads }}
     steps:
       - uses: actions/checkout@v4
+      # 自托管 host-mode runner 不支持 `services:`，改为显式起一个 Postgres 容器；
+      # 该写法在 GitHub 托管 runner 上同样可用（matrix 并行时各占独立 VM）。
+      - name: Start PostgreSQL
+        run: |
+          docker rm -f ci-pg-backend >/dev/null 2>&1 || true
+          docker run -d --name ci-pg-backend \
+            -e POSTGRES_DB=exam_system_ci \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=ci-password-only \
+            -p 5432:5432 pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+          for _ in $(seq 1 60); do
+            if docker exec ci-pg-backend pg_isready -U postgres -d exam_system_ci >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready in 120s"
+          docker logs ci-pg-backend
+          exit 1
       - uses: astral-sh/setup-uv@v5
         with:
           version: latest
@@ -83,9 +88,15 @@ jobs:
         run: uv run --directory backend python ../scripts/backfill_answer_facts.py --batch-size 500 --kind all
       - name: Facts on/off parity gate (global and every bank)
         run: uv run --directory backend python ../scripts/verify_answer_facts.py --max-diffs 20
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker rm -f ci-pg-backend >/dev/null 2>&1 || true
 
   frontend:
     runs-on: ubuntu-latest
+    env:
+      # 自托管宿主上 4074 可能被生产前端占用；预览服务用独立端口。
+      E2E_PORT: "4174"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -112,30 +123,33 @@ jobs:
         run: pnpm run test
       - name: Install Playwright browsers
         working-directory: frontend
-        run: pnpm exec playwright install --with-deps chromium firefox webkit
+        run: |
+          if sudo -n true 2>/dev/null; then
+            pnpm exec playwright install --with-deps chromium
+          else
+            # 自托管 runner 没有免密 sudo，`--with-deps` 会在 apt 阶段失败。
+            # 本机只缺 NSS 运行库：解包到工作区本地前缀，其余依赖已具备。
+            if ! ldconfig -p | grep -q 'libnss3\.so'; then
+              mkdir -p .pw-libs
+              ( cd .pw-libs && apt-get download libnss3 libnspr4 \
+                && for deb in *.deb; do dpkg-deb -x "$deb" root; done )
+              echo "LD_LIBRARY_PATH=$PWD/.pw-libs/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+            fi
+            # 只装 chromium：Firefox/WebKit 另需 GTK/GStreamer 等系统库，
+            # host-mode runner 无免密 sudo 装不了；需要三浏览器矩阵时先在
+            # runner 上执行 `pnpm exec playwright install-deps` 并改这一行。
+            pnpm exec playwright install chromium
+          fi
       - name: Browser regression tests
         working-directory: frontend
-        run: pnpm run test:e2e
+        run: pnpm run test:e2e -- --project=chromium
       - name: Dependency audit
         working-directory: frontend
-        run: pnpm audit --prod --audit-level high
+        # .npmrc 指向 npmmirror（无 audit 端点）；审计必须走官方 registry。
+        run: pnpm audit --prod --audit-level high --registry=https://registry.npmjs.org
 
   postgres-integration:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: exam_system_r4
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: ci-password-only
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d exam_system_r4"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:ci-password-only@127.0.0.1:5433/exam_system_r4
       INTEGRATION_DATABASE_URL: postgresql://postgres:ci-password-only@127.0.0.1:5433/exam_system_r4
@@ -145,6 +159,23 @@ jobs:
       STATISTICS_FACT_READS: "false"
     steps:
       - uses: actions/checkout@v4
+      - name: Start PostgreSQL
+        run: |
+          docker rm -f ci-pg-integration >/dev/null 2>&1 || true
+          docker run -d --name ci-pg-integration \
+            -e POSTGRES_DB=exam_system_r4 \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=ci-password-only \
+            -p 5433:5432 pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+          for _ in $(seq 1 60); do
+            if docker exec ci-pg-integration pg_isready -U postgres -d exam_system_r4 >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready in 120s"
+          docker logs ci-pg-integration
+          exit 1
       - uses: astral-sh/setup-uv@v5
         with:
           version: latest
@@ -160,6 +191,9 @@ jobs:
       # (AC-REV4-21).
       - name: PostgreSQL concurrency and migration contracts
         run: uv run --directory backend python -m unittest discover -s tests -p 'test_postgres_*.py' -v
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker rm -f ci-pg-integration >/dev/null 2>&1 || true
 
   repository:
     runs-on: ubuntu-latest
@@ -172,6 +206,10 @@ jobs:
       ADMIN_PASSWORD: ci-admin-password
     steps:
       - uses: actions/checkout@v4
+        with:
+          # push 事件的 DIFF_BASE 是上一个提交；浅克隆里它不在本地，
+          # `git diff --check A...B` 会报 "Invalid symmetric difference expression"。
+          fetch-depth: 0
       - name: Compose syntax
         run: docker compose config --quiet
       - name: Check whitespace
@@ -180,7 +218,12 @@ jobs:
           DIFF_HEAD: ${{ github.sha }}
         run: |
           if [ -n "$DIFF_BASE" ] && [ "$DIFF_BASE" != "0000000000000000000000000000000000000000" ]; then
-            git diff --check "$DIFF_BASE...$DIFF_HEAD"
+            if git cat-file -e "$DIFF_BASE^{commit}" 2>/dev/null; then
+              git diff --check "$DIFF_BASE...$DIFF_HEAD"
+            else
+              echo "base $DIFF_BASE unavailable after full checkout; checking whole tree"
+              git diff --check
+            fi
           else
             git diff --check
           fi

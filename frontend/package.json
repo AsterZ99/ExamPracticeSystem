@@ -15,10 +15,17 @@
   "dependencies": {
     "axios": "^1.20.0",
     "element-plus": "^2.14.0",
-    "md-editor-v3": "^6.5.1",
+    "md-editor-v3": "^6.5.6",
     "pinia": "^3.0.4",
-    "vue": "^3.5.34",
+    "vue": "^3.5.44",
     "vue-router": "^4.6.4"
+  },
+  "pnpm": {
+    "overrides": {
+      "markdown-it": "14.3.3",
+      "follow-redirects": "1.16.1",
+      "source-map-js": "1.2.2"
+    }
   },
   "devDependencies": {
     "@types/node": "^24.12.3",

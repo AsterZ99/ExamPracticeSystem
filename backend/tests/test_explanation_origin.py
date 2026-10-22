@@ -16,7 +16,7 @@ from app.models.question_bank import QuestionBank
 from app.schemas.question import QuestionCreate
 from app.services.ai_review import _apply_to_question
 
-from .ai.fixtures import FakeAdmin, sqlite_session
+from tests.ai.fixtures import FakeAdmin, sqlite_session
 
 
 def _bank_id(db) -> int:

@@ -69,6 +69,42 @@
   `ruff check app tests ../scripts` 通过；`compileall -q app tests` rc 0；`alembic heads` 唯一
   `044 (head)`；前端无改动（Vitest 129 passed 复核）。完整判定待审计方复核。
 
+## 2026-10-22 CI 首次实跑与适配（Gitea Actions，自托管 host-mode runner）
+
+> 仓库的 `.github/workflows/quality-gates.yml` 此前从未真正跑通（历史 run 全部 `cancelled`，runner 于 10-16 才注册）。本轮推送触发首跑（run 125）后逐个修掉失败点；**无新迁移（head 保持 `044`）**。
+
+- **测试自身的两处缺陷**：
+  - `backend/tests/test_explanation_origin.py` 用相对导入 `from .ai.fixtures import ...`；CI 的
+    `python -m unittest discover -s tests` 把顶层模块当无包模块加载，`ImportError`。改为
+    `from tests.ai.fixtures import ...`（pytest 与 discover 两条路径都成立）。
+  - `test_dns_failure_is_unreachable_not_timeout` 依赖 DNS 失败，但宿主/CI 的 `HTTP_PROXY` 会把
+    `.invalid` 交给代理、拿回 HTTP 错误；更隐蔽的是 `urllib.request.urlopen` **缓存**首次调用时
+    构建的全局 opener，事后清环境变量无效。修复放在客户端：`ai_embedding` 用私有
+    `build_opener(ProxyHandler({}))`，Embedding 请求**显式不走环境代理**（内网服务本就不该走）。
+- **依赖升级（`pip-audit --strict` 与 `pnpm audit` 归零）**：后端 `PyJWT 2.14.0→2.15.0`、
+  `pypdf 6.19.0→6.21.1`、`certifi 2026.7.22→2026.10.19`、`urllib3 2.7.0→2.8.0`（pyproject + uv.lock）；
+  前端 `vue 3.5.34→3.5.44`、`md-editor-v3 6.5.1→6.5.6`，并用 `pnpm.overrides` 固定
+  `markdown-it 14.3.3`、`follow-redirects 1.16.1`、`source-map-js 1.2.2`。
+- **workflow 适配自托管 runner**：
+  - `services:` 在 host-mode runner 下**不启动**（日志无 service 初始化，5432/5433 无监听）
+    → 改为 `docker run` 起 Postgres，`pg_isready` 轮询就绪，`if: always()` 清理；镜像用项目同款
+    `pgvector/pgvector:pg16`（`postgres:16-alpine` 不含 `vector` 扩展，`alembic upgrade` 会失败）。
+  - `playwright install --with-deps` 需要 sudo，host runner 无免密 sudo → 无 sudo 时用
+    `apt-get download libnss3 libnspr4` 解包到工作区本地前缀并写入 `LD_LIBRARY_PATH`，再
+    `playwright install chromium`（Firefox/WebKit 另需 GTK/GStreamer 等库，装齐后再放开矩阵）。
+  - e2e 预览端口参数化（`E2E_PORT`，CI 用 4174）：自托管宿主 4074 已被生产前端占用。
+  - `pnpm audit` 在 `.npmrc` 指向的 npmmirror 上没有 audit 端点 → 审计步骤显式
+    `--registry=https://registry.npmjs.org`。
+  - repository job 的 `git diff --check A...B` 在浅克隆下报 `Invalid symmetric difference
+    expression` → checkout `fetch-depth: 0`，并在 base 不可用时回退整树检查。
+- **门禁（本地按 CI 命令实测）**：后端 `pytest -q` **764 passed / 135 skipped / 210 subtests**；
+  `unittest discover -s tests` **895 tests OK**；`ruff` 通过；`pip-audit --strict` 无漏洞；
+  迁移 `044 (head)`；parity 夹具 + 回填 + `verify_answer_facts` exit 0；postgres 集成 15 tests OK。
+  前端 `type-check` / `build` 通过、Vitest 129 passed、e2e（chromium）2 passed、`pnpm audit` 0 漏洞。
+- **环境前置（需一次性 sudo，未自动执行）**：若要把 e2e 扩到 Firefox/WebKit，需在 runner 上执行
+  `pnpm exec playwright install-deps`（或 `sudo apt-get install -y libnss3 libnspr4 libdbus-glib-1-2
+  libwoff1 libavif16 libgstreamer-plugins-bad1.0-0 libmanette-0.2-0 libflite1`）。
+
 ## 2026-10-13 上游与本地未提交工作合并
 
 **环境范围确认（2026-10-13，所有者说明）**：上游隔离库用于实机测试 Agent 生成题目解析，相关 AI 改动尚未融入生产环境。本地 Q131 也仅记录隔离测试库迁移履历差异，不是生产故障，不阻断本次代码提交；后续测试前仍须处理该库履历或建立新隔离库。

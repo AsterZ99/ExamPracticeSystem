@@ -32,6 +32,13 @@ from dataclasses import dataclass
 from app.core.config import settings
 from app.models.embedding import EMBEDDING_DIMENSION
 
+#: 显式**不走**环境代理。Embedding 服务是内网/本机进程，宿主或 CI 的
+#: `HTTP_PROXY` 会把局域网请求交给代理（拿回 407/502，甚至把 DNS 失败
+#: 变成 HTTP 错误）；更隐蔽的是 `urllib.request.urlopen` 会**缓存**首次
+#: 调用时构建的全局 opener，之后再改环境变量对它无效 —— 用空
+#: `ProxyHandler` 显式建一个私有 opener，客户端行为就与调用环境无关。
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 #: 结构化错误码。调用方（检索服务、任务体）按码分支，不解析文案。
 EMBEDDING_DISABLED = "EMBEDDING_DISABLED"
 EMBEDDING_NOT_CONFIGURED = "EMBEDDING_NOT_CONFIGURED"
@@ -158,7 +165,7 @@ def _post_once(url: str, payload: dict, timeout: float) -> dict:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - 地址来自配置
+        with _OPENER.open(request, timeout=timeout) as response:  # noqa: S310 - 地址来自配置
             raw = response.read()
     except urllib.error.HTTPError as exc:
         # 5xx / 429 是服务端侧的临时故障，值得重试；其余 4xx 是客户端问题，重试无意义。

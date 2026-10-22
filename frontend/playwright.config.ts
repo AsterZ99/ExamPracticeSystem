@@ -1,5 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
+// 预览端口可配置：自托管 CI 宿主上 4074 可能已被生产前端占用。
+const port = Number(process.env.E2E_PORT || 4074)
+
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
@@ -16,15 +19,15 @@ export default defineConfig({
   // make an otherwise healthy page look unavailable.
   // Supplying PLAYWRIGHT_BASE_URL is useful for Docker smoke runs against
   // the already-running Nginx frontend; in that mode do not start a second
-  // local server or contend for port 4074.
+  // local server or contend for the preview port.
   webServer: process.env.PLAYWRIGHT_BASE_URL ? undefined : {
-    command: 'pnpm run build && pnpm exec vite preview --host 127.0.0.1 --port 4074',
-    url: 'http://127.0.0.1:4074',
+    command: `pnpm run build && pnpm exec vite preview --host 127.0.0.1 --port ${port}`,
+    url: `http://127.0.0.1:${port}`,
     timeout: 120000,
     reuseExistingServer: !process.env.CI,
   },
   use: {
-    baseURL: process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:4074',
+    baseURL: process.env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${port}`,
     navigationTimeout: 120_000,
     timezoneId: 'America/New_York',
     locale: 'en-US',
