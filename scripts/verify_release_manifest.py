@@ -7,23 +7,30 @@ missing frontend or an empty image identity.  This validator defines the
 versioned production schema and is the **single** judge used by both
 runners, the package drill and the tests (AUD11-04: no drifting copies).
 
-Schema version 1 requires, exactly:
+Schema version 2 requires, exactly:
 
-* ``schema_version`` == 1;
+* ``schema_version`` == 2;
 * ``build_commit`` - full 40-hex, never ``development``/``unknown``;
 * ``worktree_dirty`` == false and ``production_candidate`` == true
   (an export from a dirty worktree or without the source archive is
   explicitly marked non-production and is refused here);
-* ``backend_image``/``backend_image_id`` and
-  ``frontend_image``/``frontend_image_id`` - non-empty names and
-  ``sha256:<64 hex>`` ids;
+* ``backend_image``/``backend_image_id``,
+  ``frontend_image``/``frontend_image_id`` and
+  ``database_image``/``database_image_id`` - non-empty names and
+  ``sha256:<64 hex>`` ids (Q140: the offline package must carry the
+  pgvector database image the Compose stack actually runs);
 * ``frontend_build_commit`` == ``build_commit`` (both application images
   must come from the same build, AUD11-02);
 * ``artifacts`` - exactly the required artifact set
-  (``exam-backend.tar``, ``exam-frontend.tar``, ``postgres-16-alpine.tar``,
-  ``exam-system-source.tar``), each a plain basename (no separators, no
-  ``..``, no absolute path), present next to the manifest and matching its
-  recorded SHA-256.
+  (``exam-backend.tar``, ``exam-frontend.tar``,
+  ``postgres-pgvector-16-alpine.tar``, ``exam-system-source.tar``), each a
+  plain basename (no separators, no ``..``, no absolute path), present next
+  to the manifest and matching its recorded SHA-256.
+
+Schema v1 (``postgres-16-alpine.tar``, no database identity) is refused: a
+package produced by the old exporter cannot satisfy migration 032's
+``CREATE EXTENSION vector`` on a target machine without preinstalled images,
+so it must be re-exported with the matching scripts (Q140).
 
 On success the compact identity JSON is printed on stdout (consumed by
 the runners); any violation exits ``1`` with a ``FAIL-STOP:`` reason.
@@ -38,15 +45,16 @@ import re
 import sys
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 #: The complete production artifact set.  Missing entries and unknown
 #: entries are both refused: a release package is a fixed contract, not a
-#: bag of files (AUD11-02).
+#: bag of files (AUD11-02).  Q140: the database artifact is the pgvector
+#: image, not the stock ``postgres:16-alpine`` tar the old lane shipped.
 REQUIRED_ARTIFACTS = (
     "exam-backend.tar",
     "exam-frontend.tar",
-    "postgres-16-alpine.tar",
+    "postgres-pgvector-16-alpine.tar",
     "exam-system-source.tar",
 )
 
@@ -113,6 +121,7 @@ def validate_manifest(manifest_path: Path) -> dict[str, object]:
 
     backend_name, backend_id = _require_image_identity(manifest, "backend")
     frontend_name, frontend_id = _require_image_identity(manifest, "frontend")
+    database_name, database_id = _require_image_identity(manifest, "database")
     frontend_commit = str(manifest.get("frontend_build_commit") or "").strip()
     if frontend_commit != build_commit:
         _fail(
@@ -154,6 +163,8 @@ def validate_manifest(manifest_path: Path) -> dict[str, object]:
         "backend_image_id": backend_id,
         "frontend_image": frontend_name,
         "frontend_image_id": frontend_id,
+        "database_image": database_name,
+        "database_image_id": database_id,
         "frontend_build_commit": frontend_commit,
         "artifacts_verified": len(REQUIRED_ARTIFACTS),
     }

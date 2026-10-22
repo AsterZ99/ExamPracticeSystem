@@ -453,6 +453,14 @@
 
 ## 8. 当前进度与变更记录
 
+### 2026-10-22 Q140 离线包 pgvector 镜像（脚本/测试/文档侧）
+
+修复 Q140：`verify_release_manifest.py` 升到 Schema v2，强制 `database_image` / `database_image_id` 与 `postgres-pgvector-16-alpine.tar`；`export-images.sh` / `.ps1` 按 `POSTGRES_IMAGE`（缺省 `epcs-postgres-pgvector:16-alpine-0.8.6`）导出数据库镜像并记录身份；`verify_release_package.sh` / `.ps1` 加载并核对三份镜像 tar；`release.sh` / `.ps1` 流程语义不变。同步更新 `backend/tests/test_release_runner.py` 的制品集合、v2 夹具与负向/动态用例。实测 `pytest -q tests/test_release_runner.py` **62 passed / 8 skipped / 54 subtests passed**（8 项为 Windows-only PowerShell 车道按设计跳过），`ruff check app tests ../scripts` 通过。**未重出真实包、未在 Windows 实跑 ps1、未部署**；终验仍需在无预装镜像的目标机上只靠包内制品验证 vector、迁移与用户保留。详见 [DEVELOPMENT.md](../DEVELOPMENT.md) 顶部 Q140 节。
+
+### 2026-10-22 AI 主线准入整改独立复核
+
+独立复核 `9651fe1` / `e180438`，fetch 后本地与远端 feature 均为 `e180438`。后端 AI 真库全量 **881 passed / 23 skipped / 255 subtests**，Ruff、compileall、前端 type-check 通过。Q135 的 Compose 接线及 Alpine/musl 镜像全关迁移通过（独立空库、030 + 1 夹具用户均到 044，vector 0.8.6）；Q136 上轮 list/字母与 dict 两个反例均修复（正式答案北京、学生判分 true、题目实际 GET 200）。**仍不放行合入 main 作为上线测试候选**：新 Q139（P1）规范化不幂等，选项正文为乱序字母时，无引用候选暂存/编辑答案 A，普通、编辑后、批量接受均写 C 并导致判错；新 Q140（P1）两平台出包仍固定导出原版 PostgreSQL，与新 Compose 依赖不一致，仅重出包仍会缺数据库镜像。Q137/Q138 常规工作流配置已整改；CI #48 全绿为所有者报告，本轮未独立读取远端完整日志。先修 Q139/Q140，再按最终不可变包补真实副本升级/恢复、核心浏览器链、容量、监控/告警与签字。Q132 仍未落地；旧包 `4b49a99` 不代表当前候选；未触碰生产或 Q131 旧库，未合并、提交、推送或部署。 完整命令/结果、AC 映射和文件见 [整改复核报告](AiFoundationMainlineFixReview20261022.md)、进度 §3.80。本轮仅文档变更。
+
 ### 2026-10-22 AI 分支主线合并与上线测试准入审查
 
 复核候选 `feature/ai-foundation@4cc3f23`（与 origin 一致）。独立新 pgvector 库迁移到 044，后端全量 **876 passed / 23 skipped / 255 subtests**、主系统 PostgreSQL 集成 **15 tests OK**、前端 **129 passed** 与 type-check/build 通过、Chromium 既有 smoke **2 passed**。**暂不放行按现有生产 Compose 合入主线上线测试；可以继续独立预发布验证。** Q135（P1）：生产 Compose 仍为原版 Alpine PostgreSQL，AI 全关仍在迁移 032 缺 vector 失败；Q136（P1）：AI 正式写入未转换字母答案/dict 选项，独立复现正确答案判错与题目 GET 500；Q137/Q138（P2）：host CI 共享固定容器/端口，以及未显式启用 AI 真库车道。 原版 Alpine 全关升级反例与正式题目读取/判分反例均在本轮独立环境取证；Q131 旧库与生产未触碰。现有包/服务报告绑定 4b49a99，核心业务浏览器、真实副本恢复和签字需按新候选补证。建议先修底座与正式写入，再补 CI 和独立预发布验证后决定主线/切流。完整文件清单、命令、AC 映射与限度见 [主线合并与上线测试准入审查](AiFoundationMainlineReadinessReview20261022.md)，台账 §3.78。本轮仅文档变更。

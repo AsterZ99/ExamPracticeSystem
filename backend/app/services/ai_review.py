@@ -721,6 +721,14 @@ def decide_proposal(
                     "PAYLOAD_REQUIRED", "修改类候选缺少可应用的载荷",
                 )
             _validate_after_payload(after)
+            # Q139：先算出**唯一一份**最终规范化载荷，后面的证据差异判定、
+            # 引用主题、规则复核与实际写入全部用它 —— 此前检查看原始 after、
+            # 写入看再转换后的值，字母正文乱序时会出现「检查 A、写入 C」。
+            try:
+                after = formal_choice_payload(question, after)
+            except ToolInputError as exc:
+                # 批量模式下折算为单项失败（不中断其余条目）。
+                return fail(exc.code, str(exc))
             # Q115/Q116/Q121：编辑后的最终载荷重新判定同源证据 ——
             # accept_edited 不能绕过提交侧的 CITATION_REQUIRED_FOR_EVIDENCE
             # 防线，提交侧防线之前落库的旧候选也在这里补拦。无引用候选改动

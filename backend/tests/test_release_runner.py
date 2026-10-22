@@ -23,10 +23,10 @@ layers of evidence are pinned here:
   already running" initial state (AUD11-04 / AC-R11-07).
 
 The package chain must also prove that the exported tar/manifest pair is
-consumed directly (the drill loads the real ``exam-backend.tar`` *and*
-``exam-frontend.tar`` and matches image IDs and baked commits), and
-``verify_release_manifest.py`` must refuse structurally broken, incomplete,
-dirty or non-production packages.
+consumed directly (the drill loads the real ``exam-backend.tar``,
+``exam-frontend.tar`` *and* ``postgres-pgvector-16-alpine.tar`` and matches
+image IDs and baked commits), and ``verify_release_manifest.py`` must refuse
+structurally broken, incomplete, dirty or non-production packages.
 """
 
 from __future__ import annotations
@@ -53,13 +53,15 @@ TEST_COMMIT = "4f51f400b2c65147b63a77221dd13631d23c9c18"
 #: fake docker reports for a *verified* image (AUD11-01).
 BACKEND_IMAGE_ID = "sha256:" + "a" * 64
 FRONTEND_IMAGE_ID = "sha256:" + "b" * 64
+DATABASE_IMAGE_ID = "sha256:" + "e" * 64
 BACKEND_IMAGE_REF = "exampracticesystem-backend:latest"
 FRONTEND_IMAGE_REF = "exampracticesystem-frontend:latest"
+DATABASE_IMAGE_REF = "epcs-postgres-pgvector:16-alpine-0.8.6"
 
 REQUIRED_ARTIFACTS = (
     "exam-backend.tar",
     "exam-frontend.tar",
-    "postgres-16-alpine.tar",
+    "postgres-pgvector-16-alpine.tar",
     "exam-system-source.tar",
 )
 
@@ -92,17 +94,19 @@ def _executable_source(name: str) -> str:
 def _package_manifest(
     *,
     build_commit: str = TEST_COMMIT,
-    schema_version: int = 1,
+    schema_version: int = 2,
     worktree_dirty: bool = False,
     production_candidate: bool | None = None,
     backend_image: str = BACKEND_IMAGE_REF,
     backend_image_id: str = BACKEND_IMAGE_ID,
     frontend_image: str = FRONTEND_IMAGE_REF,
     frontend_image_id: str = FRONTEND_IMAGE_ID,
+    database_image: str = DATABASE_IMAGE_REF,
+    database_image_id: str = DATABASE_IMAGE_ID,
     frontend_build_commit: str | None = None,
     artifacts: dict[str, str] | None = None,
 ) -> dict[str, object]:
-    """A manifest that satisfies the versioned production schema (AUD11-02)."""
+    """A manifest that satisfies the versioned production schema (Schema v2, Q140)."""
 
     manifest: dict[str, object] = {
         "schema_version": schema_version,
@@ -113,6 +117,8 @@ def _package_manifest(
         "backend_image_id": backend_image_id,
         "frontend_image": frontend_image,
         "frontend_image_id": frontend_image_id,
+        "database_image": database_image,
+        "database_image_id": database_image_id,
         "frontend_build_commit": build_commit if frontend_build_commit is None else frontend_build_commit,
         "artifacts": {} if artifacts is None else artifacts,
     }
@@ -288,14 +294,18 @@ class OfflinePackageClosureTests(unittest.TestCase):
         # AC-R10-04 / AC-R11-04: the drill must exercise the delivered package
         # itself - manifest validation, the real backend *and* frontend tars,
         # the loaded images' IDs and baked commits - not a retagged :latest.
+        # Q140: the pgvector database tar is a third delivered image and must
+        # be loaded and identity-checked too.
         source = _script_source("verify_release_package.ps1")
         self.assertIn("migration_package", source)
         self.assertIn("verify_release_manifest.py", source)
         self.assertIn("exam-backend.tar", source)
         self.assertIn("exam-frontend.tar", source)
+        self.assertIn("postgres-pgvector-16-alpine.tar", source)
         self.assertIn("docker load -i", source)
         self.assertIn("backend_image_id", source)
         self.assertIn("frontend_image_id", source)
+        self.assertIn("database_image_id", source)
         self.assertIn("release_build_commit.txt", source)
         self.assertNotIn("pkg-verify\" tag of the local latest", source)
 
@@ -324,6 +334,24 @@ class OfflinePackageClosureTests(unittest.TestCase):
         self.assertIn("frontend_build_commit", source)
         self.assertIn("frontend_image_id", source)
         self.assertIn("schema_version", source)
+
+    def test_exporters_ship_the_pgvector_database_image(self) -> None:
+        # Q140: the offline package must carry the database image Compose runs,
+        # never the stock postgres:16-alpine tar (no `vector` extension).
+        for name in ("export-images.ps1", "export-images.sh"):
+            source = _script_source(name)
+            with self.subTest(exporter=name):
+                self.assertIn("POSTGRES_IMAGE", source)
+                self.assertIn("epcs-postgres-pgvector:16-alpine-0.8.6", source)
+                self.assertIn("docker/pgvector-pg16-alpine/build.sh", source)
+                self.assertIn("postgres-pgvector-16-alpine.tar", source)
+                self.assertIn("database_image", source)
+                self.assertIn("database_image_id", source)
+                # Comments may explain the old name; the executable lane must
+                # never save or load it again.
+                self.assertNotIn("postgres-16-alpine.tar", _executable_source(name))
+        compose = self._compose()
+        self.assertIn("${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}", compose)
 
     def test_image_gate_covers_the_frontend_half(self) -> None:
         source = _script_source("verify_release_image.py")
@@ -368,6 +396,7 @@ class OfflinePackageClosureTests(unittest.TestCase):
         # AC-R10-04 / AC-R11-04 on the POSIX side: the drill must exercise the
         # delivered package itself - manifest validation, the real backend *and*
         # frontend tars, the loaded images' IDs and baked commits.
+        # Q140: the pgvector database tar is a third delivered image.
         path = _repo_root() / "scripts" / "verify_release_package.sh"
         self.assertTrue(path.is_file(), "scripts/verify_release_package.sh is missing")
         self.assertTrue(path.read_text(encoding="utf-8").startswith("#!/usr/bin/env bash"))
@@ -376,9 +405,11 @@ class OfflinePackageClosureTests(unittest.TestCase):
         self.assertIn("verify_release_manifest.py", source)
         self.assertIn("exam-backend.tar", source)
         self.assertIn("exam-frontend.tar", source)
+        self.assertIn("postgres-pgvector-16-alpine.tar", source)
         self.assertIn("docker load -i", source)
         self.assertIn("backend_image_id", source)
         self.assertIn("frontend_image_id", source)
+        self.assertIn("database_image_id", source)
         self.assertIn("release_build_commit.txt", source)
         self.assertIn("--pull never", source)
 
@@ -396,13 +427,18 @@ class OfflinePackageClosureTests(unittest.TestCase):
                     "production_blockers",
                     "backend_image_id",
                     "frontend_image_id",
+                    "database_image_id",
                     "frontend_build_commit",
                 ):
                     self.assertIn(field, source)
         self.assertIn("verify_release_manifest.py", _script_source("export-images.sh"))
         for name in ("verify_release_package.ps1", "verify_release_package.sh"):
+            source = _script_source(name)
             with self.subTest(drill=name):
-                self.assertIn("verify_release_manifest.py", _script_source(name))
+                self.assertIn("verify_release_manifest.py", source)
+                self.assertIn("database_image", source)
+                self.assertIn("database_image_id", source)
+                self.assertIn("postgres-pgvector-16-alpine.tar", source)
 
 
 class ProbeZeroChangeDrillTests(unittest.TestCase):
@@ -463,7 +499,7 @@ class ManifestValidatorTests(unittest.TestCase):
             self.module.validate_manifest(path)
         return str(ctx.exception)
 
-    def test_valid_manifest_passes_and_returns_both_identities(self) -> None:
+    def test_valid_manifest_passes_and_returns_all_identities(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             path = self._manifest(Path(raw))
             identity = self.module.validate_manifest(path)
@@ -471,7 +507,9 @@ class ManifestValidatorTests(unittest.TestCase):
         self.assertEqual(identity["artifacts_verified"], len(REQUIRED_ARTIFACTS))
         self.assertEqual(identity["backend_image_id"], BACKEND_IMAGE_ID)
         self.assertEqual(identity["frontend_image_id"], FRONTEND_IMAGE_ID)
-        self.assertEqual(identity["schema_version"], 1)
+        self.assertEqual(identity["database_image"], DATABASE_IMAGE_REF)
+        self.assertEqual(identity["database_image_id"], DATABASE_IMAGE_ID)
+        self.assertEqual(identity["schema_version"], 2)
 
     def test_missing_manifest_file_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -497,7 +535,9 @@ class ManifestValidatorTests(unittest.TestCase):
                     self._refuse(self._manifest(Path(raw), build_commit=bad))
 
     def test_wrong_schema_version_refuses(self) -> None:
-        for bad in (0, 2, "1", None):
+        # Schema v2 is the only accepted contract: the old v1 package (stock
+        # postgres tar, no database identity) must be re-exported (Q140).
+        for bad in (0, 1, 3, "2", None):
             with self.subTest(schema_version=bad):
                 with tempfile.TemporaryDirectory() as raw:
                     reason = self._refuse(self._manifest(Path(raw), schema_version=bad))
@@ -512,11 +552,28 @@ class ManifestValidatorTests(unittest.TestCase):
             {"frontend_image_id": "sha256:short"},
             {"backend_image": ""},
             {"frontend_image": ""},
+            {"database_image": ""},
+            {"database_image": "   "},
+            {"database_image_id": ""},
+            {"database_image_id": "sha256:deadbeef"},
+            {"database_image_id": "e" * 64},
         )
         for override in cases:
             with self.subTest(override=override):
                 with tempfile.TemporaryDirectory() as raw:
                     self._refuse(self._manifest(Path(raw), **override))
+
+    def test_missing_database_image_reference_refuses(self) -> None:
+        # Q140: a schema-v2 manifest without the database role is incomplete.
+        for override in (
+            {"database_image": ""},
+            {"database_image_id": ""},
+            {"database_image": "epcs-postgres-pgvector:16-alpine-0.8.6", "database_image_id": "not-a-digest"},
+        ):
+            with self.subTest(override=override):
+                with tempfile.TemporaryDirectory() as raw:
+                    reason = self._refuse(self._manifest(Path(raw), **override))
+                self.assertIn("database_image", reason)
 
     def test_stale_frontend_commit_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -576,6 +633,35 @@ class ManifestValidatorTests(unittest.TestCase):
             (tmp / "exam-frontend.tar").unlink()
             reason = self._refuse(path)
         self.assertIn("missing", reason)
+
+    def test_missing_database_tar_refuses(self) -> None:
+        # Q140: a manifest that lists the pgvector tar but ships no file is not
+        # a package - the target would load two images and then find no database.
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            artifacts = {
+                name: hashlib.sha256(("payload-" + name).encode()).hexdigest()
+                for name in REQUIRED_ARTIFACTS
+            }
+            path = self._manifest(tmp, artifacts=artifacts)
+            (tmp / "postgres-pgvector-16-alpine.tar").unlink()
+            reason = self._refuse(path)
+        self.assertIn("postgres-pgvector-16-alpine.tar", reason)
+
+    def test_legacy_stock_postgres_artifact_is_not_a_release(self) -> None:
+        # Q140: the old postgres-16-alpine.tar (no vector extension) is not a
+        # required artifact any more; it is refused as unknown *and* the new
+        # pgvector artifact is reported missing.
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            artifacts = {
+                "exam-backend.tar": hashlib.sha256(b"payload-exam-backend.tar").hexdigest(),
+                "exam-frontend.tar": hashlib.sha256(b"payload-exam-frontend.tar").hexdigest(),
+                "exam-system-source.tar": hashlib.sha256(b"payload-exam-system-source.tar").hexdigest(),
+                "postgres-16-alpine.tar": hashlib.sha256(b"payload-postgres-16-alpine.tar").hexdigest(),
+            }
+            reason = self._refuse(self._manifest(tmp, artifacts=artifacts))
+        self.assertIn("postgres-pgvector-16-alpine.tar", reason)
 
 
 def _to_bash_path(value: Path) -> str:
@@ -890,7 +976,8 @@ exit 0
 """
 
 #: Fake docker for the bash export lane: records every invocation, answers the
-#: two baked-commit probes and the two image-id probes, and writes the saved tars.
+#: two baked-commit probes, the application image-id probes, the database image
+#: probe (optionally "missing") and writes the saved tars.
 FAKE_EXPORT_DOCKER_SH = """#!/bin/sh
 printf 'docker %s\\n' "$*" >> "$DOCKER_CALL_LOG"
 case "$*" in
@@ -898,7 +985,9 @@ case "$*" in
     case "$*" in
       *exampracticesystem-backend*) printf 'sha256:%s\\n' "$FAKE_BACKEND_ID" ;;
       *exampracticesystem-frontend*) printf 'sha256:%s\\n' "$FAKE_FRONTEND_ID" ;;
-      *) exit 1 ;;
+      *)
+        if [ "${FAKE_DATABASE_MISSING:-0}" = "1" ]; then exit 1; fi
+        printf 'sha256:%s\\n' "$FAKE_DATABASE_ID" ;;
     esac ;;
   "run --rm --entrypoint /bin/sh exampracticesystem-backend"*)
     printf '%s\\n' "$FAKE_BACKEND_BAKED" ;;
@@ -964,6 +1053,8 @@ class BashExportLaneDynamicTests(unittest.TestCase):
         dirty: bool = False,
         backend_baked: str = TEST_COMMIT,
         frontend_baked: str = TEST_COMMIT,
+        database_missing: bool = False,
+        postgres_image: str | None = None,
     ) -> tuple[int, str, list[str]]:
         shim = self._sandbox(tmp)
         git_log = tmp / "git_calls.log"
@@ -977,8 +1068,13 @@ class BashExportLaneDynamicTests(unittest.TestCase):
             "FAKE_DIRTY": "1" if dirty else "0",
             "FAKE_BACKEND_ID": BACKEND_IMAGE_ID.split(":", 1)[1],
             "FAKE_FRONTEND_ID": FRONTEND_IMAGE_ID.split(":", 1)[1],
+            "FAKE_DATABASE_ID": DATABASE_IMAGE_ID.split(":", 1)[1],
+            "FAKE_DATABASE_MISSING": "1" if database_missing else "0",
             "FAKE_BACKEND_BAKED": backend_baked,
             "FAKE_FRONTEND_BAKED": frontend_baked,
+            # Keep the lane deterministic: an inherited override must not turn a
+            # fixture that pins the default pgvector tag into a false failure.
+            "POSTGRES_IMAGE": "" if postgres_image is None else postgres_image,
         })
         result = subprocess.run(
             [type(self).bash, "scripts/export-images.sh", *args],
@@ -995,13 +1091,18 @@ class BashExportLaneDynamicTests(unittest.TestCase):
             package = tmp / "migration_package"
             manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
             identity = type(self).validator.validate_manifest(package / "manifest.json")
+            database_tar = (package / "postgres-pgvector-16-alpine.tar").is_file()
         self.assertEqual(code, 0, output)
-        self.assertEqual(manifest["schema_version"], 1)
+        self.assertEqual(manifest["schema_version"], 2)
         self.assertIs(manifest["production_candidate"], True)
         self.assertEqual(manifest["production_blockers"], [])
         self.assertEqual(sorted(manifest["artifacts"]), sorted(REQUIRED_ARTIFACTS))
+        self.assertEqual(manifest["database_image"], DATABASE_IMAGE_REF)
+        self.assertEqual(manifest["database_image_id"], DATABASE_IMAGE_ID)
+        self.assertTrue(database_tar, "the pgvector database tar is a required artifact")
         self.assertEqual(identity["build_commit"], TEST_COMMIT)
         self.assertEqual(identity["artifacts_verified"], len(REQUIRED_ARTIFACTS))
+        self.assertEqual(identity["database_image"], DATABASE_IMAGE_REF)
         self.assertIn("Self-check passed", output)
 
     def test_export_refuses_a_dirty_worktree_and_leaves_no_package(self) -> None:
@@ -1052,6 +1153,54 @@ class BashExportLaneDynamicTests(unittest.TestCase):
         reads = [call for call in calls if "release_build_commit.txt" in call]
         self.assertTrue(any("backend" in call for call in reads), calls)
         self.assertTrue(any("frontend" in call for call in reads), calls)
+
+    def test_export_records_the_pgvector_database_image(self) -> None:
+        # Q140: the database image is resolved with docker image inspect, saved
+        # under the pgvector tar name and recorded (reference + ID) in the
+        # manifest the shared validator accepts.
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, calls = self._run_export(tmp, "--no-build")
+            manifest = json.loads(
+                (tmp / "migration_package" / "manifest.json").read_text(encoding="utf-8")
+            )
+        self.assertEqual(code, 0, output)
+        self.assertEqual(manifest["database_image"], DATABASE_IMAGE_REF)
+        self.assertEqual(manifest["database_image_id"], DATABASE_IMAGE_ID)
+        self.assertTrue(
+            [call for call in calls if "docker save" in call and DATABASE_IMAGE_REF in call],
+            f"the database image must be saved from the package: {calls}",
+        )
+
+    def test_export_refuses_a_missing_pgvector_image(self) -> None:
+        # Q140: a machine without the image must get an actionable failure that
+        # points at the build script, not a package missing its database.
+        with tempfile.TemporaryDirectory() as raw:
+            code, output, calls = self._run_export(Path(raw), "--no-build", database_missing=True)
+        self.assertNotEqual(code, 0)
+        self.assertIn("docker/pgvector-pg16-alpine/build.sh", output)
+        self.assertIn("POSTGRES_IMAGE", output)
+        self.assertFalse([call for call in calls if call.startswith("docker save")],
+                         f"nothing may be saved when the database image is missing: {calls}")
+
+    def test_export_honours_the_postgres_image_override(self) -> None:
+        # Q140: the export follows POSTGRES_IMAGE (the image Compose runs), so
+        # an operator override is packaged under the same identity.
+        override = "registry.local:5000/epcs-postgres-pgvector:test"
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, calls = self._run_export(
+                tmp, "--no-build", postgres_image=override,
+            )
+            manifest = json.loads(
+                (tmp / "migration_package" / "manifest.json").read_text(encoding="utf-8")
+            )
+        self.assertEqual(code, 0, output)
+        self.assertEqual(manifest["database_image"], override)
+        self.assertEqual(manifest["database_image_id"], DATABASE_IMAGE_ID)
+        self.assertTrue(
+            [call for call in calls if "docker save" in call and override in call], calls,
+        )
 
 
 #: Fake docker for the PowerShell lane: a batch file delegates to this script
@@ -1223,7 +1372,7 @@ class PowerShellRunnerDynamicTests(unittest.TestCase):
         self._assert_traffic_gate(calls)
 
     def test_manifest_failure_stops_before_any_docker_call(self) -> None:
-        broken = _package_manifest(schema_version=2)
+        broken = _package_manifest(schema_version=1)
         with tempfile.TemporaryDirectory() as raw:
             code, calls, _output = self._run_runner(Path(raw), manifest=broken)
         self.assertNotEqual(code, 0)

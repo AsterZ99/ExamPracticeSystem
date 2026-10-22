@@ -65,7 +65,7 @@ pnpm run dev
 .\scripts\backup.ps1
 ```
 
-WSL/Linux 侧有**完全等价**的两条 POSIX 车道（同一 Schema v1，同一校验器），不必切到 Windows 打包：
+WSL/Linux 侧有**完全等价**的两条 POSIX 车道（同一 Schema v2，同一校验器），不必切到 Windows 打包：
 
 ```bash
 # 1. 出包（默认拒绝脏工作树；--no-build 核验两个镜像的 baked commit 等于 HEAD）
@@ -79,13 +79,13 @@ docker compose down
 ./scripts/backup.sh
 ```
 
-产物在 `migration_package/` + 一个 `.sql` 备份文件，拷贝到目标离线机器。迁移包只包含 `.env.example`，不包含任何真实 `.env` 或数据库数据。出包脚本在写出生产候选 manifest 后会立即用共享校验器自检一遍，自检不通过即 `FAIL-STOP`。
+产物在 `migration_package/` + 一个 `.sql` 备份文件，拷贝到目标离线机器。迁移包只包含 `.env.example`，不包含任何真实 `.env` 或数据库数据。出包脚本在写出生产候选 manifest 后会立即用共享校验器自检一遍，自检不通过即 `FAIL-STOP`。**数据库镜像随包交付**：出包默认导出 Compose 使用的 `epcs-postgres-pgvector:16-alpine-0.8.6`（可用 `POSTGRES_IMAGE` 覆盖；镜像不存在时先运行 `bash docker/pgvector-pg16-alpine/build.sh`），产物为 `postgres-pgvector-16-alpine.tar`。原版 `postgres:16-alpine` 没有 `vector` 扩展，不能用于迁移 032 之后的候选版本。
 
 ### 已有内网系统升级（保留原数据库）
 
 > **发布安全更新（Review9/Review10 施工成果，2026-09-16）**：`--phase service` 是**只读生产探针**（未认证 401 → 管理员纯读登录 → release-identity 实例身份绑定 → 语义断言的只读列表），完整 `smoke-api.py` 业务链只能在恢复出的隔离副本上运行。backend 与 release-check 复用同一镜像 tag；`release_check` 两个阶段都在**任何数据库访问之前**核验镜像内烧录的构建 commit（与 `--build-commit` 精确一致，`development`/`unknown`/非 40-hex 一律拒绝）。一键入口 `scripts/release.ps1` / `scripts/release.sh` 保持失败即停。历史施工记录见 [`Review9AuditReport.md`](docs/requirements/Review9AuditReport.md)、[`Review10AuditReport.md`](docs/requirements/Review10AuditReport.md)。
 
-> **发布安全更新（Review11 施工成果，2026-09-16）**：**生产 runner 永不构建镜像**——它只接受迁移包里 manifest 指定的、已 `docker load` 的不可变镜像，并同时核验 image ID（`docker image inspect {{.Id}}`）与镜像内 baked commit，之后全程 `--no-build` / `--pull never`；`-SkipBuild`/`--skip-build` 已移除（旧参数显式报错），开发构建不再属于发布入口。迁移包 `manifest.json` 升级为**版本化 Schema v1**（`schema_version=1`、固定四个 required artifacts、路径安全、`production_candidate=true`、backend 与 frontend 各自的 image 引用 + image ID + build commit、全量 SHA-256），由 Windows runner、Linux runner 与包级演练共用同一校验器；frontend 镜像也烧录 `/usr/share/nginx/html/release_build_commit.txt`。流量门禁升级为**先停 frontend，再以 `BACKEND_BIND_HOST=127.0.0.1` 启动 backend** 做只读探针（宿主/LAN 的 API 端口在验收前不可达），探针通过后才用默认绑定重建 backend 并开放 frontend。只读探针的**真实库零变化证据**由 `scripts/verify_probe_zero_change.sh` 在一次性隔离 PostgreSQL 上产出（自建 network/容器/数据库 → 真实执行 `release_check --phase service` → 前后 `pg_dump` 与全表行数逐字节比对 → 清理）。最新判定见 [`Review11AuditReport.md`](docs/requirements/Review11AuditReport.md)——**系统仍不可发布**，剩余阻断为 R11-S3 外部验收（**灰度/回滚已于 2026-09-22 在重出的不可变包上复跑通过，见 [`R11S3AcceptancePlan.md`](docs/requirements/R11S3AcceptancePlan.md) §9**；剩余为线上 014 备份副本升级/恢复演练、Chromium/Edge/Chrome、混合容量与具名签字）。
+> **发布安全更新（Review11 施工成果，2026-09-16；Schema v2 更新见 Q140，2026-10-22）**：**生产 runner 永不构建镜像**——它只接受迁移包里 manifest 指定的、已 `docker load` 的不可变镜像，并同时核验 image ID（`docker image inspect {{.Id}}`）与镜像内 baked commit，之后全程 `--no-build` / `--pull never`；`-SkipBuild`/`--skip-build` 已移除（旧参数显式报错），开发构建不再属于发布入口。迁移包 `manifest.json` 为**版本化 Schema v2**（`schema_version=2`、固定四个 required artifacts、路径安全、`production_candidate=true`、backend/frontend/database 三个镜像各自的 image 引用 + image ID、应用镜像 build commit、全量 SHA-256），由 Windows runner、Linux runner 与包级演练共用同一校验器；数据库制品为 `postgres-pgvector-16-alpine.tar`（原 `postgres-16-alpine.tar` 已不再接受），frontend 镜像也烧录 `/usr/share/nginx/html/release_build_commit.txt`。流量门禁升级为**先停 frontend，再以 `BACKEND_BIND_HOST=127.0.0.1` 启动 backend** 做只读探针（宿主/LAN 的 API 端口在验收前不可达），探针通过后才用默认绑定重建 backend 并开放 frontend。只读探针的**真实库零变化证据**由 `scripts/verify_probe_zero_change.sh` 在一次性隔离 PostgreSQL 上产出（自建 network/容器/数据库 → 真实执行 `release_check --phase service` → 前后 `pg_dump` 与全表行数逐字节比对 → 清理）。最新判定见 [`Review11AuditReport.md`](docs/requirements/Review11AuditReport.md)——**系统仍不可发布**，剩余阻断为 R11-S3 外部验收（**灰度/回滚已于 2026-09-22 在重出的不可变包上复跑通过，见 [`R11S3AcceptancePlan.md`](docs/requirements/R11S3AcceptancePlan.md) §9**；剩余为线上 014 备份副本升级/恢复演练、Chromium/Edge/Chrome、混合容量与具名签字）。
 
 以下命令全部在“内网目标机器”的 PowerShell 中执行。示例假设原项目目录为 `C:/ExamPracticeSystem`、迁移包目录为 `C:/migration_package`；如果实际目录不同，只修改前两行路径。
 
@@ -154,12 +154,12 @@ docker compose config --quiet
 
 ~~~powershell
 python (Join-Path $ProjectDir "scripts/verify_release_manifest.py") (Join-Path $PackageDir "manifest.json")
-docker load -i (Join-Path $PackageDir "postgres-16-alpine.tar")
+docker load -i (Join-Path $PackageDir "postgres-pgvector-16-alpine.tar")
 docker load -i (Join-Path $PackageDir "exam-backend.tar")
 docker load -i (Join-Path $PackageDir "exam-frontend.tar")
 ~~~
 
-校验器输出本次包的 `build_commit`/`backend_image_id`；任何 SHA-256 不匹配、`worktree_dirty` 包或缺失 artifact 都会直接失败。也可以用一键入口 `.\scripts\release.ps1 -PackageDir $PackageDir`，其内部在停机/备份之前执行同样的校验。
+校验器输出本次包的 `build_commit`/`backend_image_id`/`database_image`；任何 SHA-256 不匹配、`worktree_dirty` 包、缺数据库镜像或缺失 artifact 都会直接失败。也可以用一键入口 `.\scripts\release.ps1 -PackageDir $PackageDir`，其内部在停机/备份之前执行同样的校验。
 
 docker load 只导入镜像，不会删除或初始化 pgdata 数据卷。
 
@@ -243,7 +243,7 @@ docker compose up -d --no-build frontend
 
 之后用浏览器访问 `http://<服务器IP>:4074` 确认前端正常、登录可用，再把系统交回业务使用。
 
-> **一键编排（推荐）**：以上 2～8 步可用 `.\scripts\release.ps1 -PackageDir $PackageDir` 一键执行（manifest/双镜像身份校验 → 自动备份 → database 阶段 → 只绑回环启动 backend → service 阶段 → 通过后开放 backend/frontend），每一步都立即检查退出码，database 阶段失败绝不启动应用，service 阶段失败会把 backend 重新下线且 frontend 从未开放。生产 runner 不会构建镜像，只接受已 `docker load` 且与 manifest 记录的 image ID 一致的镜像。
+> **一键编排（推荐）**：以上 2～8 步可用 `.\scripts\release.ps1 -PackageDir $PackageDir` 一键执行（manifest/三镜像身份校验 → 自动备份 → database 阶段 → 只绑回环启动 backend → service 阶段 → 通过后开放 backend/frontend），每一步都立即检查退出码，database 阶段失败绝不启动应用，service 阶段失败会把 backend 重新下线且 frontend 从未开放。生产 runner 不会构建镜像，只接受已 `docker load` 且与 manifest 记录的 image ID 一致的镜像。
 
 #### 9. 升级失败时
 
@@ -282,7 +282,7 @@ if [ ! -f "$PROJECT_DIR/.env" ]; then
   nano "$PROJECT_DIR/.env"
 fi
 
-docker load -i "$PACKAGE_DIR/postgres-16-alpine.tar"
+docker load -i "$PACKAGE_DIR/postgres-pgvector-16-alpine.tar"
 docker load -i "$PACKAGE_DIR/exam-backend.tar"
 docker load -i "$PACKAGE_DIR/exam-frontend.tar"
 # manifest 强制校验（结构/worktree_dirty/全量 SHA-256；失败即停）
@@ -344,8 +344,8 @@ docker compose up -d --no-build frontend
 ### 全新部署到离线机器
 
 ```bash
-# 1. 加载镜像
-docker load -i migration_package/postgres-16-alpine.tar
+# 1. 加载镜像（数据库镜像是含 pgvector 的 epcs-postgres-pgvector）
+docker load -i migration_package/postgres-pgvector-16-alpine.tar
 docker load -i migration_package/exam-backend.tar
 docker load -i migration_package/exam-frontend.tar
 

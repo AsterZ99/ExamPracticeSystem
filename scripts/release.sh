@@ -14,6 +14,12 @@
 # 校验器，Windows/Linux runner 不再各维护一份宽松的内联实现；manifest 的镜像引用
 # 还会被解析成 RELEASE_IMAGE_TAG 交给 compose，保证被验证的镜像就是实际运行的镜像。
 #
+# Q140（P1）：manifest Schema v2 增加数据库镜像引用/ID 与
+# postgres-pgvector-16-alpine.tar 制品，旧的 Schema v1 包会被共享校验器拒绝。
+# 本入口流程语义不变（manifest 校验 → 停机 → 备份 → database phase → 只读探针 →
+# 切流）；数据库镜像由目标机发布前 docker load 包内 tar 提供，Compose 的
+# POSTGRES_IMAGE 必须指向 manifest 记录的 database_image。
+#
 # AUD11-03（P1）：流量门禁。service 分支无条件先停 frontend；探针用的 backend 以
 # BACKEND_BIND_HOST=127.0.0.1 启动，宿主/LAN 的 API 端口在验收通过前不可达；
 # 验收通过后才用默认绑定重建 backend 并启动 frontend。
@@ -90,7 +96,7 @@ mkdir -p "$REPORT_DIR"
 export RELEASE_REPORTS_DIR="$REPORT_DIR"
 
 # --- 0. 包身份门禁（AUD11-02）：单一校验器强制 schema/required artifacts/
-#        production candidate/路径安全/SHA-256/backend+frontend 双身份；
+#        production candidate/路径安全/SHA-256/backend+frontend+database 三身份；
 #        先于任何停机、备份或写库。 ---
 if [[ ! -f "$MANIFEST" ]]; then
   echo "FAIL-STOP: manifest not found: $MANIFEST - the release lane refuses to guess the build identity (AUD11-02)" >&2

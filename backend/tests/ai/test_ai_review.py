@@ -2277,13 +2277,15 @@ class FormalChoiceContractTests(unittest.TestCase):
         question.explanation = None
         db.commit()
 
-    def _submit_and_accept(self, db, run_id: int, after: dict, *, kind="answer_fix"):
+    def _submit(self, db, run_id: int, after: dict, *, kind="answer_fix", citations=None):
         question = db.get(Question, 1)
+        if citations is None:
+            citations = [{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}]
         batch = ai_audit.submit_proposals(
             db, run_id=run_id, token_id=TOKEN, idempotency_key="q136-batch",
             items=[{
                 "idempotency_key": "q136-item", "question_id": 1, "kind": kind,
-                "citations": [{"chunk_id": 101, "excerpt": "牛顿第二定律 F=ma。"}],
+                "citations": citations,
                 "candidate": {
                     "base_question_hash": base_question_hash(question),
                     "after": after,
@@ -2291,12 +2293,16 @@ class FormalChoiceContractTests(unittest.TestCase):
             }],
         )
         self.assertEqual(batch["staged_count"], 1, batch["results"])
-        item = (
+        return (
             db.query(AiProposalItem)
             .filter(AiProposalItem.question_id == 1)
             .order_by(AiProposalItem.id.desc())
             .first()
         )
+
+    def _submit_and_accept(self, db, run_id: int, after: dict, *, kind="answer_fix",
+                           citations=None):
+        item = self._submit(db, run_id, after, kind=kind, citations=citations)
         return ai_review.decide_proposal(
             db, item_id=int(item.id), admin_user_id=7, decision="accept"
         )
@@ -2407,3 +2413,134 @@ class FormalChoiceContractTests(unittest.TestCase):
             self.assertIn("AFTER_FORMAL_CONTRACT_VIOLATION", codes)
             self.assertEqual(db.query(AiProposalItem).count(), 0)
             self.assertEqual(db.get(Question, 1).answer, "E=mc^2")
+
+    def _letter_text_question(self, db) -> None:
+        question = db.get(Question, 1)
+        question.type = "single"
+        question.content = "英文字母表的首字母是什么？"
+        question.options = ["B", "C", "A"]
+        question.answer = "A"
+        question.explanation = None
+        db.commit()
+
+    def test_letter_text_options_normalization_is_idempotent(self) -> None:
+        """Q139：选项正文本身是字母时，正式答案不得再被当成位置键。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            self._letter_text_question(db)
+            question = db.get(Question, 1)
+            self.assertEqual(
+                ai_audit.formalize_after(question, {"answer": "A"}),
+                {"answer": "A"},
+            )
+            once = ai_audit.formal_choice_payload(question, {"answer": "A"})
+            self.assertEqual(once, {"answer": "A"})
+            # 再规范化一次仍不变（修复前 A→B→C）。
+            self.assertEqual(ai_audit.formal_choice_payload(question, once), once)
+            self.assertEqual(
+                ai_audit.formal_choice_payload(question, {"answer": "B"}),
+                {"answer": "B"},
+            )
+
+    def test_noop_answer_accept_writes_the_same_answer(self) -> None:
+        """Q139：与现状相同的答案接受后必须仍是 A，不能被写成 C。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._letter_text_question(db)
+            item = self._submit(db, run_id, {"answer": "A"}, kind="format_fix", citations=[])
+            self.assertEqual(item.after_payload, {"answer": "A"})
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7, decision="accept"
+            )
+            self.assertTrue(outcome.ok)
+            question = db.get(Question, 1)
+            self.assertEqual(question.answer, "A")
+            self.assertTrue(is_correct_answer("A", question.answer, "single"))
+
+    def test_accept_edited_noop_keeps_the_same_answer(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._letter_text_question(db)
+            item = self._submit(db, run_id, {"tags": ["力学"]}, kind="format_fix",
+                                citations=[])
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7,
+                decision="accept_edited", edited_after={"answer": "A"},
+            )
+            self.assertTrue(outcome.ok)
+            self.assertEqual(db.get(Question, 1).answer, "A")
+
+    def test_batch_accept_noop_keeps_the_same_answer(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._letter_text_question(db)
+            item = self._submit(db, run_id, {"answer": "A"}, kind="format_fix", citations=[])
+            result = ai_review.batch_decide(
+                db, run_id=run_id, item_ids=[int(item.id)],
+                admin_user_id=7, decision="accept",
+            )
+            self.assertEqual(result["accepted_count"], 1, result)
+            self.assertEqual(db.get(Question, 1).answer, "A")
+
+    def test_letter_text_real_change_without_citation_is_rejected(self) -> None:
+        """真正改答案（A→B 正文）仍必须带引用，且零写入。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._letter_text_question(db)
+            question = db.get(Question, 1)
+            batch = ai_audit.submit_proposals(
+                db, run_id=run_id, token_id=TOKEN, idempotency_key="q139-bad",
+                items=[{
+                    "idempotency_key": "q139-bad-item", "question_id": 1,
+                    "kind": "answer_fix", "citations": [],
+                    "candidate": {
+                        "base_question_hash": base_question_hash(question),
+                        "after": {"answer": "B"},
+                    },
+                }],
+            )
+            self.assertEqual(batch["staged_count"], 0)
+            codes = {e["code"] for e in batch["results"][0]["errors"]}
+            self.assertIn("CITATION_REQUIRED_FOR_EVIDENCE", codes)
+            self.assertEqual(db.query(AiProposalItem).count(), 0)
+            self.assertEqual(db.get(Question, 1).answer, "A")
+
+    def test_dict_options_keep_original_keys_when_mapping_answer(self) -> None:
+        """Q136/Q139：dict 键不是 A 起始/不连续时，答案按**原键**映射。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            question = db.get(Question, 1)
+            question.type = "single"
+            question.content = "牛顿第二定律的公式是哪一个？"
+            question.options = {"B": "F=ma", "D": "E=mc^2"}
+            question.answer = "F=ma"
+            question.explanation = None
+            db.commit()
+            question = db.get(Question, 1)
+            self.assertEqual(
+                ai_audit.formal_choice_payload(
+                    question,
+                    {"options": {"B": "F=ma", "D": "E=mc^2"}, "answer": "D"},
+                ),
+                {"options": ["F=ma", "E=mc^2"], "answer": "E=mc^2"},
+            )
+            outcome = self._submit_and_accept(
+                db, run_id,
+                {"options": {"B": "F=ma", "D": "E=mc^2"}, "answer": "D"},
+            )
+            self.assertTrue(outcome.ok)
+            question = db.get(Question, 1)
+            self.assertEqual(question.options, ["F=ma", "E=mc^2"])
+            self.assertEqual(question.answer, "E=mc^2")
+            self.assertTrue(
+                is_correct_answer("E=mc^2", question.answer, "single")
+            )

@@ -236,44 +236,76 @@ def _list_answer_option_keys(answer: str, options: dict[str, str]) -> list[str]:
     return resolved
 
 
-def _formal_options(raw: object) -> list[str] | None:
-    """Q136：把 options 统一成正式契约的文本数组。
+def _option_items(raw: object) -> list[tuple[str, str]] | None:
+    """Q136/Q139：把 options 统一成「原键 → 文本」的有序列表。
 
-    dict 形态（AI 内部契约）按键序转 list：字母键按字母序，其余保持
-    插入序（JSON 对象顺序即提交顺序）。非 dict/list 返回 None。
+    - list：键按下标生成 A/B/C…（正式存储形态）；
+    - dict：保留**原始键**（可能不是 A 起始、也可能不连续），字母键按字母序
+      排列，其余保持插入序；
+    - 其余形态返回 None。
+
+    保留原键是为了避免「先把 dict 拍平成 list 再按新下标解释答案」：键
+    `B`/`D` 的选项拍平后下标是 0/1，按 A/B 解释会把答案指到错误选项。
     """
 
     if isinstance(raw, list):
-        return ["" if value is None else str(value) for value in raw]
+        return [
+            (_option_letter(index), "" if value is None else str(value))
+            for index, value in enumerate(raw)
+        ]
     if not isinstance(raw, dict):
         return None
-    items = [(str(key), value) for key, value in raw.items()]
+    items = [(str(key), "" if value is None else str(value)) for key, value in raw.items()]
     if items and all(len(key) == 1 and key.isascii() and key.isalpha() for key, _ in items):
         items.sort(key=lambda pair: pair[0].upper())
-    return ["" if value is None else str(value) for _, value in items]
+    return items
 
 
-def _formal_answer(question_type: str, answer: object, options: list[str]) -> object:
-    """Q136：把答案规范化为正式口径（单选原文；多选 JSON 文本数组）。
+def _formal_options(raw: object) -> list[str] | None:
+    """Q136：把 options 统一成正式契约的文本数组（键序见 `_option_items`）。"""
 
-    已经是正式形态时原样返回；无法解析的字母/文本保持原值，交给
-    `answers.py` 的正式校验器给出结构化拒绝。
+    items = _option_items(raw)
+    if items is None:
+        return None
+    return [text for _, text in items]
+
+
+def _formal_answer(
+    question_type: str,
+    answer: object,
+    options: list[str],
+    keys: list[str] | None = None,
+) -> object:
+    """Q136/Q139：把答案规范化为正式口径（单选原文；多选 JSON 文本数组）。
+
+    **原文优先且幂等**：答案已经等于某个选项原文时原样返回，不再当成
+    位置键解释 —— 否则选项正文恰好是 `A`/`B`/`C` 时，正式答案会被
+    改成另一个选项（Q139）。字母只在原文匹配失败后才按键解析。
+
+    无法解析的字母/文本保持原值，交给 `answers.py` 的正式校验器给结构化拒绝。
     """
 
     if question_type not in ("single", "multiple"):
         return answer
-    view = {_option_letter(index): text for index, text in enumerate(options)}
+    key_list = list(keys) if keys is not None else [
+        _option_letter(index) for index in range(len(options))
+    ]
+    view = {key: text for key, text in zip(key_list, options)}
+    text = str(answer).strip() if answer is not None else ""
     if question_type == "single":
-        resolved = _list_answer_option_keys(str(answer or ""), view)
+        by_text = {value.strip().casefold(): value for value in options}
+        if text.casefold() in by_text:
+            return by_text[text.casefold()]
+        resolved = _list_answer_option_keys(text, view)
         if len(resolved) == 1:
             return view[resolved[0]]
-        return str(answer).strip() if answer is not None else ""
-    keys = _list_answer_option_keys(str(answer or ""), view)
-    if not keys:
+        return text
+    keys_found = _list_answer_option_keys(text, view)
+    if not keys_found:
         return str(answer) if answer is not None else ""
     values: list[str] = []
     seen: set[str] = set()
-    for key in keys:
+    for key in keys_found:
         value = view[key]
         folded = value.strip().casefold()
         if folded in seen:
@@ -288,7 +320,7 @@ def formalize_after(question: Question, after: dict | None) -> dict:
 
     只处理选择题（`single` / `multiple`）：
 
-    - `options` 一律转成**文本数组**（dict 按键序展开）；
+    - `options` 一律转成**文本数组**（dict 按键序展开，键映射见 `_option_items`）；
     - `answer` 里的选项字母转成**选项原文**；多选转成正式口径的
       JSON 数组（`answers.py` 的写入口径）。
 
@@ -299,29 +331,36 @@ def formalize_after(question: Question, after: dict | None) -> dict:
     if question.type not in ("single", "multiple"):
         return payload
     raw_options = payload.get("options", question.options)
-    options = _formal_options(raw_options)
-    if options is None:
+    items = _option_items(raw_options)
+    if items is None:
         return payload
+    keys = [key for key, _ in items]
+    options = [text for _, text in items]
     if "options" in payload:
         payload["options"] = options
     # 答案只在**正式形态**下转换：题目本来就是 list，或本次同时提交了
     # options（转换后即落 list）。dict 选项是历史/AI 内部形态，答案字母
     # 保持原样留给正式校验器判定。
     if "answer" in payload and ("options" in payload or isinstance(raw_options, list)):
-        payload["answer"] = _formal_answer(question.type, payload["answer"], options)
+        payload["answer"] = _formal_answer(
+            question.type, payload["answer"], options, keys
+        )
     return payload
 
 
 def formal_choice_payload(question: Question, after: dict | None) -> dict:
-    """Q136：正式契约的最终校验 + 规范化（提交与审批共用）。
+    """Q136/Q139：正式契约的最终校验 + 规范化（提交与审批共用，单次转换）。
 
-    在 `formalize_after` 之后复用主系统 `answers.py` 的选择题校验：
-    单选答案必须是某个选项原文，多选必须是非空、无重复、全部属于
-    options 的文本集合。无法表示成正式数据时抛结构化
-    `AFTER_FORMAL_CONTRACT_VIOLATION`，**不落库**。
+    复用主系统 `answers.py` 的选择题校验：单选答案必须是某个选项原文，
+    多选必须是非空、无重复、全部属于 options 的文本集合。无法表示成正式
+    数据时抛结构化 `AFTER_FORMAL_CONTRACT_VIOLATION`，**不落库**。
+
+    转换只做一次（不再 `formalize_after` + `_formal_answer` 连转两次），
+    且 `_formal_answer` 原文优先 —— 预览、暂存、证据检查与最终写入因此
+    看到的是同一个值（Q139）。
     """
 
-    payload = formalize_after(question, after)
+    payload = dict(after or {})
     if question.type not in ("single", "multiple"):
         return payload
     from app.services.answers import (
@@ -330,30 +369,29 @@ def formal_choice_payload(question: Question, after: dict | None) -> dict:
         validate_choice_options,
     )
 
+    raw_options = payload.get("options", question.options)
+    items = _option_items(raw_options)
     try:
-        # 先用规则的统一视图把 dict 展开成文本数组，再交给主系统校验器
-        # （`answers.py` 只接受 list；dict 是 AI 内部/历史形态）。既有答案
-        # 可能是字母（旧数据/AI 内部契约），校验前同样先落正式口径。
-        options = validate_choice_options(
-            _formal_options(payload.get("options", question.options))
-        )
-        answer = validate_choice_answer(
+        options = validate_choice_options([text for _, text in items or []])
+        converted = _formal_answer(
             question.type,
+            payload.get("answer", question.answer),
             options,
-            _formal_answer(
-                question.type, payload.get("answer", question.answer), options
-            ),
+            [key for key, _ in items] if items else None,
         )
+        answer = validate_choice_answer(question.type, options, converted)
     except ChoiceAnswerValidationError as exc:
         raise ToolInputError(
             "AFTER_FORMAL_CONTRACT_VIOLATION", str(exc)
         ) from exc
-    # 只要提交了 options 就落正式 list；答案只在提交了 answer 时改写。
+    # 只要提交了 options 就落正式 list；答案只在正式形态下改写（dict 历史
+    # 形态保持原值，避免把字母写入按 dict 读取的旧题）。
     if "options" in payload:
         payload["options"] = options
     if "answer" in payload and ("options" in payload or isinstance(question.options, list)):
         payload["answer"] = answer
     return payload
+
 
 _PUNCT = "，。；：！？、）】」》"
 

@@ -41,18 +41,23 @@ PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 
 
 前置：工作树完全干净（`git status` 无输出）。
 
-两条等价车道任选其一，产出必须完全一致（同一 Schema v1、同一校验器）：
+两条等价车道任选其一，产出必须完全一致（同一 Schema v2、同一校验器）：
 
 1. 在干净发布树上构建并导出：
    - WSL/Linux：`./scripts/export-images.sh`（脚本自带生产候选自检）
    - Windows：`scripts\export-images.ps1`
 2. 校验：`python3 scripts/verify_release_manifest.py migration_package/manifest.json`。
-3. 包级演练（实际 `docker load` backend + frontend 两份真实 tar）：
+3. 包级演练（实际 `docker load` backend + frontend + pgvector 数据库三份真实 tar）：
    - WSL/Linux：先 `docker compose down`（**不带 `-v`**，保留 pgdata 卷）再 `./scripts/verify_release_package.sh`
    - Windows：`scripts\verify_release_package.ps1`
 
 产出：`migration_package/`（4 个 artifact + `manifest.json`）、演练日志。
-判据：`schema_version=1`、`worktree_dirty=false`、`production_candidate=true`、四个 artifact SHA-256 全通过、包级演练 PASSED。
+判据：`schema_version=2`、`worktree_dirty=false`、`production_candidate=true`、四个 artifact SHA-256 全通过、`database_image_id` 与加载后的数据库镜像 ID 一致、包级演练 PASSED。
+
+> **Q140（2026-10-22）更新**：数据库制品由旧 `postgres-16-alpine.tar` 改为
+> `postgres-pgvector-16-alpine.tar`（`database_image` 缺省
+> `epcs-postgres-pgvector:16-alpine-0.8.6`，可用 `POSTGRES_IMAGE` 覆盖）。旧 Schema v1 包会被
+> 校验器拒绝，S3-0 起的最终不可变包必须按 v2 重新导出；演练也会 untag/load/核对数据库镜像。
 
 > 演练会先移除本机两个应用 tag（模拟目标机没有镜像），再从交付 tar 重新 `load`。因此必须先停栈；
 > 演练结束用 `docker compose up -d` 恢复。这不会删除 pgdata 卷。
@@ -194,6 +199,10 @@ PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 
 - **包级演练**：先 `docker compose down`（**不带 `-v`**，`exampracticesystem_pgdata` 卷保留），再 `./scripts/verify_release_package.sh` → **PASSED in 13s**。
 
 manifest（`migration_package/manifest.json`，Schema v1）：
+
+> **历史证据**：本节记录的是 2026-09-21 的 Schema v1 包（旧 `postgres-16-alpine.tar`），早于
+> Q140；当前出包为 Schema v2，数据库制品为 `postgres-pgvector-16-alpine.tar`，见 §3 S3-0 的
+> Q140 注。下表数值仅作为当时包的留存证据，不得当作当前候选的 manifest 字段集合。
 
 | 字段 | 值 |
 |---|---|

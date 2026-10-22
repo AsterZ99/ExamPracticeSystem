@@ -15,10 +15,16 @@
     开发构建不属于本入口；构建侧门禁见 scripts/verify_release_image.py。
 
     AUD11-02（P1）：包身份判定收敛到 scripts/verify_release_manifest.py 这一个
-    版本化校验器（schema_version=1、固定 required artifacts、production
+    版本化校验器（schema_version=2、固定 required artifacts、production
     candidate、路径安全、backend+frontend 双镜像 ID/commit）。Windows 与 Linux
     runner 不再各自维护一份宽松的内联实现。manifest 里的镜像引用还会被解析成
     RELEASE_IMAGE_TAG 交给 compose，保证"被验证的镜像"就是"实际运行的镜像"。
+
+    Q140（P1）：Schema v2 还要求数据库镜像引用/ID 与
+    `postgres-pgvector-16-alpine.tar` 制品，旧的 Schema v1 包会被共享校验器拒绝。
+    本入口的流程语义不变（manifest 校验 → 停机 → 备份 → database phase →
+    只读探针 → 切流）；数据库镜像由目标机在发布前 `docker load` 包内 tar 提供，
+    Compose 的 `POSTGRES_IMAGE` 必须指向 manifest 记录的 `database_image`。
 
     AUD11-03（P1）：流量门禁。service 分支无条件先停 frontend；探针用的 backend
     以 BACKEND_BIND_HOST=127.0.0.1 启动，宿主/LAN 的 API 端口在验收通过前不可达；
@@ -133,7 +139,7 @@ $env:RELEASE_REPORTS_DIR = ($ReportDir -replace '\\', '/')
 $Stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 
 # --- 0. 包身份门禁（AUD11-02）：单一校验器强制 schema/required artifacts/
-#        production candidate/路径安全/SHA-256/backend+frontend 双身份；
+#        production candidate/路径安全/SHA-256/backend+frontend+database 三身份；
 #        先于任何停机、备份或写库。 ---
 if (-not (Test-Path $ManifestPath)) {
     throw "FAIL-STOP: manifest not found: $ManifestPath - the release lane refuses to guess the build identity (AUD11-02)"

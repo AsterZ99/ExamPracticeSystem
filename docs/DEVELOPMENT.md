@@ -1,9 +1,65 @@
 # DEVELOPMENT.md  
 开发文档 – 局域网考试练习系统
 
-> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 升级为版本化 Schema v1 并强制 backend+frontend 双身份、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
+> **当前状态（2026-09-16，唯一入口；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
 
 ---
+
+## 2026-10-22 Q139 正式答案规范化幂等（审批不再改错答案）
+
+> 来源：主线准入整改复核（[报告](requirements/AiFoundationMainlineFixReview20261022.md)）。分支
+> `feature/ai-foundation`，无新迁移（head 保持 `044`）。
+
+- **原文优先且幂等**：`ai_audit._formal_answer()` 先按选项原文匹配（忽略大小写/空白），匹配失败才按
+  字母键解析 —— 选项正文本身是 `A`/`B`/`C` 时不会被再当成位置键。规范化结果再喂回自身保持不变。
+- **保留 dict 原键**：新增 `_option_items()`，dict 选项转 list 时保留原始键（非 A 起始、不连续键也按
+  原键映射答案），不再先拍平再按新下标解释。
+- **只转换一次**：`formal_choice_payload()` 不再 `formalize_after` + `_formal_answer` 连转两次；
+  `decide_proposal()` 在证据差异、引用主题、规则复核和实际写入**之前**先算出唯一最终载荷，后续全部
+  使用它；批量模式下规范化失败折算为单项失败。预览、暂存、审批写入由此一致。
+- **用例**：新增 6 项（乱序字母正文幂等、无引用 no-op 普通接受、accept_edited、批量接受、真正改答案
+  无引用必须拒绝、dict 非连续键映射）；真库 11 项复核（普通/编辑后/批量 + `is_correct_answer` +
+  零写入）全 PASS。
+- **门禁（实测）**：默认 `pytest -q` **782 passed / 135 skipped / 221 subtests**（含 Q140 新增 7 项）；
+  AI 真库车道见 §3.81；`ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`。
+
+## 2026-10-22 Q140 离线包携带 pgvector 镜像
+
+> 分支 `feature/ai-foundation`。只改发布/出包链、测试与文档；未改业务代码、`docker-compose.yml`、`migrations`，未提交/推送/部署。
+
+- **Schema v2**：`scripts/verify_release_manifest.py` 的 `SCHEMA_VERSION = 2`。新增必填
+  `database_image`（非空引用）与 `database_image_id`（`sha256:<64hex>`）；固定制品集合改为
+  `exam-backend.tar` / `exam-frontend.tar` / `postgres-pgvector-16-alpine.tar` /
+  `exam-system-source.tar`（缺一个、多一个、旧 `postgres-16-alpine.tar` 都拒绝）；stdout 身份 JSON
+  增加 `database_image` / `database_image_id`（包级演练直接消费）。Schema v1 包被明确拒绝并提示重出包。
+- **两平台出包**：`export-images.sh` / `.ps1` 的数据库镜像取 `POSTGRES_IMAGE`，缺省
+  `epcs-postgres-pgvector:16-alpine-0.8.6`；先 `docker image inspect` 证明镜像存在，缺失时报错并提示
+  `bash docker/pgvector-pg16-alpine/build.sh`（或设置 `POSTGRES_IMAGE`）；`docker save` 到
+  `postgres-pgvector-16-alpine.tar`；manifest 写 `database_image` / `database_image_id`，并把新 tar
+  放入 artifacts。原固定 `docker save postgres:16-alpine` 路径删除。
+- **包级演练**：`verify_release_package.sh` / `.ps1` 从 manifest 读 `database_image` /
+  `database_image_id`，连同 backend/frontend 一起 untag → `docker load` 三个 tar → 逐一核对 image ID
+  （应用镜像另核 baked commit），任一不一致即失败；日志明确 `database id=...`。数据库 tar 缺失或 ID
+  不符不会再“加载两个应用镜像就通过”。
+- **release 入口**：`release.sh` / `.ps1` 原本没有数据库镜像/制品假设，流程语义不变；只同步注释中的
+  Schema v1→v2 与三镜像身份说明。目标机仍需先按 README 加载包内数据库 tar；若 `.env` 覆盖
+  `POSTGRES_IMAGE`，必须与 manifest 的 `database_image` 一致。
+- **测试**（`backend/tests/test_release_runner.py`）：固定制品集合、schema 默认值和 PowerShell 失效
+  夹具同步到 v2；新增 Schema 负向用例（缺 `database_image` / 非法 `database_image_id`、缺
+  `postgres-pgvector-16-alpine.tar`、旧 `postgres-16-alpine.tar` 被拒）与 bash 出包动态用例（记录
+  `database_image`/ID、缺镜像时在 save 前失败并提示 build.sh、`POSTGRES_IMAGE` 覆盖生效）。既有断言
+  未删除，只按新契约更新。
+- **实测**：`env DATABASE_URL=... .venv/bin/python -m pytest -q tests/test_release_runner.py` →
+  **62 passed / 8 skipped / 54 subtests passed**（8 项为 Windows-only PowerShell 动态车道，本机非
+  Windows 按设计跳过）；`ruff check app tests ../scripts` → All checks passed；`bash -n` 三个 `.sh`
+  与校验器 `py_compile` 通过。
+- **未覆盖风险**：未在 Windows 上实跑 `export-images.ps1` / `verify_release_package.ps1`；未在本机重出
+  真实迁移包或跑完整包级演练（工作树有未提交改动，且演练会 untag 本机镜像、可能影响开发栈）。真实离线
+  验证仍需按 Q140 建议在无预装镜像的目标机只靠包内制品完成 vector、迁移与用户保留验收。
+
+## 2026-10-22 主线准入整改独立复核
+
+独立复核 `9651fe1` / `e180438`，fetch 后本地与远端 feature 均为 `e180438`。后端 AI 真库全量 **881 passed / 23 skipped / 255 subtests**，Ruff、compileall、前端 type-check 通过。Q135 的 Compose 接线及 Alpine/musl 镜像全关迁移通过（独立空库、030 + 1 夹具用户均到 044，vector 0.8.6）；Q136 上轮 list/字母与 dict 两个反例均修复（正式答案北京、学生判分 true、题目实际 GET 200）。**仍不放行合入 main 作为上线测试候选**：新 Q139（P1）规范化不幂等，选项正文为乱序字母时，无引用候选暂存/编辑答案 A，普通、编辑后、批量接受均写 C 并导致判错；新 Q140（P1）两平台出包仍固定导出原版 PostgreSQL，与新 Compose 依赖不一致，仅重出包仍会缺数据库镜像。Q137/Q138 常规工作流配置已整改；CI #48 全绿为所有者报告，本轮未独立读取远端完整日志。先修 Q139/Q140，再按最终不可变包补真实副本升级/恢复、核心浏览器链、容量、监控/告警与签字。Q132 仍未落地；旧包 `4b49a99` 不代表当前候选；未触碰生产或 Q131 旧库，未合并、提交、推送或部署。 详见 [整改复核报告](./requirements/AiFoundationMainlineFixReview20261022.md)、进度 §3.80。本轮仅文档变更。
 
 ## 2026-10-22 主线合并与上线测试准入独立审查
 
@@ -1430,6 +1486,9 @@ S3-4 首跑（记录见 `requirements/R11S3AcceptancePlan.md` §8）暴露出发
 
 ## 2026-09-21 WSL 侧发布链闭环（POSIX 出包与包级演练）
 
+> **2026-10-22（Q140）更新**：本节的 Schema v1、双镜像、两份 tar 描述是当时记录；当前契约已由顶部
+> 「Q140 离线包携带 pgvector 镜像」取代（Schema v2、三镜像身份、三份镜像 tar）。
+
 - 发布链最后两个 **PowerShell-only 环节已补齐 POSIX 孪生实现**：`scripts/export-images.sh`（生成最终不可变包）与 `scripts/verify_release_package.sh`（包级演练）。此前"生成最终不可变包"和"验证包可用"只能在 Windows 侧完成，主开发环境（WSL）与发布链分裂；现在两条环节在 WSL/Linux 上可独立走完。`.ps1` 版本保留，两条车道**共用** `scripts/verify_release_manifest.py`，不存在第二套更宽松的 Schema。两个新脚本在 Git 索引中带可执行位（`100755`），可直接 `./scripts/export-images.sh` 调用；仓库里既有的 `.sh` 多为 `100644`，仍按原文档用 `bash scripts/...` 调用。
 - `export-images.sh` 与 PowerShell 版逐条对齐，不得任一条车道放宽：默认拒绝脏工作树（仅 `--allow-dirty` 放行并记 `worktree_dirty=true`）；`--no-archive` 记 `production_blockers=no_source_archive` 且 `production_candidate=false`；`docker compose build` 之后**重读** backend 与 frontend 两个镜像内的 baked commit 并与 HEAD 比对（`--no-build` 同样必须两个都通过，防止陈旧 frontend 冒充新 HEAD）；frontend tar 使用 manifest 记录的 tag 而非硬编码 `:latest`；manifest 固定写 `schema_version`/`backend_image_id`/`frontend_image_id`/`frontend_build_commit`/`production_blockers`。
 - **导出脚本自检**：生产候选包写完 manifest 后立即用共享校验器验自己一遍，不通过即 `FAIL-STOP`（导出器的输出必须能过目标机的门禁，否则是打包缺陷而不是目标机问题）。非生产候选包**不自检**——校验器本来就会拒绝，属预期行为。
@@ -1451,6 +1510,9 @@ S3-4 首跑（记录见 `requirements/R11S3AcceptancePlan.md` §8）暴露出发
 ---
 
 ## 2026-09-16 第十一轮发布不可变性约束（R11-S0～S2 已施工）
+
+> **2026-10-22（Q140）更新**：本节的 Schema v1、backend+frontend 双身份、两份 tar 描述是当时记录；
+> 当前契约已由顶部「Q140 离线包携带 pgvector 镜像」取代（Schema v2、三镜像身份、三份镜像 tar）。
 
 - 生产 runner（`scripts/release.ps1` / `scripts/release.sh`）**没有任何构建路径**：`-SkipBuild` / `SKIP_BUILD` 已删除，旧 `--skip-build` 显式退出 2。runner 从 manifest 的 `backend_image`/`frontend_image` 解析 tag 并导出 `RELEASE_IMAGE_TAG`，使 compose 实际运行的镜像就是被验证的镜像；每次启动前做 `docker image inspect --format {{.Id}}` + 镜像内 baked commit 双重比对，不符即在任何 `compose stop`/`compose run` 之前中止。
 - `scripts/verify_release_manifest.py` 是 manifest 的**唯一**判定（版本化 Schema v1）：固定四个 required artifacts（多一个少一个都拒）、路径安全 basename、`worktree_dirty=false`、`production_candidate=true`、backend/frontend 非空引用 + `sha256:<64hex>` image ID、`frontend_build_commit==build_commit`、全量 SHA-256。Windows runner、Linux runner 与包级 drill 共用它，不得再写内联副本。
@@ -1720,15 +1782,15 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   ├── audit_question_integrity.py # 只读题目答案/选项完整性审计
 │   ├── audit_time_contract.py      # 只读数据库时间列/运行时区审计
 │   ├── export-images.ps1           # Windows：生成内网迁移包（build + save images + archive）
-│   ├── export-images.sh            # Linux/WSL 孪生实现；共用同一 Manifest Schema v1 校验器
-│   ├── verify_release_package.ps1  # Windows：离线包级演练（manifest + 双 tar + --pull never）
+│   ├── export-images.sh            # Linux/WSL 孪生实现；共用同一 Manifest Schema v2 校验器
+│   ├── verify_release_package.ps1  # Windows：离线包级演练（manifest + 三 tar + --pull never）
 │   ├── verify_release_package.sh   # Linux/WSL 孪生实现（跑演练前需先 docker compose down，不带 -v）
-│   ├── verify_release_manifest.py  # manifest 的唯一判定（Schema v1），四条车道共用
+│   ├── verify_release_manifest.py  # manifest 的唯一判定（Schema v2），四条车道共用
 │   ├── release.ps1                 # Windows 发布编排（fail-stop，永不构建镜像）
 │   └── release.sh                  # Linux 发布编排（fail-stop，永不构建镜像）
 │
 ├── migration_package/      # 迁移包输出目录（gitignored）
-│   ├── postgres-16-alpine.tar
+│   ├── postgres-pgvector-16-alpine.tar
 │   ├── exam-backend.tar
 │   ├── exam-frontend.tar
 │   └── exam-system-source.tar
@@ -2182,7 +2244,7 @@ Copy-Item (Join-Path $PackageDir ".env.example") (Join-Path $ProjectDir ".env")
 notepad (Join-Path $ProjectDir ".env")
 
 docker compose config --quiet
-docker load -i (Join-Path $PackageDir "postgres-16-alpine.tar")
+docker load -i (Join-Path $PackageDir "postgres-pgvector-16-alpine.tar")
 docker load -i (Join-Path $PackageDir "exam-backend.tar")
 docker load -i (Join-Path $PackageDir "exam-frontend.tar")
 tar -xf (Join-Path $PackageDir "exam-system-source.tar") -C $ProjectDir
@@ -2213,7 +2275,7 @@ if [ ! -f "$PROJECT_DIR/.env" ]; then
   nano "$PROJECT_DIR/.env"
 fi
 
-docker load -i "$PACKAGE_DIR/postgres-16-alpine.tar"
+docker load -i "$PACKAGE_DIR/postgres-pgvector-16-alpine.tar"
 docker load -i "$PACKAGE_DIR/exam-backend.tar"
 docker load -i "$PACKAGE_DIR/exam-frontend.tar"
 tar -xf "$PACKAGE_DIR/exam-system-source.tar" -C "$PROJECT_DIR"
@@ -2223,6 +2285,8 @@ docker compose up -d --no-build
 docker compose ps
 docker compose logs --tail=100 backend
 ~~~
+
+迁移包内的数据库镜像是含 pgvector 的 `epcs-postgres-pgvector:16-alpine-0.8.6`（或出包时 `POSTGRES_IMAGE` 指定的镜像）；manifest 的 `database_image` / `database_image_id` 记录其身份。目标机 `.env` 若设置 `POSTGRES_IMAGE`，必须与 manifest 一致，否则 Compose 会去找另一个未随包交付的镜像。原版 `postgres:16-alpine` 没有 `vector` 扩展，迁移 032 会失败。
 
 如果当前用户不在 docker 用户组，备份命令也要使用 sudo bash ...，并给每条 docker compose/docker load 命令加 sudo。
 
@@ -2237,7 +2301,7 @@ Ubuntu 旧版本没有 .env 时，必须填写原数据库的 POSTGRES_DB、POST
 ### 6.3 服务说明
 | 服务 | 镜像 | 端口映射 | 说明 |
 |------|------|---------|------|
-| db | postgres:16-alpine | — | PostgreSQL 数据库，凭据由 `.env` 提供，数据持久化到 `pgdata` 卷 |
+| db | `${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}` | — | PostgreSQL 16 + pgvector 0.8.6（与生产同 Alpine/musl 底座）；凭据由 `.env` 提供，数据持久化到 `pgdata` 卷。离线包内为 `postgres-pgvector-16-alpine.tar` |
 | backend | 本地构建 | `${BACKEND_PORT:-8000}:8000` | FastAPI + Uvicorn，自动 Alembic 迁移 + 种子管理员；宿主机端口冲突时可设置 `BACKEND_PORT` |
 | frontend | 本地构建 | 4074:80 | Nginx 托管前端静态文件 + 反向代理 `/api/` |
 

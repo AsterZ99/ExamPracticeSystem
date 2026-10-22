@@ -247,6 +247,49 @@
 
 ## 新增待解决问题
 
+### Q139: 正式答案规范化不幂等，三条审批路径可无引用改错答案（P1，2026-10-22）
+
+**现象**：正式单选 options=["B","C","A"]、answer="A"；无引用 format_fix 的 validate/暂存均为 answer=A，普通与批量接受却写成 C；tags 候选 accept_edited 提交与原值相同的 answer=A，同样写 C。三路真库均 accepted、候选/正式 citation 为 0，学生提交选项正文 A 判错。
+
+**诊断**：`_formal_answer` 将合法选项原文中的字母优先当位置键，`formal_choice_payload` 内部重复转换，审批再次调用后值漂移。审批先对原 after 检查证据变更，后在 `_apply_to_question` 生成另一份值写库，未对实际最终答案重判 citation。原 Q136 北京/上海反例已通过，但整体契约未收口。
+
+**建议方案**：正式形态幂等且保持答案含义；先计算唯一最终载荷，再统一用于证据/引用/规则检查和写库。补字母正文乱序、dict 原键映射、多选及三审批路径消费链回归；无引用实际改答案必须拒绝、零写入。完整输入/输出见 [整改复核报告](AiFoundationMainlineFixReview20261022.md) §2，台账 §3.80。
+
+**整改（2026-10-22）**：
+- `_formal_answer()` 改为**原文优先且幂等**：答案已等于某个选项原文时原样返回，字母只在原文匹配失败后才按键解析；
+  选项 dict → list 时用新增的 `_option_items()` 保留**原始键**（非 A 起始/不连续键也按原键映射，不再按新下标猜）。
+- `formal_choice_payload()` 只做**一次**转换（不再 `formalize_after` + `_formal_answer` 连转两次）。
+- `decide_proposal()` 在证据差异判定、引用主题、规则复核与实际写入**之前**先算出唯一最终载荷，
+  后续全部使用它；批量模式下规范化失败折算为单项失败。预览/暂存/写入因此一致（此前检查 A、写入 C）。
+- 用例新增 6 项：规范化幂等（乱序字母正文）、无引用 no-op 普通接受、accept_edited、批量接受、
+  真正改答案无引用必须拒绝、dict 非连续键映射。真库 11 项复核（普通/编辑后/批量 + 判分 + 零写入）全 PASS。
+- 门禁：默认 `pytest -q` **775 passed / 135 skipped / 210 subtests**；真库复核脚本 11/11。
+
+### Q140: 离线出包仍固定导出原版 PostgreSQL，缺少新 Compose 的 pgvector 镜像（P1，2026-10-22）
+
+**现象**：Compose 已默认引用 `epcs-postgres-pgvector:16-alpine-0.8.6`，但 `export-images.sh:169` 与 `export-images.ps1:127` 仍导出 `postgres:16-alpine`；按当前脚本重出包，离线目标机仍无法从包中加载新数据库镜像。复用原运行库容器又不能满足 032 的 vector 前置。
+
+**诊断**：出包、Schema v1 固定制品集合和包级演练未同步数据库依赖；包级演练只加载应用镜像并运行 release-check `--help`，不启动数据库。构建镜像的 build.sh 没有把它纳入正式交付包。本轮静态对照确认，未实际出包或在生产故障注入。
+
+**建议方案**：两平台按最终 Compose/发布配置交付数据库镜像，绑定其身份与 tar 摘要，联动 manifest/校验/加载与发布步骤；保持缺失/未知制品拒绝。独立无预装镜像环境仅用包内制品、禁止 build/pull 验证 vector、全关迁移和用户保留。见 [整改复核报告](AiFoundationMainlineFixReview20261022.md) §2。
+
+**整改（2026-10-22，代码/脚本/文档侧；未重出真实包）**：
+- **Schema v2**：`scripts/verify_release_manifest.py` 升到 `SCHEMA_VERSION=2`，必填
+  `database_image` + `database_image_id`，固定制品集合改为
+  `postgres-pgvector-16-alpine.tar`（旧 `postgres-16-alpine.tar`、缺失/未知制品仍拒绝）；stdout
+  身份 JSON 增加 `database_image`/`database_image_id`。
+- **两平台出包**：`export-images.sh` / `.ps1` 从 `POSTGRES_IMAGE` 取数据库镜像（缺省
+  `epcs-postgres-pgvector:16-alpine-0.8.6`），先 `docker image inspect` 校验存在（缺失时提示
+  `bash docker/pgvector-pg16-alpine/build.sh`），save 到 `postgres-pgvector-16-alpine.tar`，并在
+  manifest 写 `database_image`/`database_image_id`。
+- **包级演练/发布入口**：`verify_release_package.sh` / `.ps1` 读取并加载三个 tar，逐一核对镜像 ID
+  与 manifest；`release.sh`/`.ps1` 原本无数据库制品假设，流程语义不变，仅同步 Schema v2 注释。
+- **测试**：`backend/tests/test_release_runner.py` 更新制品集合与 v2 夹具，新增缺
+  `database_image`/非法 ID、缺数据库 tar、旧 tar 被拒、出包缺镜像与 `POSTGRES_IMAGE` 覆盖等用例；
+  实测 `pytest -q tests/test_release_runner.py` **62 passed / 8 skipped / 54 subtests passed**，
+  `ruff check app tests ../scripts` 通过。仍未在 Windows 实跑 `.ps1`，也未重出真实离线包或在无预装
+  镜像的目标机做 vector/迁移验收——该终验仍需在发布前完成。
+
 ### Q135: 生产 Compose 未接入 pgvector 底座，AI 全关仍会在迁移 032 阻断启动（P1，主线准入前置，2026-10-22）
 
 **现象**：生产 Compose 的 db 镜像仍为 `postgres:16-alpine`，后端启动无条件 upgrade head。独立同款 Alpine 测试库预置 030 后，三个 AI 开关全 false 升到候选 044，032 的 CREATE EXTENSION vector 报 `extension "vector" is not available`，事务回滚保留 030。并未对生产执行此操作。
@@ -263,6 +306,8 @@
 不得回退到 `postgres:16-alpine`；镜像构建 + 空库全关迁移验证放在发布期执行
 （self-hosted runner 下载 Alpine 包过慢，不适合每次 CI 跑）。
 **未部署**：生产运行库未迁移、容器未重建，正式升级仍走发布流程。
+
+**独立复核（2026-10-22，e180438）**：Q135 的 Compose 接线与独立 Alpine 迁移指定路径通过：030 + 1 夹具用户、空库，两路全关均为 044 / vector 0.8.6；本轮不是重新取得生产逻辑副本。离线出包链仍缺镜像，另记 Q140，不将本机已有镜像等同完整交付。
 
 ### Q136: AI 选择题正式写入缺少规范化，字母答案判错、dict 选项读取 500（P1，2026-10-22）
 
@@ -284,6 +329,8 @@ citation。新增 5 项端到端用例（单选字母、dict 选项、多选字�
 门禁：默认 `pytest -q` **769 passed / 135 skipped / 210 subtests**；AI 真库车道
 **881 passed / 23 skipped / 255 subtests**；`unittest` 900 项 OK；`ruff` / `compileall`
 通过；`alembic heads` 唯一 `044 (head)`。无新迁移。
+
+**独立复核（2026-10-22，e180438）**：上轮 list+字母和 dict 两反例已通过：正式存储为文本数组/北京，实际 GET 200，学生北京判 true。新边界发现 Q139：正文为乱序字母时重复规范化会让三审批路径无引用改错答案，因此 Q136 原样例通过不代表正式选择题整体签收。详见整改复核报告。
 
 ### Q137: host CI 使用固定数据库容器名与端口，并发任务可能互删数据库（P2，2026-10-22）
 
