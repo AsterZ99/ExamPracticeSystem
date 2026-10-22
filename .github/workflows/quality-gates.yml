@@ -142,7 +142,9 @@ jobs:
           fi
       - name: Browser regression tests
         working-directory: frontend
-        run: pnpm run test:e2e -- --project=chromium
+        # 用 pnpm exec 直接跑：`pnpm run test:e2e -- --project=...` 会把 `--`
+        # 也转发给 Playwright，过滤不生效、三个浏览器全跑（未装的两个必失败）。
+        run: pnpm exec playwright test --project=chromium
       - name: Dependency audit
         working-directory: frontend
         # .npmrc 指向 npmmirror（无 audit 端点）；审计必须走官方 registry。
