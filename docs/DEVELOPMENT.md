@@ -49,6 +49,16 @@
 - **门禁（实测）**：默认 `pytest -q` **782 passed / 135 skipped / 221 subtests**（含 Q140 新增 7 项）；
   AI 真库车道见 §3.81；`ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`。
 
+## 2026-10-23 内网升级实操线路图（014 → 044）
+
+- 新增 [docs/runbooks/IntranetUpgradeRunbook20261023.md](runbooks/IntranetUpgradeRunbook20261023.md)：面向已有内网实例的
+  完整升级线路图（包校验 → 旧镜像保全 → load → 手工备份与恢复演练 → db 容器换 pgvector 镜像并保留 pgdata 卷
+  → `release.sh` 全流程 → 验收 → 回滚预案），含八条数据库安全铁律、失败处置矩阵与可直接复制的命令序列。
+- 线路图明确记录两条硬约束：① `release_check` 起点预检默认只接受 `014`，而 `release.sh` 目前不转发
+  `--expect-revision`（非 014 实例不能直接套用，已登记 Q145）；② 真实线上 014 副本升级/恢复演练仍待执行。
+- 目标机只 `docker load` 包内 tar，**禁止 build/pull**；`release.sh` 会核对 backend/frontend/database
+  三个镜像身份，并在迁移失败时拒绝启动应用。
+
 ## 2026-10-23 Q143 发布渲染失败码不再被吞掉
 
 > 来源：[2de2705 整改独立复核](requirements/AiFoundationFixVerification2de2705_20261023.md) §3。

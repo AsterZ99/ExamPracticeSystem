@@ -255,6 +255,14 @@
 
 ## 新增待解决问题
 
+### Q145: `release.sh` 不转发 `--expect-revision`，非 014 起点实例无法使用发布车道（P3，2026-10-23）
+
+**现象**：`release_check --phase database` 的起点预检默认只接受 Alembic `014`（`DEFAULT_EXPECTED_START_REVISION = "014"`），虽然它自身支持 `--expect-revision`，但 `release.sh` / `release.ps1` 没有该参数、也不做透传。因此非 `014` 起点的实例（例如本机预发布实例当前的 `030`）会在预检处被拒，且无法通过合法参数放行。
+
+**诊断**：该车道是按文档化的「线上起点 014 → head」设计的（`release_check.py` docstring 与 R11 计划一致），对线上 014 实例是正确的强校验；本机 `030` 实例属于另一条口径，不能直接复用同一入口。这不是缺陷性放行，而是缺少显式的起点声明通道。
+
+**建议方案**：`release.sh` / `release.ps1` 增加 `--expect-revision <rev>` 透传给 `release_check`；**默认仍为 `014`**，显式传入时要求与库内实际版本精确一致（不一致照旧拒绝），并补「显式 030 起点通过 / 不一致被拒」用例。禁止为了绕开预检而放宽默认值。内网升级线路图见 [内网升级实操线路图](../runbooks/IntranetUpgradeRunbook20261023.md) §9.2。
+
 ### Q144: 离线交付整合为两镜像包（项目单镜像 + pgvector PostgreSQL 镜像）（P3/改进，下一版，2026-10-23）
 
 **背景**：当前离线包为 4 个制品（backend / frontend / postgres-pgvector / source），导入与核对步骤偏多。目标形态是**两个镜像包**：
