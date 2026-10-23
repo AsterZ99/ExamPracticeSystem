@@ -1,13 +1,21 @@
 # DEVELOPMENT.md  
 开发文档 – 局域网考试练习系统
 
-> **当前状态补充（2026-10-23，1948006 复核）**：Q141 指定回归已关闭；Q142 原四拒绝路径通过，但实际 Compose 配置解析仍有 P1 遗漏，主线/真实数据上线测试准入暂缓。见 [最新整改复核](requirements/AiFoundationFixVerification1948006_20261023.md)；R11-S3 与生产 AI 开关边界维持。
+> **当前状态补充（2026-10-23，2de2705 复核）**：Q142 配置/身份 P1 按本轮范围关闭；新增 Q143 / P2（Bash 渲染非零退出码被吞）。可继续独立预发布，真实包及发布验收未完成，未放行真实数据上线测试。见 [最新复核](requirements/AiFoundationFixVerification2de2705_20261023.md)；R11-S3 与生产 AI 开关边界维持。
 
 > **历史发布状态（2026-09-16；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
 
 ---
 
-## 2026-10-23 1948006 整改独立复核（最新）
+## 2026-10-23 2de2705 整改独立复核（最新）
+
+独立复核 `2de2705`，本地与远端 feature 一致。AI 真库全量 **909 passed / 23 skipped / 266 subtests**，发布链 **70 passed / 8 skipped / 54 subtests**；Ruff、compileall、type-check、bash 语法与唯一 head 044 通过。八类真实 Compose 配置分别执行 exporter/runner，共 16 个正向场景通过；实际渲染与 manifest 不同会在停机前拒绝。**Q142 配置解析与数据库身份绑定 P1 按本轮范围关闭。**
+
+新增 **Q143 / P2**：`release.sh` 的渲染管道末尾 `|| true` 会吞掉非零退出码；故障注入“真实配置 JSON + 强制退出 17”时，exporter 正确拒绝，runner 却继续停机/数据库/开放前端命令序列并返回 0。未观测到真实 Compose 自然产生该组合，未实际切流；不提升为新 P1。建议先独立检查渲染退出码，再解析 JSON，并补拒绝用例。
+
+可继续独立预发布、准备候选；**真实数据上线测试与生产切流仍未放行，也未批准主线合并**。先补 Q143，再冻结/重出 v2 真包并完成无预装目标环境的 vector/迁移/用户保留与恢复，以及当前候选浏览器、容量、Q132 监控、灰度和签字。PowerShell 与真包未实跑；CI #51 全绿来自所有者。本轮未触碰生产或 Q131 旧库，未提交、推送、合并、部署。 详见 [报告](requirements/AiFoundationFixVerification2de2705_20261023.md)、进度 §3.85。本轮仅文档更新。
+
+## 2026-10-23 1948006 整改独立复核（历史）
 
 独立复核 `1948006`，fetch 后本地/远端 feature 一致。AI 真库全量 **905 passed / 23 skipped / 266 subtests**，发布测试 **66 passed / 8 skipped / 54 subtests**，Ruff、compileall、type-check、bash 语法、唯一 head 044 通过。Q141 多选幂等和 9 个独立审批服务链场景通过（单选 3、多选 6），真实改答案无引用拒绝且零写入，按指定范围关闭。Q142 原四拒绝分支及普通 `.env` 出包路径通过。
 
@@ -40,6 +48,21 @@
   零写入）全 PASS。
 - **门禁（实测）**：默认 `pytest -q` **782 passed / 135 skipped / 221 subtests**（含 Q140 新增 7 项）；
   AI 真库车道见 §3.81；`ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`。
+
+## 2026-10-23 Q143 发布渲染失败码不再被吞掉
+
+> 来源：[2de2705 整改独立复核](requirements/AiFoundationFixVerification2de2705_20261023.md) §3。
+> 分支 `feature/ai-foundation`，无新迁移（head 保持 `044`）。
+
+- `release.sh` 原先把 `docker compose config` 与 Python 解析放在同一条管道后 `|| true`，
+  Compose 先输出完整 JSON 再以非零退出时会被当成成功。现改为：先独立捕获渲染输出并显式检查
+  退出码（失败 `exit 3`），成功后单独解析 `services.db.image`，解析失败/为空同样拒绝。
+- `export-images.sh` 原本已是「先捕获、再解析」结构，本次只补回归用例确认行为一致。
+- 用例新增 2 条（runner + exporter 各一条「完整 JSON + 渲染 rc 17」），断言未停机/备份、
+  未进入数据库阶段、未执行 `docker save`。
+- 门禁（实测）：发布链 **72 passed / 8 skipped / 54 subtests**；默认 `pytest -q` **799 passed /
+  135 skipped / 221 subtests**；AI 真库 **911 passed / 23 skipped / 266 subtests**；`ruff` /
+  `compileall` 通过；`alembic heads` 唯一 `044 (head)`。
 
 ## 2026-10-23 上线测试准入复核整改：Q141 多选答案幂等 + Q142 数据库镜像贯穿发布
 

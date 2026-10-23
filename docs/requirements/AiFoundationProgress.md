@@ -76,6 +76,9 @@
 >   Q142 出包读取 `.env`、发布入口核对数据库镜像引用/ID/运行容器。门禁 793 passed（默认）；
 >   无新迁移（head 保持 `044`）
 > - 2026-10-23 **1948006 独立复核（§3.84）**：905 passed / 23 skipped / 266 subtests；Q141 指定回归关闭，Q142 原四拒绝通过但 `.env` 合法语法/空进程覆盖仍与实际 Compose 不一致（P1），真实数据上线测试准入继续暂缓
+> - 2026-10-23 **2de2705 独立复核（§3.85）**：909 passed / 23 skipped / 266 subtests；Q142 八类真实 Compose 对照通过并归档；新增 Q143 / P2（渲染非零退出码被吞）。真实包/上线验收仍未完成
+> - 2026-10-23 **Q143 整改（§3.86）**：发布入口先检查 Compose 渲染退出码再解析，完整 JSON 的非零退出
+>   也会拒绝。门禁 799 passed（默认）/ 911 passed（AI 真库）；无新迁移
 > - 最后更新：2026-10-23
 
 ---
@@ -1636,12 +1639,68 @@ Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指
 - 门禁：默认 `pytest -q` **793 passed / 135 skipped / 221 subtests**；真库复核 9/9。
 
 
+### 3.85 2de2705 整改独立复核（2026-10-23）
+
+独立复核 `2de2705`，本地与远端 feature 一致。AI 真库全量 **909 passed / 23 skipped / 266 subtests**，发布链 **70 passed / 8 skipped / 54 subtests**；Ruff、compileall、type-check、bash 语法与唯一 head 044 通过。八类真实 Compose 配置分别执行 exporter/runner，共 16 个正向场景通过；实际渲染与 manifest 不同会在停机前拒绝。**Q142 配置解析与数据库身份绑定 P1 按本轮范围关闭。**
+
+新增 **Q143 / P2**：`release.sh` 的渲染管道末尾 `|| true` 会吞掉非零退出码；故障注入“真实配置 JSON + 强制退出 17”时，exporter 正确拒绝，runner 却继续停机/数据库/开放前端命令序列并返回 0。未观测到真实 Compose 自然产生该组合，未实际切流；不提升为新 P1。建议先独立检查渲染退出码，再解析 JSON，并补拒绝用例。
+
+可继续独立预发布、准备候选；**真实数据上线测试与生产切流仍未放行，也未批准主线合并**。先补 Q143，再冻结/重出 v2 真包并完成无预装目标环境的 vector/迁移/用户保留与恢复，以及当前候选浏览器、容量、Q132 监控、灰度和签字。PowerShell 与真包未实跑；CI #51 全绿来自所有者。本轮未触碰生产或 Q131 旧库，未提交、推送、合并、部署。 命令/结果、文件、AC 映射、边界见 [报告](AiFoundationFixVerification2de2705_20261023.md)。
+
+#### Q142 关闭归档（历史现象与施工记录）
+
+以下为原 FutureImprovements.md 记录，保留历史状态；本节最新结论为配置/身份指定范围通过，渲染失败状态另记 Q143。
+
+**现象**：仅在临时 .env 设置 POSTGRES_IMAGE=registry.local:5000/epcs-postgres-pgvector:custom，真实出包脚本（Docker/Git 隔离）rc 0、manifest 仍选缺省镜像；真实 Compose 渲染却使用 custom。runner 动态注入缺数据库镜像、错误 ID、.env 指向 stock 三路均未查询数据库身份，继续数据库阶段/开放前端命令，rc 0。
+
+**诊断**：两平台 exporter 只读取进程环境、不解析 .env，配置源与 Compose 不一致。v2 校验器和包级演练虽返回/核验数据库身份，两平台 release 仍只对应用双镜像约束，数据库字段未用于停机前拒绝。runner 证据为假 Docker 命令序列，不声称实际数据库/服务在错误镜像上成功。
+
+**建议方案**：从最终 Compose 解析 db.image，或统一配置并在不一致时拒绝；停机/备份前将 manifest 数据库引用/ID 与实际配置、已加载及运行容器的真实 image ID 对账，显式满足镜像升级前置后再迁移。补两平台 .env/进程变量和错误身份拒绝回归；真实包仍须验证 vector 与数据保留。见 [本轮报告](AiFoundationPreReleaseReview20261023.md) §2。
+
+**整改（2026-10-23）**：
+- **配置源统一（A）**：`export-images.sh` / `.ps1` 不再自行解析 `.env`，直接读取
+  **最终 Compose 渲染**的 `services.db.image`（`docker compose config --format json`）。Compose
+  负责空白/`export` 前缀/引号/插值/空进程覆盖/override 文件；渲染失败即拒绝出包。真实 Compose
+  对照：`POSTGRES_IMAGE=custom`、`POSTGRES_IMAGE = custom`、前导空白、`export POSTGRES_IMAGE=custom`
+  均为 custom；`.env` custom 且进程变量为空时回落缺省。
+- **发布入口核验（B）**：`release.sh` / `.ps1` 读取 manifest 的 `database_image` /
+  `database_image_id`，在停机/备份之前依次核对：目标机最终 Compose 渲染的 `services.db.image`、
+  镜像已加载、已加载 image ID、已运行 db 容器的真实 image ID；任一不符即拒绝，并给出
+  `docker compose up -d --force-recreate db`（保留 pgdata 卷）的显式升级指令。
+- 测试：新增 6 条动态用例——缺数据库镜像、ID 不符、Compose 漂移、运行容器仍是旧镜像（均断言在
+  `stop backend frontend` 之前失败），以及 `.env` 带等号空白时按 Compose 渲染取值、空进程覆盖时
+  跟随渲染回落缺省；静态 pin 改为断言两平台必须调用 `docker compose config`。
+  `pytest -q tests/test_release_runner.py` **70 passed / 8 skipped / 54 subtests**。
+- 未覆盖：PowerShell 未在 Windows 实跑（本机无 pwsh），只做静态 pin 与人工审阅；真实离线包
+  与目标机 vector/迁移/数据保留终验仍需在发布前完成。
+
+**独立复核（2026-10-23，1948006）**：Q142 原四条拒绝均在停机前失败、普通 `POSTGRES_IMAGE=...` 出包与实际 Compose 一致；但手写解析仍未覆盖 Compose 合法语法与空进程覆盖，**P1 不整体关闭**。
+
+**剩余现象**：`.env` 为 `POSTGRES_IMAGE = registry.local/pgvector:custom`、前导空白或 `export POSTGRES_IMAGE=...` 时，真实仓库 Compose 使用 custom，POSIX exporter 却导出缺省（rc 0），runner 对缺省 manifest/运行容器核验后继续停机/数据库阶段/开放前端命令（rc 0）。空进程 `POSTGRES_IMAGE=""` + 普通 custom `.env` 时，出包 custom、Compose 反而用缺省。
+
+**剩余诊断**：`sed s/^POSTGRES_IMAGE=//` 过滤与 shell `:-` 的取值语义不能代替 Compose dotenv/插值；身份检查检查到了错误配置源。runner 为假 Docker 动态序列，非实际切流；PowerShell 仅静态审阅，不能外推全部 POSIX 结果。
+
+**后续建议**：出包和发布共用最终实际 `docker compose config --format json` 的 db.image，渲染失败即拒绝；再对账 manifest/加载 ID/运行 ID。补空白、export、引号/注释、插值、空进程与 override 对照。完整结果见 [本轮复核](AiFoundationFixVerification1948006_20261023.md) §3，进度 §3.84。
+
+
+### 3.86 2de2705 复核整改：Q143 渲染失败码（2026-10-23）
+
+**来源**：[2de2705 整改独立复核](AiFoundationFixVerification2de2705_20261023.md) §3。
+
+- `release.sh` 先独立捕获 `docker compose config` 输出并检查退出码（失败即拒绝），成功后再单独解析
+  `services.db.image`；不再用 `|| true` 把「有可解析输出的非零退出」当成成功。
+- 新增 2 条「完整 JSON + 渲染 rc 17」用例（runner/exporter），断言未停机/备份、未进入数据库阶段、
+  未执行 `docker save`。
+- **门禁（实测）**：发布链 **72 passed / 8 skipped / 54 subtests**；默认 `pytest -q` **799 passed /
+  135 skipped / 221 subtests**；AI 真库 **911 passed / 23 skipped / 266 subtests**；`ruff` /
+  `compileall` 通过；`alembic heads` 唯一 `044 (head)`。无新迁移。
+
 ## 4. AC 映射
 
 | AC | 要求 | 当前状态 |
 |---|---|---|
 | AC-AI-01 | 隔离 PostgreSQL 16 可启用 pgvector 并完成 upgrade；现有题目和成绩数据不变化 | **前半句 ✅**（§3.5：空库 upgrade 到 `030`；§3.11 起为 `031`，§3.12 起为 `032`，且扩展自 `032` 起**由迁移建出**）。**后半句未验**：「现有数据不变化」需要真实数据副本 ⇒ 待 S3-1 的线上 014 副本 |
-| AC-AI-02 | 应用关闭 AI 功能开关后可在保留新增表和 extension 的情况下运行 | **最新复核（§3.84）：兼容迁移历史证据保留；Q142 原四身份拒绝通过，最终 Compose 配置解析仍有遗漏，真实业务副本/恢复待最终包验证。** **✅**（§3.12）：三个开关全 `false` 起应用、由其 lifespan 跑到 head，主流程全部可用，五张新表与 `vector` 扩展保留；并且关掉 `AI_SOURCE_ENABLED` 时资料库整块接口 503 + `FEATURE_DISABLED` —— §14.2 的「应用回滚靠关开关完成」由此**真的成立** |
+| AC-AI-02 | 应用关闭 AI 功能开关后可在保留新增表和 extension 的情况下运行 | **最新复核（§3.85）：Q142 配置/身份指定范围通过；Q143 渲染失败状态待修；兼容迁移历史证据保留，真实业务副本/恢复待最终包验证。** **✅**（§3.12）：三个开关全 `false` 起应用、由其 lifespan 跑到 head，主流程全部可用，五张新表与 `vector` 扩展保留；并且关掉 `AI_SOURCE_ENABLED` 时资料库整块接口 503 + `FEATURE_DISABLED` —— §14.2 的「应用回滚靠关开关完成」由此**真的成立** |
 | AC-AI-03 | 测试环境无法连接生产数据库或生产原文目录 | **✅（Q72 整改后恢复无保留判定）**：生产库未发布到宿主、测试库在独立 compose 网络与独立卷内、守卫在连接前就拒绝非回环/非测试库名目标；生产原文目录由 `check_storage_root` 拒绝（含父目录与 `/data/` 容器路径）。**Q72 补口**：新演练入口 `ai_fullchain_drill.py` 现在在创建 engine/启动 worker 之前强制 `check_database_target` + `check_storage_root`（负向用例取证，§3.26）。**残余**：本仓库无 CI 强制所有测试入口调用守卫 |
 | AC-AI-04 | 管理员上传合法 PDF/DOCX 后获得 document/version 和 job ID | **✅**：`test_source_documents_api.py::UploadEndpointTests` + 真库冒烟 §3.11 |
 | AC-AI-05 | 上传期结构错误（超限、伪造 MIME、损坏文件、ZIP 炸弹）返回结构化 413/422 且不落任何行；**无文本资料由 worker 在处理期判定**（Q64 修订后的口径，见 `AiMcpIntegration.md` §16.2） | **✅（按修订口径）**：上传期四类负路径逐条断言状态码 + `{code,message,context}` 且不落任何行（`_assert_nothing_persisted`）；无文本资料由 `test_source_documents_api.py::ProcessEndpointTests::test_material_without_text_is_decided_by_the_worker` 与 `test_ai_worker.py::test_failed_extract_does_not_queue_index` 验证 —— 上传/入队成功，worker 落成版本与任务同带的 `SOURCE_TEXT_NOT_FOUND` 结构化失败。旧台账把五类并成"同步 413/422"是实现 Q53 之前的表述 |

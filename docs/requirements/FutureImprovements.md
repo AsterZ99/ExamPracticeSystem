@@ -230,6 +230,10 @@
 
 ## 已解决问题归档
 
+### 已解决归档：Q142（2026-10-23，2de2705 独立复核）
+
+最终 Compose 配置矩阵与数据库身份绑定按本轮范围通过，原登记移至 [进度 §3.85](AiFoundationProgress.md) 归档；Q143 渲染失败状态处理另记 P2，不外推为真实包已终验。见 [复核报告](AiFoundationFixVerification2de2705_20261023.md)。
+
 ### 已解决归档：Q141（2026-10-23，1948006 独立复核）
 
 多选乱序字母正文幂等、三审批路径及无引用真实改答案拒绝经独立真库复核通过；原现象与施工记录移至 [进度 §3.84](AiFoundationProgress.md) 归档。范围与证据见 [整改复核](AiFoundationFixVerification1948006_20261023.md)；Q142 仍未整体关闭。
@@ -251,38 +255,24 @@
 
 ## 新增待解决问题
 
-### Q142: 数据库镜像未绑定最终 Compose/发布，.env 覆盖可导致交付或运行另一镜像（P1，2026-10-23）
+### Q143: Bash 发布入口吞掉有可解析配置输出的渲染失败码（P2，2026-10-23）
 
-**现象**：仅在临时 .env 设置 POSTGRES_IMAGE=registry.local:5000/epcs-postgres-pgvector:custom，真实出包脚本（Docker/Git 隔离）rc 0、manifest 仍选缺省镜像；真实 Compose 渲染却使用 custom。runner 动态注入缺数据库镜像、错误 ID、.env 指向 stock 三路均未查询数据库身份，继续数据库阶段/开放前端命令，rc 0。
+**现象**：隔离注入 `docker compose config` 先输出真实完整 JSON、再退出 17。exporter rc 1 且未保存；真实 `release.sh --phase all` 在假 Docker 夹具下却 rc 0，继续停机、数据库阶段与开放前端命令。未观测真实 Compose 自然产生该组合，未实际上线故障。
 
-**诊断**：两平台 exporter 只读取进程环境、不解析 .env，配置源与 Compose 不一致。v2 校验器和包级演练虽返回/核验数据库身份，两平台 release 仍只对应用双镜像约束，数据库字段未用于停机前拒绝。runner 证据为假 Docker 命令序列，不声称实际数据库/服务在错误镜像上成功。
+**诊断**：`release.sh:200` 的 Compose/Python 管道末尾 `|| true` 吞掉失败状态，随后只看解析出的镜像是否非空；已有 stdout 仍能给出非空 image，导致拒绝门控失效。Q142 的正常配置解析已通过，该问题单列 P2。
 
-**建议方案**：从最终 Compose 解析 db.image，或统一配置并在不一致时拒绝；停机/备份前将 manifest 数据库引用/ID 与实际配置、已加载及运行容器的真实 image ID 对账，显式满足镜像升级前置后再迁移。补两平台 .env/进程变量和错误身份拒绝回归；真实包仍须验证 vector 与数据保留。见 [本轮报告](AiFoundationPreReleaseReview20261023.md) §2。
+见 [本轮报告](AiFoundationFixVerification2de2705_20261023.md) §3。
 
 **整改（2026-10-23）**：
-- **配置源统一（A）**：`export-images.sh` / `.ps1` 不再自行解析 `.env`，直接读取
-  **最终 Compose 渲染**的 `services.db.image`（`docker compose config --format json`）。Compose
-  负责空白/`export` 前缀/引号/插值/空进程覆盖/override 文件；渲染失败即拒绝出包。真实 Compose
-  对照：`POSTGRES_IMAGE=custom`、`POSTGRES_IMAGE = custom`、前导空白、`export POSTGRES_IMAGE=custom`
-  均为 custom；`.env` custom 且进程变量为空时回落缺省。
-- **发布入口核验（B）**：`release.sh` / `.ps1` 读取 manifest 的 `database_image` /
-  `database_image_id`，在停机/备份之前依次核对：目标机最终 Compose 渲染的 `services.db.image`、
-  镜像已加载、已加载 image ID、已运行 db 容器的真实 image ID；任一不符即拒绝，并给出
-  `docker compose up -d --force-recreate db`（保留 pgdata 卷）的显式升级指令。
-- 测试：新增 6 条动态用例——缺数据库镜像、ID 不符、Compose 漂移、运行容器仍是旧镜像（均断言在
-  `stop backend frontend` 之前失败），以及 `.env` 带等号空白时按 Compose 渲染取值、空进程覆盖时
-  跟随渲染回落缺省；静态 pin 改为断言两平台必须调用 `docker compose config`。
-  `pytest -q tests/test_release_runner.py` **70 passed / 8 skipped / 54 subtests**。
-- 未覆盖：PowerShell 未在 Windows 实跑（本机无 pwsh），只做静态 pin 与人工审阅；真实离线包
-  与目标机 vector/迁移/数据保留终验仍需在发布前完成。
+- `release.sh` 不再把 `docker compose config` 与 Python 解析放进同一条管道后 `|| true`：
+  先独立捕获原始 JSON 并**显式检查渲染命令退出码**，失败立即 `exit 3`；成功后单独解析
+  `services.db.image`，解析失败/为空同样拒绝。`export-images.sh` 原本已是该结构，保持不变。
+- 用例新增 2 条：runner 与 exporter 各一条「完整 JSON + 渲染 rc 17」，断言在停机/备份之前失败、
+  不进入数据库阶段、不执行 `docker save`。
+- 门禁：`pytest -q tests/test_release_runner.py` **72 passed / 8 skipped / 54 subtests**；
+  默认 **799 passed / 135 skipped / 221 subtests**；AI 真库 **911 passed / 23 skipped / 266 subtests**。
 
-**独立复核（2026-10-23，1948006）**：Q142 原四条拒绝均在停机前失败、普通 `POSTGRES_IMAGE=...` 出包与实际 Compose 一致；但手写解析仍未覆盖 Compose 合法语法与空进程覆盖，**P1 不整体关闭**。
 
-**剩余现象**：`.env` 为 `POSTGRES_IMAGE = registry.local/pgvector:custom`、前导空白或 `export POSTGRES_IMAGE=...` 时，真实仓库 Compose 使用 custom，POSIX exporter 却导出缺省（rc 0），runner 对缺省 manifest/运行容器核验后继续停机/数据库阶段/开放前端命令（rc 0）。空进程 `POSTGRES_IMAGE=""` + 普通 custom `.env` 时，出包 custom、Compose 反而用缺省。
-
-**剩余诊断**：`sed s/^POSTGRES_IMAGE=//` 过滤与 shell `:-` 的取值语义不能代替 Compose dotenv/插值；身份检查检查到了错误配置源。runner 为假 Docker 动态序列，非实际切流；PowerShell 仅静态审阅，不能外推全部 POSIX 结果。
-
-**后续建议**：出包和发布共用最终实际 `docker compose config --format json` 的 db.image，渲染失败即拒绝；再对账 manifest/加载 ID/运行 ID。补空白、export、引号/注释、插值、空进程与 override 对照。完整结果见 [本轮复核](AiFoundationFixVerification1948006_20261023.md) §3，进度 §3.84。
 
 ### Q139: 正式答案规范化不幂等，三条审批路径可无引用改错答案（P1，2026-10-22）
 

@@ -197,9 +197,13 @@ if [[ -z "$DATABASE_IMAGE_REF" || -z "$DATABASE_IMAGE_ID" ]]; then
 fi
 # Q142：直接读目标机**最终 Compose 渲染**的 services.db.image，不再手写解析
 # `.env`（空白、export 前缀、引号、空进程变量覆盖等语义都以 Compose 为准）。
-TARGET_DATABASE_IMAGE="$(docker compose config --format json 2>/dev/null \
-  | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["services"]["db"]["image"])' \
-  2>/dev/null || true)"
+# Q143：先独立捕获渲染输出并**显式检查退出码**，再解析；不能把命令与解析放进
+# 同一条管道后用 `|| true` 吞掉失败码（Compose 可能先输出完整 JSON 再以非零退出）。
+COMPOSE_RENDER="$(docker compose config --format json 2>/dev/null)" || {
+  echo "FAIL-STOP: docker compose config failed; refusing to release without a verifiable database image (Q142/Q143)" >&2
+  exit 3
+}
+TARGET_DATABASE_IMAGE="$(printf '%s' "$COMPOSE_RENDER" | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["services"]["db"]["image"])' 2>/dev/null)" || TARGET_DATABASE_IMAGE=""
 if [[ -z "$TARGET_DATABASE_IMAGE" ]]; then
   echo "FAIL-STOP: cannot render services.db.image from the target Compose config; refusing to release without a verifiable database image (Q142)" >&2
   exit 3

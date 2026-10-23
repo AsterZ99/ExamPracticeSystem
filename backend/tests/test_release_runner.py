@@ -693,7 +693,7 @@ case "$*" in
     exit 0 ;;
   *"compose config --format json"*)
     printf '{"services":{"db":{"image":"%s"}}}\\n' "${FAKE_COMPOSE_DB_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}"
-    exit 0 ;;
+    exit "${FAKE_COMPOSE_EXIT:-0}" ;;
   *"compose ps -q db"*) printf '%s\\n' "${FAKE_DB_CONTAINER_ID:-}"; exit 0 ;;
   *"{{.Image}}"*) printf '%s\\n' "${FAKE_DB_RUNNING_ID:-}"; exit 0 ;;
   *"image inspect"*)
@@ -820,6 +820,7 @@ class BashRunnerDynamicTests(unittest.TestCase):
         compose_db_image: str = DATABASE_IMAGE_REF,
         env_extra: dict[str, str] | None = None,
         process_env: dict[str, str] | None = None,
+        compose_exit: str = "0",
     ) -> tuple[int, list[str]]:
         self._project(tmp)
         if env_extra:
@@ -843,6 +844,7 @@ class BashRunnerDynamicTests(unittest.TestCase):
             "FAKE_DATABASE_MISSING": "1" if database_missing else "0",
             "FAKE_DATABASE_MISSING_IMAGE": DATABASE_IMAGE_REF,
             "FAKE_COMPOSE_DB_IMAGE": compose_db_image,
+            "FAKE_COMPOSE_EXIT": compose_exit,
             "FAKE_DATABASE_EXIT": fake_database_exit,
             "FAKE_SERVICE_EXIT": fake_service_exit,
             **(process_env or {}),
@@ -916,6 +918,19 @@ class BashRunnerDynamicTests(unittest.TestCase):
         self.assertNotEqual(code, 0, calls)
         self.assertFalse(
             [call for call in calls if "stop backend frontend" in call], calls
+        )
+
+    def test_runner_rejects_a_failed_render_with_parseable_output(self) -> None:
+        """Q143：Compose 先输出完整 JSON 再以非零退出，runner 也必须拒绝。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(Path(raw), compose_exit="17")
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
+        self.assertFalse(
+            [call for call in calls if "--phase database" in call], calls
         )
 
     def test_runner_uses_the_compose_render_for_a_spaced_env_line(self) -> None:
@@ -1099,7 +1114,8 @@ FAKE_EXPORT_DOCKER_SH = """#!/bin/sh
 printf 'docker %s\\n' "$*" >> "$DOCKER_CALL_LOG"
 case "$*" in
   "compose config --format json"*)
-    printf '{"services":{"db":{"image":"%s"}}}\n' "${FAKE_COMPOSE_DB_IMAGE:-${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}}" ;;
+    printf '{"services":{"db":{"image":"%s"}}}\n' "${FAKE_COMPOSE_DB_IMAGE:-${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}}"
+    exit "${FAKE_COMPOSE_EXIT:-0}" ;;
   "image inspect "*)
     case "$*" in
       *exampracticesystem-backend*) printf 'sha256:%s\\n' "$FAKE_BACKEND_ID" ;;
@@ -1176,6 +1192,7 @@ class BashExportLaneDynamicTests(unittest.TestCase):
         postgres_image: str | None = None,
         compose_db_image: str | None = None,
         env_lines: list[str] | None = None,
+        compose_exit: str = "0",
     ) -> tuple[int, str, list[str]]:
         if env_lines:
             (tmp / ".env").write_text(
@@ -1200,6 +1217,7 @@ class BashExportLaneDynamicTests(unittest.TestCase):
                 if compose_db_image is not None
                 else (postgres_image or "epcs-postgres-pgvector:16-alpine-0.8.6")
             ),
+            "FAKE_COMPOSE_EXIT": compose_exit,
             "FAKE_BACKEND_BAKED": backend_baked,
             "FAKE_FRONTEND_BAKED": frontend_baked,
             # Keep the lane deterministic: an inherited override must not turn a
@@ -1312,6 +1330,16 @@ class BashExportLaneDynamicTests(unittest.TestCase):
         self.assertIn("POSTGRES_IMAGE", output)
         self.assertFalse([call for call in calls if call.startswith("docker save")],
                          f"nothing may be saved when the database image is missing: {calls}")
+
+    def test_export_rejects_a_failed_render_with_parseable_output(self) -> None:
+        """Q143：完整 JSON + 非零退出，出包也必须拒绝且不保存。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, output, calls = self._run_export(
+                Path(raw), "--no-build", compose_exit="17",
+            )
+        self.assertNotEqual(code, 0, output)
+        self.assertFalse([call for call in calls if call.startswith("docker save")], calls)
 
     def test_export_reads_the_final_compose_render_not_a_hand_parsed_env(self) -> None:
         """Q142：`.env` 写成 `POSTGRES_IMAGE = custom`（Compose 合法）时，
