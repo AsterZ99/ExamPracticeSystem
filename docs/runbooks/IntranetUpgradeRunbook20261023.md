@@ -15,9 +15,9 @@
 
 ```text
 T-1 天  ① 确认起点 014 + 记录数据基线 + 资源/窗口检查
-        ② 在演练机（或本机隔离库）跑一次真实副本 014→044 与恢复   ← 强烈建议，见 §3.5
+        ② 在演练机（或本机隔离库）跑一次真实副本 014→044 与恢复   ← 强烈建议，见 §3.1/§4.1
 
-T 日    A 包校验 + 保存旧镜像（回滚用）+ load 新镜像 + 解包源码
+T 日    A 包内校验器校验 + 保存旧镜像（回滚用）+ 解包源码 + load 新镜像 + 身份核对
         B 手工备份 + 备份恢复演练（独立容器，不碰生产卷）
         C 换 db 容器到 pgvector 镜像（--force-recreate，保留 pgdata 卷）
         D release.sh 全流程：
@@ -105,14 +105,18 @@ TS=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP_DIR"
 ```
 
-### 3.1 校验包（先于任何停机/写入）
+### 3.1 用**包内自带**校验器校验（先于任何停机/写入）
+
+> 目标机仓库里的 `scripts/verify_release_manifest.py` 可能是旧版（Schema v1），会误拒 Schema v2 包。
+> 正确做法：先把包内源码里的校验器解到临时目录，用它来校验包，**不改动目标机仓库**。
 
 ```bash
-python3 scripts/verify_release_manifest.py "$PACKAGE/manifest.json"
+mkdir -p /tmp/pkgcheck
+tar -xf "$PACKAGE/exam-system-source.tar" -C /tmp/pkgcheck scripts/verify_release_manifest.py
+python3 /tmp/pkgcheck/scripts/verify_release_manifest.py "$PACKAGE/manifest.json"
 ```
 
-期望：输出一段 JSON，包含
-`"artifacts_verified": 4`、`"production_candidate"`（校验器通过即视为真）、
+期望：输出一段 JSON，包含 `"artifacts_verified": 4`、
 `build_commit` 为 40 位十六进制、`database_image` / `database_image_id` 非空。
 校验器会逐字节核对四个 tar 的 SHA-256，并拒绝缺失/多余制品、路径穿越、Schema v1 旧包。
 
@@ -127,6 +131,9 @@ docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker compose ps -q db
 （旧 app 镜像的 tar 是回滚到旧版本应用时最省事的凭据；数据库镜像不必存，包里有。）
 
 ### 3.3 解包源码 + load 三个镜像
+
+> 解包源码会更新目标机的 `scripts/`（含新 `release.sh`、`verify_release_manifest.py`、`verify_release_package.sh`）
+> 与 `docker-compose.yml`（db 默认镜像已指向 pgvector）。必须在调用 `release.sh` 之前完成。
 
 ```bash
 tar -xf "$PACKAGE/exam-system-source.tar" -C .          # 更新 scripts/ 等；.env 不在包内，不会被覆盖
@@ -150,20 +157,6 @@ PY
 
 三项都必须是 `OK`；任何 `MISMATCH` 立即停（不要继续，`release.sh` 也会拒绝）。
 
-### 3.5 备份恢复演练（可选但建议）
-
-用**独立容器、独立端口、不挂生产卷**恢复 §5.1 的备份，核对行数与 §2.2 基线一致：
-
-```bash
-docker run -d --name restore-drill -e POSTGRES_DB=exam_system -e POSTGRES_USER=postgres \
-  -e POSTGRES_PASSWORD=drill-only-password -p 127.0.0.1:15432:5432 \
-  epcs-postgres-pgvector:16-alpine-0.8.6
-# 等待 ready 后：
-docker exec -i restore-drill psql -U postgres -d exam_system < "$BACKUP_DIR/before-upgrade-manual-$TS.sql"
-docker exec restore-drill psql -U postgres -d exam_system -tAc "select count(*) from users"
-docker rm -f restore-drill      # 演练容器用完即删；与生产卷无任何关系
-```
-
 ---
 
 ## 4. 阶段 B：停机与手工备份
@@ -177,6 +170,20 @@ sha256sum "$BACKUP_DIR/before-upgrade-manual-$TS.sql" | tee "$BACKUP_DIR/before-
 ```
 
 > `release.sh` 之后还会**再做一次**自己的备份（`release-reports/before-upgrade-<时间戳>.sql`）。两层备份是刻意的：手工备份用于人工回滚，自动备份是发布流程的凭据。
+
+### 4.1 备份恢复演练（可选但强烈建议）
+
+用**独立容器、独立端口、不挂生产卷**把刚做的手工备份恢复一次，核对行数与 §2.2 基线一致：
+
+```bash
+docker run -d --name restore-drill -e POSTGRES_DB=exam_system -e POSTGRES_USER=postgres \
+  -e POSTGRES_PASSWORD=drill-only-password -p 127.0.0.1:15432:5432 \
+  epcs-postgres-pgvector:16-alpine-0.8.6
+# 等待 ready（docker exec restore-drill pg_isready -U postgres -d exam_system）
+docker exec -i restore-drill psql -U postgres -d exam_system < "$BACKUP_DIR/before-upgrade-manual-$TS.sql"
+docker exec restore-drill psql -U postgres -d exam_system -tAc "select count(*) from users"
+docker rm -f restore-drill      # 演练容器用完即删；与生产卷无任何关系
+```
 
 ---
 
@@ -337,8 +344,10 @@ BACKUP_DIR=/opt/exam-practice-backups
 TS=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP_DIR"
 
-# A 包校验 + 旧镜像保全 + 导入
-python3 scripts/verify_release_manifest.py "$PACKAGE/manifest.json"
+# A 包校验（用包内自带校验器）+ 旧镜像保全 + 解包源码 + 导入
+mkdir -p /tmp/pkgcheck
+tar -xf "$PACKAGE/exam-system-source.tar" -C /tmp/pkgcheck scripts/verify_release_manifest.py
+python3 /tmp/pkgcheck/scripts/verify_release_manifest.py "$PACKAGE/manifest.json"
 docker save exampracticesystem-backend:latest exampracticesystem-frontend:latest -o "$BACKUP_DIR/rollback-app-images-$TS.tar"
 tar -xf "$PACKAGE/exam-system-source.tar" -C .
 docker load -i "$PACKAGE/postgres-pgvector-16-alpine.tar"
