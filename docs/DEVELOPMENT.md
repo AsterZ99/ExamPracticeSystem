@@ -58,6 +58,10 @@
   `--expect-revision`（非 014 实例不能直接套用，已登记 Q145）；② 真实线上 014 副本升级/恢复演练仍待执行。
 - 目标机只 `docker load` 包内 tar，**禁止 build/pull**；`release.sh` 会核对 backend/frontend/database
   三个镜像身份，并在迁移失败时拒绝启动应用。
+- 新增 [scripts/onsite_014_copy_drill.sh](../scripts/onsite_014_copy_drill.sh) 对应的**线上原地副本演练**（线路图 §3.5）：
+  只读 `pg_dump` 到本机临时目录 → 灌进独立临时容器 → 跑 `release_check --phase database`（起点→head 全套
+  预检/回填/对账）→ 行数与版本核对 → 同一副本恢复到起点（回滚可行性）→ 清理临时容器/网络/副本。
+  **生产数据不出机**，报告只含版本/计数/镜像 ID，可外发评审；已在本机 `030` 实例实跑通过。
 
 ## 2026-10-23 Q143 发布渲染失败码不再被吞掉
 
