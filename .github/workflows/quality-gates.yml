@@ -52,7 +52,7 @@ jobs:
           exit 1
       - uses: astral-sh/setup-uv@v5
         with:
-          version: latest
+          version: "0.12.16"   # 固定版本：避免 setup-uv 走 GitHub API 解析 latest 被限流
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - name: Install backend dependencies
@@ -190,7 +190,7 @@ jobs:
           exit 1
       - uses: astral-sh/setup-uv@v5
         with:
-          version: latest
+          version: "0.12.16"   # 固定版本：避免 setup-uv 走 GitHub API 解析 latest 被限流
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - name: Install backend dependencies
@@ -245,7 +245,7 @@ jobs:
           exit 1
       - uses: astral-sh/setup-uv@v5
         with:
-          version: latest
+          version: "0.12.16"   # 固定版本：避免 setup-uv 走 GitHub API 解析 latest 被限流
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - name: Install backend dependencies
