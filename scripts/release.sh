@@ -195,9 +195,15 @@ if [[ -z "$DATABASE_IMAGE_REF" || -z "$DATABASE_IMAGE_ID" ]]; then
   echo "FAIL-STOP: manifest has no database_image/database_image_id (schema v2, Q142)" >&2
   exit 3
 fi
-# 目标机 Compose 的配置源优先级与出包一致：进程环境 > .env > 缺省。
-ENV_DATABASE_IMAGE_TARGET="$(sed -n 's/^POSTGRES_IMAGE=//p' .env | tail -n1 | tr -d '\r' | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
-TARGET_DATABASE_IMAGE="${POSTGRES_IMAGE:-${ENV_DATABASE_IMAGE_TARGET:-epcs-postgres-pgvector:16-alpine-0.8.6}}"
+# Q142：直接读目标机**最终 Compose 渲染**的 services.db.image，不再手写解析
+# `.env`（空白、export 前缀、引号、空进程变量覆盖等语义都以 Compose 为准）。
+TARGET_DATABASE_IMAGE="$(docker compose config --format json 2>/dev/null \
+  | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["services"]["db"]["image"])' \
+  2>/dev/null || true)"
+if [[ -z "$TARGET_DATABASE_IMAGE" ]]; then
+  echo "FAIL-STOP: cannot render services.db.image from the target Compose config; refusing to release without a verifiable database image (Q142)" >&2
+  exit 3
+fi
 if [[ "$TARGET_DATABASE_IMAGE" != "$DATABASE_IMAGE_REF" ]]; then
   echo "FAIL-STOP: target Compose would run database image '$TARGET_DATABASE_IMAGE' but the manifest names '$DATABASE_IMAGE_REF'; align POSTGRES_IMAGE/.env before releasing (Q142)" >&2
   exit 3

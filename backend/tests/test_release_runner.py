@@ -347,8 +347,10 @@ class OfflinePackageClosureTests(unittest.TestCase):
                 self.assertIn("postgres-pgvector-16-alpine.tar", source)
                 self.assertIn("database_image", source)
                 self.assertIn("database_image_id", source)
-                # Q142：出包必须与 Compose 用同一配置源（进程环境 > .env > 缺省）。
-                self.assertIn(".env", source)
+                # Q142：数据库镜像必须取最终 Compose 渲染（services.db.image），
+                # 不是脚本自己解析 `.env`。
+                self.assertIn("compose config", source)
+                self.assertIn("services", source)
                 # Comments may explain the old name; the executable lane must
                 # never save or load it again.
                 self.assertNotIn("postgres-16-alpine.tar", _executable_source(name))
@@ -689,6 +691,9 @@ case "$*" in
   *"compose up"*)
     printf 'ENV:BACKEND_BIND_HOST=%s\\n' "${BACKEND_BIND_HOST-<unset>}" >> "$DOCKER_CALL_LOG"
     exit 0 ;;
+  *"compose config --format json"*)
+    printf '{"services":{"db":{"image":"%s"}}}\\n' "${FAKE_COMPOSE_DB_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}"
+    exit 0 ;;
   *"compose ps -q db"*) printf '%s\\n' "${FAKE_DB_CONTAINER_ID:-}"; exit 0 ;;
   *"{{.Image}}"*) printf '%s\\n' "${FAKE_DB_RUNNING_ID:-}"; exit 0 ;;
   *"image inspect"*)
@@ -812,7 +817,9 @@ class BashRunnerDynamicTests(unittest.TestCase):
         db_container_id: str = "",
         db_running_id: str = "",
         database_missing: bool = False,
+        compose_db_image: str = DATABASE_IMAGE_REF,
         env_extra: dict[str, str] | None = None,
+        process_env: dict[str, str] | None = None,
     ) -> tuple[int, list[str]]:
         self._project(tmp)
         if env_extra:
@@ -835,8 +842,10 @@ class BashRunnerDynamicTests(unittest.TestCase):
             "FAKE_DB_RUNNING_ID": db_running_id,
             "FAKE_DATABASE_MISSING": "1" if database_missing else "0",
             "FAKE_DATABASE_MISSING_IMAGE": DATABASE_IMAGE_REF,
+            "FAKE_COMPOSE_DB_IMAGE": compose_db_image,
             "FAKE_DATABASE_EXIT": fake_database_exit,
             "FAKE_SERVICE_EXIT": fake_service_exit,
+            **(process_env or {}),
         })
         bash = type(self).bash
         result = subprocess.run(
@@ -901,12 +910,42 @@ class BashRunnerDynamicTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             code, calls = self._run_runner(
                 Path(raw),
+                compose_db_image="registry.local:5000/other:1",
                 env_extra={"POSTGRES_IMAGE": "registry.local:5000/other:1"},
             )
         self.assertNotEqual(code, 0, calls)
         self.assertFalse(
             [call for call in calls if "stop backend frontend" in call], calls
         )
+
+    def test_runner_uses_the_compose_render_for_a_spaced_env_line(self) -> None:
+        """Q142：`.env` 的 `POSTGRES_IMAGE = custom`（Compose 合法）必须按渲染值
+        对账，而不是手写解析后当成缺省。"""
+
+        custom = "registry.local/pgvector:custom"
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw),
+                compose_db_image=custom,
+                env_extra={"POSTGRES_IMAGE": f" {custom}"},
+            )
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
+
+    def test_runner_uses_the_compose_render_with_an_empty_process_override(self) -> None:
+        """Q142：进程变量为空、`.env` 为 custom 时，Compose 渲染回缺省；
+        runner 必须跟随渲染值（manifest 缺省）并放行，而不是拿 `.env` 的 custom 拒绝。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw),
+                compose_db_image=DATABASE_IMAGE_REF,
+                env_extra={"POSTGRES_IMAGE": "registry.local/pgvector:ignored"},
+                process_env={"POSTGRES_IMAGE": ""},
+            )
+        self.assertEqual(code, 0, calls)
 
     def test_runner_refuses_running_old_database_container(self) -> None:
         """Q142：本地 tag 对但运行中的 db 容器仍是旧镜像时拒绝。"""
@@ -1059,6 +1098,8 @@ exit 0
 FAKE_EXPORT_DOCKER_SH = """#!/bin/sh
 printf 'docker %s\\n' "$*" >> "$DOCKER_CALL_LOG"
 case "$*" in
+  "compose config --format json"*)
+    printf '{"services":{"db":{"image":"%s"}}}\n' "${FAKE_COMPOSE_DB_IMAGE:-${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}}" ;;
   "image inspect "*)
     case "$*" in
       *exampracticesystem-backend*) printf 'sha256:%s\\n' "$FAKE_BACKEND_ID" ;;
@@ -1133,7 +1174,13 @@ class BashExportLaneDynamicTests(unittest.TestCase):
         frontend_baked: str = TEST_COMMIT,
         database_missing: bool = False,
         postgres_image: str | None = None,
+        compose_db_image: str | None = None,
+        env_lines: list[str] | None = None,
     ) -> tuple[int, str, list[str]]:
+        if env_lines:
+            (tmp / ".env").write_text(
+                "".join(f"{line}\n" for line in env_lines), encoding="utf-8"
+            )
         shim = self._sandbox(tmp)
         git_log = tmp / "git_calls.log"
         docker_log = tmp / "docker_calls.log"
@@ -1148,6 +1195,11 @@ class BashExportLaneDynamicTests(unittest.TestCase):
             "FAKE_FRONTEND_ID": FRONTEND_IMAGE_ID.split(":", 1)[1],
             "FAKE_DATABASE_ID": DATABASE_IMAGE_ID.split(":", 1)[1],
             "FAKE_DATABASE_MISSING": "1" if database_missing else "0",
+            "FAKE_COMPOSE_DB_IMAGE": (
+                compose_db_image
+                if compose_db_image is not None
+                else (postgres_image or "epcs-postgres-pgvector:16-alpine-0.8.6")
+            ),
             "FAKE_BACKEND_BAKED": backend_baked,
             "FAKE_FRONTEND_BAKED": frontend_baked,
             # Keep the lane deterministic: an inherited override must not turn a
@@ -1260,6 +1312,47 @@ class BashExportLaneDynamicTests(unittest.TestCase):
         self.assertIn("POSTGRES_IMAGE", output)
         self.assertFalse([call for call in calls if call.startswith("docker save")],
                          f"nothing may be saved when the database image is missing: {calls}")
+
+    def test_export_reads_the_final_compose_render_not_a_hand_parsed_env(self) -> None:
+        """Q142：`.env` 写成 `POSTGRES_IMAGE = custom`（Compose 合法）时，
+        出包必须跟随 Compose 渲染值，而不是自己按 `^POSTGRES_IMAGE=` 解析。"""
+
+        custom = "registry.local:5000/epcs-postgres-pgvector:custom"
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, calls = self._run_export(
+                tmp, "--no-build",
+                env_lines=["POSTGRES_DB=exam_system", f"POSTGRES_IMAGE = {custom}"],
+                compose_db_image=custom,
+            )
+            manifest = json.loads(
+                (tmp / "migration_package" / "manifest.json").read_text(encoding="utf-8")
+            )
+        self.assertEqual(code, 0, output)
+        self.assertEqual(manifest["database_image"], custom)
+        self.assertTrue(
+            [call for call in calls if "docker save" in call and custom in call], calls,
+        )
+
+    def test_export_follows_compose_when_env_and_render_disagree(self) -> None:
+        """Q142：`.env` 写了 custom 但最终 Compose 渲染仍是缺省（例如空进程变量
+        覆盖），出包必须交付 Compose 实际会跑的那个镜像。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, _ = self._run_export(
+                tmp, "--no-build",
+                env_lines=["POSTGRES_DB=exam_system",
+                           "POSTGRES_IMAGE=registry.local:5000/ignored:1"],
+                compose_db_image="epcs-postgres-pgvector:16-alpine-0.8.6",
+            )
+            manifest = json.loads(
+                (tmp / "migration_package" / "manifest.json").read_text(encoding="utf-8")
+            )
+        self.assertEqual(code, 0, output)
+        self.assertEqual(
+            manifest["database_image"], "epcs-postgres-pgvector:16-alpine-0.8.6"
+        )
 
     def test_export_honours_the_postgres_image_override(self) -> None:
         # Q140: the export follows POSTGRES_IMAGE (the image Compose runs), so

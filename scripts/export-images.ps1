@@ -85,15 +85,16 @@ $FrontendImageRef = "exampracticesystem-frontend:$ImageTag"
 # 不能固定导出没有 `vector` 扩展的 postgres:16-alpine。
 # Q142：Compose 会读 `.env`，出包必须用**同一优先级**（进程环境 > .env > 缺省），
 # 否则只设 `.env` 时会导出与 Compose 实际运行不同的镜像。
-$EnvDatabaseImage = ""
-$EnvFile = Join-Path $ProjectRoot ".env"
-if (Test-Path $EnvFile) {
-    $envLine = Select-String -Path $EnvFile -Pattern '^POSTGRES_IMAGE=' | Select-Object -Last 1
-    if ($envLine) {
-        $EnvDatabaseImage = ($envLine.Line -replace '^POSTGRES_IMAGE=', '').Trim().Trim('"').Trim("'")
-    }
+# Q142：以**最终 Compose 渲染**的 services.db.image 为准，不再手写解析 `.env`；
+# Compose 负责空白/export/引号/插值/空进程覆盖与 override 文件，脚本不再另立语义。
+$ComposeRender = docker compose config --format json 2>$null
+if ($LASTEXITCODE -ne 0 -or -not $ComposeRender) {
+    throw "FAIL-STOP: docker compose config failed; cannot determine the database image the target will run (Q142)"
 }
-$DatabaseImage = if ($env:POSTGRES_IMAGE) { $env:POSTGRES_IMAGE } elseif ($EnvDatabaseImage) { $EnvDatabaseImage } else { "epcs-postgres-pgvector:16-alpine-0.8.6" }
+$DatabaseImage = "$(($ComposeRender | ConvertFrom-Json).services.db.image)".Trim()
+if (-not $DatabaseImage) {
+    throw "FAIL-STOP: the Compose render has no services.db.image; set POSTGRES_IMAGE or fix docker-compose.yml (Q142)"
+}
 
 # 读取镜像内烧录的构建 commit（AUD10-02/AUD11-02：防陈旧镜像冒充新 HEAD）。
 function Get-BakedCommit([string]$Image, [string]$CommitFile) {

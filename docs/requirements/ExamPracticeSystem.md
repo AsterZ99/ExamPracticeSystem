@@ -453,6 +453,14 @@
 
 ## 8. 当前进度与变更记录
 
+### 2026-10-23 1948006 整改独立复核
+
+独立复核 `1948006`，fetch 后本地/远端 feature 一致。AI 真库全量 **905 passed / 23 skipped / 266 subtests**，发布测试 **66 passed / 8 skipped / 54 subtests**，Ruff、compileall、type-check、bash 语法、唯一 head 044 通过。Q141 多选幂等和 9 个独立审批服务链场景通过（单选 3、多选 6），真实改答案无引用拒绝且零写入，按指定范围关闭。Q142 原四拒绝分支及普通 `.env` 出包路径通过。
+
+**Q142 仍有 P1 配置解析缺口，暂不整体关闭**：POSIX 脚本只匹配 `^POSTGRES_IMAGE=`，合法 `.env` 的等号空白、前导空白、export 前缀会被忽略；真实仓库 Compose 取 custom 镜像，exporter/runner 却按缺省导出并对账通过。空进程变量也会与 Compose 覆盖语义不同。真实 Compose 渲染 + 隔离命令序列已复现；不是实际生产上线故障。
+
+**可继续独立预发布测试，仍不放行合入主线作为真实数据上线测试候选。** 先从最终 Compose 渲染取 db.image 并保留身份拒绝保护，再冻结/重出 v2 真包，补目标机终验、真实副本升级恢复、核心浏览器、容量、Q132 监控、灰度与签字。PowerShell 与真实包未实跑；CI #50 全绿来自所有者，未独立读取全日志；未触碰生产或 Q131 旧库，未提交、推送、合并或部署。 Q141 原记录移入进度 §3.84；文件、命令/结果、AC 映射见 [报告](AiFoundationFixVerification1948006_20261023.md)。本轮仅文档更新。
+
 ### 2026-10-23 上线测试准入独立检核
 
 独立复核 `f220685`（fetch 后本地/远端 feature 一致）。后端 AI 真库全量 **894 passed / 23 skipped / 266 subtests**，发布链 **62 passed / 8 skipped / 54 subtests**，Ruff、compileall、前端 type-check、bash 语法和唯一 head 044 检查通过。Q139 单选三审批路径均保留 A 且判对；Q140 Schema v2/三镜像导出加载指定路径已落实。

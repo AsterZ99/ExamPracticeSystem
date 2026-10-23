@@ -230,6 +230,10 @@
 
 ## 已解决问题归档
 
+### 已解决归档：Q141（2026-10-23，1948006 独立复核）
+
+多选乱序字母正文幂等、三审批路径及无引用真实改答案拒绝经独立真库复核通过；原现象与施工记录移至 [进度 §3.84](AiFoundationProgress.md) 归档。范围与证据见 [整改复核](AiFoundationFixVerification1948006_20261023.md)；Q142 仍未整体关闭。
+
 ### 已解决归档：OPT-01（2026-09-12）
 多选答案已统一使用 `string[]` 传输（后端继续兼容历史字符串），选择题创建/编辑/导入拒绝重复选项；普通练习答对和答错均在同一事务更新错题 streak/掌握状态。后端 12 项单元测试、前端类型检查/构建、Docker/API smoke 已通过。详细改动、验收映射和遗留环境门禁见 [`ExamPracticeSystem.md`](./ExamPracticeSystem.md) 与 [`OptimizationConstructionPlan.md`](./OptimizationConstructionPlan.md)。
 
@@ -247,24 +251,6 @@
 
 ## 新增待解决问题
 
-### Q141: 多选答案规范化仍不幂等，编辑后接受可零引用改错答案（P1，2026-10-23）
-
-**现象**：正式多选 options=["B","C","D","A"]，JSON 答案 ["A","B"] 连续规范化变为 ["B","C"]→["C","D"]→["D","A"]。真库带原文普通/批量接受的暂存值为 B/C、最终 D/A，学生 A/B 判错；无引用 tags 候选编辑答案 D/A，首先被转为与原值相同的 A/B，门控放行，写入阶段再次转换为 B/C，正式与候选引用均 0。
-
-**诊断**：Q139 的原文优先只覆盖 single；multiple 仍用字母优先解析器解释 JSON 正文。decide_proposal 提前转换后，_apply_to_question 仍再次转换，最终载荷并未保持一致。单选指定修复已独立通过，不能外推到多选。
-
-**建议方案**：正式 JSON 数组按选项正文解释并保证幂等；字母输入在明确边界转换。证据差异、引用、规则与最终写入使用同一结果，禁止写入前再解释答案；补多选乱序字母、原键映射、三审批路径及真实判分/拒绝零写入。见 [本轮报告](AiFoundationPreReleaseReview20261023.md) §2、台账 §3.82。
-
-**整改（2026-10-23）**：
-- 新增 `_multiple_tokens()`：多选答案按 JSON 数组/逗号顿号/整串正文拆条，逐项**原文优先**
-  （`casefold` 匹配），只有整条既不是正文、也不是分隔文本时才把纯字母串展开成键序列；
-  去重后按正式 JSON 输出。连续规范化不再漂移（`["A","B"]` 保持不变）。
-- 审批写入仍复用同一份规范化载荷（`decide_proposal` 先算、`_apply_to_question` 幂等复核），
-  预览/暂存/写入一致；编辑后真正改答案且无引用仍被 `CITATION_REQUIRED_FOR_EVIDENCE` 拒绝。
-- 用例新增 7 项：多选乱序字母正文幂等、普通/批量/编辑后 no-op 接受、编辑后真改答案拒绝、
-  字母输入 `AC` 兼容、dict 非连续键；真库 9 项复核（普通/批量/编辑后 + 判分 + 拒绝零写入）全 PASS。
-- 门禁：默认 `pytest -q` **793 passed / 135 skipped / 221 subtests**；真库复核 9/9。
-
 ### Q142: 数据库镜像未绑定最终 Compose/发布，.env 覆盖可导致交付或运行另一镜像（P1，2026-10-23）
 
 **现象**：仅在临时 .env 设置 POSTGRES_IMAGE=registry.local:5000/epcs-postgres-pgvector:custom，真实出包脚本（Docker/Git 隔离）rc 0、manifest 仍选缺省镜像；真实 Compose 渲染却使用 custom。runner 动态注入缺数据库镜像、错误 ID、.env 指向 stock 三路均未查询数据库身份，继续数据库阶段/开放前端命令，rc 0。
@@ -274,18 +260,29 @@
 **建议方案**：从最终 Compose 解析 db.image，或统一配置并在不一致时拒绝；停机/备份前将 manifest 数据库引用/ID 与实际配置、已加载及运行容器的真实 image ID 对账，显式满足镜像升级前置后再迁移。补两平台 .env/进程变量和错误身份拒绝回归；真实包仍须验证 vector 与数据保留。见 [本轮报告](AiFoundationPreReleaseReview20261023.md) §2。
 
 **整改（2026-10-23）**：
-- **配置源统一（A）**：`export-images.sh` / `.ps1` 按 Compose 的优先级解析数据库镜像
-  （进程环境 > `.env` 的 `POSTGRES_IMAGE` > 缺省），不再只看进程环境；`.env` 覆盖时 manifest
-  与实际 Compose 渲染一致。
+- **配置源统一（A）**：`export-images.sh` / `.ps1` 不再自行解析 `.env`，直接读取
+  **最终 Compose 渲染**的 `services.db.image`（`docker compose config --format json`）。Compose
+  负责空白/`export` 前缀/引号/插值/空进程覆盖/override 文件；渲染失败即拒绝出包。真实 Compose
+  对照：`POSTGRES_IMAGE=custom`、`POSTGRES_IMAGE = custom`、前导空白、`export POSTGRES_IMAGE=custom`
+  均为 custom；`.env` custom 且进程变量为空时回落缺省。
 - **发布入口核验（B）**：`release.sh` / `.ps1` 读取 manifest 的 `database_image` /
-  `database_image_id`，在停机/备份之前依次核对：目标 Compose 配置源、镜像已加载、已加载
-  image ID、已运行 db 容器的真实 image ID；任一不符即拒绝，并给出
+  `database_image_id`，在停机/备份之前依次核对：目标机最终 Compose 渲染的 `services.db.image`、
+  镜像已加载、已加载 image ID、已运行 db 容器的真实 image ID；任一不符即拒绝，并给出
   `docker compose up -d --force-recreate db`（保留 pgdata 卷）的显式升级指令。
-- 测试：新增 4 条动态拒绝用例（缺数据库镜像、ID 不符、`.env` 漂移、运行容器仍是旧镜像），
-  均断言在 `stop backend frontend` 之前失败；静态 pin 增加 `.env` 解析断言。
-  `pytest -q tests/test_release_runner.py` **66 passed / 8 skipped / 54 subtests**。
+- 测试：新增 6 条动态用例——缺数据库镜像、ID 不符、Compose 漂移、运行容器仍是旧镜像（均断言在
+  `stop backend frontend` 之前失败），以及 `.env` 带等号空白时按 Compose 渲染取值、空进程覆盖时
+  跟随渲染回落缺省；静态 pin 改为断言两平台必须调用 `docker compose config`。
+  `pytest -q tests/test_release_runner.py` **70 passed / 8 skipped / 54 subtests**。
 - 未覆盖：PowerShell 未在 Windows 实跑（本机无 pwsh），只做静态 pin 与人工审阅；真实离线包
   与目标机 vector/迁移/数据保留终验仍需在发布前完成。
+
+**独立复核（2026-10-23，1948006）**：Q142 原四条拒绝均在停机前失败、普通 `POSTGRES_IMAGE=...` 出包与实际 Compose 一致；但手写解析仍未覆盖 Compose 合法语法与空进程覆盖，**P1 不整体关闭**。
+
+**剩余现象**：`.env` 为 `POSTGRES_IMAGE = registry.local/pgvector:custom`、前导空白或 `export POSTGRES_IMAGE=...` 时，真实仓库 Compose 使用 custom，POSIX exporter 却导出缺省（rc 0），runner 对缺省 manifest/运行容器核验后继续停机/数据库阶段/开放前端命令（rc 0）。空进程 `POSTGRES_IMAGE=""` + 普通 custom `.env` 时，出包 custom、Compose 反而用缺省。
+
+**剩余诊断**：`sed s/^POSTGRES_IMAGE=//` 过滤与 shell `:-` 的取值语义不能代替 Compose dotenv/插值；身份检查检查到了错误配置源。runner 为假 Docker 动态序列，非实际切流；PowerShell 仅静态审阅，不能外推全部 POSIX 结果。
+
+**后续建议**：出包和发布共用最终实际 `docker compose config --format json` 的 db.image，渲染失败即拒绝；再对账 manifest/加载 ID/运行 ID。补空白、export、引号/注释、插值、空进程与 override 对照。完整结果见 [本轮复核](AiFoundationFixVerification1948006_20261023.md) §3，进度 §3.84。
 
 ### Q139: 正式答案规范化不幂等，三条审批路径可无引用改错答案（P1，2026-10-22）
 

@@ -187,7 +187,14 @@ $DatabaseImageId = "$($manifest.database_image_id)".Trim()
 if (-not $DatabaseImageRef -or -not $DatabaseImageId) {
     throw "FAIL-STOP: manifest has no database_image/database_image_id (schema v2, Q142)"
 }
-$targetDatabaseImage = if ($env:POSTGRES_IMAGE) { $env:POSTGRES_IMAGE } elseif ($envMap["POSTGRES_IMAGE"]) { $envMap["POSTGRES_IMAGE"] } else { "epcs-postgres-pgvector:16-alpine-0.8.6" }
+$composeRender = docker compose config --format json 2>$null
+if ($LASTEXITCODE -ne 0 -or -not $composeRender) {
+    throw "FAIL-STOP: cannot render services.db.image from the target Compose config; refusing to release without a verifiable database image (Q142)"
+}
+$targetDatabaseImage = "$(($composeRender | ConvertFrom-Json).services.db.image)".Trim()
+if (-not $targetDatabaseImage) {
+    throw "FAIL-STOP: the target Compose render has no services.db.image (Q142)"
+}
 if ($targetDatabaseImage -ne $DatabaseImageRef) {
     throw "FAIL-STOP: target Compose would run database image '$targetDatabaseImage' but the manifest names '$DatabaseImageRef'; align POSTGRES_IMAGE/.env before releasing (Q142)"
 }

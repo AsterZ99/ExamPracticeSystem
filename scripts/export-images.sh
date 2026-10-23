@@ -52,14 +52,10 @@ BACKEND_COMMIT_FILE="/app/release_build_commit.txt"
 FRONTEND_COMMIT_FILE="/usr/share/nginx/html/release_build_commit.txt"
 # Q140: the offline package must carry the pgvector database image, not the stock
 # postgres:16-alpine tar (which has no `vector` extension and fails migration 032).
-# Q142: Compose reads `.env`, so the exporter must use the **same precedence**
-# (process env > .env > default); reading only the process env lets a `.env`
-# override ship a package that does not contain the image Compose will run.
-ENV_DATABASE_IMAGE=""
-if [[ -f "$PROJECT_ROOT/.env" ]]; then
-  ENV_DATABASE_IMAGE="$(sed -n 's/^POSTGRES_IMAGE=//p' "$PROJECT_ROOT/.env" | tail -n1 | tr -d '\r' | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
-fi
-DATABASE_IMAGE="${POSTGRES_IMAGE:-${ENV_DATABASE_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}}"
+# Q142: resolve it from the **final Compose render** (`services.db.image`) instead of
+# hand-parsing `.env`.  Compose owns the interpolation rules (whitespace around `=`,
+# `export` prefixes, quotes/comments, variable substitution, empty process overrides,
+# override files); any second parser is a drift source.
 
 NO_BUILD=0
 NO_ARCHIVE=0
@@ -88,6 +84,27 @@ done
 fail() {
   echo "FAIL-STOP: $*" >&2
   exit 1
+}
+
+# Q142: Compose is the single source of truth for the database image.  Render the
+# final config (process env + .env + compose files) and read `services.db.image`;
+# never hand-parse `.env`.  This runs before the first `docker save`, so a broken
+# render aborts the export instead of shipping a package the target cannot load.
+resolve_compose_database_image() {
+  local python_bin="${1:?python interpreter required}"
+  local rendered
+  rendered="$(docker compose config --format json 2>/dev/null)" \
+    || fail "docker compose config failed; cannot determine the database image the target will run (Q142)"
+  printf '%s' "$rendered" | "$python_bin" -c '
+import json
+import sys
+
+try:
+    image = json.load(sys.stdin)["services"]["db"]["image"]
+except (KeyError, TypeError, ValueError) as exc:
+    raise SystemExit(f"cannot read services.db.image from the Compose render: {exc!r}")
+print(image)
+' || fail "the Compose render has no usable services.db.image (Q142)"
 }
 
 sha256_of() {
@@ -176,6 +193,24 @@ fi
 
 # --- Step 3: verify and save the Docker images ---
 echo "[3/5] Verifying and saving Docker images..."
+# Q142: resolve the database image from the final Compose render before saving
+# anything.  A missing Python or a failed render aborts here with a clear reason.
+if [[ -z "${PYTHON_BIN:-}" ]]; then
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'print(1)' >/dev/null 2>&1; then
+      PYTHON_BIN="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "${PYTHON_BIN:-}" ]]; then
+  fail "no Python 3 interpreter found; cannot read services.db.image from the Compose render (Q142)"
+fi
+DATABASE_IMAGE="$(resolve_compose_database_image "$PYTHON_BIN")"
+if [[ -z "$DATABASE_IMAGE" ]]; then
+  fail "the Compose render has an empty services.db.image; set POSTGRES_IMAGE or fix docker-compose.yml (Q142)"
+fi
+echo "        Compose database image: $DATABASE_IMAGE"
 # Q140: the database image is part of the delivery contract.  Resolve its ID (and prove it
 # exists) before saving anything, so a missing pgvector build fails with an actionable
 # message instead of producing a package the target cannot load.

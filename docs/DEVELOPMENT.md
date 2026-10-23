@@ -1,13 +1,21 @@
 # DEVELOPMENT.md  
 开发文档 – 局域网考试练习系统
 
-> **当前状态补充（2026-10-23）**：f220685 独立检核仍有 Q141/Q142 两项 P1，未达到主线上线测试准入；当前证据和整改顺序见下方最新检核及 [报告](requirements/AiFoundationPreReleaseReview20261023.md)。R11-S3 与生产 AI 开关边界维持。
+> **当前状态补充（2026-10-23，1948006 复核）**：Q141 指定回归已关闭；Q142 原四拒绝路径通过，但实际 Compose 配置解析仍有 P1 遗漏，主线/真实数据上线测试准入暂缓。见 [最新整改复核](requirements/AiFoundationFixVerification1948006_20261023.md)；R11-S3 与生产 AI 开关边界维持。
 
 > **历史发布状态（2026-09-16；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
 
 ---
 
-## 2026-10-23 上线测试准入检核（最新）
+## 2026-10-23 1948006 整改独立复核（最新）
+
+独立复核 `1948006`，fetch 后本地/远端 feature 一致。AI 真库全量 **905 passed / 23 skipped / 266 subtests**，发布测试 **66 passed / 8 skipped / 54 subtests**，Ruff、compileall、type-check、bash 语法、唯一 head 044 通过。Q141 多选幂等和 9 个独立审批服务链场景通过（单选 3、多选 6），真实改答案无引用拒绝且零写入，按指定范围关闭。Q142 原四拒绝分支及普通 `.env` 出包路径通过。
+
+**Q142 仍有 P1 配置解析缺口，暂不整体关闭**：POSIX 脚本只匹配 `^POSTGRES_IMAGE=`，合法 `.env` 的等号空白、前导空白、export 前缀会被忽略；真实仓库 Compose 取 custom 镜像，exporter/runner 却按缺省导出并对账通过。空进程变量也会与 Compose 覆盖语义不同。真实 Compose 渲染 + 隔离命令序列已复现；不是实际生产上线故障。
+
+**可继续独立预发布测试，仍不放行合入主线作为真实数据上线测试候选。** 先从最终 Compose 渲染取 db.image 并保留身份拒绝保护，再冻结/重出 v2 真包，补目标机终验、真实副本升级恢复、核心浏览器、容量、Q132 监控、灰度与签字。PowerShell 与真实包未实跑；CI #50 全绿来自所有者，未独立读取全日志；未触碰生产或 Q131 旧库，未提交、推送、合并或部署。 详见 [报告](requirements/AiFoundationFixVerification1948006_20261023.md)、进度 §3.84。本轮仅文档更新。
+
+## 2026-10-23 上线测试准入检核（f220685 历史）
 
 独立复核 `f220685`（fetch 后本地/远端 feature 一致）。后端 AI 真库全量 **894 passed / 23 skipped / 266 subtests**，发布链 **62 passed / 8 skipped / 54 subtests**，Ruff、compileall、前端 type-check、bash 语法和唯一 head 044 检查通过。Q139 单选三审批路径均保留 A 且判对；Q140 Schema v2/三镜像导出加载指定路径已落实。
 
@@ -43,15 +51,19 @@
   序列；去重后按正式 JSON 输出。`["A","B"]` 在 `options=["B","C","D","A"]` 下连续规范化保持
   不变；`AC` 字母输入、`F=ma，W=Fs` 分隔文本、dict 非连续键 `BD` 均按预期映射。审批仍在
   `decide_proposal` 先算唯一载荷，写入阶段只做幂等复核。
-- **Q142-A 出包配置源**：`export-images.sh` / `.ps1` 按 Compose 优先级解析数据库镜像
-  （进程环境 > `.env` 的 `POSTGRES_IMAGE` > 缺省），`.env` 覆盖时 manifest 与 Compose 渲染一致。
+- **Q142-A 出包配置源**：`export-images.sh` / `.ps1` 不再手写解析 `.env`，直接读取最终 Compose
+  渲染的 `services.db.image`（`docker compose config --format json`）；空白、`export` 前缀、引号、
+  插值、空进程覆盖与 override 文件全部交给 Compose，渲染失败即拒绝出包。
 - **Q142-B 发布入口**：`release.sh` / `.ps1` 读取 `database_image` / `database_image_id`，在停机
-  备份之前核对目标 Compose 配置源、镜像已加载、已加载 ID、运行中 db 容器真实 ID；任一不符即拒绝，
-  并给出 `docker compose up -d --force-recreate db`（保留 pgdata 卷）的显式升级指令。
-- **用例**：新增 7 项多选契约用例 + 4 条发布动态拒绝用例（缺镜像、ID 不符、`.env` 漂移、运行容器
-  仍旧镜像，均断言在 `stop backend frontend` 之前失败），静态 pin 增加 `.env` 解析断言。
-- **门禁（实测）**：默认 `pytest -q` **793 passed / 135 skipped / 221 subtests**；`test_release_runner.py`
-  **66 passed / 8 skipped / 54 subtests**；真库多选复核 9/9；`ruff` / `compileall` 通过；
+  备份之前核对**目标机最终 Compose 渲染**的 `services.db.image`、镜像已加载、已加载 ID、运行中
+  db 容器真实 ID；任一不符即拒绝，并给出 `docker compose up -d --force-recreate db`（保留 pgdata 卷）
+  的显式升级指令。
+- **用例**：新增 7 项多选契约用例 + 6 条发布/出包动态用例（缺镜像、ID 不符、Compose 漂移、运行容器
+  仍旧镜像均在停机前失败；带空白 `.env` 与空进程覆盖均跟随 Compose 渲染），静态 pin 改为断言两平台
+  必须调用 `docker compose config`。
+- **门禁（实测）**：默认 `pytest -q` **797 passed / 135 skipped / 221 subtests**；AI 真库
+  **909 passed / 23 skipped / 266 subtests**；`test_release_runner.py` **70 passed / 8 skipped /
+  54 subtests**；真库多选复核 9/9；`ruff` / `compileall` 通过；
   `alembic heads` 唯一 `044 (head)`；`bash -n` 通过。PowerShell 未在 Windows 实跑。
 
 ## 2026-10-22 Q140 离线包携带 pgvector 镜像
