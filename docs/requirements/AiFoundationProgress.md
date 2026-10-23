@@ -79,6 +79,8 @@
 > - 2026-10-23 **2de2705 独立复核（§3.85）**：909 passed / 23 skipped / 266 subtests；Q142 八类真实 Compose 对照通过并归档；新增 Q143 / P2（渲染非零退出码被吞）。真实包/上线验收仍未完成
 > - 2026-10-23 **Q143 整改（§3.86）**：发布入口先检查 Compose 渲染退出码再解析，完整 JSON 的非零退出
 >   也会拒绝。门禁 799 passed（默认）/ 911 passed（AI 真库）；无新迁移
+> - 2026-10-23 **下一版打包路线（§3.87）**：当前候选维持三镜像 + source 包先上线；下一版改为
+>   项目单镜像 + pgvector PostgreSQL 镜像两包（manifest v3），详见 Q144
 > - 最后更新：2026-10-23
 
 ---
@@ -1694,6 +1696,18 @@ Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指
 - **门禁（实测）**：发布链 **72 passed / 8 skipped / 54 subtests**；默认 `pytest -q` **799 passed /
   135 skipped / 221 subtests**；AI 真库 **911 passed / 23 skipped / 266 subtests**；`ruff` /
   `compileall` 通过；`alembic heads` 唯一 `044 (head)`。无新迁移。
+
+### 3.87 下一版打包路线决策：两镜像包（2026-10-23）
+
+**决策**：当前候选（`4bdb4db`）维持 **Schema v2 三镜像 + source** 的离线包，先完成冻结、真包与目标机终验后上线；
+**下一版**改为两个镜像包：① 项目单镜像（后端 + 前端 `dist` + 源码 + 发布脚本，FastAPI 托管 SPA）；
+② pgvector PostgreSQL 镜像。详见 [FutureImprovements Q144](FutureImprovements.md)。
+
+- **关键约束**：PostgreSQL 包不能换成 stock 官方镜像——迁移 `032` 无条件 `CREATE EXTENSION vector`，
+  AI 全关也会执行，stock 镜像会失败（Q135 实测）；必须用同底座的 pgvector 等效镜像。
+- **不改的东西**：离线包从不含数据库数据，这一点当前已满足；数据库数据仍由目标机 pgdata 卷与备份恢复负责。
+- **下一版范围**：新多阶段 Dockerfile、FastAPI 静态托管与 SPA fallback、compose 收敛为 app/worker/db、
+  manifest Schema v3（两制品两身份）、出包/演练/发布入口与测试文档同步重做。
 
 ## 4. AC 映射
 

@@ -255,6 +255,24 @@
 
 ## 新增待解决问题
 
+### Q144: 离线交付整合为两镜像包（项目单镜像 + pgvector PostgreSQL 镜像）（P3/改进，下一版，2026-10-23）
+
+**背景**：当前离线包为 4 个制品（backend / frontend / postgres-pgvector / source），导入与核对步骤偏多。目标形态是**两个镜像包**：
+① 一个项目镜像（后端 + 前端 `dist` + 源码 + 发布脚本，FastAPI 同时提供 API 与 SPA 静态资源）；
+② 一个 PostgreSQL 镜像（含 pgvector）。离线只 `docker load` 两个 tar，不含任何数据库数据，不需要现场 build/pull。
+
+**约束**：
+- **PostgreSQL 包不能用 stock 官方镜像**：迁移 `032` 无条件执行 `CREATE EXTENSION vector`，AI 开关全关也会执行；stock `postgres:16-alpine` 会在 032 失败（Q135 已实测）。必须使用同底座的 pgvector 等效镜像 `epcs-postgres-pgvector:16-alpine-0.8.6`（官方 Alpine 底座 + pgvector 0.8.6），保持 musl/排序语义不变。
+- 前端 `baseURL` 为相对 `/api/v1`，单进程由 FastAPI 托管 SPA 可行；nginx 的 10MB 413 只是镜像后端 `UPLOAD_MAX_BYTES` 行为。
+- `worker` 与 `release-check` 复用同一项目镜像，只换入口命令。
+
+**设计**：
+- 新多阶段 Dockerfile（node 构建前端 → python 运行时），FastAPI 在 `/api/v1`、`/mcp`、`/health` 之外对 GET 回退 `index.html`；源码烘进镜像，不再单独发 source 包。
+- Compose 服务收敛为 `app`、`worker`（同镜像不同 command）、`db`；`release-check` 用 `compose run --rm app`。
+- manifest 升 **Schema v3**：两个制品（`exam-app.tar`、`postgres-pgvector-16-alpine.tar`）、两个镜像身份（app + database）；出包/演练/发布入口同步改为两镜像核验。
+
+**计划**：当前候选（`4bdb4db`，Schema v2 三镜像 + source）先完成冻结、真包与目标机终验后上线；**下一版**实施本项，届时重做发布链、包级演练与终验。本项不阻塞当前上线测试。
+
 ### Q143: Bash 发布入口吞掉有可解析配置输出的渲染失败码（P2，2026-10-23）
 
 **现象**：隔离注入 `docker compose config` 先输出真实完整 JSON、再退出 17。exporter rc 1 且未保存；真实 `release.sh --phase all` 在假 Docker 夹具下却 rc 0，继续停机、数据库阶段与开放前端命令。未观测真实 Compose 自然产生该组合，未实际上线故障。
