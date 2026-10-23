@@ -1,9 +1,19 @@
 # DEVELOPMENT.md  
 开发文档 – 局域网考试练习系统
 
-> **当前状态（2026-09-16，唯一入口；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
+> **当前状态补充（2026-10-23）**：f220685 独立检核仍有 Q141/Q142 两项 P1，未达到主线上线测试准入；当前证据和整改顺序见下方最新检核及 [报告](requirements/AiFoundationPreReleaseReview20261023.md)。R11-S3 与生产 AI 开关边界维持。
+
+> **历史发布状态（2026-09-16；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
 
 ---
+
+## 2026-10-23 上线测试准入检核（最新）
+
+独立复核 `f220685`（fetch 后本地/远端 feature 一致）。后端 AI 真库全量 **894 passed / 23 skipped / 266 subtests**，发布链 **62 passed / 8 skipped / 54 subtests**，Ruff、compileall、前端 type-check、bash 语法和唯一 head 044 检查通过。Q139 单选三审批路径均保留 A 且判对；Q140 Schema v2/三镜像导出加载指定路径已落实。
+
+新增 **Q141/Q142（P1）**：多选 JSON 答案仍按字母键解析，审批重复规范化，真库普通/批量接受写错选项，编辑后接受可零引用将正确 A/B 改为 B/C；数据库镜像只绑定包，出包不解析 `.env`、两平台 runner 不核数据库引用/ID，实际 Compose 可运行另一镜像。
+
+**暂不放行合入主线作为上线测试候选或真实数据切流；可继续独立预发布整改和验收。** 先修 Q141/Q142，再冻结候选、重出真实离线包并补副本升级/恢复、核心浏览器链、容量、监控、灰度和签字。CI #49 为所有者报告，未独立读取完整日志；PowerShell/真实包终验仍未完成。未触碰生产与 Q131 旧库，未提交、推送、合并或部署。 详见 [本轮检核报告](./requirements/AiFoundationPreReleaseReview20261023.md)、进度 §3.82。本轮仅文档更新。
 
 ## 2026-10-22 Q139 正式答案规范化幂等（审批不再改错答案）
 
@@ -22,6 +32,27 @@
   零写入）全 PASS。
 - **门禁（实测）**：默认 `pytest -q` **782 passed / 135 skipped / 221 subtests**（含 Q140 新增 7 项）；
   AI 真库车道见 §3.81；`ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`。
+
+## 2026-10-23 上线测试准入复核整改：Q141 多选答案幂等 + Q142 数据库镜像贯穿发布
+
+> 来源：[上线测试准入检核](requirements/AiFoundationPreReleaseReview20261023.md)。分支 `feature/ai-foundation`，
+> 无新迁移（head 保持 `044`）。
+
+- **Q141 多选规范化**：新增 `_multiple_tokens()`，多选答案按 JSON 数组 / 逗号顿号 / 整串正文拆条，
+  逐项**原文优先**（忽略大小写与空白），只有整条既不是正文也不是分隔文本时才把纯字母串展开成键
+  序列；去重后按正式 JSON 输出。`["A","B"]` 在 `options=["B","C","D","A"]` 下连续规范化保持
+  不变；`AC` 字母输入、`F=ma，W=Fs` 分隔文本、dict 非连续键 `BD` 均按预期映射。审批仍在
+  `decide_proposal` 先算唯一载荷，写入阶段只做幂等复核。
+- **Q142-A 出包配置源**：`export-images.sh` / `.ps1` 按 Compose 优先级解析数据库镜像
+  （进程环境 > `.env` 的 `POSTGRES_IMAGE` > 缺省），`.env` 覆盖时 manifest 与 Compose 渲染一致。
+- **Q142-B 发布入口**：`release.sh` / `.ps1` 读取 `database_image` / `database_image_id`，在停机
+  备份之前核对目标 Compose 配置源、镜像已加载、已加载 ID、运行中 db 容器真实 ID；任一不符即拒绝，
+  并给出 `docker compose up -d --force-recreate db`（保留 pgdata 卷）的显式升级指令。
+- **用例**：新增 7 项多选契约用例 + 4 条发布动态拒绝用例（缺镜像、ID 不符、`.env` 漂移、运行容器
+  仍旧镜像，均断言在 `stop backend frontend` 之前失败），静态 pin 增加 `.env` 解析断言。
+- **门禁（实测）**：默认 `pytest -q` **793 passed / 135 skipped / 221 subtests**；`test_release_runner.py`
+  **66 passed / 8 skipped / 54 subtests**；真库多选复核 9/9；`ruff` / `compileall` 通过；
+  `alembic heads` 唯一 `044 (head)`；`bash -n` 通过。PowerShell 未在 Windows 实跑。
 
 ## 2026-10-22 Q140 离线包携带 pgvector 镜像
 
@@ -608,11 +639,11 @@ Q121 排版豁免移除通过独立复核并关闭；新增 Q122（P2）：原�
 
 ## 2026-09-29 第十五轮独立审计：正式引用真实性
 
-代码仍为 `807765f`，无新业务提交。定向真库审批 36 passed / 8 subtests；独立复现 Q109（同题同 chunk 二次接受后保留旧正式摘录）与 Q110（伪造摘录可被接受并写入正式引用）。Q107/Q108 未整改，Q105 锁等待证据待补；P5 整体不签收。详见 [第十五轮审计报告](./requirements/AiFoundationFifteenthAuditReport.md)。上轮对同一 HEAD 的全量结果为 789 passed / 23 skipped、前端 94 passed，本轮未重跑；生产 AI 开关保持关闭。
+代码仍为 `807765f`，无新业务提交。定向真库审批 36 passed / 8 subtests；独立复现 Q109（同题同 chunk 二次接受后保留旧正式摘录）与 Q110（伪造摘录可被接受并写入正式引用）。Q107/Q108 未整改，Q105 锁等待证据待补；P5 整体不签收。详见 [第十五轮审计报告](./requirements/AiFoundationFifteenthAuditReport.md)。上轮对同一 HEAD 的全量结果为 793 passed / 23 skipped、前端 94 passed，本轮未重跑；生产 AI 开关保持关闭。
 
 ## 2026-09-29 第十四轮整改独立审计
 
-复核 `807765f`，见 [第十四轮审计报告](./requirements/AiFoundationFourteenthAuditReport.md)。隔离库从空库升级至 `042`，pytest 789 passed / 23 skipped / 230 subtests，Vitest 94，Ruff/compileall/vue-tsc 通过。Q104/Q106 指定路径关闭；Q105 新候选通过，但旧 041 候选哈希 NULL 可在 chunk 改写后接受并写旧摘录（Q107，P1）。审核页跨 run 题库筛选依赖选中 run，且可携带旧批次条件（Q108，P2）。Q105 先审后改测试尚需确定性锁等待证据。P5 整体不签收；本轮只更新审计文档，生产 AI 开关保持关闭。
+复核 `807765f`，见 [第十四轮审计报告](./requirements/AiFoundationFourteenthAuditReport.md)。隔离库从空库升级至 `042`，pytest 793 passed / 23 skipped / 230 subtests，Vitest 94，Ruff/compileall/vue-tsc 通过。Q104/Q106 指定路径关闭；Q105 新候选通过，但旧 041 候选哈希 NULL 可在 chunk 改写后接受并写旧摘录（Q107，P1）。审核页跨 run 题库筛选依赖选中 run，且可携带旧批次条件（Q108，P2）。Q105 先审后改测试尚需确定性锁等待证据。P5 整体不签收；本轮只更新审计文档，生产 AI 开关保持关闭。
 
 ## 2026-09-29 第十四轮审计整改：Q104～Q106 + Q103 残余（迁移 041→042）
 

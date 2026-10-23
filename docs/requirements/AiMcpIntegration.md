@@ -3,7 +3,7 @@
 > - 文档版本：1.0
 > - 文档状态：P0/P1 已实现，P2 服务层与 P3 只读面已实现；发布前置和后续阶段待完成（独立分支 `feature/ai-foundation`）
 > - 任务等级：L3（跨后端、前端、数据库、部署与外部 Agent）
-> - 最后更新：2026-10-22
+> - 最后更新：2026-10-23
 > - 适用范围：`backend/`、`frontend/`、`docker-compose.yml`、`docs/`
 > - 关联规范：`AGENTS.md`、`docs/DEVELOPMENT.md`、`docs/requirements/ExamPracticeSystem.md`
 
@@ -1052,6 +1052,8 @@ pnpm run type-check
 
 ## 19. 当前进度
 
+> **2026-10-23 最新独立检核**：独立复核 `f220685`（fetch 后本地/远端 feature 一致）。后端 AI 真库全量 **894 passed / 23 skipped / 266 subtests**，发布链 **62 passed / 8 skipped / 54 subtests**，Ruff、compileall、前端 type-check、bash 语法和唯一 head 044 检查通过。Q139 单选三审批路径均保留 A 且判对；Q140 Schema v2/三镜像导出加载指定路径已落实。 新增 **Q141/Q142（P1）**：多选 JSON 答案仍按字母键解析，审批重复规范化，真库普通/批量接受写错选项，编辑后接受可零引用将正确 A/B 改为 B/C；数据库镜像只绑定包，出包不解析 `.env`、两平台 runner 不核数据库引用/ID，实际 Compose 可运行另一镜像。 **暂不放行合入主线作为上线测试候选或真实数据切流；可继续独立预发布整改和验收。** 先修 Q141/Q142，再冻结候选、重出真实离线包并补副本升级/恢复、核心浏览器链、容量、监控、灰度和签字。CI #49 为所有者报告，未独立读取完整日志；PowerShell/真实包终验仍未完成。未触碰生产与 Q131 旧库，未提交、推送、合并或部署。 详见 [报告](AiFoundationPreReleaseReview20261023.md)、台账 §3.82。下列早期结论按其候选范围保留。
+
 > **2026-10-22 最新整改独立复核**：独立复核 `9651fe1` / `e180438`，fetch 后本地与远端 feature 均为 `e180438`。后端 AI 真库全量 **881 passed / 23 skipped / 255 subtests**，Ruff、compileall、前端 type-check 通过。Q135 的 Compose 接线及 Alpine/musl 镜像全关迁移通过（独立空库、030 + 1 夹具用户均到 044，vector 0.8.6）；Q136 上轮 list/字母与 dict 两个反例均修复（正式答案北京、学生判分 true、题目实际 GET 200）。**仍不放行合入 main 作为上线测试候选**：新 Q139（P1）规范化不幂等，选项正文为乱序字母时，无引用候选暂存/编辑答案 A，普通、编辑后、批量接受均写 C 并导致判错；新 Q140（P1）两平台出包仍固定导出原版 PostgreSQL，与新 Compose 依赖不一致，仅重出包仍会缺数据库镜像。Q137/Q138 常规工作流配置已整改；CI #48 全绿为所有者报告，本轮未独立读取远端完整日志。先修 Q139/Q140，再按最终不可变包补真实副本升级/恢复、核心浏览器链、容量、监控/告警与签字。Q132 仍未落地；旧包 `4b49a99` 不代表当前候选；未触碰生产或 Q131 旧库，未合并、提交、推送或部署。 详见 [整改复核报告](AiFoundationMainlineFixReview20261022.md)、台账 §3.80。下列旧候选准入结论保留为历史。
 
 > **2026-10-22 准入审查**：复核候选 `feature/ai-foundation@4cc3f23`（与 origin 一致）。独立新 pgvector 库迁移到 044，后端全量 **876 passed / 23 skipped / 255 subtests**、主系统 PostgreSQL 集成 **15 tests OK**、前端 **129 passed** 与 type-check/build 通过、Chromium 既有 smoke **2 passed**。**暂不放行按现有生产 Compose 合入主线上线测试；可以继续独立预发布验证。** Q135（P1）：生产 Compose 仍为原版 Alpine PostgreSQL，AI 全关仍在迁移 032 缺 vector 失败；Q136（P1）：AI 正式写入未转换字母答案/dict 选项，独立复现正确答案判错与题目 GET 500；Q137/Q138（P2）：host CI 共享固定容器/端口，以及未显式启用 AI 真库车道。 Q123 引用时效指定回归通过，不代表正式题目契约已签收；Q135 须先满足生产兼容 pgvector 镜像前置，Q136 须统一主系统选择题存储与判分格式。旧发布包身份非当前提交，真实副本/核心链/签字仍待候选证据。见 [主线合并与上线测试准入审查](AiFoundationMainlineReadinessReview20261022.md)、台账 §3.78。
@@ -1149,6 +1151,10 @@ AC-AI-02～08 完整判定通过（AC-AI-03 的演练入口守卫与 AC-AI-08 �
 > 2026-09-24 第七轮审计：Q72～Q74 的指定整改与 14 项演练证据维持关闭；P4 新增 Q75～Q79（PostgreSQL JSON 统计、快照检索、游标与计数、并发幂等、候选有效性），见 [AiFoundationSeventhAuditReport.md](AiFoundationSeventhAuditReport.md)。AC-AI-21～27 完整判定暂缓，生产开关保持关闭。
 
 ## 20. 变更记录
+
+### 2026-10-23
+
+- **上线测试准入检核**：独立复核 `f220685`（fetch 后本地/远端 feature 一致）。后端 AI 真库全量 **894 passed / 23 skipped / 266 subtests**，发布链 **62 passed / 8 skipped / 54 subtests**，Ruff、compileall、前端 type-check、bash 语法和唯一 head 044 检查通过。Q139 单选三审批路径均保留 A 且判对；Q140 Schema v2/三镜像导出加载指定路径已落实。 新增 **Q141/Q142（P1）**：多选 JSON 答案仍按字母键解析，审批重复规范化，真库普通/批量接受写错选项，编辑后接受可零引用将正确 A/B 改为 B/C；数据库镜像只绑定包，出包不解析 `.env`、两平台 runner 不核数据库引用/ID，实际 Compose 可运行另一镜像。 **暂不放行合入主线作为上线测试候选或真实数据切流；可继续独立预发布整改和验收。** 先修 Q141/Q142，再冻结候选、重出真实离线包并补副本升级/恢复、核心浏览器链、容量、监控、灰度和签字。CI #49 为所有者报告，未独立读取完整日志；PowerShell/真实包终验仍未完成。未触碰生产与 Q131 旧库，未提交、推送、合并或部署。 详见 [报告](AiFoundationPreReleaseReview20261023.md)；本轮仅文档更新。
 
 ### 2026-10-22
 

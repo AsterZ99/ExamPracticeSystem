@@ -453,6 +453,14 @@
 
 ## 8. 当前进度与变更记录
 
+### 2026-10-23 上线测试准入独立检核
+
+独立复核 `f220685`（fetch 后本地/远端 feature 一致）。后端 AI 真库全量 **894 passed / 23 skipped / 266 subtests**，发布链 **62 passed / 8 skipped / 54 subtests**，Ruff、compileall、前端 type-check、bash 语法和唯一 head 044 检查通过。Q139 单选三审批路径均保留 A 且判对；Q140 Schema v2/三镜像导出加载指定路径已落实。
+
+新增 **Q141/Q142（P1）**：多选 JSON 答案仍按字母键解析，审批重复规范化，真库普通/批量接受写错选项，编辑后接受可零引用将正确 A/B 改为 B/C；数据库镜像只绑定包，出包不解析 `.env`、两平台 runner 不核数据库引用/ID，实际 Compose 可运行另一镜像。
+
+**暂不放行合入主线作为上线测试候选或真实数据切流；可继续独立预发布整改和验收。** 先修 Q141/Q142，再冻结候选、重出真实离线包并补副本升级/恢复、核心浏览器链、容量、监控、灰度和签字。CI #49 为所有者报告，未独立读取完整日志；PowerShell/真实包终验仍未完成。未触碰生产与 Q131 旧库，未提交、推送、合并或部署。 文件、命令/结果、AC 映射见 [报告](AiFoundationPreReleaseReview20261023.md)、台账 §3.82。本轮仅文档更新。
+
 ### 2026-10-22 Q140 离线包 pgvector 镜像（脚本/测试/文档侧）
 
 修复 Q140：`verify_release_manifest.py` 升到 Schema v2，强制 `database_image` / `database_image_id` 与 `postgres-pgvector-16-alpine.tar`；`export-images.sh` / `.ps1` 按 `POSTGRES_IMAGE`（缺省 `epcs-postgres-pgvector:16-alpine-0.8.6`）导出数据库镜像并记录身份；`verify_release_package.sh` / `.ps1` 加载并核对三份镜像 tar；`release.sh` / `.ps1` 流程语义不变。同步更新 `backend/tests/test_release_runner.py` 的制品集合、v2 夹具与负向/动态用例。实测 `pytest -q tests/test_release_runner.py` **62 passed / 8 skipped / 54 subtests passed**（8 项为 Windows-only PowerShell 车道按设计跳过），`ruff check app tests ../scripts` 通过。**未重出真实包、未在 Windows 实跑 ps1、未部署**；终验仍需在无预装镜像的目标机上只靠包内制品验证 vector、迁移与用户保留。详见 [DEVELOPMENT.md](../DEVELOPMENT.md) 顶部 Q140 节。

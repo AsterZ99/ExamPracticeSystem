@@ -52,7 +52,14 @@ BACKEND_COMMIT_FILE="/app/release_build_commit.txt"
 FRONTEND_COMMIT_FILE="/usr/share/nginx/html/release_build_commit.txt"
 # Q140: the offline package must carry the pgvector database image, not the stock
 # postgres:16-alpine tar (which has no `vector` extension and fails migration 032).
-DATABASE_IMAGE="${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}"
+# Q142: Compose reads `.env`, so the exporter must use the **same precedence**
+# (process env > .env > default); reading only the process env lets a `.env`
+# override ship a package that does not contain the image Compose will run.
+ENV_DATABASE_IMAGE=""
+if [[ -f "$PROJECT_ROOT/.env" ]]; then
+  ENV_DATABASE_IMAGE="$(sed -n 's/^POSTGRES_IMAGE=//p' "$PROJECT_ROOT/.env" | tail -n1 | tr -d '\r' | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+fi
+DATABASE_IMAGE="${POSTGRES_IMAGE:-${ENV_DATABASE_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}}"
 
 NO_BUILD=0
 NO_ARCHIVE=0

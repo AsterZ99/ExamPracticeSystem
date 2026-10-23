@@ -247,6 +247,46 @@
 
 ## 新增待解决问题
 
+### Q141: 多选答案规范化仍不幂等，编辑后接受可零引用改错答案（P1，2026-10-23）
+
+**现象**：正式多选 options=["B","C","D","A"]，JSON 答案 ["A","B"] 连续规范化变为 ["B","C"]→["C","D"]→["D","A"]。真库带原文普通/批量接受的暂存值为 B/C、最终 D/A，学生 A/B 判错；无引用 tags 候选编辑答案 D/A，首先被转为与原值相同的 A/B，门控放行，写入阶段再次转换为 B/C，正式与候选引用均 0。
+
+**诊断**：Q139 的原文优先只覆盖 single；multiple 仍用字母优先解析器解释 JSON 正文。decide_proposal 提前转换后，_apply_to_question 仍再次转换，最终载荷并未保持一致。单选指定修复已独立通过，不能外推到多选。
+
+**建议方案**：正式 JSON 数组按选项正文解释并保证幂等；字母输入在明确边界转换。证据差异、引用、规则与最终写入使用同一结果，禁止写入前再解释答案；补多选乱序字母、原键映射、三审批路径及真实判分/拒绝零写入。见 [本轮报告](AiFoundationPreReleaseReview20261023.md) §2、台账 §3.82。
+
+**整改（2026-10-23）**：
+- 新增 `_multiple_tokens()`：多选答案按 JSON 数组/逗号顿号/整串正文拆条，逐项**原文优先**
+  （`casefold` 匹配），只有整条既不是正文、也不是分隔文本时才把纯字母串展开成键序列；
+  去重后按正式 JSON 输出。连续规范化不再漂移（`["A","B"]` 保持不变）。
+- 审批写入仍复用同一份规范化载荷（`decide_proposal` 先算、`_apply_to_question` 幂等复核），
+  预览/暂存/写入一致；编辑后真正改答案且无引用仍被 `CITATION_REQUIRED_FOR_EVIDENCE` 拒绝。
+- 用例新增 7 项：多选乱序字母正文幂等、普通/批量/编辑后 no-op 接受、编辑后真改答案拒绝、
+  字母输入 `AC` 兼容、dict 非连续键；真库 9 项复核（普通/批量/编辑后 + 判分 + 拒绝零写入）全 PASS。
+- 门禁：默认 `pytest -q` **793 passed / 135 skipped / 221 subtests**；真库复核 9/9。
+
+### Q142: 数据库镜像未绑定最终 Compose/发布，.env 覆盖可导致交付或运行另一镜像（P1，2026-10-23）
+
+**现象**：仅在临时 .env 设置 POSTGRES_IMAGE=registry.local:5000/epcs-postgres-pgvector:custom，真实出包脚本（Docker/Git 隔离）rc 0、manifest 仍选缺省镜像；真实 Compose 渲染却使用 custom。runner 动态注入缺数据库镜像、错误 ID、.env 指向 stock 三路均未查询数据库身份，继续数据库阶段/开放前端命令，rc 0。
+
+**诊断**：两平台 exporter 只读取进程环境、不解析 .env，配置源与 Compose 不一致。v2 校验器和包级演练虽返回/核验数据库身份，两平台 release 仍只对应用双镜像约束，数据库字段未用于停机前拒绝。runner 证据为假 Docker 命令序列，不声称实际数据库/服务在错误镜像上成功。
+
+**建议方案**：从最终 Compose 解析 db.image，或统一配置并在不一致时拒绝；停机/备份前将 manifest 数据库引用/ID 与实际配置、已加载及运行容器的真实 image ID 对账，显式满足镜像升级前置后再迁移。补两平台 .env/进程变量和错误身份拒绝回归；真实包仍须验证 vector 与数据保留。见 [本轮报告](AiFoundationPreReleaseReview20261023.md) §2。
+
+**整改（2026-10-23）**：
+- **配置源统一（A）**：`export-images.sh` / `.ps1` 按 Compose 的优先级解析数据库镜像
+  （进程环境 > `.env` 的 `POSTGRES_IMAGE` > 缺省），不再只看进程环境；`.env` 覆盖时 manifest
+  与实际 Compose 渲染一致。
+- **发布入口核验（B）**：`release.sh` / `.ps1` 读取 manifest 的 `database_image` /
+  `database_image_id`，在停机/备份之前依次核对：目标 Compose 配置源、镜像已加载、已加载
+  image ID、已运行 db 容器的真实 image ID；任一不符即拒绝，并给出
+  `docker compose up -d --force-recreate db`（保留 pgdata 卷）的显式升级指令。
+- 测试：新增 4 条动态拒绝用例（缺数据库镜像、ID 不符、`.env` 漂移、运行容器仍是旧镜像），
+  均断言在 `stop backend frontend` 之前失败；静态 pin 增加 `.env` 解析断言。
+  `pytest -q tests/test_release_runner.py` **66 passed / 8 skipped / 54 subtests**。
+- 未覆盖：PowerShell 未在 Windows 实跑（本机无 pwsh），只做静态 pin 与人工审阅；真实离线包
+  与目标机 vector/迁移/数据保留终验仍需在发布前完成。
+
 ### Q139: 正式答案规范化不幂等，三条审批路径可无引用改错答案（P1，2026-10-22）
 
 **现象**：正式单选 options=["B","C","A"]、answer="A"；无引用 format_fix 的 validate/暂存均为 answer=A，普通与批量接受却写成 C；tags 候选 accept_edited 提交与原值相同的 answer=A，同样写 C。三路真库均 accepted、候选/正式 citation 为 0，学生提交选项正文 A 判错。
@@ -264,6 +304,8 @@
 - 用例新增 6 项：规范化幂等（乱序字母正文）、无引用 no-op 普通接受、accept_edited、批量接受、
   真正改答案无引用必须拒绝、dict 非连续键映射。真库 11 项复核（普通/编辑后/批量 + 判分 + 零写入）全 PASS。
 - 门禁：默认 `pytest -q` **775 passed / 135 skipped / 210 subtests**；真库复核脚本 11/11。
+
+**独立复核（2026-10-23，f220685）**：Q139 单选普通/编辑后/批量接受均保留 A、零引用且判分 true；多选分支与写入再次转换仍有缺陷，另记 Q141，整体正式契约未签收。
 
 ### Q140: 离线出包仍固定导出原版 PostgreSQL，缺少新 Compose 的 pgvector 镜像（P1，2026-10-22）
 
@@ -289,6 +331,8 @@
   实测 `pytest -q tests/test_release_runner.py` **62 passed / 8 skipped / 54 subtests passed**，
   `ruff check app tests ../scripts` 通过。仍未在 Windows 实跑 `.ps1`，也未重出真实离线包或在无预装
   镜像的目标机做 vector/迁移验收——该终验仍需在发布前完成。
+
+**独立复核（2026-10-23，f220685）**：Q140 v2 三镜像导出/load 与身份字段指定整改已落实，发布测试 62 passed / 8 skipped / 54 subtests；最终 Compose/发布入口的数据库身份仍未绑定，另记 Q142。真实包未重出，不能以测试夹具的 v2 包替代离线终验。
 
 ### Q135: 生产 Compose 未接入 pgvector 底座，AI 全关仍会在迁移 032 阻断启动（P1，主线准入前置，2026-10-22）
 

@@ -347,6 +347,8 @@ class OfflinePackageClosureTests(unittest.TestCase):
                 self.assertIn("postgres-pgvector-16-alpine.tar", source)
                 self.assertIn("database_image", source)
                 self.assertIn("database_image_id", source)
+                # Q142：出包必须与 Compose 用同一配置源（进程环境 > .env > 缺省）。
+                self.assertIn(".env", source)
                 # Comments may explain the old name; the executable lane must
                 # never save or load it again.
                 self.assertNotIn("postgres-16-alpine.tar", _executable_source(name))
@@ -687,10 +689,22 @@ case "$*" in
   *"compose up"*)
     printf 'ENV:BACKEND_BIND_HOST=%s\\n' "${BACKEND_BIND_HOST-<unset>}" >> "$DOCKER_CALL_LOG"
     exit 0 ;;
-  *"image inspect --format"*)
+  *"compose ps -q db"*) printf '%s\\n' "${FAKE_DB_CONTAINER_ID:-}"; exit 0 ;;
+  *"{{.Image}}"*) printf '%s\\n' "${FAKE_DB_RUNNING_ID:-}"; exit 0 ;;
+  *"image inspect"*)
+    if [ "${FAKE_DATABASE_MISSING:-0}" = "1" ]; then
+      case "$*" in
+        *"${FAKE_DATABASE_MISSING_IMAGE}"*) exit 1 ;;
+      esac
+    fi
     case "$*" in
       *exampracticesystem-backend*) printf 'sha256:%s\\n' "$FAKE_BACKEND_ID" ;;
       *exampracticesystem-frontend*) printf 'sha256:%s\\n' "$FAKE_FRONTEND_ID" ;;
+      *postgres*|*pgvector*)
+        case "$*" in
+          *"--format"*) printf 'sha256:%s\\n' "${FAKE_DATABASE_ID:-}" ;;
+        esac
+        exit 0 ;;
       *) exit 1 ;;
     esac
     exit 0 ;;
@@ -794,8 +808,20 @@ class BashRunnerDynamicTests(unittest.TestCase):
         fake_frontend_id: str = FRONTEND_IMAGE_ID.split(":", 1)[1],
         fake_baked_commit: str = TEST_COMMIT,
         phase: str = "all",
+        fake_database_id: str = DATABASE_IMAGE_ID.split(":", 1)[1],
+        db_container_id: str = "",
+        db_running_id: str = "",
+        database_missing: bool = False,
+        env_extra: dict[str, str] | None = None,
     ) -> tuple[int, list[str]]:
         self._project(tmp)
+        if env_extra:
+            env_file = tmp / ".env"
+            env_file.write_text(
+                env_file.read_text(encoding="utf-8")
+                + "".join(f"{key}={value}\n" for key, value in env_extra.items()),
+                encoding="utf-8",
+            )
         shim = self._shims(tmp)
         log = tmp / "docker_calls.log"
         log.touch()
@@ -804,6 +830,11 @@ class BashRunnerDynamicTests(unittest.TestCase):
             "FAKE_BAKED_COMMIT": fake_baked_commit,
             "FAKE_BACKEND_ID": fake_backend_id,
             "FAKE_FRONTEND_ID": fake_frontend_id,
+            "FAKE_DATABASE_ID": fake_database_id,
+            "FAKE_DB_CONTAINER_ID": db_container_id,
+            "FAKE_DB_RUNNING_ID": db_running_id,
+            "FAKE_DATABASE_MISSING": "1" if database_missing else "0",
+            "FAKE_DATABASE_MISSING_IMAGE": DATABASE_IMAGE_REF,
             "FAKE_DATABASE_EXIT": fake_database_exit,
             "FAKE_SERVICE_EXIT": fake_service_exit,
         })
@@ -842,6 +873,53 @@ class BashRunnerDynamicTests(unittest.TestCase):
     def _assert_no_build(self, calls: list[str]) -> None:
         self.assertFalse([call for call in calls if "compose build" in call],
                          f"the production lane must never build: {calls}")
+
+    def test_runner_refuses_missing_database_image(self) -> None:
+        """Q142：数据库镜像没 load 时，停机/备份之前就必须拒绝。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(Path(raw), database_missing=True)
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call],
+            f"the runner must verify the database image before downtime: {calls}",
+        )
+
+    def test_runner_refuses_database_image_id_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw), fake_database_id="f" * 64,
+            )
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
+
+    def test_runner_refuses_env_database_image_drift(self) -> None:
+        """Q142：目标机 .env 指向别的数据库镜像时拒绝发布。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw),
+                env_extra={"POSTGRES_IMAGE": "registry.local:5000/other:1"},
+            )
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
+
+    def test_runner_refuses_running_old_database_container(self) -> None:
+        """Q142：本地 tag 对但运行中的 db 容器仍是旧镜像时拒绝。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw), db_container_id="old-db-container",
+                db_running_id="sha256:" + "f" * 64,
+            )
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
 
     def test_runner_hands_compose_an_absolute_reports_dir(self) -> None:
         # Q49: compose parses a bind source that does not start with "." or

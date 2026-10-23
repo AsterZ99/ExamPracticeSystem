@@ -2544,3 +2544,121 @@ class FormalChoiceContractTests(unittest.TestCase):
             self.assertTrue(
                 is_correct_answer("E=mc^2", question.answer, "single")
             )
+
+    def _multiple_letter_question(self, db) -> None:
+        question = db.get(Question, 1)
+        question.type = "multiple"
+        question.content = "以下哪些是英文字母？"
+        question.options = ["B", "C", "D", "A"]
+        question.answer = '["A", "B"]'
+        question.explanation = None
+        db.commit()
+
+    def test_multiple_letter_text_options_are_idempotent(self) -> None:
+        """Q141：多选 JSON 数组里的正文不得再被当成字母键。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            self._multiple_letter_question(db)
+            question = db.get(Question, 1)
+            payload = {"answer": '["A", "B"]'}
+            for _ in range(4):
+                payload = ai_audit.formal_choice_payload(question, payload)
+                self.assertEqual(payload, {"answer": '["A", "B"]'})
+
+    def test_multiple_noop_accept_keeps_the_same_answer(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._multiple_letter_question(db)
+            item = self._submit(
+                db, run_id, {"answer": '["A", "B"]'}, kind="format_fix",
+                citations=[],
+            )
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7, decision="accept"
+            )
+            self.assertTrue(outcome.ok)
+            question = db.get(Question, 1)
+            self.assertEqual(question.answer, '["A", "B"]')
+            self.assertTrue(
+                is_correct_answer(["A", "B"], question.answer, "multiple")
+            )
+
+    def test_multiple_accept_edited_noop_keeps_the_same_answer(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._multiple_letter_question(db)
+            item = self._submit(db, run_id, {"tags": ["字母"]}, kind="format_fix",
+                                citations=[])
+            outcome = ai_review.decide_proposal(
+                db, item_id=int(item.id), admin_user_id=7,
+                decision="accept_edited",
+                edited_after={"answer": '["A", "B"]'},
+            )
+            self.assertTrue(outcome.ok)
+            self.assertEqual(db.get(Question, 1).answer, '["A", "B"]')
+
+    def test_multiple_accept_edited_real_change_needs_citation(self) -> None:
+        """Q141：编辑后接受若真的改了答案集合，无引用必须拒绝且零写入。"""
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._multiple_letter_question(db)
+            item = self._submit(db, run_id, {"tags": ["字母"]}, kind="format_fix",
+                                citations=[])
+            with self.assertRaises(ToolInputError) as ctx:
+                ai_review.decide_proposal(
+                    db, item_id=int(item.id), admin_user_id=7,
+                    decision="accept_edited",
+                    edited_after={"answer": '["D", "A"]'},
+                )
+            self.assertEqual(ctx.exception.code, "CITATION_REQUIRED_FOR_EVIDENCE")
+            self.assertEqual(db.get(Question, 1).answer, '["A", "B"]')
+
+    def test_multiple_batch_accept_noop_keeps_the_same_answer(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = run_id_of(db)
+            self._multiple_letter_question(db)
+            item = self._submit(
+                db, run_id, {"answer": '["A", "B"]'}, kind="format_fix",
+                citations=[],
+            )
+            result = ai_review.batch_decide(
+                db, run_id=run_id, item_ids=[int(item.id)],
+                admin_user_id=7, decision="accept",
+            )
+            self.assertEqual(result["accepted_count"], 1, result)
+            self.assertEqual(db.get(Question, 1).answer, '["A", "B"]')
+
+    def test_multiple_letters_input_still_converts(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            self._multiple_letter_question(db)
+            question = db.get(Question, 1)
+            question.options = ["F=ma", "E=mc^2", "W=Fs"]
+            db.commit()
+            question = db.get(Question, 1)
+            self.assertEqual(
+                ai_audit.formal_choice_payload(question, {"answer": "AC"}),
+                {"answer": '["F=ma", "W=Fs"]'},
+            )
+
+    def test_multiple_dict_noncontiguous_keys(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            self._multiple_letter_question(db)
+            question = db.get(Question, 1)
+            question.options = {"B": "甲", "D": "乙"}
+            db.commit()
+            question = db.get(Question, 1)
+            self.assertEqual(
+                ai_audit.formal_choice_payload(
+                    question,
+                    {"options": {"B": "甲", "D": "乙"}, "answer": "BD"},
+                ),
+                {"options": ["甲", "乙"], "answer": '["甲", "乙"]'},
+            )

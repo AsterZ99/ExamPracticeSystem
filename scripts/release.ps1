@@ -181,6 +181,33 @@ $FrontendImage = "exampracticesystem-frontend:$FrontendTag"
 Assert-ImageIdentity "backend" $BackendImage $manifest.backend_image_id $BackendCommitFile
 Assert-ImageIdentity "frontend" $FrontendImage $manifest.frontend_image_id $FrontendCommitFile
 
+# --- Q142：数据库镜像身份必须贯穿实际发布（配置源、已加载 ID、运行容器） ---
+$DatabaseImageRef = "$($manifest.database_image)".Trim()
+$DatabaseImageId = "$($manifest.database_image_id)".Trim()
+if (-not $DatabaseImageRef -or -not $DatabaseImageId) {
+    throw "FAIL-STOP: manifest has no database_image/database_image_id (schema v2, Q142)"
+}
+$targetDatabaseImage = if ($env:POSTGRES_IMAGE) { $env:POSTGRES_IMAGE } elseif ($envMap["POSTGRES_IMAGE"]) { $envMap["POSTGRES_IMAGE"] } else { "epcs-postgres-pgvector:16-alpine-0.8.6" }
+if ($targetDatabaseImage -ne $DatabaseImageRef) {
+    throw "FAIL-STOP: target Compose would run database image '$targetDatabaseImage' but the manifest names '$DatabaseImageRef'; align POSTGRES_IMAGE/.env before releasing (Q142)"
+}
+docker image inspect $DatabaseImageRef | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    throw "FAIL-STOP: database image $DatabaseImageRef is not loaded; docker load the package database tar first (Q142)"
+}
+$loadedDatabaseId = (docker image inspect --format '{{.Id}}' $DatabaseImageRef).Trim()
+if ($loadedDatabaseId -ne $DatabaseImageId) {
+    throw "FAIL-STOP: loaded database image id $loadedDatabaseId != manifest database_image_id $DatabaseImageId (Q142)"
+}
+$dbContainerId = (docker compose ps -q db 2>$null | Select-Object -First 1)
+if ($dbContainerId) {
+    $runningDatabaseId = (docker inspect --format '{{.Image}}' $dbContainerId.Trim()).Trim()
+    if ($runningDatabaseId -ne $DatabaseImageId) {
+        throw "FAIL-STOP: running db container uses image $runningDatabaseId but the manifest names $DatabaseImageId; recreate it first: docker compose up -d --force-recreate db (pgdata volume kept), then re-run the release (Q142)"
+    }
+}
+Write-Host "[release] database image identity verified: $DatabaseImageRef @ $DatabaseImageId"
+
 if ($Phase -in @("all", "database")) {
     # --- 1. 停业务写入 ---
     Write-Host "[release] 1/5 stopping backend/frontend..."

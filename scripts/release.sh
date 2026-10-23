@@ -188,6 +188,41 @@ assert_image_identity() {
 assert_image_identity "backend" "$BACKEND_IMAGE" "$BACKEND_IMAGE_ID" "$BACKEND_COMMIT_FILE"
 assert_image_identity "frontend" "$FRONTEND_IMAGE" "$FRONTEND_IMAGE_ID" "$FRONTEND_COMMIT_FILE"
 
+# --- Q142：数据库镜像身份必须贯穿实际发布，而不只是包内 ---
+DATABASE_IMAGE_REF="$(read_manifest database_image)"
+DATABASE_IMAGE_ID="$(read_manifest database_image_id)"
+if [[ -z "$DATABASE_IMAGE_REF" || -z "$DATABASE_IMAGE_ID" ]]; then
+  echo "FAIL-STOP: manifest has no database_image/database_image_id (schema v2, Q142)" >&2
+  exit 3
+fi
+# 目标机 Compose 的配置源优先级与出包一致：进程环境 > .env > 缺省。
+ENV_DATABASE_IMAGE_TARGET="$(sed -n 's/^POSTGRES_IMAGE=//p' .env | tail -n1 | tr -d '\r' | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+TARGET_DATABASE_IMAGE="${POSTGRES_IMAGE:-${ENV_DATABASE_IMAGE_TARGET:-epcs-postgres-pgvector:16-alpine-0.8.6}}"
+if [[ "$TARGET_DATABASE_IMAGE" != "$DATABASE_IMAGE_REF" ]]; then
+  echo "FAIL-STOP: target Compose would run database image '$TARGET_DATABASE_IMAGE' but the manifest names '$DATABASE_IMAGE_REF'; align POSTGRES_IMAGE/.env before releasing (Q142)" >&2
+  exit 3
+fi
+if ! docker image inspect "$DATABASE_IMAGE_REF" > /dev/null; then
+  echo "FAIL-STOP: database image $DATABASE_IMAGE_REF is not loaded; docker load the package database tar first (Q142)" >&2
+  exit 1
+fi
+loaded_database_id="$(docker image inspect --format '{{.Id}}' "$DATABASE_IMAGE_REF" | tr -d '\r\n')"
+if [[ "$loaded_database_id" != "$DATABASE_IMAGE_ID" ]]; then
+  echo "FAIL-STOP: loaded database image id $loaded_database_id != manifest database_image_id $DATABASE_IMAGE_ID; refusing to migrate a database image that is not the delivered one (Q142)" >&2
+  exit 1
+fi
+# 已运行的 db 容器若仍是旧镜像，迁移前必须显式重建（数据卷保留）——
+# 不能因为本地 tag 正确就默认容器也换成了新镜像。
+DB_CONTAINER_ID="$(docker compose ps -q db 2>/dev/null | head -n1 || true)"
+if [[ -n "$DB_CONTAINER_ID" ]]; then
+  RUNNING_DATABASE_ID="$(docker inspect --format '{{.Image}}' "$DB_CONTAINER_ID" | tr -d '\r\n')"
+  if [[ "$RUNNING_DATABASE_ID" != "$DATABASE_IMAGE_ID" ]]; then
+    echo "FAIL-STOP: running db container uses image $RUNNING_DATABASE_ID but the manifest names $DATABASE_IMAGE_ID; recreate it with the delivered image first: docker compose up -d --force-recreate db (the pgdata volume is kept), then re-run the release (Q142)" >&2
+    exit 3
+  fi
+fi
+echo "[release] database image identity verified: $DATABASE_IMAGE_REF @ $DATABASE_IMAGE_ID"
+
 if [[ "$PHASE" == "all" || "$PHASE" == "database" ]]; then
   # --- 1. 停业务写入 ---
   echo "[release] 1/5 stopping backend/frontend..."

@@ -270,6 +270,33 @@ def _formal_options(raw: object) -> list[str] | None:
     return [text for _, text in items]
 
 
+def _multiple_tokens(answer: object, by_text: dict[str, str]) -> list[str]:
+    """Q141：把多选答案拆成条目，保持“正文优先”的语义。
+
+    JSON 数组 / 列表 → 逐项；整串等于某个选项正文 → 单个正文；
+    逗号/顿号分隔 → 分段；其余（含纯字母串）→ 原样一个 token，
+    由调用方决定是否展开成字母键序列。
+    """
+
+    if isinstance(answer, (list, tuple, set)):
+        return [str(item) for item in answer]
+    text = str(answer or "").strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, list):
+        return [str(item) for item in parsed]
+    if text.casefold() in by_text:
+        return [text]
+    parts = [part.strip() for part in re.split(r"[,，、]", text) if part.strip()]
+    if len(parts) > 1:
+        return parts
+    return [text]
+
+
 def _formal_answer(
     question_type: str,
     answer: object,
@@ -291,22 +318,37 @@ def _formal_answer(
         _option_letter(index) for index in range(len(options))
     ]
     view = {key: text for key, text in zip(key_list, options)}
+    by_text = {value.strip().casefold(): value for value in options}
     text = str(answer).strip() if answer is not None else ""
     if question_type == "single":
-        by_text = {value.strip().casefold(): value for value in options}
         if text.casefold() in by_text:
             return by_text[text.casefold()]
         resolved = _list_answer_option_keys(text, view)
         if len(resolved) == 1:
             return view[resolved[0]]
         return text
-    keys_found = _list_answer_option_keys(text, view)
-    if not keys_found:
-        return str(answer) if answer is not None else ""
+    # Q141：多选逐项**原文优先**。JSON 数组里的 "A" 是选项正文，不再当字母键；
+    # 只有整串既不是正文、也不是分隔文本时，才把纯字母串展开成键序列。
+    tokens = _multiple_tokens(answer, by_text)
+    if (
+        len(tokens) == 1
+        and tokens[0].strip().casefold() not in by_text
+        and len(tokens[0].strip()) > 1
+        and all(ch in view for ch in tokens[0].strip())
+    ):
+        tokens = list(tokens[0].strip())
     values: list[str] = []
     seen: set[str] = set()
-    for key in keys_found:
-        value = view[key]
+    for token in tokens:
+        item = token.strip()
+        if not item:
+            continue
+        if item.casefold() in by_text:
+            value = by_text[item.casefold()]
+        elif item in view:
+            value = view[item]
+        else:
+            value = item  # 无法解析：保留原值，交给正式校验器拒绝
         folded = value.strip().casefold()
         if folded in seen:
             continue
