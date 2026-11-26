@@ -49,6 +49,19 @@
 - **门禁（实测）**：默认 `pytest -q` **782 passed / 135 skipped / 221 subtests**（含 Q140 新增 7 项）；
   AI 真库车道见 §3.81；`ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`。
 
+## 2026-11-26 CI 前端 e2e 端口稳定性修复
+
+- **现象**：Gitea run #59/#60 的 `frontend → Browser regression tests` 连续失败，
+  报 `Timed out waiting 120000ms from config.webServer`。
+- **根因**：`playwright.config.ts` 的 webServer 用 `vite preview --port ${port}`，**未加 `--strictPort`**。
+  端口被占用时 vite 会静默改用下一个端口（如 4174→4175），而 Playwright 仍探测原端口 → 必然 120s 超时；
+  超时后残留的 preview 进程还会占用端口，导致后续 run 连锁失败。
+- **修复**：webServer command 增加 `--strictPort`（端口冲突立即失败而非静默漂移）；
+  CI 的 `E2E_PORT` 从 `4174` 改为冷门端口 `5317`（宿主大量 4xxxx 临时端口易碰撞）。
+  本地验证：`vite preview --port 5317 --strictPort` 启动后 2 秒内 HTTP 200 可探测。
+- 说明：本地 Playwright 浏览器缺系统库时会出现 `exitCode=127`，那是本机依赖问题；
+  CI 有独立的 “Install Playwright browsers” 步骤，不受影响。
+
 ## 2026-11-26 Q145：发布入口支持 `--expect-revision`（默认 014）
 
 - `release.sh` / `release.ps1` 新增 `--expect-revision` / `-ExpectRevision`，默认 `014`，

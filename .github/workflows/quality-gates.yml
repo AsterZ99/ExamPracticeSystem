@@ -101,7 +101,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # 自托管宿主上 4074 可能被生产前端占用；预览服务用独立端口。
-      E2E_PORT: "4174"
+      # 冷门端口，避免与宿主其它服务/临时端口（大规模 4xxxx ephemeral）碰撞；
+      # 配合 vite preview --strictPort，冲突会立即失败而不是静默漂移。
+      E2E_PORT: "5317"
     steps:
       - uses: actions/checkout@v4
         with:
