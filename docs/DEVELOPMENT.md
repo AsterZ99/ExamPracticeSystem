@@ -49,6 +49,18 @@
 - **门禁（实测）**：默认 `pytest -q` **782 passed / 135 skipped / 221 subtests**（含 Q140 新增 7 项）；
   AI 真库车道见 §3.81；`ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`。
 
+## 2026-11-26 出包构建：frontend 镜像改用 npm 安装固定版本 pnpm
+
+- **现象**：重新出包时 `docker compose build` 在 frontend 的
+  `RUN corepack enable && corepack prepare pnpm@10.15.1 --activate` 失败：
+  `Internal Error: Error when performing the request to https://registry.npmjs.org/pnpm/-/pnpm-10.15.1.tgz`。
+  同一网络下容器内 `wget` 该 URL 正常、`npm install -g pnpm@10.15.1` 正常——只是 corepack 的
+  fetch 网络栈在受限环境不可用。
+- **修复**：`frontend/Dockerfile` 改为 `npm install -g pnpm@10.15.1 --registry="${NPM_REGISTRY}"`，
+  `ARG NPM_REGISTRY` 默认 `https://registry.npmmirror.com`（可用 `--build-arg` 覆盖）。版本仍钉死
+  为 `10.15.1`，可复现性不变；后续 `pnpm install --frozen-lockfile` 仍按 `.npmrc` 镜像与锁文件执行。
+- 不影响 CI（CI 的 frontend job 用宿主 pnpm，不构建 Docker 镜像）；仅影响出包构建。
+
 ## 2026-11-26 CI 前端 e2e 端口稳定性修复
 
 - **现象**：Gitea run #59/#60 的 `frontend → Browser regression tests` 连续失败，
