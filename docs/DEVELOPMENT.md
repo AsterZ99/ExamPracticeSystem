@@ -49,6 +49,41 @@
 - **门禁（实测）**：默认 `pytest -q` **782 passed / 135 skipped / 221 subtests**（含 Q140 新增 7 项）；
   AI 真库车道见 §3.81；`ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`。
 
+## 2026-11-26 运维事故处置：Docker daemon 重启后容器脱离 Compose 网络
+
+**症状**：`docker ps` 显示 backend/frontend 长期 `Restarting`，日志分别是
+`could not translate host name "db"`（backend）与 `host not found in upstream "backend"`（frontend）；
+db 容器正常。`docker inspect ... .NetworkSettings.Networks` 为空，说明容器**没有加入**
+`<project>_default` 网络。
+
+**根因**：宿主机 Docker daemon 重启（本例 11-24 23:46）后，部分容器未重新挂到 Compose 网络。
+仅 `docker network connect <net> <容器>` **还不够** —— Compose 内互相解析靠 **service 别名**
+（`db` / `backend` / `frontend`），手动 connect 不会带别名，必须 `--alias`。
+
+**处置（最小侵入：不重建容器、不换镜像、不动数据卷）**：
+
+```bash
+cd <项目目录>
+for c in exampracticesystem-backend-1 exampracticesystem-frontend-1; do
+  docker stop "$c" || true
+  docker network disconnect exampracticesystem_default "$c" 2>/dev/null || true
+done
+docker network connect --alias backend  exampracticesystem_default exampracticesystem-backend-1
+docker network connect --alias frontend exampracticesystem_default exampracticesystem-frontend-1
+docker start exampracticesystem-backend-1 exampracticesystem-frontend-1
+```
+
+**验证**：`docker exec exampracticesystem-frontend-1 getent hosts backend` 能解析到 IP；
+`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:<前端端口>/` 为 `200`；
+`.../api/v1/about/health` 为 `401`（未认证，属正常）。
+
+**注意**：不要用 `docker compose up -d --force-recreate backend frontend` 应急——当前
+`latest` tag 可能已指向更新的镜像，重建会把实例换到新代码并要求更高 Alembic 版本。
+确需重建时先确认 `docker image inspect` 的 ID 与库版本匹配。也**禁止** `down -v` / 删卷。
+
+**预防**：daemon 重启后先 `docker compose ps` 检查状态；或重启后执行一次
+`docker compose up -d --no-build --no-deps backend frontend`（镜像 tag 与库版本一致时）。
+
 ## 2026-10-23 内网升级实操线路图（014 → 044）
 
 - 新增 [docs/runbooks/IntranetUpgradeRunbook20261023.md](runbooks/IntranetUpgradeRunbook20261023.md)：面向已有内网实例的
