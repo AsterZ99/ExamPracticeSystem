@@ -1,4 +1,6 @@
 from typing import Any
+import hashlib
+import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -24,6 +26,7 @@ from app.services.answers import (
     update_wrong_on_incorrect,
 )
 from app.services.history import (
+    answer_present,
     historical_answered_items,
     item_correct,
     record_bank_id,
@@ -395,6 +398,11 @@ def _compute_admin_dashboard(
     # 1. User activity ranking (top 20), counted from immutable events.
     activity_map: dict[object, dict[str, Any]] = {}
     for record, _is_exam, items in history:
+        # 白卷（无已答项）只计入 exam 级卡片，绝不进入“活跃度/答题量”排行
+        # （frozen 语义见 attempt_scope：activity 只由已答项定义）。此前会对
+        # len(items)==0 的 record 也建一行，导致“只有白卷的用户”以答题量 0 上榜。
+        if not items:
+            continue
         key = names.key(
             getattr(record, "user_id_snapshot", None),
             getattr(record, "user_id", None),
@@ -971,6 +979,33 @@ class PracticeMistake(BaseModel):
     user_answer: str | list[str]
 
 
+def _derive_practice_event_id(user_id: int, body: "PracticeRecord") -> str:
+    """Deterministic idempotency key for clients that omit ``event_id``.
+
+    Prevents a network retry / resubmit of the same practice batch from
+    inserting a second PracticeAttempt (which used to re-increment
+    ``Wrong.wrong_count`` and inflate the statistics denominator).  The key is
+    scoped to the user, the bank and the normalised answer set, so a *different*
+    answer set still records a distinct event.
+    """
+
+    normalized: list[list[Any]] = []
+    for item in body.answers:
+        user_answer = item.user_answer
+        if isinstance(user_answer, (list, tuple)):
+            user_answer = sorted(str(part) for part in user_answer)
+        normalized.append([item.question_id, user_answer])
+    normalized.sort(key=lambda pair: pair[0])
+    payload = json.dumps(
+        {"bank": body.bank_id, "answers": normalized},
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    )
+    digest = hashlib.sha256(f"{user_id}|{payload}".encode("utf-8")).hexdigest()
+    return f"auto-{digest}"
+
+
 def _record_practice_attempt(
     body: PracticeRecord,
     user_id: int,
@@ -988,13 +1023,15 @@ def _record_practice_attempt(
     idempotent retry returning an existing row).
     """
     effective_event_id = event_id if event_id is not None else body.event_id
-    if effective_event_id:
-        existing = db.query(PracticeAttempt).filter(
-            PracticeAttempt.user_id == user_id,
-            PracticeAttempt.event_id == effective_event_id,
-        ).first()
-        if existing:
-            return existing, False
+    if not effective_event_id:
+        # 缺客户端事件 id 时不再直接写入（那样重试会重复计数），改为派生确定性幂等键。
+        effective_event_id = _derive_practice_event_id(user_id, body)
+    existing = db.query(PracticeAttempt).filter(
+        PracticeAttempt.user_id == user_id,
+        PracticeAttempt.event_id == effective_event_id,
+    ).first()
+    if existing:
+        return existing, False
 
     question_ids = [a.question_id for a in body.answers]
     if len(question_ids) != len(set(question_ids)):
@@ -1058,7 +1095,10 @@ def _record_practice_attempt(
         answers=answers_dict,
         question_snapshot=question_snapshot,
         correct_count=correct_count,
-        total_count=len(body.answers),
+        total_count=sum(
+            1 for item, question, _correct in evaluated_answers
+            if answer_present(item.user_answer, question.type)
+        ),
     )
     db.add(pa)
     if settings.STATISTICS_FACT_WRITES:

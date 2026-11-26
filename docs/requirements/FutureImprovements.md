@@ -255,6 +255,31 @@
 
 ## 新增待解决问题
 
+### Q146: 统计/数据口径审计发现的问题（2026-11-26，首轮已修 A1-A3/A5-A8，A4 待决策）
+
+**来源**：应"检查项目内有无逻辑 bug，尤其数据口径与统计口径"的独立审计。审计方式：静态代码阅读 + 用项目自带 parity 验证器（`scripts/verify_answer_facts.py`）在临时隔离库上跑完整矩阵（2 题库、5 次考试含 2 白卷、2 次练习、删除题库、跨库、改名、匿名）。**主路径结论：legacy 直查 vs answer_facts 两套实现 `analysis/rankings/admin-dashboard/user-dashboard` 四类卡片 × 全局+3 题库作用域 0 差异**，主口径自洽。以下为边界/缺陷项。
+
+**已修复（2026-11-26）**：
+
+- **A1 判断题判分归一化覆盖不全**：原判分只认 `正确/对/√/T`↔`错误/错/×/F`，导入只转 `√/×`，筛选又是另一套（漏 `T/F`）。题库若用 `TRUE/FALSE/是/否/1/0` 会判错。→ 在 `answers.py` 建立唯一 `normalize_judge()`（`JUDGE_TRUE_VALUES/JUDGE_FALSE_VALUES`，涵盖 正确/对/√/✓/✔/T/TRUE/是/Y/YES/1 与 错误/错/×/✗/✘/F/FALSE/否/N/NO/0，bool 兼容）；判分 `normalize_answer`、导入 `questions._normalize_answer`、题目筛选 `questions._matches_answer_filters`、练习筛选 `practice_sessions` 的 SQL 条件全部复用。
+- **A2 免费练习无 `event_id` 时非幂等**：无 event_id 时重试会重复写 PracticeAttempt、重复 `Wrong.wrong_count+1`、重复计分母。→ `_record_practice_attempt` 在缺 event_id 时用「用户+题库+规范化答题集」派生确定性幂等键 `auto-<sha256>`，重复提交命中同一行。
+- **A3 管理看板活跃榜把白卷作者计入**：`activity_map` 对 `len(items)==0` 也建行，违反"activity 只由已答项定义"。→ 循环跳过无已答项的 record。
+- **A5 详情页"总分"兜底用得分而非满分**：`Attempt.total_score IS NULL` 时 `attempts.py` 用 `sum(item.score)`（得分），而 `exams.py` 用 `sum(max_score)`（满分）。→ 统一为满分。
+- **A6 个人看板遇 NULL 时间戳 500**：`users.py` `score_history` 的 `.isoformat()` 无空值保护。→ 加 `if x else None`。
+- **A7 练习提交分母含空答案**：`total_count=len(body.answers)` 含空串项，与 `answer_present` 排除未答不一致。→ 改为只计有答案项。
+- **A8 交卷详情把"未作答"显示为"错误"**：前端 `AttemptDetail.vue` 用 `correct` 判色。→ 增加 `hasAnswered()`，未作答显示中性"未作答"，导航也区分。
+
+**待决策（A4）**：个人看板"错题数"由历史答错题数推导，**完全不查 `Wrong` 表 / `mastered`**，与错题本列表数、可重练数三处口径不一致；掌握/清空错题后看板不下降。需产品定义"错题数"到底是"当前待复习错题"（`Wrong WHERE mastered=false`）还是"历史答错题"。
+
+**切换 facts 读（`STATISTICS_FACT_READS=true`）前必修（本轮未改，潜伏）**：
+- B1 题目删除后 facts 题库归属错位（`answer_facts.py` `item.get("bank_id", bank_id)` 遇迁移 014 写入的 `"bank_id": null` 不回退；backfill 未传 bank_id）。
+- B2 facts 按 bank 作用域"考试数"把跨库题目误算（`statistics_facts.py` union 按题目 bank）。
+- B3 facts 题库使用量漏计"无 facts 的 source"（回填需 100%）。
+- B4 在线 `build_answer_facts` 对缺 `correct` 字段的旧快照判 `False`，而 backfill 会重判——两套构建逻辑不一致。
+- B5 次要：两版 `banks` 排序不同、facts `score_history` 只覆盖 20 个题库、缺 `type` 历史项处理不同、无题库白卷卡不同。
+
+**回归**：新增 `tests/test_answers.py::JudgeAnswerNormalizationTests`（A1）、`tests/test_statistics_regressions.py`（A2/A3/A5/A6/A7）。门禁：后端 `pytest -q` **813 passed / 135 skipped / 433 subtests**；`ruff`/`compileall` 通过；前端 `type-check` 通过、`vitest 129 passed`。
+
 ### Q145: `release.sh` 不转发 `--expect-revision`，非 014 起点实例无法使用发布车道（P3，2026-10-23）
 
 **现象**：`release_check --phase database` 的起点预检默认只接受 Alembic `014`（`DEFAULT_EXPECTED_START_REVISION = "014"`），虽然它自身支持 `--expect-revision`，但 `release.sh` / `release.ps1` 没有该参数、也不做透传。因此非 `014` 起点的实例（例如本机预发布实例当前的 `030`）会在预检处被拒，且无法通过合法参数放行。

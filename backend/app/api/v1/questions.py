@@ -19,6 +19,7 @@ from app.schemas.question import QuestionCreate, QuestionOut
 
 from app.utils.word_parser import parse_word, reparse_single_question
 from app.services.answers import (
+    normalize_judge,
     ChoiceAnswerValidationError,
     validate_choice_answer,
     validate_choice_options,
@@ -248,10 +249,11 @@ def _normalize_answer(r: dict) -> None:
         return
 
     if qtype == "judge":
-        if answer in ("√", "✔", "✓"):
-            r["answer"] = "正确"
-        elif answer in ("×", "✗", "✘", "X", "x"):
-            r["answer"] = "错误"
+        # 统一走 answers.normalize_judge：把 √/×/T/F/TRUE/是/否/1/0 等同义值都规范成
+        # 正确/错误，与判分（normalize_answer）用同一套映射，避免导入与判分口径不一致。
+        normalized = normalize_judge(answer)
+        if normalized is not None:
+            r["answer"] = normalized
         return
 
     if qtype in ("single", "multiple"):
@@ -401,13 +403,8 @@ def _matches_answer_filters(
             return False
 
     if q.type == "judge" and judge_answer:
-        norm = q.answer.strip() if q.answer else ""
-        expected = judge_answer.strip()
-        is_correct = norm in ("正确", "对", "√")
-        is_wrong = norm in ("错误", "错", "×")
-        if expected == "正确" and not is_correct:
-            return False
-        if expected == "错误" and not is_wrong:
+        expected = normalize_judge(judge_answer)
+        if expected is not None and normalize_judge(q.answer) != expected:
             return False
 
     return True

@@ -168,3 +168,43 @@ class OptionValidationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JudgeAnswerNormalizationTests(unittest.TestCase):
+    """A1：判断题同义答案（TRUE/是/1/T…）判分与导入必须统一归一化。"""
+
+    def test_judge_synonyms_grade_equal(self) -> None:
+        true_family = ("正确", "对", "T", "TRUE", "是", "Y", "YES", "1", "√", "✓")
+        false_family = ("错误", "错", "F", "FALSE", "否", "N", "NO", "0", "×", "✗")
+        for correct in true_family:
+            for user in true_family:
+                with self.subTest(correct=correct, user=user):
+                    self.assertTrue(is_correct_answer(user, correct, "judge"))
+        for correct in false_family:
+            for user in false_family:
+                with self.subTest(correct=correct, user=user):
+                    self.assertTrue(is_correct_answer(user, correct, "judge"))
+
+    def test_judge_cross_polarity_is_wrong(self) -> None:
+        self.assertFalse(is_correct_answer("正确", "FALSE", "judge"))
+        self.assertFalse(is_correct_answer("T", "错误", "judge"))
+        self.assertFalse(is_correct_answer("1", "0", "judge"))
+        self.assertFalse(is_correct_answer("是", "否", "judge"))
+
+    def test_import_normalizes_judge_variants(self) -> None:
+        cases = (
+            ("TRUE", "正确"), ("是", "正确"), ("1", "正确"), ("√", "正确"), ("T", "正确"),
+            ("FALSE", "错误"), ("否", "错误"), ("0", "错误"), ("×", "错误"), ("F", "错误"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                row = {"type": "judge", "answer": raw}
+                _normalize_answer(row)
+                self.assertEqual(row["answer"], expected)
+
+    def test_unrecognized_judge_value_left_unchanged(self) -> None:
+        from app.services.answers import normalize_judge
+        self.assertIsNone(normalize_judge("自定义描述"))
+        row = {"type": "judge", "answer": "自定义描述"}
+        _normalize_answer(row)
+        self.assertEqual(row["answer"], "自定义描述")

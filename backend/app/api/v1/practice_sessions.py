@@ -3,7 +3,7 @@ import random
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import false, or_
+from sqlalchemy import false, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -26,6 +26,7 @@ from app.services.postgres_locks import (
     acquire_advisory_xact_lock,
 )
 from app.api.v1.questions import VALID_TYPES, _matches_answer_filters
+from app.services.answers import JUDGE_FALSE_VALUES, JUDGE_TRUE_VALUES, normalize_judge
 
 router = APIRouter(prefix="/practice-sessions", tags=["practice-sessions"])
 
@@ -174,11 +175,13 @@ def create_practice_session(
         single_match = or_(*single_conditions) if single_conditions else false()
         query = query.filter(or_(Question.type != "single", single_match))
     if body.judge_answer and not requires_metadata_filters:
-        expected = str(body.judge_answer).strip()
-        if expected in {"正确", "对", "√"}:
-            judge_match = Question.answer.in_(["正确", "对", "√"])
-        elif expected in {"错误", "错", "×"}:
-            judge_match = Question.answer.in_(["错误", "错", "×"])
+        # 与判分/导入共用 answers.normalize_judge 的同义集合；SQL 侧用 func.upper
+        # 兼容英文大小写（TRUE/true），中文不受 upper 影响。
+        expected = normalize_judge(body.judge_answer)
+        if expected == "正确":
+            judge_match = func.upper(Question.answer).in_([v.upper() for v in JUDGE_TRUE_VALUES])
+        elif expected == "错误":
+            judge_match = func.upper(Question.answer).in_([v.upper() for v in JUDGE_FALSE_VALUES])
         else:
             judge_match = None
         if judge_match is not None:

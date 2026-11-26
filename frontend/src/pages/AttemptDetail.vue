@@ -40,8 +40,8 @@
             <span>第 {{ currentIndex + 1 }} / {{ detail.details.length }} 题</span>
             <el-tag :type="tagType(currentQuestion.type)" size="small">{{ typeLabel(currentQuestion.type) }}</el-tag>
             <el-tag size="small">{{ currentQuestion.max_score ?? currentQuestion.score }}分</el-tag>
-            <el-tag :type="currentQuestion.correct ? 'success' : 'danger'" size="small">
-              {{ currentQuestion.correct ? '正确' : '错误' }}
+            <el-tag :type="!hasAnswered(currentQuestion) ? 'info' : (currentQuestion.correct ? 'success' : 'danger')" size="small">
+              {{ !hasAnswered(currentQuestion) ? '未作答' : (currentQuestion.correct ? '正确' : '错误') }}
             </el-tag>
           </div>
         </template>
@@ -121,9 +121,15 @@ const navigatorItems = computed<NavigatorItem[]>(() => detail.value.details.map(
   id: item.question_id,
   index,
   type: item.type,
-  state: item.correct ? 'correct' : 'wrong',
+  state: !hasAnswered(item) ? 'unanswered' : (item.correct ? 'correct' : 'wrong'),
   marked: false,
 })))
+
+function hasAnswered(q: QuestionDetail): boolean {
+  // 未作答（user_answer 为空串；多选空列表序列化后也是空串）应显示中性态，
+  // 不能与“答错”混为一谈——统计口径里未作答不计入正确率分母。
+  return (q.user_answer || '').trim() !== ''
+}
 
 function getArrAnswer(q: QuestionDetail): string[] {
   const ua = q.user_answer

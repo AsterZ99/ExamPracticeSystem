@@ -1,0 +1,165 @@
+"""Regression tests for the statistics / scoring data-contract fixes (A2/A3/A5/A7).
+
+These pin the behaviour that the code audit found wrong, so a future change
+cannot silently reintroduce: non-idempotent practice submits, white-paper
+authors polluting the activity board, attempt-detail total falling back to the
+*earned* score instead of the *max* score, and empty practice answers inflating
+the denominator.
+"""
+
+from __future__ import annotations
+
+import unittest
+from datetime import datetime, timezone
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.api.v1.analysis import (
+    PracticeAnswerItem,
+    PracticeRecord,
+    _compute_admin_dashboard,
+    _derive_practice_event_id,
+    _record_practice_attempt,
+)
+from app.api.v1.attempts import get_attempt_detail
+from app.core.database import Base
+from app.models.attempt import Attempt
+from app.models.exam import Exam
+from app.models.practice_attempt import PracticeAttempt
+from app.models.question import Question
+from app.models.question_bank import QuestionBank
+from app.models.user import User
+from app.models.wrong import Wrong
+
+AT = datetime(2026, 1, 1, 8, 0, tzinfo=timezone.utc)
+
+
+def _snapshot_item(qid: int, *, user_answer: str, correct: bool, score: int, max_score: int) -> dict:
+    return {
+        "id": qid,
+        "type": "single",
+        "content": f"q{qid}",
+        "options": ["A", "B"],
+        "answer": "A",
+        "user_answer": user_answer,
+        "correct": correct,
+        "score": score,
+        "max_score": max_score,
+        "bank_id": 1,
+    }
+
+
+class StatisticsRegressionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(self.engine)
+        self.db = Session(self.engine)
+        self.db.add_all([
+            User(id=1, username="u1", password_hash="x", role="user"),
+            User(id=2, username="u2", password_hash="x", role="user"),
+            QuestionBank(id=1, name="B1", sort_order=0),
+            Question(id=1, type="single", content="q1", options=["A", "B"], answer="A", bank_id=1),
+            Exam(id=1, name="E1", question_ids=[1], bank_id=1),
+        ])
+        self.db.commit()
+        self.u1 = self.db.get(User, 1)
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self.engine.dispose()
+
+    def _attempt(self, **overrides) -> Attempt:
+        base = dict(
+            user_id=1, exam_id=1, answers={"1": "A"}, score=5, timestamp=AT, total_score=5,
+            question_ids=[1],
+            question_snapshot=[_snapshot_item(1, user_answer="A", correct=True, score=5, max_score=5)],
+            bank_id_snapshot=1, user_id_snapshot=1, username_snapshot="u1",
+        )
+        base.update(overrides)
+        return Attempt(**base)
+
+    # A2 ------------------------------------------------------------------
+    def test_derived_event_id_is_deterministic_and_discriminating(self) -> None:
+        answer_a = PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="A")])
+        answer_a2 = PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="A")])
+        answer_b = PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="B")])
+        key1 = _derive_practice_event_id(1, answer_a)
+        key2 = _derive_practice_event_id(1, answer_a2)
+        key3 = _derive_practice_event_id(1, answer_b)
+        self.assertEqual(key1, key2)
+        self.assertNotEqual(key1, key3)
+        self.assertTrue(key1.startswith("auto-"))
+
+    def test_practice_without_event_id_is_idempotent(self) -> None:
+        def record() -> PracticeRecord:
+            return PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="B")])
+
+        first, created_first = _record_practice_attempt(record(), 1, self.db, commit=True)
+        second, created_second = _record_practice_attempt(record(), 1, self.db, commit=True)
+        self.assertTrue(created_first)
+        self.assertFalse(created_second, "重复提交没有 event_id 必须幂等，不能重复写入")
+        self.assertEqual(first.id, second.id)
+        self.assertEqual(self.db.query(PracticeAttempt).filter_by(user_id=1).count(), 1)
+        wrong = self.db.query(Wrong).filter_by(user_id=1, question_id=1).first()
+        self.assertIsNotNone(wrong)
+        self.assertEqual(wrong.wrong_count, 1, "幂等重试不能重复累加 wrong_count")
+
+    # A3 ------------------------------------------------------------------
+    def test_white_paper_author_not_on_activity_board(self) -> None:
+        self.db.add_all([
+            self._attempt(user_id=1, user_id_snapshot=1, username_snapshot="u1"),
+            # 用户 2 只有白卷（无已答项）
+            self._attempt(
+                user_id=2, user_id_snapshot=2, username_snapshot="u2",
+                answers={}, score=0, total_score=5,
+                question_snapshot=[{**_snapshot_item(1, user_answer="", correct=False, score=0, max_score=5)}],
+            ),
+        ])
+        self.db.commit()
+        out = _compute_admin_dashboard(self.db)
+        names = [row["username"] for row in out["user_activity"]]
+        self.assertIn("u1", names)
+        self.assertNotIn("u2", names, "白卷作者不应出现在活跃度/答题量排行")
+
+    # A5 ------------------------------------------------------------------
+    def test_attempt_detail_total_uses_max_score_when_total_is_null(self) -> None:
+        # 快照里的 "score" 是每题满分（make_detail 把它当 max_score），得分由 correct 决定。
+        snapshot = [
+            _snapshot_item(1, user_answer="A", correct=True, score=5, max_score=5),
+            _snapshot_item(2, user_answer="B", correct=False, score=5, max_score=5),
+        ]
+        attempt = self._attempt(total_score=None, score=5, question_snapshot=snapshot, question_ids=[1, 2])
+        self.db.add(attempt)
+        self.db.commit()
+        out = get_attempt_detail(attempt.id, self.db, self.u1)
+        self.assertEqual(out.score, 5)
+        # total 是满分之和（5+5），不是得分之和（5+0）
+        self.assertEqual(out.total, 10)
+
+    # A6 ------------------------------------------------------------------
+    def test_user_dashboard_tolerates_null_timestamp(self) -> None:
+        from sqlalchemy import text
+        from app.api.v1.users import _compute_user_dashboard
+        attempt = self._attempt()
+        self.db.add(attempt)
+        self.db.commit()
+        # timestamp 列有 server_default，需显式置 NULL 才能模拟脏数据。
+        self.db.execute(text("UPDATE attempts SET timestamp=NULL WHERE id=:i"), {"i": attempt.id})
+        self.db.commit()
+        self.db.expire_all()
+        # 修复前 record.timestamp.isoformat() 会对 None 抛 AttributeError（500）。
+        out = _compute_user_dashboard(1, self.db)
+        times = [row.get("time") for row in out["global"]["score_history"]]
+        self.assertIn(None, times)
+
+    # A7 ------------------------------------------------------------------
+    def test_practice_empty_answer_not_counted_in_total(self) -> None:
+        record = PracticeRecord(
+            bank_id=1, event_id="e-empty",
+            answers=[PracticeAnswerItem(question_id=1, user_answer="")],
+        )
+        attempt, created = _record_practice_attempt(record, 1, self.db, commit=True)
+        self.assertTrue(created)
+        self.assertEqual(attempt.total_count, 0, "空答案不应计入练习答题分母")
+        self.assertEqual(attempt.correct_count, 0)

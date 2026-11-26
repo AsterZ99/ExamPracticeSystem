@@ -61,6 +61,20 @@
   为 `10.15.1`，可复现性不变；后续 `pnpm install --frozen-lockfile` 仍按 `.npmrc` 镜像与锁文件执行。
 - 不影响 CI（CI 的 frontend job 用宿主 pnpm，不构建 Docker 镜像）；仅影响出包构建。
 
+## 2026-11-26 统计/数据口径审计修复（A1-A3/A5-A8）
+
+- 审计方式：静态阅读 + 用 `scripts/verify_answer_facts.py` 在临时隔离库跑 parity 矩阵，主路径两套实现 0 差异；问题集中在边界与写入路径。
+- **A1** 统一判断题归一化 `answers.normalize_judge()`（正确/对/√/✓/✔/T/TRUE/是/Y/YES/1 …），判分/导入/题目筛选/练习筛选四处复用。
+- **A2** 练习提交缺 `event_id` 时派生确定性幂等键（`auto-<sha256>`），消除重复写入 / 重复 `wrong_count` / 重复分母。
+- **A3** 管理看板活跃榜跳过无已答项记录（白卷不进 activity）。
+- **A5** `attempts.py` 详情 `total` 兜底改用 `sum(max_score)`（与 `exams.py` 一致）。
+- **A6** `users.py` `score_history` 对 NULL 时间戳加保护，避免 500。
+- **A7** 练习 `total_count` 只计有答案项（与 `answer_present` 一致）。
+- **A8** `AttemptDetail.vue` 未作答显示中性「未作答」，不再标红为「错误」。
+- 回归：`tests/test_answers.py::JudgeAnswerNormalizationTests`、`tests/test_statistics_regressions.py`。
+- A4（个人看板错题数口径）待产品决策；B1-B5（facts 读切换前的 parity 缺陷）未改，见 `FutureImprovements.md` Q146。
+- 门禁：后端 **813 passed / 135 skipped / 433 subtests**、`ruff`/`compileall` 通过；前端 `type-check` 通过、`vitest 129 passed`。
+
 ## 2026-11-26 CI 前端 e2e 端口稳定性修复
 
 - **现象**：Gitea run #59/#60 的 `frontend → Browser regression tests` 连续失败，

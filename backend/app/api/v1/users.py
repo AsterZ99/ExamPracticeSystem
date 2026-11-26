@@ -430,7 +430,7 @@ def _compute_user_dashboard(user_id: int, db: Session):
             "total_score": sum(scores),
             "type_stats": type_stats,
             "score_history": [
-                {"attempt_id": record.id, "exam_id": record.exam_id, "score": record.score, "time": record.timestamp.isoformat()}
+                {"attempt_id": record.id, "exam_id": record.exam_id, "score": record.score, "time": record.timestamp.isoformat() if record.timestamp else None}
                 for record in sorted(exam_records, key=lambda item: item.timestamp or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:20]
             ],
         })
@@ -446,7 +446,7 @@ def _compute_user_dashboard(user_id: int, db: Session):
             "highest_score": global_highest_score,
             "total_score": global_total_score,
             "type_stats": global_type_stats,
-            "score_history": [{"attempt_id": a.id, "exam_id": a.exam_id, "score": a.score, "time": a.timestamp.isoformat()} for a in all_exam_attempts[:20]],
+            "score_history": [{"attempt_id": a.id, "exam_id": a.exam_id, "score": a.score, "time": a.timestamp.isoformat() if a.timestamp else None} for a in all_exam_attempts[:20]],
         },
         "banks": bank_stats,
     }

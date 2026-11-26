@@ -61,7 +61,7 @@ def get_attempt_detail(attempt_id: int, db: Session = Depends(get_db), current_u
                 continue
             raw_user_answer = item.get("user_answer", (attempt.answers or {}).get(str(qid), ""))
             details.append(make_detail(qid, item, raw_user_answer))
-        total_score = attempt.total_score if attempt.total_score is not None else sum(item.score for item in details)
+        total_score = attempt.total_score if attempt.total_score is not None else sum(item.max_score for item in details)
     else:
         # Migration 014 backfills all existing rows. If a partially upgraded
         # database is queried before that migration completes, do not fall
