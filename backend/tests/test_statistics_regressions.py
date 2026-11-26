@@ -23,6 +23,7 @@ from app.api.v1.analysis import (
     _record_practice_attempt,
 )
 from app.api.v1.attempts import get_attempt_detail
+from app.core.config import settings
 from app.core.database import Base
 from app.models.attempt import Attempt
 from app.models.exam import Exam
@@ -95,8 +96,15 @@ class StatisticsRegressionTests(unittest.TestCase):
         def record() -> PracticeRecord:
             return PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="B")])
 
-        first, created_first = _record_practice_attempt(record(), 1, self.db, commit=True)
-        second, created_second = _record_practice_attempt(record(), 1, self.db, commit=True)
+        # 幂等逻辑在写入最前面、与 facts 双写开关无关；这里固定 WRITES=False，
+        # 避免 SQLite 对 answer_facts 自增主键的限制（CI 用真实 PG 无此问题）。
+        original = settings.STATISTICS_FACT_WRITES
+        settings.STATISTICS_FACT_WRITES = False
+        try:
+            first, created_first = _record_practice_attempt(record(), 1, self.db, commit=True)
+            second, created_second = _record_practice_attempt(record(), 1, self.db, commit=True)
+        finally:
+            settings.STATISTICS_FACT_WRITES = original
         self.assertTrue(created_first)
         self.assertFalse(created_second, "重复提交没有 event_id 必须幂等，不能重复写入")
         self.assertEqual(first.id, second.id)
@@ -117,7 +125,14 @@ class StatisticsRegressionTests(unittest.TestCase):
             ),
         ])
         self.db.commit()
-        out = _compute_admin_dashboard(self.db)
+        # A3 只涉及 legacy 读路径；facts 读路径本就不会为白卷生成行。CI 会在
+        # STATISTICS_FACT_READS=true 的矩阵里跑本测试，故显式固定 legacy 读取。
+        original = settings.STATISTICS_FACT_READS
+        settings.STATISTICS_FACT_READS = False
+        try:
+            out = _compute_admin_dashboard(self.db)
+        finally:
+            settings.STATISTICS_FACT_READS = original
         names = [row["username"] for row in out["user_activity"]]
         self.assertIn("u1", names)
         self.assertNotIn("u2", names, "白卷作者不应出现在活跃度/答题量排行")
@@ -149,7 +164,13 @@ class StatisticsRegressionTests(unittest.TestCase):
         self.db.commit()
         self.db.expire_all()
         # 修复前 record.timestamp.isoformat() 会对 None 抛 AttributeError（500）。
-        out = _compute_user_dashboard(1, self.db)
+        # 固定 legacy 路径（facts 读路径需 AnswerFact 行，本测试只建了 Attempt）。
+        original = settings.STATISTICS_FACT_READS
+        settings.STATISTICS_FACT_READS = False
+        try:
+            out = _compute_user_dashboard(1, self.db)
+        finally:
+            settings.STATISTICS_FACT_READS = original
         times = [row.get("time") for row in out["global"]["score_history"]]
         self.assertIn(None, times)
 
