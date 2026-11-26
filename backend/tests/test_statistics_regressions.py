@@ -165,6 +165,30 @@ class StatisticsRegressionTests(unittest.TestCase):
         # 甲：错题数 = 待复习（mastered=false 且题目存在）= 1，不因已掌握题增加
         self.assertEqual(out["global"]["wrong_count"], 1)
 
+    # B2 ------------------------------------------------------------------
+    def test_facts_exam_count_uses_attempt_bank_not_question_bank(self) -> None:
+        from app.models.answer_fact import AnswerFact
+        from app.services.statistics_facts import collect_statistics_from_facts
+        self.db.add(Exam(id=2, name="E2", question_ids=[], bank_id=2))
+        # Attempt 归属 bank 1，但某题/事实属于 bank 2（跨库错配）：
+        # 按 attempt 级归属，该考试不应被算进 bank 2。
+        self.db.add(Attempt(
+            id=99, user_id=1, user_id_snapshot=1, username_snapshot="u1", exam_id=2,
+            answers={"5": "A"}, score=5, total_score=5, timestamp=AT,
+            bank_id_snapshot=1, bank_name_snapshot="B1",
+            question_snapshot=[{"id": 5, "type": "single", "answer": "A", "user_answer": "A", "correct": True, "bank_id": 2}],
+        ))
+        self.db.add(AnswerFact(
+            id=901, source_type="exam", source_id=99, user_id_snapshot=1, username_snapshot="u1",
+            exam_id_snapshot=2, bank_id_snapshot=2, bank_name_snapshot="B2",
+            question_id_snapshot=5, question_type="single", is_correct=True,
+            awarded_score=1, max_score=1, answered_at=AT,
+        ))
+        self.db.commit()
+        self.assertEqual(collect_statistics_from_facts(self.db, bank_id=2)["exam_attempts"], 0,
+                         "有 Attempt 行时必须按 attempt bank 归属，不能按题目 bank 误算进 bank 2")
+        self.assertEqual(collect_statistics_from_facts(self.db, bank_id=1)["exam_attempts"], 1)
+
     # A5 ------------------------------------------------------------------
     def test_attempt_detail_total_uses_max_score_when_total_is_null(self) -> None:
         # 快照里的 "score" 是每题满分（make_detail 把它当 max_score），得分由 correct 决定。

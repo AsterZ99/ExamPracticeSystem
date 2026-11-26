@@ -271,12 +271,13 @@
 
 **已实施（A4，按"甲"定义，2026-11-26）**：个人看板"错题数"改为"当前待复习错题"= `Wrong` 表 `mastered=false` 且题目仍存在的 distinct 题数，与错题本、可重练三处同源：掌握后下降；经错题重练 / 记录错题产生但无答题事件的错题也计入；题目已删除的不计。legacy 与 facts 两版统一走新增 `users._pending_wrong_counts()`，parity 复核 0 差异（临时库 seed+backfill+verify：match、4 scope）。
 
-**切换 facts 读（`STATISTICS_FACT_READS=true`）前必修（本轮未改，潜伏）**：
-- B1 题目删除后 facts 题库归属错位（`answer_facts.py` `item.get("bank_id", bank_id)` 遇迁移 014 写入的 `"bank_id": null` 不回退；backfill 未传 bank_id）。
-- B2 facts 按 bank 作用域"考试数"把跨库题目误算（`statistics_facts.py` union 按题目 bank）。
-- B3 facts 题库使用量漏计"无 facts 的 source"（回填需 100%）。
-- B4 在线 `build_answer_facts` 对缺 `correct` 字段的旧快照判 `False`，而 backfill 会重判——两套构建逻辑不一致。
-- B5 次要：两版 `banks` 排序不同、facts `score_history` 只覆盖 20 个题库、缺 `type` 历史项处理不同、无题库白卷卡不同。
+**B 类（切 `STATISTICS_FACT_READS=true` 前的 parity 缺陷）处理（2026-11-26）**：
+- **B1 已修**：`build_answer_facts` 的 `bank_id_snapshot`/`bank_name_snapshot` 在 item 显式 `None` 时回退事件级 bank（不再被 `dict.get` 默认值覆盖）；backfill 的 `_attempt_facts` 传 `bank_id_snapshot`，`_practice_facts` 按 legacy 顺序（live `bank_id` 优先、再 snapshot）。
+- **B2 已修**：`statistics_facts` 的考试数只在「Attempt 行缺失的孤儿 fact」时才按题目 bank 兜底（`NOT EXISTS Attempt`）；有 Attempt 行一律按 attempt 级归属，避免跨库组卷按题目 bank 误算。
+- **B4 已修**：`build_answer_facts` 缺 `correct` 时用 `history.item_correct` 重判（与 backfill 一致），明示布尔优先——不再把缺字段的答对题记成错误。
+- **B5 部分**：facts 版 `banks` 改为按 `(sort_order, bank_id)` 排序（与 legacy 一致）；「无题库白卷卡 / 缺 `type` 历史项 / `score_history` 仅 20 题库上限」属已知边界（触发于旧异常数据或 >20 题库），影响小，暂不改动以免破坏性能与既有契约。
+- **B3 以门禁处理**：题库使用量残差只覆盖 `bank` 为 NULL 的事件；**开启 facts 读前必须保证回填 100% 且 `verify_answer_facts` 0 差异**，否则「有 bank 但 facts 缺失」的源会在 facts 下漏计（属运维前提，非代码默认路径）。
+- 回归：`test_answer_facts` 增加 B1/B4 用例、`test_statistics_regressions` 增加 B2 用例；parity 临时库 seed+backfill+verify **match、0 差异、4 scope**。
 
 **回归**：新增 `tests/test_answers.py::JudgeAnswerNormalizationTests`（A1）、`tests/test_statistics_regressions.py`（A2/A3/A5/A6/A7）。门禁：后端 `pytest -q` **813 passed / 135 skipped / 433 subtests**；`ruff`/`compileall` 通过；前端 `type-check` 通过、`vitest 129 passed`。
 

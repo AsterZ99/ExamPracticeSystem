@@ -77,6 +77,17 @@
 - B1-B5（facts 读切换前的 parity 缺陷）未改，见 `FutureImprovements.md` Q146。
 - 门禁：后端 **813 passed / 135 skipped / 433 subtests**、`ruff`/`compileall` 通过；前端 `type-check` 通过、`vitest 129 passed`。
 
+## 2026-11-26 统计口径 B 类（切 facts 读前 parity）修复
+
+- **B1** `build_answer_facts`：item 的 `bank_id`/`bank_name` 显式为 `None` 时回退事件级 bank；backfill
+  `_attempt_facts` 传 `bank_id_snapshot`，`_practice_facts` 按 legacy 顺序（live `bank_id` 优先）。
+- **B2** `statistics_facts`：考试数只在「无 Attempt 行的孤儿 fact」时按题目 bank 兜底（`NOT EXISTS Attempt`），
+  有 Attempt 行按 attempt 级归属，消除跨库组卷误算。
+- **B4** `build_answer_facts` 缺 `correct` 时用 `history.item_correct` 重判（与 backfill 一致）。
+- **B5** facts 版 `banks` 按 `(sort_order, bank_id)` 排序与 legacy 对齐；其余边界（无题库白卷卡/缺 type/20 题库上限）文档化。
+- **B3** 以发布门禁处理：开启 facts 读前须 100% 回填 + `verify_answer_facts` 0 差异。
+- 回归：`test_answer_facts` B1/B4、`test_statistics_regressions` B2；parity match 0 差异。
+
 ## 2026-11-26 CI 前端 e2e 端口稳定性修复
 
 - **现象**：Gitea run #59/#60 的 `frontend → Browser regression tests` 连续失败，

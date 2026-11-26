@@ -864,6 +864,20 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         for key in ("_correct", "_total", "_raw_bank_name"):
             bank.pop(key, None)
 
+    # B5：与 legacy 一致按 (sort_order, bank_id or 0) 排序，避免切换到 facts 读后
+    # 个人看板题库下拉/卡片顺序随数据库分组返回顺序漂移。
+    bank_sort_order = {
+        int(row.id): int(row.sort_order or 0)
+        for row in db.query(QuestionBank.id, QuestionBank.sort_order).all()
+    }
+    banks_sorted = sorted(
+        banks.values(),
+        key=lambda b: (
+            bank_sort_order.get(int(b["bank_id"]), 10**9) if b["bank_id"] is not None else 10**9,
+            b["bank_id"] if b["bank_id"] is not None else 0,
+        ),
+    )
+
     return {
         "practice_questions": practice_total,
         "global": {
@@ -877,7 +891,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
             "type_stats": global_type_stats,
             "score_history": score_history,
         },
-        "banks": list(banks.values()),
+        "banks": banks_sorted,
     }
 
 

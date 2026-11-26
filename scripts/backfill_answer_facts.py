@@ -138,6 +138,10 @@ def _attempt_facts(attempt: Attempt, questions: dict[int, Question], bank_names:
         username=attempt.username_snapshot,
         exam_id=attempt.exam_id,
         exam_name=attempt.exam_name_snapshot,
+        # B1：事件级 bank 供 build_answer_facts 在 snapshot item bank_id 缺失时回退。
+        # Attempt 无 live bank_id 列，legacy record_bank_id 对考试即回退 bank_id_snapshot。
+        bank_id=getattr(attempt, "bank_id_snapshot", None),
+        bank_name=getattr(attempt, "bank_name_snapshot", None),
     )
 
 
@@ -149,7 +153,9 @@ def _practice_facts(attempt: PracticeAttempt, questions: dict[int, Question], ba
         answered_at=attempt.timestamp or now_beijing(),
         user_id=attempt.user_id_snapshot or attempt.user_id,
         username=attempt.username_snapshot,
-        bank_id=attempt.bank_id_snapshot or attempt.bank_id,
+        # B1：与 legacy record_bank_id 一致，练习的回退顺序是 live bank_id 优先、
+        # 再 bank_id_snapshot（item 自带 bank_id 时由 build_answer_facts 优先采用）。
+        bank_id=attempt.bank_id or attempt.bank_id_snapshot,
         bank_name=attempt.bank_name_snapshot,
     )
 
