@@ -72,7 +72,9 @@
 - **A7** 练习 `total_count` 只计有答案项（与 `answer_present` 一致）。
 - **A8** `AttemptDetail.vue` 未作答显示中性「未作答」，不再标红为「错误」。
 - 回归：`tests/test_answers.py::JudgeAnswerNormalizationTests`、`tests/test_statistics_regressions.py`。
-- A4（个人看板错题数口径）待产品决策；B1-B5（facts 读切换前的 parity 缺陷）未改，见 `FutureImprovements.md` Q146。
+- **A4** 个人看板"错题数"改为"当前待复习错题"= `Wrong` 表 `mastered=false` 且题目存在的 distinct 题数，
+  与错题本 / 可重练同源；legacy 与 facts 两版统一走新增 `users._pending_wrong_counts()`，parity 0 差异。
+- B1-B5（facts 读切换前的 parity 缺陷）未改，见 `FutureImprovements.md` Q146。
 - 门禁：后端 **813 passed / 135 skipped / 433 subtests**、`ruff`/`compileall` 通过；前端 `type-check` 通过、`vitest 129 passed`。
 
 ## 2026-11-26 CI 前端 e2e 端口稳定性修复

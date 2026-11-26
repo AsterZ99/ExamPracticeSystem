@@ -22,6 +22,7 @@ from app.models.user import User
 from app.models.attempt import Attempt
 from app.models.exam import Exam
 from app.models.practice_attempt import PracticeAttempt
+from app.models.wrong import Wrong
 from app.models.question_bank import QuestionBank
 from app.models.question import Question
 from app.models.answer_fact import AnswerFact
@@ -250,6 +251,33 @@ def change_password(
     return _token_response(user)
 
 
+def _pending_wrong_counts(db: Session, user_id: int) -> tuple[int, dict[int | None, int]]:
+    """A4（甲）：当前"待复习错题数" = Wrong 表 mastered=false 且题目仍存在的去重题数。
+
+    与错题本（`/wrongs`）和可重练（`/wrongs/retry`）保持同一口径：掌握后下降、
+    经"记录错题/错题重练"产生但无答题事件的错题也计入；题目已删除的错题不计
+    （与错题本只显示现存题一致）。返回 (全局数, {bank_id: 该库待复习错题数})。
+    """
+
+    rows = (
+        db.query(Wrong.question_id, Question.bank_id)
+        .join(Question, Question.id == Wrong.question_id)
+        .filter(Wrong.user_id == user_id, Wrong.mastered.is_(False))
+        .distinct()
+        .all()
+    )
+    by_bank: dict[int | None, int] = {}
+    seen: set[int] = set()
+    for question_id, bank_id in rows:
+        qid = int(question_id)
+        if qid in seen:
+            continue
+        seen.add(qid)
+        key = int(bank_id) if bank_id is not None else None
+        by_bank[key] = by_bank.get(key, 0) + 1
+    return len(seen), by_bank
+
+
 def _compute_user_dashboard(user_id: int, db: Session):
     from app.models.attempt import Attempt
     from app.models.practice_attempt import PracticeAttempt
@@ -339,7 +367,10 @@ def _compute_user_dashboard(user_id: int, db: Session):
     global_total_correct = sum(s["correct"] for s in global_type_stats.values())
     global_total_questions = sum(s["total"] for s in global_type_stats.values())
     global_accuracy = round(global_total_correct / global_total_questions * 100, 1) if global_total_questions else 0.0
-    global_wrong_count = len(set().union(*wrong_by_bank.values())) if wrong_by_bank else 0
+    # A4（甲）：错题数改为“待复习错题”（Wrong.mastered=false 且题目存在），
+    # 与错题本/可重练一致；下面的 wrong_by_bank 仅保留给类型统计循环，不再用于计数。
+    pending_global_wrong, pending_wrong_by_bank = _pending_wrong_counts(db, user_id)
+    global_wrong_count = pending_global_wrong
 
     bank_map: dict[int | None, dict] = {
         bank.id: {"bank_id": bank.id, "bank_name": "", "sort_order": bank.sort_order}
@@ -423,7 +454,7 @@ def _compute_user_dashboard(user_id: int, db: Session):
             "bank_name": bank_names.name(bank_id),
             "practice_questions": sum(len(items) for record, items in bank_records if isinstance(record, PracticeAttempt)),
             "total_attempts": len(exam_records),
-            "wrong_count": len(wrong_questions),
+            "wrong_count": int(pending_wrong_by_bank.get(bank_id, 0)),
             "accuracy": round(total_correct / total_questions * 100, 1) if total_questions else 0.0,
             "avg_score": round(sum(scores) / len(scores), 1) if scores else 0.0,
             "highest_score": max(scores) if scores else 0,
@@ -552,9 +583,10 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         or 0
     )
     practice_total += unknown_practice_total
-    wrong_questions = int(scoped.filter(AnswerFact.is_correct.is_(False)).with_entities(
-        func.count(func.distinct(AnswerFact.question_id_snapshot))
-    ).scalar() or 0)
+    # A4（甲）：错题数改用“待复习错题”（Wrong.mastered=false 且题目存在），
+    # 与错题本/可重练及 legacy 版同源。
+    pending_global_wrong, pending_wrong_by_bank = _pending_wrong_counts(db, user_id)
+    wrong_questions = pending_global_wrong
 
     # Per-bank/type aggregates.  Only grouped scalar rows are loaded.  The
     # ``last_at``/``last_id`` projections exist so a *deleted* bank's display
@@ -809,25 +841,11 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         }
         for attempt_id, exam_id, score, answered_at in global_history_rows
     ]
-    # One SQL aggregate per bank identity replaces the old per-question
-    # ``DISTINCT`` dump into Python (AUD8-03): the wrong count is exactly the
-    # number of distinct wrongly-answered questions per bank, so counting
-    # them in SQL keeps the returned rows at one per bank regardless of how
-    # many questions the user got wrong.
-    wrong_count_by_bank = dict(
-        scoped.filter(AnswerFact.is_correct.is_(False))
-        .with_entities(
-            AnswerFact.bank_id_snapshot,
-            func.count(func.distinct(AnswerFact.question_id_snapshot)),
-        )
-        .group_by(AnswerFact.bank_id_snapshot)
-        .all()
-    )
-
+    # A4（甲）：按库错题数与 legacy 同源（见 _pending_wrong_counts）。
     for bank in banks.values():
         metrics = bank_metrics.get(bank["bank_id"], {"count": 0, "sum": 0, "max": 0})
         bank["total_attempts"] = metrics["count"]
-        bank["wrong_count"] = int(wrong_count_by_bank.get(bank["bank_id"], 0))
+        bank["wrong_count"] = int(pending_wrong_by_bank.get(bank["bank_id"], 0))
         bank["accuracy"] = round(bank["_correct"] / bank["_total"] * 100, 1) if bank["_total"] else 0.0
         # Per-bank score metrics use the same Attempt scalar as global exam
         # metrics, once per submission (including exams that emitted facts).

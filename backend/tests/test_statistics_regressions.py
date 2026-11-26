@@ -137,6 +137,34 @@ class StatisticsRegressionTests(unittest.TestCase):
         self.assertIn("u1", names)
         self.assertNotIn("u2", names, "白卷作者不应出现在活跃度/答题量排行")
 
+    # A4 ------------------------------------------------------------------
+    def test_pending_wrong_counts_excludes_mastered_and_deleted(self) -> None:
+        from app.api.v1.users import _pending_wrong_counts
+        self.db.add_all([
+            Question(id=2, type="single", content="q2", options=["A", "B"], answer="A", bank_id=1),
+            Question(id=3, type="single", content="q3", options=["A", "B"], answer="A", bank_id=1),
+            Wrong(user_id=1, question_id=1, mastered=False),   # 待复习
+            Wrong(user_id=1, question_id=2, mastered=False),   # 待复习
+            Wrong(user_id=1, question_id=3, mastered=True),    # 已掌握，不计
+            Wrong(user_id=1, question_id=99, mastered=False),  # 题目已删除（无 Question），不计
+        ])
+        self.db.commit()
+        global_count, by_bank = _pending_wrong_counts(self.db, 1)
+        self.assertEqual(global_count, 2)
+        self.assertEqual(by_bank.get(1), 2)
+
+    def test_user_dashboard_wrong_count_uses_pending_wrong(self) -> None:
+        from app.api.v1.users import _compute_user_dashboard_from_facts
+        self.db.add(Question(id=2, type="single", content="q2", options=["A", "B"], answer="A", bank_id=1))
+        self.db.add_all([
+            Wrong(user_id=1, question_id=1, mastered=False),
+            Wrong(user_id=1, question_id=2, mastered=True),
+        ])
+        self.db.commit()
+        out = _compute_user_dashboard_from_facts(1, self.db)
+        # 甲：错题数 = 待复习（mastered=false 且题目存在）= 1，不因已掌握题增加
+        self.assertEqual(out["global"]["wrong_count"], 1)
+
     # A5 ------------------------------------------------------------------
     def test_attempt_detail_total_uses_max_score_when_total_is_null(self) -> None:
         # 快照里的 "score" 是每题满分（make_detail 把它当 max_score），得分由 correct 决定。

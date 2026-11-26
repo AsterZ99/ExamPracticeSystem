@@ -43,7 +43,9 @@ from app.models.answer_fact import AnswerFact
 from app.models.attempt import Attempt
 from app.models.exam import Exam
 from app.models.practice_attempt import PracticeAttempt
+from app.models.question import Question
 from app.models.question_bank import QuestionBank
+from app.models.wrong import Wrong
 from app.models.user import User
 from app.services.display_names import USER_FALLBACK
 
@@ -253,6 +255,14 @@ class UserDashboardBoundedReadsTests(unittest.TestCase):
                     awarded_score=0, max_score=1, answered_at=self.at,
                 ))
                 fact_id += 1
+        self.db.commit()
+        # A4（甲）：看板“错题数”现取自 Wrong 表（mastered=false 且题目存在）。
+        # Bank 01 有三道不同的待复习错题，另加一道已掌握题（必须不被计入）。
+        for q in (1, 2, 3):
+            self.db.add(Question(id=q, type="single", content=f"q{q}", options=["A", "B"], answer="B", bank_id=1))
+            self.db.add(Wrong(user_id=1, question_id=q, mastered=False))
+        self.db.add(Question(id=4, type="single", content="q4", options=["A", "B"], answer="B", bank_id=1))
+        self.db.add(Wrong(user_id=1, question_id=4, mastered=True))
         self.db.commit()
 
     def tearDown(self) -> None:

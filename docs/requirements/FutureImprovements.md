@@ -269,7 +269,7 @@
 - **A7 练习提交分母含空答案**：`total_count=len(body.answers)` 含空串项，与 `answer_present` 排除未答不一致。→ 改为只计有答案项。
 - **A8 交卷详情把"未作答"显示为"错误"**：前端 `AttemptDetail.vue` 用 `correct` 判色。→ 增加 `hasAnswered()`，未作答显示中性"未作答"，导航也区分。
 
-**待决策（A4）**：个人看板"错题数"由历史答错题数推导，**完全不查 `Wrong` 表 / `mastered`**，与错题本列表数、可重练数三处口径不一致；掌握/清空错题后看板不下降。需产品定义"错题数"到底是"当前待复习错题"（`Wrong WHERE mastered=false`）还是"历史答错题"。
+**已实施（A4，按"甲"定义，2026-11-26）**：个人看板"错题数"改为"当前待复习错题"= `Wrong` 表 `mastered=false` 且题目仍存在的 distinct 题数，与错题本、可重练三处同源：掌握后下降；经错题重练 / 记录错题产生但无答题事件的错题也计入；题目已删除的不计。legacy 与 facts 两版统一走新增 `users._pending_wrong_counts()`，parity 复核 0 差异（临时库 seed+backfill+verify：match、4 scope）。
 
 **切换 facts 读（`STATISTICS_FACT_READS=true`）前必修（本轮未改，潜伏）**：
 - B1 题目删除后 facts 题库归属错位（`answer_facts.py` `item.get("bank_id", bank_id)` 遇迁移 014 写入的 `"bank_id": null` 不回退；backfill 未传 bank_id）。
