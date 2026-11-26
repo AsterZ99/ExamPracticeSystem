@@ -83,7 +83,9 @@
 >   项目单镜像 + pgvector PostgreSQL 镜像两包（manifest v3），详见 Q144
 > - 2026-10-23 **线上原地副本演练脚本（§3.88）**：`scripts/onsite_014_copy_drill.sh` 在生产机原地完成
 >   起点→head 升级与备份回滚演练，数据不出机；已在本机 030 实例实跑通过
-> - 最后更新：2026-10-23
+> - 2026-11-26 **Q145 整改（§3.89）**：发布入口新增 `--expect-revision`（默认 014，透传且不放宽校验）；
+>   非 014 起点实例可走同一车道。门禁 803 passed（默认）
+> - 最后更新：2026-11-26
 
 ---
 
@@ -1723,6 +1725,15 @@ Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指
 - **自测证据**：在本机预发布实例（起点 `030`）实跑通过——副本 `030 → 044`、`vector 0.8.6`、
   7 张表行数与基线一致、同一副本可恢复到 `030`；临时容器/网络已清理，报告无业务内容。
 - 线路图 §3.5 与 `docs/DEVELOPMENT.md` 已同步；线上按默认 `014` 起点执行。
+
+### 3.89 Q145：发布入口支持 `--expect-revision`（2026-11-26）
+
+- `release.sh` / `release.ps1` 新增 `--expect-revision` / `-ExpectRevision`（默认 `014`），
+  透传给 `release_check --phase database`；实际版本不一致仍由 precheck 拒绝，未放宽校验。
+- `release.sh` 增加起点字符白名单校验，可疑输入启动前 `exit 2`。
+- 用例新增 4 项（静态 pin + 动态透传 + 可疑输入拒绝）；`test_release_runner.py`
+  **76 passed / 8 skipped / 56 subtests**；默认 `pytest -q` **803 passed / 135 skipped / 223 subtests**；
+  `ruff` / `compileall` 通过。非 014 起点实例（如本机 `030`）可走同一发布车道。
 
 ## 4. AC 映射
 

@@ -402,9 +402,10 @@ bash scripts/release.sh --package-dir "$PACKAGE"
 
 ### 9.2 已知边界（务必先读）
 
-1. **起点必须是 `014`**：`release_check --phase database` 的默认 `--expect-revision` 是 `014`，而当前 `release.sh` **不转发** `--expect-revision`。因此：
-   - 线上 `014` → 本线路图**直接适用**；
-   - 本机预发布实例是 `030`，**不能直接套用**（会在预检处拒绝），需要单独处理（见 Q145）。
+1. **起点默认 `014`，可显式声明其他起点**：`release.sh` 已支持 `--expect-revision <rev>`（默认 `014`），
+   它会透传给 `release_check`，与库内实际版本精确比对；不一致仍拒绝（不放宽校验）。因此：
+   - 线上 `014` → 本线路图**默认参数直接适用**；
+   - 本机预发布实例是 `030` → 用 `--expect-revision 030` 走同一车道（Q145 已实施）。
 2. **真实副本演练在线上原地做**（数据不出机）：用 §3.5 的 `scripts/onsite_014_copy_drill.sh`。该脚本已在本机预发布实例（`030` 起点）实跑通过：副本 030→044、`vector 0.8.6`、行数一致、且备份可恢复到 030；报告不含业务内容。线上请用默认 `014` 起点跑一次。
 3. **Package 演练脚本**（`scripts/verify_release_package.sh`）会临时 untag 再 load 镜像，要求业务栈已停；它适合演练机/已停机场景。
 4. **PowerShell 侧未实跑**：本候选的 `.ps1` 只做了静态检查；内网 Linux 路径用 `.sh`。

@@ -143,6 +143,15 @@ def _write_package(package: Path, manifest: dict[str, object]) -> None:
 class ReleaseRunnerFailStopTests(unittest.TestCase):
     """Static pins: every failure point stops the lane before the next step."""
 
+    def test_both_runners_expose_expect_revision_defaulting_to_014(self) -> None:
+        # Q145：非 014 起点实例需要能显式声明起点，但默认必须仍是 014，
+        # 且不能变成一个放宽校验的开关（真正的比对在 release_check 里）。
+        for name in ("release.sh", "release.ps1"):
+            with self.subTest(runner=name):
+                self.assertIn("--expect-revision", _executable_source(name))
+        self.assertIn('EXPECT_REVISION="014"', _script_source("release.sh"))
+        self.assertIn('$ExpectRevision = "014"', _script_source("release.ps1"))
+
     def test_powershell_runner_checks_every_exit_code(self) -> None:
         source = _script_source("release.ps1")
         self.assertIn("function Assert-LastExit", source)
@@ -821,6 +830,7 @@ class BashRunnerDynamicTests(unittest.TestCase):
         env_extra: dict[str, str] | None = None,
         process_env: dict[str, str] | None = None,
         compose_exit: str = "0",
+        extra_args: list[str] | None = None,
     ) -> tuple[int, list[str]]:
         self._project(tmp)
         if env_extra:
@@ -851,7 +861,7 @@ class BashRunnerDynamicTests(unittest.TestCase):
         })
         bash = type(self).bash
         result = subprocess.run(
-            [bash, "scripts/release.sh", "--phase", phase],
+            [bash, "scripts/release.sh", "--phase", phase, *(extra_args or [])],
             cwd=str(tmp), env=env, capture_output=True, text=True,
             errors="replace", timeout=300,
         )
@@ -961,6 +971,38 @@ class BashRunnerDynamicTests(unittest.TestCase):
                 process_env={"POSTGRES_IMAGE": ""},
             )
         self.assertEqual(code, 0, calls)
+
+    def test_runner_forwards_expect_revision(self) -> None:
+        """Q145：显式传入的起点必须原样透传给 release_check。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw), extra_args=["--expect-revision", "030"],
+            )
+        self.assertEqual(code, 0, calls)
+        db_calls = [call for call in calls if "--phase database" in call]
+        self.assertTrue(db_calls, calls)
+        self.assertIn("--expect-revision 030", db_calls[0])
+
+    def test_runner_defaults_expect_revision_to_014(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(Path(raw))
+        self.assertEqual(code, 0, calls)
+        db_calls = [call for call in calls if "--phase database" in call]
+        self.assertTrue(db_calls, calls)
+        self.assertIn("--expect-revision 014", db_calls[0])
+
+    def test_runner_rejects_a_suspicious_expect_revision(self) -> None:
+        """Q145：起点只接受版本号字符，任何可疑输入在启动前就应该退出 2。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw), extra_args=["--expect-revision", "030; rm -rf /"],
+            )
+        self.assertEqual(code, 2, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
 
     def test_runner_refuses_running_old_database_container(self) -> None:
         """Q142：本地 tag 对但运行中的 db 容器仍是旧镜像时拒绝。"""

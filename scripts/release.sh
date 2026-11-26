@@ -29,6 +29,7 @@
 #   ./scripts/release.sh --phase service              # 只重跑 service 阶段
 #   ./scripts/release.sh --package-dir /opt/pkg       # 外置迁移包目录（含 manifest.json）
 #   ./scripts/release.sh --build-commit <sha>         # 覆盖身份来源（仍须与 manifest 一致）
+#   ./scripts/release.sh --expect-revision 030         # 声明库的真实起点（默认 014；仍须精确匹配）
 
 set -euo pipefail
 
@@ -45,6 +46,10 @@ PHASE="all"
 BUILD_COMMIT="${RELEASE_BUILD_COMMIT:-}"
 MANIFEST="migration_package/manifest.json"
 REPORT_DIR="release-reports"
+# Q145：升级起点。默认 014（文档化的线上起点）；只有操作者显式给出
+# --expect-revision 才改变，且 release_check 会把它与库内实际版本精确比对，
+# 不一致照样拒绝。这个参数不能用来放宽校验，只用来声明真实的起点。
+EXPECT_REVISION="014"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -53,6 +58,7 @@ while [[ $# -gt 0 ]]; do
     --manifest) MANIFEST="$2"; shift 2 ;;
     --package-dir) MANIFEST="$2/manifest.json"; shift 2 ;;
     --report-dir) REPORT_DIR="$2"; shift 2 ;;
+    --expect-revision) EXPECT_REVISION="$2"; shift 2 ;;
     --skip-build)
       echo "FAIL-STOP: --skip-build was removed; the production lane never builds images, so every invocation behaves this way (AUD11-01)" >&2
       exit 2 ;;
@@ -60,6 +66,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 case "$PHASE" in all|database|service) ;; *) echo "invalid --phase: $PHASE" >&2; exit 2 ;; esac
+# Q145：起点只接受形如数字/点/下划线的 Alembic 版本号；空值或可疑字符直接拒绝，
+# 避免拼进 docker 命令。真正的比对在 release_check 的 precheck 里完成。
+if [[ ! "$EXPECT_REVISION" =~ ^[0-9A-Za-z_.]+$ ]]; then
+  echo "FAIL-STOP: invalid --expect-revision '$EXPECT_REVISION' (expected an Alembic revision id)" >&2
+  exit 2
+fi
 
 # 任何预先给出的身份（环境变量或 --build-commit）都只是"候选值"，
 # 必须与 manifest 精确一致（AUD11-02）；真正的身份来源是 manifest。
@@ -251,6 +263,7 @@ if [[ "$PHASE" == "all" || "$PHASE" == "database" ]]; then
   echo "[release] 4/5 release-check --phase database..."
   docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run python scripts/release_check.py \
     --phase database --expect-database "$DB_NAME" --confirm-backup-taken \
+    --expect-revision "$EXPECT_REVISION" \
     --build-commit "$BUILD_COMMIT" \
     --report-file "/reports/release-database-$STAMP.json"
 fi

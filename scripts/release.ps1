@@ -43,7 +43,9 @@ param(
     [string]$PackageDir = "",
     [string]$ManifestPath = "",
     [string]$BuildCommit = "",
-    [string]$ReportDir = ""
+    [string]$ReportDir = "",
+    # Q145：升级起点。默认 014；显式传入时 release_check 会与库内实际版本精确比对。
+    [string]$ExpectRevision = "014"
 )
 
 $ErrorActionPreference = "Stop"
@@ -239,6 +241,7 @@ if ($Phase -in @("all", "database")) {
     Write-Host "[release] 4/5 release-check --phase database..."
     docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run python scripts/release_check.py `
         --phase database --expect-database $DbName --confirm-backup-taken `
+        --expect-revision $ExpectRevision `
         --build-commit $BuildCommit `
         --report-file /reports/release-database-$Stamp.json
     Assert-LastExit "release-check --phase database (the application has NOT been started)"

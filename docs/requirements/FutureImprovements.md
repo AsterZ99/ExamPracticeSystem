@@ -263,6 +263,18 @@
 
 **建议方案**：`release.sh` / `release.ps1` 增加 `--expect-revision <rev>` 透传给 `release_check`；**默认仍为 `014`**，显式传入时要求与库内实际版本精确一致（不一致照旧拒绝），并补「显式 030 起点通过 / 不一致被拒」用例。禁止为了绕开预检而放宽默认值。内网升级线路图见 [内网升级实操线路图](../runbooks/IntranetUpgradeRunbook20261023.md) §9.2。
 
+**整改（2026-10-23 提出 / 2026-11-26 实施）**：
+- `release.sh` / `release.ps1` 新增 `--expect-revision` / `-ExpectRevision`，**默认仍为 `014`**，
+  透传给 `release_check --phase database --expect-revision`。真正的比对仍由 `release_check` 的 precheck
+  完成：与库内实际版本不一致照样拒绝（未放宽任何校验）。
+- `release.sh` 对起点做字符白名单校验（`^[0-9A-Za-z_.]+$`），空值或注入型输入在启动前 `exit 2`。
+- 用例新增 4 项：两平台静态 pin（`--expect-revision` 存在且默认 `014`）、动态透传 `030`、
+  默认透传 `014`、可疑输入在停机前被拒（`exit 2`）。
+- 门禁：`test_release_runner.py` **76 passed / 8 skipped / 56 subtests**；默认 `pytest -q`
+  **803 passed / 135 skipped / 223 subtests**；`ruff` / `compileall` 通过。
+- 用途：本机预发布实例（`030`）等非 `014` 起点实例可用 `--expect-revision 030` 走同一发布车道；
+  线路图 §9.2「已知边界 1」随之解除。
+
 ### Q144: 离线交付整合为两镜像包（项目单镜像 + pgvector PostgreSQL 镜像）（P3/改进，下一版，2026-10-23）
 
 **背景**：当前离线包为 4 个制品（backend / frontend / postgres-pgvector / source），导入与核对步骤偏多。目标形态是**两个镜像包**：

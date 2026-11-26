@@ -49,6 +49,17 @@
 - **门禁（实测）**：默认 `pytest -q` **782 passed / 135 skipped / 221 subtests**（含 Q140 新增 7 项）；
   AI 真库车道见 §3.81；`ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`。
 
+## 2026-11-26 Q145：发布入口支持 `--expect-revision`（默认 014）
+
+- `release.sh` / `release.ps1` 新增 `--expect-revision` / `-ExpectRevision`，默认 `014`，
+  透传给 `release_check --phase database`；与库内实际版本不一致时仍由 precheck 拒绝
+  （未放宽校验，只是允许显式声明真实起点）。
+- `release.sh` 对起点做字符白名单校验（`^[0-9A-Za-z_.]+$`），可疑输入启动前 `exit 2`。
+- 用例：两平台静态 pin + 动态透传（`030` / 默认 `014` / 可疑输入停机前拒绝）共 4 项。
+- 门禁：`test_release_runner.py` **76 passed / 8 skipped / 56 subtests**；默认 `pytest -q`
+  **803 passed / 135 skipped / 223 subtests**；`ruff` / `compileall` 通过。
+- 线路图 §9.2「已知边界 1」解除：本机 `030` 实例可用 `--expect-revision 030` 走同一车道。
+
 ## 2026-11-26 运维事故处置：Docker daemon 重启后容器脱离 Compose 网络
 
 **症状**：`docker ps` 显示 backend/frontend 长期 `Restarting`，日志分别是
