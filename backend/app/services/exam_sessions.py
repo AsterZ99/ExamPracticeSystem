@@ -209,6 +209,10 @@ def finalize_exam_session(
                 username=user.username,
                 exam_id=exam.id,
                 exam_name=exam.name,
+                # Q148/B1：在线写入也要带事件级题库，与 backfill 的回退顺序一致，
+                # 否则题目快照缺 bank_id 时两套构建结果不同。
+                bank_id=exam_bank_id,
+                bank_name=bank_name,
             ),
         )
     return attempt

@@ -6,8 +6,9 @@ retention and path-safety rules cannot drift between the two callers.
 
 Backups are plain-SQL ``pg_dump --clean --if-exists`` dumps: they can be
 replayed with the mirrored ``psql`` and, unlike ``-Fc``, remain inspectable
-with a text editor.  ``postgresql-client`` (17, which can dump/restore a 16
-server) is baked into the backend image by ``backend/Dockerfile``.
+with a text editor.  ``postgresql-client-16`` (matching the PostgreSQL 16
+server; a 17 client writes PG17-only settings that a 16 server rejects) is
+baked into the backend image by ``backend/Dockerfile``.
 """
 
 from __future__ import annotations
@@ -16,10 +17,12 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any
 
 from alembic.config import Config
@@ -40,6 +43,15 @@ DUMP_MARKER = "PostgreSQL database dump complete"
 #: database (the dump needs room for the dump plus the existing WAL churn).
 MIN_FREE_BYTES = 256 * 1024 * 1024
 
+#: The dump/restore binaries must match the PostgreSQL 16 server.  A 17
+#: ``pg_dump`` writes ``SET transaction_timeout`` (a PG17-only GUC) which a 16
+#: server rejects on replay, breaking both restore and rollback.
+CLIENT_MAJOR = 16
+
+#: Presence of this file means a restore was interrupted (crash/kill): the
+#: startup path must not treat the half-restored database as an empty one.
+RESTORE_MARKER = ".restore-in-progress.json"
+
 
 def _backend_dir() -> Path:
     return Path(__file__).resolve().parents[2]
@@ -57,6 +69,61 @@ def backup_dir() -> Path:
     except OSError:  # pragma: no cover - non-POSIX or restricted mount
         pass
     return directory
+
+
+def _ensure_client_version(binary: str) -> None:
+    """Refuse to dump/restore with a client whose major differs from the server."""
+
+    try:
+        result = subprocess.run(
+            [binary, "--version"], check=True, capture_output=True, text=True
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"找不到 {binary}：backend 镜像缺少 postgresql-client（Q147）") from exc
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"无法读取 {binary} 版本：{(exc.stderr or '').strip()[-200:]}") from exc
+    text = (result.stdout or "").strip()
+    match = re.search(r"(\d+)\.", text)
+    if not match:
+        raise RuntimeError(f"无法解析 {binary} 版本：{text!r}")
+    major = int(match.group(1))
+    if major != CLIENT_MAJOR:
+        raise RuntimeError(
+            f"{binary} 主版本为 {major}，必须为 {CLIENT_MAJOR}"
+            f"（与 PostgreSQL {CLIENT_MAJOR} 服务端一致，否则 dump 回放会失败）"
+        )
+
+
+def begin_restore_marker(payload: dict[str, Any]) -> None:
+    path = backup_dir() / RESTORE_MARKER
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:  # pragma: no cover
+        pass
+
+
+def clear_restore_marker() -> None:
+    try:
+        (backup_dir() / RESTORE_MARKER).unlink(missing_ok=True)
+    except OSError:  # pragma: no cover
+        pass
+
+
+def restore_in_progress() -> dict[str, Any] | None:
+    """Return the on-disk restore marker, if a restore was interrupted."""
+
+    try:
+        path = backup_dir() / RESTORE_MARKER
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        # 备份目录不可读/不可创建（如只读环境或测试环境）时视为无标记：
+        # 这个函数是只读探测，不应因为目录缺失让启动或 worker 崩溃。
+        return None
+    except json.JSONDecodeError:
+        return {"unreadable": True}
 
 
 def head_revision() -> str | None:
@@ -126,6 +193,7 @@ def create_backup(
     *,
     from_revision: str | None = None,
     to_revision: str | None = None,
+    protect_ids: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Write a verified plain-SQL backup into ``DB_BACKUP_DIR``.
 
@@ -134,6 +202,7 @@ def create_backup(
     migrate without a usable backup.
     """
 
+    _ensure_client_version("pg_dump")
     directory = backup_dir()
     database_size = database_size_bytes()
     free = shutil.disk_usage(directory).free
@@ -143,7 +212,7 @@ def create_backup(
             f"备份空间不足：需要约 {needed} 字节，可用 {free} 字节（目录 {directory}）"
         )
 
-    timestamp = _timestamp()
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     if reason == "pre-migration":
         name = f"pre-migration-{from_revision or 'unknown'}-to-{to_revision or 'head'}-{timestamp}.sql"
     else:
@@ -201,7 +270,7 @@ def create_backup(
         )
     except OSError:
         logger.warning("备份元数据写入失败（不影响备份本身）: %s", _sidecar(final_path))
-    prune_backups()
+    prune_backups(protect=protect_ids)
     logger.info("数据库备份完成 %s (%d 字节)", final_path.name, info["size_bytes"])
     return info
 
@@ -240,6 +309,20 @@ def list_backups() -> list[dict[str, Any]]:
     return items
 
 
+def find_backup(from_revision: str | None, to_revision: str | None) -> dict[str, Any] | None:
+    """Return an existing valid pre-migration backup for the same hop."""
+
+    for item in list_backups():
+        if (
+            item.get("reason") == "pre-migration"
+            and item.get("from_revision") == from_revision
+            and item.get("to_revision") == to_revision
+            and item.get("valid")
+        ):
+            return item
+    return None
+
+
 def resolve_backup(backup_id: str) -> Path:
     """Resolve one backup by bare filename, refusing path traversal."""
 
@@ -260,9 +343,18 @@ def resolve_backup(backup_id: str) -> Path:
     return path
 
 
-def prune_backups(keep: int | None = None) -> None:
+def prune_backups(keep: int | None = None, protect: Iterable[str] = ()) -> None:
+    """Delete backups beyond ``keep``, never touching ``protect`` ids.
+
+    The restore flow must protect the very backup it is about to replay: the
+    pre-restore snapshot it creates would otherwise push the selected (oldest)
+    backup out of the retention window and the restore would fail with
+    ``FileNotFoundError``.
+    """
+
     limit = settings.DB_BACKUP_KEEP if keep is None else keep
-    items = list_backups()
+    protected = set(protect)
+    items = [item for item in list_backups() if str(item["id"]) not in protected]
     for item in items[limit:]:
         path = backup_dir() / str(item["id"])
         try:
@@ -311,7 +403,16 @@ def restore_backup(backup_id: str) -> None:
     block on live sessions.
     """
 
+    _ensure_client_version("psql")
     path = resolve_backup(backup_id)
+    sidecar = _sidecar(path)
+    if sidecar.exists():
+        try:
+            expected = json.loads(sidecar.read_text(encoding="utf-8")).get("sha256")
+        except (OSError, json.JSONDecodeError):
+            expected = None
+        if expected and _sha256(path) != expected:
+            raise RuntimeError(f"备份文件校验和不匹配，拒绝恢复：{path.name}")
     _reset_public_schema()
     command = [
         "psql",

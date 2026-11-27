@@ -58,7 +58,12 @@ while [[ $# -gt 0 ]]; do
     --manifest) MANIFEST="$2"; shift 2 ;;
     --package-dir) MANIFEST="$2/manifest.json"; shift 2 ;;
     --report-dir) REPORT_DIR="$2"; shift 2 ;;
-    --expect-revision) EXPECT_REVISION="$2"; shift 2 ;;
+    --expect-revision)
+      if [[ $# -lt 2 ]]; then
+        echo "FAIL-STOP: --expect-revision requires a value" >&2
+        exit 2
+      fi
+      EXPECT_REVISION="$2"; shift 2 ;;
     --skip-build)
       echo "FAIL-STOP: --skip-build was removed; the production lane never builds images, so every invocation behaves this way (AUD11-01)" >&2
       exit 2 ;;

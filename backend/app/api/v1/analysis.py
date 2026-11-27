@@ -2,6 +2,7 @@ from typing import Any
 import hashlib
 import json
 import logging
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
@@ -22,6 +23,7 @@ from app.schemas.question_bank import BankOut
 from app.services.answers import (
     is_correct_answer,
     normalize_answer,
+    normalize_judge,
     update_wrong_on_correct,
     update_wrong_on_incorrect,
 )
@@ -601,10 +603,11 @@ def _compute_bank_summary(
                     pass
 
         elif q.type == "judge":
-            norm = q.answer.strip() if q.answer else ""
-            if norm.upper() in ("正确", "对", "√", "T"):
+            # 与判分/导入/筛选共用同一同义集合，避免题库统计把 X/×、TRUE/true 等漏计。
+            norm = normalize_judge(q.answer)
+            if norm == "正确":
                 judge_answers["正确"] += 1
-            elif norm.upper() in ("错误", "错", "×", "F"):
+            elif norm == "错误":
                 judge_answers["错误"] += 1
 
         elif q.type == "multiple":
@@ -997,7 +1000,10 @@ def _derive_practice_event_id(user_id: int, body: "PracticeRecord") -> str:
         normalized.append([item.question_id, user_answer])
     normalized.sort(key=lambda pair: pair[0])
     payload = json.dumps(
-        {"bank": body.bank_id, "answers": normalized},
+        # Q148：加入 60 秒时间桶。没有时间维度时，同一用户在同一题库对同一题
+        # 再次给出相同答案会被误判为“重复提交”而静默丢失（第二次起不写记录）。
+        # 带 event_id 的客户端（仓库内前端全部）不走这里，不受影响。
+        {"bank": body.bank_id, "answers": normalized, "bucket": int(time.time() // 60)},
         ensure_ascii=False,
         sort_keys=True,
         default=str,

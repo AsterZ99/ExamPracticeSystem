@@ -110,6 +110,8 @@ services:
       args:
         # AUD11-02：与 backend 一样烧录构建身份，manifest 与 runner 都要核验。
         RELEASE_BUILD_COMMIT: ${RELEASE_BUILD_COMMIT:-development}
+        # Q150：pnpm 安装源，正规出包路径也必须能传入（此前只有 Dockerfile 默认值）。
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
     logging: *default-logging
     ports:
       - "4074:80"
@@ -144,9 +146,13 @@ services:
       EMBEDDING_MAX_CONCURRENT: ${EMBEDDING_MAX_CONCURRENT:-1}
       EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-60}
       TZ: Asia/Shanghai
+      # Q148：worker 读取 backend 写在备份卷上的“恢复进行中”标记后暂停轮询。
+      DB_BACKUP_DIR: ${DB_BACKUP_DIR:-/data/db_backups}
     volumes:
       # 与 backend **同一份**原件卷，且必须是同一挂载点：worker 要读原件去抽取。
       - source_documents:${SOURCE_STORAGE_ROOT:-/data/source_documents}
+      # Q148：与 backend 共享备份卷，只用于读取恢复标记（恢复进行中）。
+      - db_backups:${DB_BACKUP_DIR:-/data/db_backups}
     depends_on:
       db:
         condition: service_healthy

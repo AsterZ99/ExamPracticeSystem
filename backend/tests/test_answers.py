@@ -15,6 +15,7 @@ from app.api.v1.questions import _normalize_answer, _validate_and_normalize_answ
 from app.services.answers import (
     is_correct_answer,
     normalize_answer,
+    normalize_judge,
     update_wrong_on_correct,
     update_wrong_on_incorrect,
     validate_choice_answer,
@@ -166,12 +167,15 @@ class OptionValidationTests(unittest.TestCase):
         self.assertEqual(validate_choice_answer("multiple", row["options"], row["answer"]), '["A,B"]')
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class JudgeAnswerNormalizationTests(unittest.TestCase):
     """A1：判断题同义答案（TRUE/是/1/T…）判分与导入必须统一归一化。"""
+
+    def test_x_is_recognised_as_false(self) -> None:
+        # 审计回归：旧导入逻辑把 X/x 当“错误”，新集合曾漏掉导致手工录入的
+        # X 原样落库、所有人必错。
+        for value in ("X", "x", "X ", " x"):
+            with self.subTest(value=value):
+                self.assertEqual(normalize_judge(value), "错误")
 
     def test_judge_synonyms_grade_equal(self) -> None:
         true_family = ("正确", "对", "T", "TRUE", "是", "Y", "YES", "1", "√", "✓")
@@ -208,3 +212,7 @@ class JudgeAnswerNormalizationTests(unittest.TestCase):
         row = {"type": "judge", "answer": "自定义描述"}
         _normalize_answer(row)
         self.assertEqual(row["answer"], "自定义描述")
+
+
+if __name__ == "__main__":
+    unittest.main()

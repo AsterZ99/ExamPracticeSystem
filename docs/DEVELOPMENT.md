@@ -94,7 +94,7 @@
 - 回归：`tests/test_answers.py::JudgeAnswerNormalizationTests`、`tests/test_statistics_regressions.py`。
 - **A4** 个人看板"错题数"改为"当前待复习错题"= `Wrong` 表 `mastered=false` 且题目存在的 distinct 题数，
   与错题本 / 可重练同源；legacy 与 facts 两版统一走新增 `users._pending_wrong_counts()`，parity 0 差异。
-- B1-B5（facts 读切换前的 parity 缺陷）未改，见 `FutureImprovements.md` Q146。
+- B1/B2/B4 已修、B5 排序已修、B3 以门禁约束，见 `FutureImprovements.md` Q146。
 - 门禁：后端 **813 passed / 135 skipped / 433 subtests**、`ruff`/`compileall` 通过；前端 `type-check` 通过、`vitest 129 passed`。
 
 ## 2026-11-26 统计口径 B 类（切 facts 读前 parity）修复
@@ -165,7 +165,7 @@ docker start exampracticesystem-backend-1 exampracticesystem-frontend-1
 确需重建时先确认 `docker image inspect` 的 ID 与库版本匹配。也**禁止** `down -v` / 删卷。
 
 **预防**：daemon 重启后先 `docker compose ps` 检查状态；或重启后执行一次
-`docker compose up -d --no-build --no-deps backend frontend`（镜像 tag 与库版本一致时）。
+`docker compose up -d --no-build --no-deps --force-recreate backend frontend`（镜像 tag 与库版本一致时；必须带 `--force-recreate`，否则脱离网络的容器可能被当作 up-to-date 而不重建）。
 
 ## 2026-10-23 内网升级实操线路图（014 → 044）
 
@@ -378,7 +378,7 @@ docker start exampracticesystem-backend-1 exampracticesystem-frontend-1
   - `playwright install --with-deps` 需要 sudo，host runner 无免密 sudo → 无 sudo 时用
     `apt-get download libnss3 libnspr4` 解包到工作区本地前缀并写入 `LD_LIBRARY_PATH`，再
     `playwright install chromium`（Firefox/WebKit 另需 GTK/GStreamer 等库，装齐后再放开矩阵）。
-  - e2e 预览端口参数化（`E2E_PORT`，CI 用 4174）：自托管宿主 4074 已被生产前端占用。
+  - e2e 预览端口参数化（`E2E_PORT`，CI 用 5317）：避开宿主 4xxxx 临时端口段。
   - `pnpm audit` 在 `.npmrc` 指向的 npmmirror 上没有 audit 端点 → 审计步骤显式
     `--registry=https://registry.npmjs.org`。
   - repository job 的 `git diff --check A...B` 在浅克隆下报 `Invalid symmetric difference

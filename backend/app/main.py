@@ -35,12 +35,21 @@ def _prepare_database_on_startup() -> None:
     """Q147：空库直接初始化；已有库落后于 head 时**先备份再迁移**。
 
     备份失败即中止启动（fail-stop）：没有可用回退点就不动生产库。迁移本身
-    失败时，pre-migration 备份已在备份卷里，可用管理页面或 restore.sh 恢复。
+    失败时后端不会起来（管理页面不可用），请用命令行 ``scripts/restore.sh``
+    回放 pre-migration 备份，或排除故障后重启（启动会重试迁移）。
     """
 
     if settings.DATABASE_URL.lower().startswith("sqlite"):
         # 测试/轻量环境不跑 PostgreSQL 迁移链。
         return
+
+    interrupted = db_backup.restore_in_progress()
+    if interrupted is not None:
+        raise RuntimeError(
+            "检测到未完成的数据库恢复标记（备份目录 .restore-in-progress.json）："
+            f"上次恢复没有正常结束（{interrupted}）。为避免在半恢复的库上继续迁移，"
+            "启动已中止。请人工确认数据库状态并清理该标记后再启动。"
+        )
 
     head = db_backup.head_revision()
     if head is None:
@@ -58,10 +67,15 @@ def _prepare_database_on_startup() -> None:
         return
 
     if settings.AUTO_BACKUP_BEFORE_MIGRATION:
-        info = db_backup.create_backup(
-            "pre-migration", from_revision=current, to_revision=head
-        )
-        logger.info("迁移前自动备份完成：%s（%d 字节）", info["id"], info["size_bytes"])
+        # 迁移失败重启循环时不必每次全量 dump：同一 from→to 已有完整备份就复用。
+        existing = db_backup.find_backup(current, head)
+        if existing is not None:
+            logger.info("复用已有迁移前备份：%s", existing["id"])
+        else:
+            info = db_backup.create_backup(
+                "pre-migration", from_revision=current, to_revision=head
+            )
+            logger.info("迁移前自动备份完成：%s（%d 字节）", info["id"], info["size_bytes"])
     else:
         logger.warning(
             "AUTO_BACKUP_BEFORE_MIGRATION=false：跳过迁移前备份（迁移失败将没有回退点）"

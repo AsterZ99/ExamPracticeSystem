@@ -179,9 +179,9 @@ def create_practice_session(
         # 兼容英文大小写（TRUE/true），中文不受 upper 影响。
         expected = normalize_judge(body.judge_answer)
         if expected == "正确":
-            judge_match = func.upper(Question.answer).in_([v.upper() for v in JUDGE_TRUE_VALUES])
+            judge_match = func.upper(func.trim(Question.answer)).in_([v.upper() for v in JUDGE_TRUE_VALUES])
         elif expected == "错误":
-            judge_match = func.upper(Question.answer).in_([v.upper() for v in JUDGE_FALSE_VALUES])
+            judge_match = func.upper(func.trim(Question.answer)).in_([v.upper() for v in JUDGE_FALSE_VALUES])
         else:
             judge_match = None
         if judge_match is not None:

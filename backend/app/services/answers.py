@@ -12,7 +12,7 @@ from app.core.time import now_beijing
 #: and every answer filter share one definition — previously each site carried
 #: its own subset and `TRUE/是/1` could be graded wrong or filtered out.
 JUDGE_TRUE_VALUES = ("正确", "对", "√", "✓", "✔", "T", "TRUE", "是", "Y", "YES", "1")
-JUDGE_FALSE_VALUES = ("错误", "错", "×", "✗", "✘", "F", "FALSE", "否", "N", "NO", "0")
+JUDGE_FALSE_VALUES = ("错误", "错", "×", "✗", "✘", "X", "F", "FALSE", "否", "N", "NO", "0")
 _JUDGE_TRUE = {value.upper() for value in JUDGE_TRUE_VALUES}
 _JUDGE_FALSE = {value.upper() for value in JUDGE_FALSE_VALUES}
 

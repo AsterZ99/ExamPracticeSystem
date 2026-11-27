@@ -184,6 +184,10 @@ const selected = ref<BackupItem | null>(null)
 const confirmWord = ref('')
 
 let pollTimer: number | undefined
+// 恢复期间 public schema 会被重建，轮询可能短暂拿到 503/网络错误；
+// 这里不立即停止，而是按次数上限继续重试，恢复完成后自然恢复。
+let pollFailures = 0
+const MAX_POLL_FAILURES = 300
 
 const restoring = computed(() => task.value?.status === 'running' || status.value?.restore_running === true)
 const progressStatus = computed(() => {
@@ -250,6 +254,7 @@ async function submitRestore() {
 
 function startPolling() {
   stopPolling()
+  pollFailures = 0
   pollTimer = window.setInterval(async () => {
     if (!task.value) return
     try {
@@ -265,7 +270,11 @@ function startPolling() {
         }
       }
     } catch {
-      stopPolling()
+      pollFailures += 1
+      if (pollFailures > MAX_POLL_FAILURES) {
+        stopPolling()
+        ElMessage.error('恢复进度轮询超时，请刷新页面查看结果')
+      }
     }
   }, 2000)
 }

@@ -37,6 +37,10 @@ class _BackupBase(unittest.TestCase):
         }
         settings.DB_BACKUP_DIR = self._tmp.name
         settings.DB_BACKUP_KEEP = 3
+        # 测试环境没有 pg_dump/psql，版本校验由镜像构建保证；这里统一屏蔽。
+        self._version_patch = patch.object(db_backup, "_ensure_client_version")
+        self._version_patch.start()
+        self.addCleanup(self._version_patch.stop)
 
     def tearDown(self) -> None:
         for key, value in self._originals.items():
@@ -211,10 +215,51 @@ class RestoreResetTests(_BackupBase):
         self.assertEqual(events[-1], "psql")
 
 
+class PruneProtectTests(_BackupBase):
+    """P1-1：保留清理绝不能删掉正要恢复的目标备份。"""
+
+    def _write(self, name: str, created: str) -> str:
+        import json
+        path = Path(self._tmp.name) / name
+        path.write_text(f"-- d\n{MARKER}\n", encoding="utf-8")
+        (Path(self._tmp.name) / (name + ".json")).write_text(
+            json.dumps({"created_at": created, "reason": "pre-migration"}), encoding="utf-8"
+        )
+        return name
+
+    def test_prune_protects_restore_target(self) -> None:
+        names = [
+            self._write(f"pre-migration-014-to-044-2026010{i}-000000-000000.sql",
+                        f"2026-01-0{i + 1}T00:00:00+00:00")
+            for i in range(4)
+        ]
+        # 最旧的一份是待恢复目标：keep=1 时它必须被保护。
+        db_backup.prune_backups(keep=1, protect=[names[0]])
+        remaining = {item["id"] for item in db_backup.list_backups()}
+        self.assertIn(names[0], remaining, "恢复目标被保留清理误删（P1-1）")
+        self.assertIn(names[-1], remaining)
+
+
+class RestoreMarkerTests(_BackupBase):
+    """P1-2：恢复中断的落盘标记必须让启动 fail-stop。"""
+
+    def test_marker_roundtrip_and_startup_refuses(self) -> None:
+        db_backup.begin_restore_marker({"backup_id": "x", "operator": "admin"})
+        self.assertIsNotNone(db_backup.restore_in_progress())
+        from app.main import _prepare_database_on_startup
+        with patch.object(db_backup, "restore_in_progress", return_value={"backup_id": "x"}):
+            with self.assertRaises(RuntimeError) as ctx:
+                _prepare_database_on_startup()
+        self.assertIn("恢复标记", str(ctx.exception))
+        db_backup.clear_restore_marker()
+        self.assertIsNone(db_backup.restore_in_progress())
+
+
 class StartupMigrationTests(_BackupBase):
     def _run(self):
         from app.main import _prepare_database_on_startup
-        return _prepare_database_on_startup()
+        with patch.object(db_backup, "restore_in_progress", return_value=None):
+            return _prepare_database_on_startup()
 
     def test_sqlite_is_skipped(self) -> None:
         with patch.object(settings, "DATABASE_URL", "sqlite:///:memory:"), \
@@ -327,7 +372,9 @@ class RestoreTaskTests(unittest.TestCase):
              patch.object(db_restore, "engine"), \
              patch.object(db_restore.command, "upgrade"), \
              patch.object(db_restore, "set_maintenance",
-                          side_effect=lambda active, *a: maintenance_calls.append(active)):
+                          side_effect=lambda active, *a: maintenance_calls.append(active)), \
+             patch.object(db_backup, "begin_restore_marker"), \
+             patch.object(db_backup, "clear_restore_marker"):
             db_restore._run(task_id, "pre-migration-014-to-044-x.sql")
         return db_restore.get_task(task_id), maintenance_calls
 

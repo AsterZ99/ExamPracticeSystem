@@ -7,6 +7,7 @@ from passlib.context import CryptContext
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -130,7 +131,15 @@ def get_authenticated_user(
         token_version = int(payload["ver"])
     except (KeyError, TypeError, ValueError):
         raise _invalid_token()
-    user = db.query(User).filter(User.id == user_id).first()
+    try:
+        user = db.query(User).filter(User.id == user_id).first()
+    except SQLAlchemyError as exc:
+        # Q148：数据库恢复期间 public schema 会被 DROP/CREATE，认证查询会失败。
+        # 返回 503（而不是 500）让管理页的恢复进度轮询知道这是暂时态并继续重试。
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "DATABASE_UNAVAILABLE", "message": "数据库暂不可用，请稍后重试"},
+        ) from exc
     if user is None or (user.token_version or 0) != token_version:
         # Do not reveal whether an account was deleted or its sessions revoked.
         raise _invalid_token()

@@ -189,6 +189,33 @@ class StatisticsRegressionTests(unittest.TestCase):
                          "有 Attempt 行时必须按 attempt bank 归属，不能按题目 bank 误算进 bank 2")
         self.assertEqual(collect_statistics_from_facts(self.db, bank_id=1)["exam_attempts"], 1)
 
+    # 审计 2026-11-27 ------------------------------------------------------
+    def test_derived_practice_event_id_has_time_bucket(self) -> None:
+        from unittest.mock import patch
+        from app.api.v1.analysis import _derive_practice_event_id
+        record = PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="B")])
+        with patch("app.api.v1.analysis.time.time", return_value=1000.0):
+            same = _derive_practice_event_id(1, record)
+        with patch("app.api.v1.analysis.time.time", return_value=1000.5):
+            retry = _derive_practice_event_id(1, record)
+        with patch("app.api.v1.analysis.time.time", return_value=1060.0):
+            later = _derive_practice_event_id(1, record)
+        # 同一分钟内重试仍幂等；跨分钟是新的合法提交，不能被吞掉。
+        self.assertEqual(same, retry)
+        self.assertNotEqual(same, later)
+
+    def test_practice_judge_filter_trims_sql_answer(self) -> None:
+        import inspect
+        from app.api.v1 import practice_sessions
+        self.assertIn("func.trim(Question.answer)", inspect.getsource(practice_sessions))
+
+    def test_exam_online_facts_carry_event_bank(self) -> None:
+        import inspect
+        from app.services import exam_sessions
+        source = inspect.getsource(exam_sessions.finalize_exam_session)
+        self.assertIn("bank_id=exam_bank_id", source)
+        self.assertIn("bank_name=bank_name", source)
+
     # A5 ------------------------------------------------------------------
     def test_attempt_detail_total_uses_max_score_when_total_is_null(self) -> None:
         # 快照里的 "score" 是每题满分（make_detail 把它当 max_score），得分由 correct 决定。

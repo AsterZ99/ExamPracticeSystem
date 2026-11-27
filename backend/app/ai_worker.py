@@ -47,6 +47,7 @@ from app.models.ai_job import AiJob
 from app.services import ai_indexing, ai_jobs, ai_search
 from app.services.ai_embedding import EmbeddingConfig
 from app.services.ai_jobs import JobHandler, JobOutcome
+from app.services.db_backup import restore_in_progress
 from app.services.source_documents import process_extract
 from app.services.upload_limits import UploadValidationError
 
@@ -243,6 +244,14 @@ def run_forever(
 
     rounds = 0
     while not stopper.is_set():
+        # Q148：数据库恢复期间 backend 会 DROP/CREATE 整个 public schema，
+        # worker 若继续轮询会阻塞 DDL 或写进半恢复的库。恢复标记由 backend
+        # 写在共享的备份卷上，worker 只读检查并暂停。
+        if restore_in_progress() is not None:
+            logger.warning("检测到数据库恢复标记，AI worker 暂停本轮")
+            if stopper.wait(poll_interval):
+                break
+            continue
         handled = drain_queue(
             handler=handler,
             worker_id=worker_id,

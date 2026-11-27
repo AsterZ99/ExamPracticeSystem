@@ -255,6 +255,36 @@
 
 ## 新增待解决问题
 
+### Q148: Q147 备份/恢复审计发现的缺陷（2026-11-27 审计，修复中）
+
+**P1（已修）**：
+1. 保留清理会删掉正要恢复的备份 → `prune_backups` 增加 `protect` 排除恢复目标。
+2. 恢复中途进程被杀留下半恢复库并对外服务 → 恢复开始落盘 `.restore-in-progress.json` 标记，启动检测到即 **fail-stop 不自动迁移**，需人工确认清理。
+3. 维护模式管不到 AI worker → worker 挂载备份卷并检查恢复标记，恢复期间暂停轮询。
+4. A2 派生幂等键无时间维度 → 派生键加入 60s 时间桶（前端带 `event_id` 不受影响）。
+
+**P2（已修/处理）**：恢复顺序改为「先维护模式再 pre-restore 备份」；同 from→to 已有备份时复用（避免重启循环反复全量 dump）；`pg_dump/psql` 主版本必须为 16（启动/备份/恢复前校验）；恢复前校验 sha256；备份文件名加微秒防同秒覆盖；`main.py`/`db_backup.py` 注释与 16 客户端一致；恢复期间轮询遇认证 DB 异常返回 503 且前端继续轮询。
+
+**P3（登记未修）**：21 个新测试全为 mock，真实二进制仅在人工演练覆盖；恢复失败后未自动删除标记（有意保留供人工确认）。
+
+### Q149: 统计口径 A 类遗留（2026-11-27 审计，已修）
+
+- **A1 回归**：`normalize_judge` 的假值集合缺 `X/x`（旧导入逻辑会转“错误”），已补 `X`。
+- **A1 漏改**：`analysis.py::_compute_bank_summary` 的 judge 分支仍硬编码子集，已改用 `normalize_judge`。
+- **SQL/Python 不对称**：练习筛选 SQL 侧无 `TRIM`，已改为 `upper(trim(answer))`。
+- **B1 在线路径**：考试提交调用 `build_answer_facts` 未传事件级题库，已补 `bank_id/bank_name`。
+- **A2 时间维度**：见 Q148 P1-4。
+
+### Q150: 发布/CI/文档遗留（2026-11-27 审计）
+
+**已修**：
+- `scripts/release.ps1` 增加 `-ExpectRevision` 起点白名单（与 bash 侧一致）。
+- `scripts/release.sh` 的 `--expect-revision` 缺值时改为明确报错并 `exit 2`（此前 `set -u` 退出码为 1）。
+- compose frontend build args 声明 `NPM_REGISTRY`，正规出包路径可传入。
+- `docs/DEVELOPMENT.md`：B1-B5 口径改为“已处理”，E2E_PORT 改为 5317，恢复预防命令补 `--force-recreate`。
+
+**未修（P3）**：运维文档硬编码 `exampracticesystem-*` 容器名；两个依赖升级提交（53cd5fd、7a309e8）未更新文档。
+
 ### Q147: 数据库升级与页面化恢复（启动前自动备份 + 管理界面一键恢复，2026-11-27 实施）
 
 **背景**：线上库可能停在 `014`，而 014→044 升级过去依赖命令行 `release.sh`（预检/备份/对账/流量门禁）或"换镜像重启后的自动迁移"（无备份无回退）。运营希望**不需要额外命令行**，且升级失败可恢复。

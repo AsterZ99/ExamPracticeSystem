@@ -115,21 +115,36 @@ def _run(task_id: str, backup_id: str) -> None:
         task = _TASKS[task_id]
     head = db_backup.head_revision()
     pre_restore: dict[str, Any] | None = None
+    # 落盘标记：进程若在 DROP SCHEMA 之后被杀，启动时必须能发现“库处于半恢复状态”，
+    # 而不是把它当作空库迁移到 head 并继续对外服务。
+    db_backup.begin_restore_marker(
+        {
+            "backup_id": backup_id,
+            "operator": task.get("operator"),
+            "started_at": time.time(),
+        }
+    )
 
     def step(phase: str, progress: int, message: str) -> None:
         _update(task, phase=phase, progress=progress, message=message)
 
     try:
-        step("pre_restore_backup", 5, "备份当前数据库")
-        current = db_backup.current_revision()
-        pre_restore = db_backup.create_backup(
-            "pre-restore", from_revision=current, to_revision=head
-        )
-        _update(task, pre_restore_backup=pre_restore["id"])
-
-        step("enter_maintenance", 15, "进入维护模式并断开连接池")
+        # 顺序很重要：先进入维护模式压住新写入，再做 pre-restore 快照，否则
+        # “快照之后、维护开启之前”的写入会随恢复一起丢失。
+        step("enter_maintenance", 5, "进入维护模式并断开连接池")
         set_maintenance(True, "数据库恢复中")
         engine.dispose()
+
+        step("pre_restore_backup", 10, "备份当前数据库")
+        current = db_backup.current_revision()
+        pre_restore = db_backup.create_backup(
+            "pre-restore",
+            from_revision=current,
+            to_revision=head,
+            # 保护待恢复的目标备份：否则 pre-restore 一生成就可能把它挤出保留窗口。
+            protect_ids=[backup_id],
+        )
+        _update(task, pre_restore_backup=pre_restore["id"])
 
         step("restoring", 25, "恢复备份数据")
         db_backup.restore_backup(backup_id)
@@ -148,6 +163,7 @@ def _run(task_id: str, backup_id: str) -> None:
             raise RuntimeError(f"恢复并升级后版本为 {final}，未达到 head {head}")
 
         set_maintenance(False)
+        db_backup.clear_restore_marker()
         step("done", 100, "恢复完成")
         _update(task, status="succeeded", finished_at=time.time())
         logger.info(
@@ -165,6 +181,7 @@ def _run(task_id: str, backup_id: str) -> None:
                 command.upgrade(_alembic_config(), "head")
                 engine.dispose()
                 set_maintenance(False)
+                db_backup.clear_restore_marker()
                 rolled_back = True
                 logger.warning("恢复失败，已回退到 %s", pre_restore["id"])
             except Exception:  # noqa: BLE001
