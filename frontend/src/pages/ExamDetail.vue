@@ -262,7 +262,9 @@ function rebuildNavigatorItems() {
       id: item.id,
       index,
       type: item.type,
-      state: submitted.value && resultDetail ? (resultDetail.correct ? 'correct' : 'wrong') : (isAnswered(item.id) ? 'answered' : 'unanswered'),
+      state: submitted.value && resultDetail
+        ? (isAnswered(item.id) ? (resultDetail.correct ? 'correct' : 'wrong') : 'unanswered')
+        : (isAnswered(item.id) ? 'answered' : 'unanswered'),
       marked: isMarked(item.id),
     }
   })
@@ -275,7 +277,9 @@ function refreshNavigatorItem(qid: number) {
   const resultDetail = resultDetailMap.value.get(qid)
   navigatorItems.value[index] = {
     ...item,
-    state: submitted.value && resultDetail ? (resultDetail.correct ? 'correct' : 'wrong') : (isAnswered(qid) ? 'answered' : 'unanswered'),
+    state: submitted.value && resultDetail
+      ? (isAnswered(qid) ? (resultDetail.correct ? 'correct' : 'wrong') : 'unanswered')
+      : (isAnswered(qid) ? 'answered' : 'unanswered'),
     marked: isMarked(qid),
   }
 }

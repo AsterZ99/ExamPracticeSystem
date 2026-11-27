@@ -52,7 +52,7 @@ $ErrorActionPreference = "Stop"
 
 # Q150：与 bash 侧一致，起点只接受 Alembic 版本号字符，避免可疑值先停机备份再被拒。
 if ($ExpectRevision -notmatch '^[0-9A-Za-z_.]+$') {
-    Write-Error "FAIL-STOP: invalid -ExpectRevision '$ExpectRevision' (expected an Alembic revision id)"
+    Write-Host "FAIL-STOP: invalid -ExpectRevision '$ExpectRevision' (expected an Alembic revision id)" -ForegroundColor Red
     exit 2
 }
 $Start = Get-Date

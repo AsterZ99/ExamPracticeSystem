@@ -111,6 +111,10 @@ async def lifespan(app: FastAPI):
     async def expire_loop() -> None:
         while not stop_event.is_set():
             try:
+                # Q148：恢复期间 public schema 会被重建，后台清扫不能继续加行锁/写库。
+                if maintenance.is_maintenance():
+                    await asyncio.sleep(1)
+                    continue
                 finalized = await asyncio.to_thread(expire_active_sessions_once)
                 if finalized:
                     logger.info("Finalized %s timed-out exam sessions", finalized)

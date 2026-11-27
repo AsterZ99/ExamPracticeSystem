@@ -1,8 +1,5 @@
 from typing import Any
-import hashlib
-import json
 import logging
-import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
@@ -982,36 +979,6 @@ class PracticeMistake(BaseModel):
     user_answer: str | list[str]
 
 
-def _derive_practice_event_id(user_id: int, body: "PracticeRecord") -> str:
-    """Deterministic idempotency key for clients that omit ``event_id``.
-
-    Prevents a network retry / resubmit of the same practice batch from
-    inserting a second PracticeAttempt (which used to re-increment
-    ``Wrong.wrong_count`` and inflate the statistics denominator).  The key is
-    scoped to the user, the bank and the normalised answer set, so a *different*
-    answer set still records a distinct event.
-    """
-
-    normalized: list[list[Any]] = []
-    for item in body.answers:
-        user_answer = item.user_answer
-        if isinstance(user_answer, (list, tuple)):
-            user_answer = sorted(str(part) for part in user_answer)
-        normalized.append([item.question_id, user_answer])
-    normalized.sort(key=lambda pair: pair[0])
-    payload = json.dumps(
-        # Q148：加入 60 秒时间桶。没有时间维度时，同一用户在同一题库对同一题
-        # 再次给出相同答案会被误判为“重复提交”而静默丢失（第二次起不写记录）。
-        # 带 event_id 的客户端（仓库内前端全部）不走这里，不受影响。
-        {"bank": body.bank_id, "answers": normalized, "bucket": int(time.time() // 60)},
-        ensure_ascii=False,
-        sort_keys=True,
-        default=str,
-    )
-    digest = hashlib.sha256(f"{user_id}|{payload}".encode("utf-8")).hexdigest()
-    return f"auto-{digest}"
-
-
 def _record_practice_attempt(
     body: PracticeRecord,
     user_id: int,
@@ -1030,8 +997,15 @@ def _record_practice_attempt(
     """
     effective_event_id = event_id if event_id is not None else body.event_id
     if not effective_event_id:
-        # 缺客户端事件 id 时不再直接写入（那样重试会重复计数），改为派生确定性幂等键。
-        effective_event_id = _derive_practice_event_id(user_id, body)
+        # 没有幂等键就无法区分“重试”与“两次合法作答”：猜测（时间桶/派生键）
+        # 都会在某一侧出错，因此显式要求调用方提供 event_id。
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "EVENT_ID_REQUIRED",
+                "message": "练习记录必须携带 event_id（幂等键），否则无法保证重试不重复计数",
+            },
+        )
     existing = db.query(PracticeAttempt).filter(
         PracticeAttempt.user_id == user_id,
         PracticeAttempt.event_id == effective_event_id,

@@ -19,7 +19,6 @@ from app.api.v1.analysis import (
     PracticeAnswerItem,
     PracticeRecord,
     _compute_admin_dashboard,
-    _derive_practice_event_id,
     _record_practice_attempt,
 )
 from app.api.v1.attempts import get_attempt_detail
@@ -81,20 +80,21 @@ class StatisticsRegressionTests(unittest.TestCase):
         return Attempt(**base)
 
     # A2 ------------------------------------------------------------------
-    def test_derived_event_id_is_deterministic_and_discriminating(self) -> None:
-        answer_a = PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="A")])
-        answer_a2 = PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="A")])
-        answer_b = PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="B")])
-        key1 = _derive_practice_event_id(1, answer_a)
-        key2 = _derive_practice_event_id(1, answer_a2)
-        key3 = _derive_practice_event_id(1, answer_b)
-        self.assertEqual(key1, key2)
-        self.assertNotEqual(key1, key3)
-        self.assertTrue(key1.startswith("auto-"))
+    def test_practice_without_event_id_is_rejected(self) -> None:
+        """缺 event_id 时显式 400，而不是猜测幂等键（猜测会在某一侧静默丢数据）。"""
+        from fastapi import HTTPException
+        record = PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="B")])
+        with self.assertRaises(HTTPException) as ctx:
+            _record_practice_attempt(record, 1, self.db, commit=True)
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(ctx.exception.detail["code"], "EVENT_ID_REQUIRED")
 
-    def test_practice_without_event_id_is_idempotent(self) -> None:
+    def test_practice_with_event_id_is_idempotent(self) -> None:
         def record() -> PracticeRecord:
-            return PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="B")])
+            return PracticeRecord(
+                bank_id=1, event_id="evt-1",
+                answers=[PracticeAnswerItem(question_id=1, user_answer="B")],
+            )
 
         # 幂等逻辑在写入最前面、与 facts 双写开关无关；这里固定 WRITES=False，
         # 避免 SQLite 对 answer_facts 自增主键的限制（CI 用真实 PG 无此问题）。
@@ -106,7 +106,7 @@ class StatisticsRegressionTests(unittest.TestCase):
         finally:
             settings.STATISTICS_FACT_WRITES = original
         self.assertTrue(created_first)
-        self.assertFalse(created_second, "重复提交没有 event_id 必须幂等，不能重复写入")
+        self.assertFalse(created_second, "同一 event_id 重复提交必须幂等")
         self.assertEqual(first.id, second.id)
         self.assertEqual(self.db.query(PracticeAttempt).filter_by(user_id=1).count(), 1)
         wrong = self.db.query(Wrong).filter_by(user_id=1, question_id=1).first()
@@ -207,24 +207,12 @@ class StatisticsRegressionTests(unittest.TestCase):
         self.assertEqual(out["global"]["wrong_count"], 2)
 
     # 审计 2026-11-27 ------------------------------------------------------
-    def test_derived_practice_event_id_has_time_bucket(self) -> None:
-        from unittest.mock import patch
-        from app.api.v1.analysis import _derive_practice_event_id
-        record = PracticeRecord(bank_id=1, answers=[PracticeAnswerItem(question_id=1, user_answer="B")])
-        with patch("app.api.v1.analysis.time.time", return_value=1000.0):
-            same = _derive_practice_event_id(1, record)
-        with patch("app.api.v1.analysis.time.time", return_value=1000.5):
-            retry = _derive_practice_event_id(1, record)
-        with patch("app.api.v1.analysis.time.time", return_value=1060.0):
-            later = _derive_practice_event_id(1, record)
-        # 同一分钟内重试仍幂等；跨分钟是新的合法提交，不能被吞掉。
-        self.assertEqual(same, retry)
-        self.assertNotEqual(same, later)
-
     def test_practice_judge_filter_trims_sql_answer(self) -> None:
         import inspect
         from app.api.v1 import practice_sessions
-        self.assertIn("func.trim(Question.answer)", inspect.getsource(practice_sessions))
+        source = inspect.getsource(practice_sessions)
+        self.assertIn("func.replace", source)
+        self.assertIn("func.trim", source)
 
     def test_exam_online_facts_carry_event_bank(self) -> None:
         import inspect

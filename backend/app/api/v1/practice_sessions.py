@@ -178,10 +178,12 @@ def create_practice_session(
         # 与判分/导入共用 answers.normalize_judge 的同义集合；SQL 侧用 func.upper
         # 兼容英文大小写（TRUE/true），中文不受 upper 影响。
         expected = normalize_judge(body.judge_answer)
+        # 与 Python 侧 strip() 对称：先去掉 \r\n，再 trim 首尾空格（SQLite/PG 都支持）。
+        normalized_answer = func.trim(func.replace(func.replace(Question.answer, "\r", ""), "\n", ""))
         if expected == "正确":
-            judge_match = func.upper(func.trim(Question.answer)).in_([v.upper() for v in JUDGE_TRUE_VALUES])
+            judge_match = func.upper(normalized_answer).in_([v.upper() for v in JUDGE_TRUE_VALUES])
         elif expected == "错误":
-            judge_match = func.upper(func.trim(Question.answer)).in_([v.upper() for v in JUDGE_FALSE_VALUES])
+            judge_match = func.upper(normalized_answer).in_([v.upper() for v in JUDGE_FALSE_VALUES])
         else:
             judge_match = None
         if judge_match is not None:

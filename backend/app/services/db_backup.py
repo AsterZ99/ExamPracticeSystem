@@ -96,7 +96,11 @@ def _ensure_client_version(binary: str) -> None:
 
 def begin_restore_marker(payload: dict[str, Any]) -> None:
     path = backup_dir() / RESTORE_MARKER
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    # fsync：宿主机断电时标记必须落盘，否则重启会把半恢复的库当空库迁移。
+    with path.open("w", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, ensure_ascii=False, indent=2))
+        handle.flush()
+        os.fsync(handle.fileno())
     try:
         os.chmod(path, 0o600)
     except OSError:  # pragma: no cover
@@ -182,10 +186,6 @@ def _has_dump_marker(path: Path) -> bool:
 
 def _sidecar(path: Path) -> Path:
     return path.with_suffix(path.suffix + ".json")
-
-
-def _timestamp() -> str:
-    return datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
 def create_backup(

@@ -263,9 +263,11 @@
 3. 维护模式管不到 AI worker → worker 挂载备份卷并检查恢复标记，恢复期间暂停轮询。
 4. A2 派生幂等键无时间维度 → 派生键加入 60s 时间桶（前端带 `event_id` 不受影响）。
 
+5. **复审补修（2026-11-27）**：调整顺序后「pre-restore 备份失败」会把全站锁在维护模式并残留标记。已修：数据库尚未改动（`restore_backup` 之前）的任何失败都退出维护、清除标记，并提示「恢复未开始：未改动数据库」；新增对应测试。
+
 **P2（已修/处理）**：恢复顺序改为「先维护模式再 pre-restore 备份」；同 from→to 已有备份时复用（避免重启循环反复全量 dump）；`pg_dump/psql` 主版本必须为 16（启动/备份/恢复前校验）；恢复前校验 sha256；备份文件名加微秒防同秒覆盖；`main.py`/`db_backup.py` 注释与 16 客户端一致；恢复期间轮询遇认证 DB 异常返回 503 且前端继续轮询。
 
-**P3（登记未修）**：新测试以 mock 为主，真实二进制由人工演练覆盖；恢复失败后未自动删除标记（有意保留供人工确认）；前端正确项高亮等见 Q149。
+**P3（登记未修）**：新测试以 mock 为主，真实二进制由人工演练覆盖；仅当**回退也失败**时保留标记供人工确认；备份阶段失败（库未改动）会退出维护并清标记；此外 `fsync` 后写标记，防宿主断电丢标记；前端正确项高亮等见 Q149。
 
 **真实复验（2026-11-27，修复后）**：014 → 启动自动备份（文件名带微秒 `20261127-102322-886802`）→ 迁移 044，用户保留；页面恢复该备份 → pre-restore 备份 → 重置 schema → 回放 → 自动重迁 044，最终 `alembic=044`、用户保留、恢复标记已清理。
 
@@ -275,14 +277,14 @@
 - **A1 漏改**：`analysis.py::_compute_bank_summary` 的 judge 分支仍硬编码子集，已改用 `normalize_judge`。
 - **SQL/Python 不对称**：练习筛选 SQL 侧无 `TRIM`，已改为 `upper(trim(answer))`。
 - **B1 在线路径**：考试提交调用 `build_answer_facts` 未传事件级题库，已补 `bank_id/bank_name`。
-- **A2 时间维度**：见 Q148 P1-4。
+- **A2 改为显式契约**：缺 `event_id` 直接返回 400（不再猜测幂等键）；带 `event_id` 的重复提交仍幂等。
 
 **P3 已修（2026-11-27 补）**：`AttemptDetail.vue` / `ExamDetail.vue` 的判断题正确项高亮改用前端 `normalizeJudge`（与后端同义集合一致）；`ExamDetail.vue` 未作答显示中性「未作答」（不再标红）；`exams.py` 的 `total` 兜底改为 `is not None`（与 `attempts.py` 对称）；A4 legacy 版分库错题数补测试断言。
 
 ### Q150: 发布/CI/文档遗留（2026-11-27 审计）
 
 **已修**：
-- `scripts/release.ps1` 增加 `-ExpectRevision` 起点白名单（与 bash 侧一致）。
+- `scripts/release.ps1` 增加 `-ExpectRevision` 起点白名单（与 bash 侧一致），并把 `Write-Error` 改为 `Write-Host` + `exit 2`（避免 `$ErrorActionPreference=Stop` 抢先以退出码 1 终止）。
 - `scripts/release.sh` 的 `--expect-revision` 缺值时改为明确报错并 `exit 2`（此前 `set -u` 退出码为 1）。
 - compose frontend build args 声明 `NPM_REGISTRY`，正规出包路径可传入。
 - `docs/DEVELOPMENT.md`：B1-B5 口径改为“已处理”，E2E_PORT 改为 5317，恢复预防命令补 `--force-recreate`。

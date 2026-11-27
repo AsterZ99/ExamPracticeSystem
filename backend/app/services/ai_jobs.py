@@ -601,6 +601,7 @@ def run_worker(
     max_jobs: int | None = None,
     session_factory: Callable[[], Session] | None = None,
     heartbeat_interval: float = HEARTBEAT_INTERVAL_SECONDS,
+    should_stop: Callable[[], bool] | None = None,
 ) -> int:
     """把当前可领取的任务全部跑完（或跑到 `max_jobs`），返回处理条数。
 
@@ -611,6 +612,10 @@ def run_worker(
 
     handled = 0
     while max_jobs is None or handled < max_jobs:
+        # Q148：恢复进行中时，任务之间也要停下（长任务本身不打断，下一轮不再领取）。
+        if should_stop is not None and should_stop():
+            logger.info("外部要求暂停（数据库恢复中），停止领取新任务")
+            break
         job = claim_next(db, worker_id=worker_id)
         if job is None:
             break

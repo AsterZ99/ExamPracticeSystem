@@ -195,6 +195,7 @@ def drain_queue(
             worker_id=worker_id,
             max_jobs=max_jobs,
             session_factory=factory,
+            should_stop=lambda: restore_in_progress() is not None,
         )
     finally:
         db.close()

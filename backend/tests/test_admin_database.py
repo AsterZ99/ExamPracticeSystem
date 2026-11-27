@@ -384,6 +384,36 @@ class RestoreTaskTests(unittest.TestCase):
         self.assertEqual(task["progress"], 100)
         self.assertEqual(calls, [True, False], "恢复期间进维护、成功后退出维护")
 
+    def test_pre_restore_backup_failure_leaves_service_usable(self) -> None:
+        """复审 P1：pre-restore 备份失败时库未动，必须退出维护并清标记。"""
+        db_restore._TASKS.clear()
+        db_restore._ACTIVE_ID = None
+        task_id = "backup-fail"
+        db_restore._TASKS[task_id] = {
+            "id": task_id, "status": "running", "phase": "queued", "progress": 0,
+            "message": "", "error": None, "backup_id": "x.sql",
+            "pre_restore_backup": None, "operator": "admin",
+            "started_at": datetime.now(timezone.utc).timestamp(), "finished_at": None,
+        }
+        maintenance_calls: list[bool] = []
+        with patch.object(db_backup, "head_revision", return_value="044"), \
+             patch.object(db_backup, "current_revision", return_value="044"), \
+             patch.object(db_backup, "create_backup", side_effect=RuntimeError("no space")), \
+             patch.object(db_backup, "restore_backup") as restore, \
+             patch.object(db_restore, "engine"), \
+             patch.object(db_restore.command, "upgrade"), \
+             patch.object(db_restore, "set_maintenance",
+                          side_effect=lambda active, *a: maintenance_calls.append(active)), \
+             patch.object(db_backup, "begin_restore_marker"), \
+             patch.object(db_backup, "clear_restore_marker") as clear_marker:
+            db_restore._run(task_id, "x.sql")
+        task = db_restore.get_task(task_id)
+        self.assertEqual(task["status"], "failed")
+        self.assertIn("未改动数据库", task["message"])
+        self.assertEqual(maintenance_calls, [True, False], "备份失败后必须退出维护模式")
+        clear_marker.assert_called_once()
+        restore.assert_not_called()
+
     def test_failed_restore_rolls_back_to_pre_restore(self) -> None:
         calls: list[str] = []
 

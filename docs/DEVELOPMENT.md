@@ -71,6 +71,16 @@
 **容器名说明**：下文故障排查记录里的 `exampracticesystem-backend-1` 等以默认 Compose 项目名为例；
 实际名称请用 `docker compose ps -q` 获取，避免项目名不同导致命令失效。
 
+## 2026-11-27 审计复审修复（Q148 P1 + 后台清扫 + A2 契约）
+
+- **pre-restore 备份失败不再锁死系统**：数据库在 `restore_backup` 之前未被改动时，任何失败都退出维护模式、
+  清除恢复标记，并提示「恢复未开始：未改动数据库」。
+- **后台考试过期清扫在恢复期间暂停**：`expire_loop` 每轮先检查维护模式，避免与 `psql` 的 DDL 争锁。
+- **AI worker 任务之间也检查恢复标记**：`ai_jobs.run_worker` 新增 `should_stop` 回调，长任务跑完后不再领取新任务。
+- **A2 契约化**：缺 `event_id` 的练习记录返回 400（`EVENT_ID_REQUIRED`），不再用派生键猜测幂等。
+- **其它**：恢复标记写入后 `fsync`；`protect_ids` 先 `strip`；SQL 侧判断题答案先去掉 `\r\n` 再 `trim`（与 Python `strip()` 对称）；
+  `ExamDetail.vue` 导航器未作答不再算 `wrong`；删除无用的 `_timestamp()`。
+
 ## 2026-11-27 数据库升级与页面化恢复（Q147）
 
 - **启动前自动备份**：`app/main.py` 的 lifespan 改为 `_prepare_database_on_startup()`。空库直接迁移；

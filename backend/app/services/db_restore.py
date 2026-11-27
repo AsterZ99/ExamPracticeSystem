@@ -115,6 +115,9 @@ def _run(task_id: str, backup_id: str) -> None:
         task = _TASKS[task_id]
     head = db_backup.head_revision()
     pre_restore: dict[str, Any] | None = None
+    # 数据库是否已被改动（restore_backup 开始执行）。在此之前失败 = 库完全没动，
+    # 必须退出维护并清除标记，否则全站 503 且重启被标记拦住。
+    touched = False
     # 落盘标记：进程若在 DROP SCHEMA 之后被杀，启动时必须能发现“库处于半恢复状态”，
     # 而不是把它当作空库迁移到 head 并继续对外服务。
     db_backup.begin_restore_marker(
@@ -142,11 +145,12 @@ def _run(task_id: str, backup_id: str) -> None:
             from_revision=current,
             to_revision=head,
             # 保护待恢复的目标备份：否则 pre-restore 一生成就可能把它挤出保留窗口。
-            protect_ids=[backup_id],
+            protect_ids=[backup_id.strip()],
         )
         _update(task, pre_restore_backup=pre_restore["id"])
 
         step("restoring", 25, "恢复备份数据")
+        touched = True
         db_backup.restore_backup(backup_id)
 
         step("verify_schema", 60, "校验恢复后的数据库")
@@ -172,6 +176,23 @@ def _run(task_id: str, backup_id: str) -> None:
         )
     except Exception as exc:  # noqa: BLE001 - every failure must be reported
         logger.exception("数据库恢复失败 backup=%s", backup_id)
+        if not touched:
+            # pre-restore 备份（或更早的步骤）失败：数据库一行都没改。退出维护、
+            # 清除标记，并明确告诉管理员“未改动数据库”，避免误导排查。
+            set_maintenance(False)
+            engine.dispose()
+            db_backup.clear_restore_marker()
+            _update(
+                task,
+                status="failed",
+                phase="failed",
+                progress=100,
+                message="恢复未开始：未改动数据库",
+                error=str(exc),
+                finished_at=time.time(),
+            )
+            logger.warning("备份阶段失败，数据库未改动，已退出维护模式")
+            return
         rolled_back = False
         if pre_restore is not None:
             try:
