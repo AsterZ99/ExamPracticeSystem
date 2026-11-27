@@ -11,6 +11,10 @@
 
 ---
 
+> **命名约定**：下文命令里的 `exampracticesystem-*`（镜像/容器名）以默认 Compose 项目名
+> `exampracticesystem` 为例。若目标机 `COMPOSE_PROJECT_NAME` 不同，请用
+> `docker compose ps -q backend` / `docker compose config --images` 动态获取实际名称后再替换前缀。
+
 ## 0. 一页路线图
 
 ```text

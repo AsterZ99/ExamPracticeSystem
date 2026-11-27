@@ -61,8 +61,8 @@
         </el-checkbox-group>
 
         <el-radio-group v-else-if="currentQuestion.type === 'judge'" :model-value="currentQuestion.user_answer" class="options-group" disabled>
-          <el-radio label="正确" class="option-item" :class="{ 'correct-option': currentQuestion.correct_answer === '正确', 'wrong-option': currentQuestion.user_answer === '正确' && currentQuestion.correct_answer !== '正确' }" border>正确</el-radio>
-          <el-radio label="错误" class="option-item" :class="{ 'correct-option': currentQuestion.correct_answer === '错误', 'wrong-option': currentQuestion.user_answer === '错误' && currentQuestion.correct_answer !== '错误' }" border>错误</el-radio>
+          <el-radio label="正确" class="option-item" :class="{ 'correct-option': isJudgeTrue(currentQuestion.correct_answer), 'wrong-option': isJudgeTrue(currentQuestion.user_answer) && !isJudgeTrue(currentQuestion.correct_answer) }" border>正确</el-radio>
+          <el-radio label="错误" class="option-item" :class="{ 'correct-option': normalizeJudge(currentQuestion.correct_answer) === '错误', 'wrong-option': normalizeJudge(currentQuestion.user_answer) === '错误' && normalizeJudge(currentQuestion.correct_answer) !== '错误' }" border>错误</el-radio>
         </el-radio-group>
 
         <div v-else-if="currentQuestion.type === 'fill' || currentQuestion.type === 'essay'">
@@ -102,6 +102,7 @@ import { MdPreview } from 'md-editor-v3'
 import AiOriginTag from '../components/AiOriginTag.vue'
 import QuestionNavigator from '../components/QuestionNavigator.vue'
 import type { NavigatorItem } from '../utils/questionNavigator'
+import { isJudgeTrue, normalizeJudge } from '../utils/answers'
 import { formatBeijingDateTime } from '../utils/time'
 import 'md-editor-v3/lib/style.css'
 

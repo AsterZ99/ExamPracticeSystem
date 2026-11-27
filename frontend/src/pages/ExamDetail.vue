@@ -69,8 +69,8 @@
             <span>第 {{ currentIndex + 1 }} / {{ questions.length }} 题</span>
             <el-tag :type="tagType(question.type)" size="small">{{ typeLabel(question.type) }}</el-tag>
             <el-tag size="small" v-if="question.score">{{ question.score }}分</el-tag>
-            <el-tag v-if="submitted" :type="detail?.correct ? 'success' : 'danger'" size="small">
-              {{ detail?.correct ? '正确' : '错误' }}
+            <el-tag v-if="submitted" :type="!hasAnswered(question) ? 'info' : (detail?.correct ? 'success' : 'danger')" size="small">
+              {{ !hasAnswered(question) ? '未作答' : (detail?.correct ? '正确' : '错误') }}
             </el-tag>
             <el-button v-if="!submitted" size="small" text :type="isMarked(question.id) ? 'warning' : 'default'" @click="toggleMarked(question.id)">
               {{ isMarked(question.id) ? '取消标记' : '标记不确定' }}
@@ -101,8 +101,8 @@
         </div>
 
         <el-radio-group v-else-if="question.type === 'judge'" :model-value="getAnswer(question.id)" class="options-group" :disabled="submitted" @update:model-value="setAnswer(question.id, $event)">
-          <el-radio label="正确" class="option-item" :class="{ 'correct-option': submitted && question.answer === '正确', 'wrong-option': submitted && getAnswer(question.id) === '正确' && question.answer !== '正确' }" border>正确</el-radio>
-          <el-radio label="错误" class="option-item" :class="{ 'correct-option': submitted && question.answer === '错误', 'wrong-option': submitted && getAnswer(question.id) === '错误' && question.answer !== '错误' }" border>错误</el-radio>
+          <el-radio label="正确" class="option-item" :class="{ 'correct-option': submitted && isJudgeTrue(question.answer), 'wrong-option': submitted && isJudgeTrue(getAnswer(question.id)) && !isJudgeTrue(question.answer) }" border>正确</el-radio>
+          <el-radio label="错误" class="option-item" :class="{ 'correct-option': submitted && normalizeJudge(question.answer) === '错误', 'wrong-option': submitted && normalizeJudge(getAnswer(question.id)) === '错误' && normalizeJudge(question.answer) !== '错误' }" border>错误</el-radio>
         </el-radio-group>
 
         <div v-else-if="question.type === 'fill' || question.type === 'essay'">
@@ -146,7 +146,7 @@ import QuestionNavigator from '../components/QuestionNavigator.vue'
 import type { NavigatorFilter, NavigatorItem } from '../utils/questionNavigator'
 import { MdPreview } from 'md-editor-v3'
 import AiOriginTag from '../components/AiOriginTag.vue'
-import { formatAnswerLines } from '../utils/answers'
+import { formatAnswerLines, isJudgeTrue, normalizeJudge } from '../utils/answers'
 import {
   acceptServerDraftState,
   cloneAnswers,
@@ -282,6 +282,12 @@ function refreshNavigatorItem(qid: number) {
 
 function isAnswered(qid: number): boolean {
   return isAnswerValue(answers.value[String(qid)])
+}
+
+function hasAnswered(target: ExamQuestion): boolean {
+  if (target.type === 'multiple') return getArrAnswer(target.id).length > 0
+  const value = getAnswer(target.id)
+  return !!(value && String(value).trim())
 }
 
 function getAnswer(qid: number): string {

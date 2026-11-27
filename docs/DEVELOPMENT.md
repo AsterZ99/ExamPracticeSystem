@@ -61,6 +61,16 @@
   为 `10.15.1`，可复现性不变；后续 `pnpm install --frozen-lockfile` 仍按 `.npmrc` 镜像与锁文件执行。
 - 不影响 CI（CI 的 frontend job 用宿主 pnpm，不构建 Docker 镜像）；仅影响出包构建。
 
+## 2026-11-26 依赖升级（CVE 修复）
+
+- 后端（`53cd5fd`）：`pypdf 6.21.1 → 6.21.4`、`filelock 3.32.6 → 4.3.1`（仅开发依赖）、
+  `msgpack 1.2.2 → 1.2.4`；`pip-audit --strict` 恢复干净。
+- 前端（`7a309e8`）：`follow-redirects 1.16.1 → 1.16.3`（修复 high CVE）。
+- 说明：lock 文件变更仅包含上述包及其传递依赖，无夹带。
+
+**容器名说明**：下文故障排查记录里的 `exampracticesystem-backend-1` 等以默认 Compose 项目名为例；
+实际名称请用 `docker compose ps -q` 获取，避免项目名不同导致命令失效。
+
 ## 2026-11-27 数据库升级与页面化恢复（Q147）
 
 - **启动前自动备份**：`app/main.py` 的 lifespan 改为 `_prepare_database_on_startup()`。空库直接迁移；

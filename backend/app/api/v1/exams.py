@@ -507,7 +507,7 @@ def _attempt_result_from_record(attempt: Attempt) -> AttemptResult:
     return AttemptResult(
         attempt_id=attempt.id,
         score=int(attempt.score or 0),
-        total=int(attempt.total_score or sum(item.max_score for item in details)),
+        total=int(attempt.total_score if attempt.total_score is not None else sum(item.max_score for item in details)),
         details=details,
     )
 

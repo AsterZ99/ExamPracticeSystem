@@ -43,3 +43,25 @@ export function formatAnswerLines(
   }
   return [values.join('；')]
 }
+
+const JUDGE_TRUE_VALUES = new Set(['正确', '对', '√', '✓', '✔', 'T', 'TRUE', '是', 'Y', 'YES', '1'])
+const JUDGE_FALSE_VALUES = new Set(['错误', '错', '×', '✗', '✘', 'X', 'F', 'FALSE', '否', 'N', 'NO', '0'])
+
+/**
+ * Normalise a judge answer to 正确/错误 so option highlights match any synonym
+ * (`对/√/T/TRUE` …). Mirrors the backend ``answers.normalize_judge``.
+ */
+export function normalizeJudge(value: unknown): '正确' | '错误' | null {
+  if (typeof value === 'boolean') return value ? '正确' : '错误'
+  if (value === null || value === undefined) return null
+  const text = String(value).trim()
+  if (!text) return null
+  const upper = text.toUpperCase()
+  if (JUDGE_TRUE_VALUES.has(upper) || JUDGE_TRUE_VALUES.has(text)) return '正确'
+  if (JUDGE_FALSE_VALUES.has(upper) || JUDGE_FALSE_VALUES.has(text)) return '错误'
+  return null
+}
+
+export function isJudgeTrue(value: unknown): boolean {
+  return normalizeJudge(value) === '正确'
+}

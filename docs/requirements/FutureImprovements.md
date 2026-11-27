@@ -277,7 +277,7 @@
 - **B1 在线路径**：考试提交调用 `build_answer_facts` 未传事件级题库，已补 `bank_id/bank_name`。
 - **A2 时间维度**：见 Q148 P1-4。
 
-**未修（P3，登记）**：三个前端页面的正确项高亮仍用旧判断集合；`ExamDetail.vue` 未作答仍标红（A8 只改了 `AttemptDetail.vue`）；`exams.py` 与 `attempts.py` 的 `total` 兜底仍有一处不对称（A5）；A4 legacy 版分库错题数无测试断言。
+**P3 已修（2026-11-27 补）**：`AttemptDetail.vue` / `ExamDetail.vue` 的判断题正确项高亮改用前端 `normalizeJudge`（与后端同义集合一致）；`ExamDetail.vue` 未作答显示中性「未作答」（不再标红）；`exams.py` 的 `total` 兜底改为 `is not None`（与 `attempts.py` 对称）；A4 legacy 版分库错题数补测试断言。
 
 ### Q150: 发布/CI/文档遗留（2026-11-27 审计）
 
@@ -287,7 +287,7 @@
 - compose frontend build args 声明 `NPM_REGISTRY`，正规出包路径可传入。
 - `docs/DEVELOPMENT.md`：B1-B5 口径改为“已处理”，E2E_PORT 改为 5317，恢复预防命令补 `--force-recreate`。
 
-**未修（P3）**：运维文档硬编码 `exampracticesystem-*` 容器名；两个依赖升级提交（53cd5fd、7a309e8）未更新文档。
+**已修（2026-11-27 补）**：运维文档补充容器/镜像名前缀说明（以 `docker compose ps -q` / `config --images` 动态获取）；`DEVELOPMENT.md` 补两个依赖升级提交（53cd5fd / 7a309e8）的记录与容器名说明。
 
 ### Q147: 数据库升级与页面化恢复（启动前自动备份 + 管理界面一键恢复，2026-11-27 实施）
 

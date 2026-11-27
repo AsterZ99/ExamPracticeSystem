@@ -189,6 +189,23 @@ class StatisticsRegressionTests(unittest.TestCase):
                          "有 Attempt 行时必须按 attempt bank 归属，不能按题目 bank 误算进 bank 2")
         self.assertEqual(collect_statistics_from_facts(self.db, bank_id=1)["exam_attempts"], 1)
 
+    def test_legacy_bank_wrong_count_uses_pending_wrong(self) -> None:
+        """A4：legacy 版分库错题数也必须走“待复习”口径（之前无断言）。"""
+        from app.api.v1.users import _compute_user_dashboard
+        self._attempt()
+        self.db.add_all([
+            Question(id=2, type="single", content="q2", options=["A", "B"], answer="A", bank_id=1),
+            Question(id=3, type="single", content="q3", options=["A", "B"], answer="A", bank_id=1),
+            Wrong(user_id=1, question_id=1, mastered=False),
+            Wrong(user_id=1, question_id=2, mastered=False),
+            Wrong(user_id=1, question_id=3, mastered=True),
+        ])
+        self.db.commit()
+        out = _compute_user_dashboard(1, self.db)
+        bank = next(row for row in out["banks"] if row["bank_id"] == 1)
+        self.assertEqual(bank["wrong_count"], 2)
+        self.assertEqual(out["global"]["wrong_count"], 2)
+
     # 审计 2026-11-27 ------------------------------------------------------
     def test_derived_practice_event_id_has_time_bucket(self) -> None:
         from unittest.mock import patch
