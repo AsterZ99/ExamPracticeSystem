@@ -61,6 +61,26 @@
   为 `10.15.1`，可复现性不变；后续 `pnpm install --frozen-lockfile` 仍按 `.npmrc` 镜像与锁文件执行。
 - 不影响 CI（CI 的 frontend job 用宿主 pnpm，不构建 Docker 镜像）；仅影响出包构建。
 
+## 2026-11-27 数据库升级与页面化恢复（Q147）
+
+- **启动前自动备份**：`app/main.py` 的 lifespan 改为 `_prepare_database_on_startup()`。空库直接迁移；
+  已是 head 跳过；**落后于 head 时先用 `pg_dump` 备份**（plain SQL，校验非空+完成标记+磁盘空间），
+  成功后才 `alembic upgrade head`；备份失败 `fail-stop`（不迁移、启动失败）。
+  开关 `AUTO_BACKUP_BEFORE_MIGRATION`、保留 `DB_BACKUP_KEEP`（默认 5）。sqlite 环境跳过。
+- **备份卷与镜像**：compose 新增 `db_backups` 卷并挂到 backend（`DB_BACKUP_DIR` 默认
+  `/data/db_backups`）；`backend/Dockerfile` 安装 `postgresql-client`（17.12，可 dump/restore PG16）。
+- **管理页面** `/admin/database`：状态（当前/目标版本、是否需升级、维护模式）、备份列表（来源/版本/
+  完整性）、一键恢复（确认词「恢复」+ 真实阶段进度轮询）。
+- **恢复编排**：pre-restore 备份 → 维护模式（白名单外 503）→ dispose 连接池 → psql 回放 →
+  自动 `alembic upgrade head` → 校验 → 退出维护；失败自动回退 pre-restore，双失败保持维护模式。
+- **API**：`/api/v1/admin/database/{status,backups,restore,restore/{task_id}}`，均需管理员。
+- **边界**：换 pgvector db 镜像仍需命令行一次（032 依赖）；恢复=数据回退+自动重迁，不用于降级程序版本。
+- **实测踩坑（已修）**：① `pg_dump` 必须为 **16**（17 的 dump 含 PG17 专属 `SET transaction_timeout`，
+  回放 16 服务端报 `unrecognized configuration parameter`），Dockerfile 从 PGDG 装 `postgresql-client-16`；
+  ② 恢复前必须 `DROP SCHEMA public CASCADE; CREATE SCHEMA public` —— `--clean` 只删旧 dump 内对象，
+  新版本新增表的 FK 会阻塞旧版 DROP。
+- 测试：`tests/test_admin_database.py` 21 项；后端 841 passed；前端 type-check/build/vitest 通过。
+
 ## 2026-11-26 统计/数据口径审计修复（A1-A3/A5-A8）
 
 - 审计方式：静态阅读 + 用 `scripts/verify_answer_facts.py` 在临时隔离库跑 parity 矩阵，主路径两套实现 0 差异；问题集中在边界与写入路径。

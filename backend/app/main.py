@@ -13,11 +13,13 @@ from sqlalchemy.orm import Session
 
 from app.api.v1 import router as api_router
 from app.api.mcp import router as mcp_router
+from app.core import maintenance
 from app.core.database import SessionLocal
 from app.core.security import hash_password
 from app.core.logging_config import setup_logging
 from app.core.config import settings
 from app.models.user import User
+from app.services import db_backup
 from app.services.exam_sessions import expire_active_sessions_once
 import app.models  # noqa: F401 - register models
 
@@ -25,10 +27,49 @@ setup_logging()
 logger = logging.getLogger(__name__)
 
 
-def _run_alembic_migrations():
-    alembic_cfg = Config(Path(__file__).resolve().parent.parent / "alembic.ini")
-    command.upgrade(alembic_cfg, "head")
-    logger.info("Alembic migrations up to head")
+def _alembic_config() -> Config:
+    return Config(Path(__file__).resolve().parent.parent / "alembic.ini")
+
+
+def _prepare_database_on_startup() -> None:
+    """Q147：空库直接初始化；已有库落后于 head 时**先备份再迁移**。
+
+    备份失败即中止启动（fail-stop）：没有可用回退点就不动生产库。迁移本身
+    失败时，pre-migration 备份已在备份卷里，可用管理页面或 restore.sh 恢复。
+    """
+
+    if settings.DATABASE_URL.lower().startswith("sqlite"):
+        # 测试/轻量环境不跑 PostgreSQL 迁移链。
+        return
+
+    head = db_backup.head_revision()
+    if head is None:
+        raise RuntimeError("无法确定 alembic head revision")
+    current = db_backup.current_revision()
+
+    if current is None:
+        logger.info("空库：初始化迁移到 head %s", head)
+        command.upgrade(_alembic_config(), "head")
+        logger.info("Alembic migrations up to head")
+        return
+
+    if current == head:
+        logger.info("数据库已是 head %s，无需迁移", head)
+        return
+
+    if settings.AUTO_BACKUP_BEFORE_MIGRATION:
+        info = db_backup.create_backup(
+            "pre-migration", from_revision=current, to_revision=head
+        )
+        logger.info("迁移前自动备份完成：%s（%d 字节）", info["id"], info["size_bytes"])
+    else:
+        logger.warning(
+            "AUTO_BACKUP_BEFORE_MIGRATION=false：跳过迁移前备份（迁移失败将没有回退点）"
+        )
+
+    logger.info("开始迁移 %s -> %s", current, head)
+    command.upgrade(_alembic_config(), "head")
+    logger.info("迁移完成 %s -> %s", current, head)
 
 
 def _seed_admin():
@@ -49,7 +90,7 @@ def _seed_admin():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    _run_alembic_migrations()
+    _prepare_database_on_startup()
     _seed_admin()
     stop_event = asyncio.Event()
 
@@ -75,6 +116,29 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Exam Practice System", version="1.0.0", lifespan=lifespan)
+
+@app.middleware("http")
+async def maintenance_guard(request: Request, call_next):
+    """Q147：数据库恢复期间，除登录/恢复接口/健康检查外一律 503。
+
+    该中间件先于 CORS 添加，因此 CORS 位于外层，503 响应同样带跨域头，
+    前端能读到结构化错误而不是一个 CORS 失败。
+    """
+
+    if request.method == "OPTIONS":
+        return await call_next(request)
+    if maintenance.is_maintenance() and not maintenance.is_allowed_path(request.url.path):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": {
+                    "code": "MAINTENANCE",
+                    "message": "系统维护中（数据库恢复），请稍后重试",
+                }
+            },
+        )
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,

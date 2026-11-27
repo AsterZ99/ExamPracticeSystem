@@ -80,6 +80,10 @@ services:
       EMBEDDING_MAX_CONCURRENT: ${EMBEDDING_MAX_CONCURRENT:-1}
       EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-60}
       TZ: Asia/Shanghai
+      # Q147：启动前自动备份与页面化恢复。
+      DB_BACKUP_DIR: ${DB_BACKUP_DIR:-/data/db_backups}
+      DB_BACKUP_KEEP: ${DB_BACKUP_KEEP:-5}
+      AUTO_BACKUP_BEFORE_MIGRATION: ${AUTO_BACKUP_BEFORE_MIGRATION:-true}
     volumes:
       # Q51/AUD-AI-01：原件必须落在**独立具名卷**上（§6.1），否则容器替换或重建后
       # 原件随容器可写层一起消失，而数据库里的版本/chunk/存储键都还在 —— 之后
@@ -88,6 +92,8 @@ services:
       # 该卷与 pgdata 严格分开：原件是不可再生资产，备份与恢复策略和数据库不同
       # （见 docs/DEVELOPMENT.md「原文卷备份与恢复」）。
       - source_documents:${SOURCE_STORAGE_ROOT:-/data/source_documents}
+      # Q147：数据库备份落在独立具名卷（与 pgdata 分开），宿主可见、容器重建不丢。
+      - db_backups:${DB_BACKUP_DIR:-/data/db_backups}
     ports:
       # AUD11-03：探针阶段 runner 用 BACKEND_BIND_HOST=127.0.0.1 启动，
       # 使 API 在 service 验收通过前不对局域网开放；验收后才用默认 0.0.0.0 重建。
@@ -175,6 +181,8 @@ services:
 
 volumes:
   pgdata:
+  # Q147：pg_dump 逻辑备份（启动前自动备份 / 恢复前自动备份）。
+  db_backups:
   # Q51/AUD-AI-01：AI 原文卷。**必须与 pgdata 分开**：数据库可以 pg_dump/物理备份
   # 并重放，原件不能 —— 它只在卷里存在一份。备份/恢复口径见
   # docs/DEVELOPMENT.md「原文卷备份与恢复」。

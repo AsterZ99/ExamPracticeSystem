@@ -6,6 +6,19 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 WORKDIR /app
 
+# Q147：pg_dump/psql 供「启动前自动备份」与「管理页面恢复」使用。
+# 必须是**与服务端一致的 16 客户端**：17 的 pg_dump 会把 PG17 专属的
+# `SET transaction_timeout` 写进 dump，回放到 16 服务端会直接报
+# `unrecognized configuration parameter "transaction_timeout"`（实测）。
+# Debian trixie 默认源只有 17，故从 PGDG 安装 16。
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates gnupg \
+ && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg \
+ && echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt trixie-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-client-16 \
+ && rm -rf /var/lib/apt/lists/*
+
 # 依赖层（利用缓存）
 COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --frozen --no-dev

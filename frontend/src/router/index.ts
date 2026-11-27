@@ -62,6 +62,12 @@ const router = createRouter({
       meta: { requiresAuth: true, requiresAdmin: true, title: '系统健康' },
     },
     {
+      path: '/admin/database',
+      name: 'AdminDatabase',
+      component: () => import('../pages/admin/AdminDatabase.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true, title: '数据库维护' },
+    },
+    {
       path: '/admin/supplements',
       name: 'AdminSupplements',
       component: () => import('../pages/admin/AdminSupplements.vue'),

@@ -18,6 +18,7 @@
                 <template #title>后台管理</template>
                 <el-menu-item index="/admin/dashboard">数据看板</el-menu-item>
                 <el-menu-item index="/admin/health">系统健康</el-menu-item>
+                <el-menu-item index="/admin/database">数据库维护</el-menu-item>
                 <el-menu-item index="/admin/supplements">
                   <span class="admin-menu-item-label">知识审批</span>
                   <span v-if="pendingSupplementCount > 0" class="admin-menu-count">

@@ -255,6 +255,43 @@
 
 ## 新增待解决问题
 
+### Q147: 数据库升级与页面化恢复（启动前自动备份 + 管理界面一键恢复，2026-11-27 实施）
+
+**背景**：线上库可能停在 `014`，而 014→044 升级过去依赖命令行 `release.sh`（预检/备份/对账/流量门禁）或"换镜像重启后的自动迁移"（无备份无回退）。运营希望**不需要额外命令行**，且升级失败可恢复。
+
+**已实施**：
+- **启动前自动备份（fail-stop）**：`app/main.py` 的 lifespan 改为 `_prepare_database_on_startup()`：
+  - 空库（无 `alembic_version`）→ 直接迁移到 head；
+  - 已是 head → 不动；
+  - 落后于 head 且有数据 → **先用 `pg_dump` 备份（plain SQL、校验非空+完成标记+磁盘空间），成功后才 `alembic upgrade head`**；
+  - 备份失败 → **不迁移、启动失败**（没有回退点就不动库）；
+  - 开关 `AUTO_BACKUP_BEFORE_MIGRATION`（默认 true）、保留份数 `DB_BACKUP_KEEP`（默认 5）。
+- **备份卷**：`db_backups`（宿主可见，与 `pgdata` 分开），backend 挂载 `DB_BACKUP_DIR`（默认 `/data/db_backups`）。
+- **镜像**：`backend/Dockerfile` 安装 `postgresql-client`（Debian trixie 自带的 17.12，`pg_dump/psql` 版本 ≥ 服务端 16 即可）。
+- **管理页面**：`/admin/database`（`AdminDatabase.vue` + 菜单「数据库维护」）：
+  - 状态卡片：当前库版本 / 目标版本 / 是否需升级 / 维护模式；
+  - 备份列表：时间、大小、来源（pre-migration / pre-restore）、版本 from→to、完整性校验；
+  - **一键恢复**：选择备份 → 输入确认词「恢复」→ 后台任务执行，页面轮询**真实阶段进度**。
+- **恢复编排**（`app/services/db_restore.py`）：先在后台备份**当前**库（`pre-restore-*`）→ 进入**维护模式**（非白名单请求 503）→ `engine.dispose()` → `psql` 回放备份 → **自动 `alembic upgrade head`**（恢复的旧版本数据升回当前版本）→ 校验最终版本 → 退出维护；失败则自动回退到 `pre-restore` 备份，回退也失败则**保持维护模式**并报错。
+- **API**（`app/api/v1/admin_database.py`，均需管理员）：`GET /admin/database/status`、`GET /admin/database/backups`、`POST /admin/database/restore`（202，异步）、`GET /admin/database/restore/{task_id}`、`GET /admin/database/restore`。
+- **维护模式白名单**：登录/刷新、`/admin/database/*`、健康检查、release-identity；其 503。
+
+**边界（必须知道）**：
+1. **换 pgvector db 镜像仍需命令行一次**：`032` 无条件 `CREATE EXTENSION vector`，stock 官方镜像会在迁移时报错；页面与启动逻辑都无法替代换镜像。若 db 仍是 stock：启动时的迁移会失败，但**此时 pre-migration 备份已生成**，可恢复回 014。
+2. **恢复 = 数据回退 + 自动重迁**，不能用于降级程序版本（代码与库版本必须匹配）。
+3. 恢复期间服务不可用（维护模式），耗时随库大小；任务进度为真实阶段值，非假进度。
+4. 备份为明文 SQL（含业务数据），文件 600、目录 700，需控制宿主访问权限与磁盘容量。
+
+**实测（真实 PG16 + 镜像内 pg_dump/psql，2026-11-27）**：
+- 启动：库 014 → 自动备份 `pre-migration-014-to-044-*.sql`（32KB，权限 600）→ 迁移 044，用户数据保留；
+- 恢复：`pre-migration` 014 备份 → 自动 `pre-restore` 044 备份 → 重置 public schema → 回放 → 自动重迁 044，最终 `alembic=044`、数据保留；
+- **过程中修复两个真实缺陷**（mock 测试覆盖不到）：
+  1. **pg 客户端必须与 16 服务端一致**：`pg_dump 17` 会把 PG17 专属的 `SET transaction_timeout` 写进 dump，回放到 16 服务端直接报 `unrecognized configuration parameter`。Dockerfile 改为从 PGDG 安装 `postgresql-client-16`（Debian trixie 默认只有 17）。
+  2. **恢复前必须重置 public schema**：`pg_dump --clean` 只删 dump 内(旧版本)对象，当前库(新版本)新增的表仍引用 `users_pkey`，`DROP TABLE` 因依赖失败。恢复流程改为先终止其它会话 + `DROP SCHEMA public CASCADE; CREATE SCHEMA public`，再回放。
+
+**测试**：`tests/test_admin_database.py`（23 项，mock pg_dump/psql/alembic）：备份完整性/清理/路径穿越/保留、启动迁移的四种分支（空库/已head/落后先备份/备份失败 fail-stop）、维护模式白名单、恢复 API 确认词/404/409、恢复任务成功/失败回退/双失败保持维护。
+门禁：后端 `pytest -q` **843 passed / 135 skipped / 447 subtests**；`unittest` 972 OK（默认与 facts 矩阵）；`ruff`、`compileall` 通过；前端 `type-check`/`build` 通过、`vitest 129 passed`。
+
 ### Q146: 统计/数据口径审计发现的问题（2026-11-26，首轮已修 A1-A3/A5-A8，A4 待决策）
 
 **来源**：应"检查项目内有无逻辑 bug，尤其数据口径与统计口径"的独立审计。审计方式：静态代码阅读 + 用项目自带 parity 验证器（`scripts/verify_answer_facts.py`）在临时隔离库上跑完整矩阵（2 题库、5 次考试含 2 白卷、2 次练习、删除题库、跨库、改名、匿名）。**主路径结论：legacy 直查 vs answer_facts 两套实现 `analysis/rankings/admin-dashboard/user-dashboard` 四类卡片 × 全局+3 题库作用域 0 差异**，主口径自洽。以下为边界/缺陷项。

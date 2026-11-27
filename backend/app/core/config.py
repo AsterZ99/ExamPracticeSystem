@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     # migration/backfill parity check is complete; reads must not be enabled
     # before facts are populated in every deployment.
     STATISTICS_FACT_WRITES: bool = False
+    # Q147：启动前自动备份（仅当库落后于 head 时执行）与备份保留份数。
+    AUTO_BACKUP_BEFORE_MIGRATION: bool = True
+    DB_BACKUP_DIR: str = "/data/db_backups"
+    DB_BACKUP_KEEP: int = Field(5, ge=1, le=100)
     STATISTICS_FACT_READS: bool = False
     # Require a signed automatic-composition preview before persistence.  It
     # can be disabled temporarily during a staged rollback, but remains on by
