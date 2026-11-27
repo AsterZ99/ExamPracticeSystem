@@ -2284,7 +2284,7 @@ upload picker rejects an oversized file before issuing a request. Change the env
 - **GET /api/v1/analysis/questions** – 每题分析：按历史答题快照计算总次数、正确数、正确率和错误数（可选 `bank_id`/`min_attempts`/`sort`/`limit`；已删除题目仍可显示）
 - **GET /api/v1/analysis/admin-dashboard** – 管理员数据看板：用户活跃排行、题库使用统计、题型正确率、最近提交记录（仅管理员）
 - **POST /api/v1/analysis/generate-bank** – 生成易错题题库（`name`/`threshold`/`max_questions`/`source_bank_id`），命中题目会完整复制进新题库（原题库不变），`source_config` 记录分析源与来源题目 ID
-- **POST /api/v1/analysis/record-practice-attempt** – 记录自由练习答案（`bank_id`、可选 `event_id`、`answers`）；服务端校验题目归属、重新判分，并在同一事务中更新错题；同一用户重复使用 `event_id` 幂等返回 204
+- **POST /api/v1/analysis/record-practice-attempt** – 记录自由练习答案（`bank_id`、**必填 `event_id`**、`answers`）；服务端校验题目归属、重新判分，并在同一事务中更新错题；同一用户重复使用 `event_id` 幂等返回 204，**缺少 `event_id` 返回 400（`EVENT_ID_REQUIRED`）**
 - **POST /api/v1/analysis/record-practice-mistakes** – 兼容旧客户端记录自由练习中的错题（`list[{question_id, user_answer}]`），服务端校验为错误后 upsert 到 Wrong 表；新客户端应使用 `record-practice-attempt`
 
 ### 4.6 答题记录详情

@@ -118,6 +118,10 @@ def _run(task_id: str, backup_id: str) -> None:
     # 数据库是否已被改动（restore_backup 开始执行）。在此之前失败 = 库完全没动，
     # 必须退出维护并清除标记，否则全站 503 且重启被标记拦住。
     touched = False
+
+    def _mark_touched() -> None:
+        nonlocal touched
+        touched = True
     # 落盘标记：进程若在 DROP SCHEMA 之后被杀，启动时必须能发现“库处于半恢复状态”，
     # 而不是把它当作空库迁移到 head 并继续对外服务。
     db_backup.begin_restore_marker(
@@ -150,8 +154,7 @@ def _run(task_id: str, backup_id: str) -> None:
         _update(task, pre_restore_backup=pre_restore["id"])
 
         step("restoring", 25, "恢复备份数据")
-        touched = True
-        db_backup.restore_backup(backup_id)
+        db_backup.restore_backup(backup_id, on_touch=_mark_touched)
 
         step("verify_schema", 60, "校验恢复后的数据库")
         engine.dispose()

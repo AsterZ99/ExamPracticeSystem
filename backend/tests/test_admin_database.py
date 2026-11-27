@@ -417,7 +417,11 @@ class RestoreTaskTests(unittest.TestCase):
     def test_failed_restore_rolls_back_to_pre_restore(self) -> None:
         calls: list[str] = []
 
-        def flaky(backup_id):
+        def flaky(backup_id, **kwargs):
+            # 真实 restore_backup 在“校验通过、即将改动”时才回调 on_touch；
+            # 模拟“已开始改动后失败”，才能走到回退分支。
+            if kwargs.get("on_touch"):
+                kwargs["on_touch"]()
             calls.append(backup_id)
             if len(calls) == 1:
                 raise RuntimeError("psql failed")
@@ -429,7 +433,9 @@ class RestoreTaskTests(unittest.TestCase):
         self.assertEqual(maintenance_calls[-1], False, "回退成功后应退出维护模式")
 
     def test_double_failure_keeps_maintenance_on(self) -> None:
-        def always_fail(backup_id):
+        def always_fail(backup_id, **kwargs):
+            if kwargs.get("on_touch"):
+                kwargs["on_touch"]()
             raise RuntimeError("psql failed")
 
         task, maintenance_calls = self._run_task(restore_side_effect=always_fail)

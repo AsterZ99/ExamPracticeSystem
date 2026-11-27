@@ -28,6 +28,16 @@ from app.services.postgres_locks import (
 from app.api.v1.questions import VALID_TYPES, _matches_answer_filters
 from app.services.answers import JUDGE_FALSE_VALUES, JUDGE_TRUE_VALUES, normalize_judge
 
+def _normalized_answer_expr(column):
+    """判断题答案的 SQL 归一化：去掉 \r\n 再 trim 首尾空格。
+
+    与 Python 侧 ``normalize_judge`` 的 ``strip()`` 对称（``trim`` 只去空格，
+    所以先 ``replace`` 掉换行符）；SQLite 与 PostgreSQL 都支持这两个函数。
+    """
+
+    return func.trim(func.replace(func.replace(column, "\r", ""), "\n", ""))
+
+
 router = APIRouter(prefix="/practice-sessions", tags=["practice-sessions"])
 
 
@@ -179,7 +189,7 @@ def create_practice_session(
         # 兼容英文大小写（TRUE/true），中文不受 upper 影响。
         expected = normalize_judge(body.judge_answer)
         # 与 Python 侧 strip() 对称：先去掉 \r\n，再 trim 首尾空格（SQLite/PG 都支持）。
-        normalized_answer = func.trim(func.replace(func.replace(Question.answer, "\r", ""), "\n", ""))
+        normalized_answer = _normalized_answer_expr(Question.answer)
         if expected == "正确":
             judge_match = func.upper(normalized_answer).in_([v.upper() for v in JUDGE_TRUE_VALUES])
         elif expected == "错误":

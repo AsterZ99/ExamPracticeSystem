@@ -207,19 +207,48 @@ class StatisticsRegressionTests(unittest.TestCase):
         self.assertEqual(out["global"]["wrong_count"], 2)
 
     # 审计 2026-11-27 ------------------------------------------------------
-    def test_practice_judge_filter_trims_sql_answer(self) -> None:
-        import inspect
-        from app.api.v1 import practice_sessions
-        source = inspect.getsource(practice_sessions)
-        self.assertIn("func.replace", source)
-        self.assertIn("func.trim", source)
+    def test_practice_judge_filter_matches_trimmed_answer(self) -> None:
+        """B1/TRIM 行为：答案带 \r\n 与首尾空格时，SQL 归一化后仍能命中。"""
+        from sqlalchemy import func
+        from app.api.v1.practice_sessions import _normalized_answer_expr
+        from app.services.answers import JUDGE_TRUE_VALUES
+        self.db.add_all([
+            Question(id=2, type="judge", content="j-crlf", options=[], answer=" 正确\r\n", bank_id=1),
+            Question(id=3, type="judge", content="j-space", options=[], answer=" 正确 ", bank_id=1),
+        ])
+        self.db.commit()
+        expression = _normalized_answer_expr(Question.answer)
+        matched = {
+            row[0]
+            for row in self.db.query(Question.id)
+            .filter(func.upper(expression).in_([v.upper() for v in JUDGE_TRUE_VALUES]))
+            .all()
+        }
+        self.assertIn(2, matched, "带 \\r\\n 的答案必须命中")
+        self.assertIn(3, matched, "带首尾空格的答案必须命中")
 
-    def test_exam_online_facts_carry_event_bank(self) -> None:
-        import inspect
-        from app.services import exam_sessions
-        source = inspect.getsource(exam_sessions.finalize_exam_session)
-        self.assertIn("bank_id=exam_bank_id", source)
-        self.assertIn("bank_name=bank_name", source)
+    def test_build_answer_facts_falls_back_to_event_bank(self) -> None:
+        """B1 行为：item 不带 bank_id 时，facts 必须回退到事件级题库。"""
+        from datetime import datetime, timezone
+        from app.services.answer_facts import build_answer_facts
+        rows = build_answer_facts(
+            source_type="exam",
+            source_id=1,
+            items=[{
+                "id": 1, "type": "single", "answer": "A", "user_answer": "A",
+                "correct": True, "score": 5, "bank_id": None,
+            }],
+            answered_at=datetime.now(timezone.utc),
+            user_id=1,
+            username="u",
+            exam_id=1,
+            exam_name="E",
+            bank_id=1,
+            bank_name="题库A",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].bank_id_snapshot, 1)
+        self.assertEqual(rows[0].bank_name_snapshot, "题库A")
 
     # A5 ------------------------------------------------------------------
     def test_attempt_detail_total_uses_max_score_when_total_is_null(self) -> None:

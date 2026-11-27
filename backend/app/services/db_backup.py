@@ -22,7 +22,7 @@ import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from alembic.config import Config
@@ -395,7 +395,7 @@ def _reset_public_schema() -> None:
         engine.dispose()
 
 
-def restore_backup(backup_id: str) -> None:
+def restore_backup(backup_id: str, *, on_touch: Callable[[], None] | None = None) -> None:
     """Replay a backup over the *current* database (destructive).
 
     The caller must have entered maintenance mode and disposed the application
@@ -413,6 +413,10 @@ def restore_backup(backup_id: str) -> None:
             expected = None
         if expected and _sha256(path) != expected:
             raise RuntimeError(f"备份文件校验和不匹配，拒绝恢复：{path.name}")
+    # 校验（版本/存在/sha256）全部通过、即将改动数据库时才通知调用方，
+    # 否则“校验失败”会被误判成“已改动”而触发不必要的回退重放。
+    if on_touch is not None:
+        on_touch()
     _reset_public_schema()
     command = [
         "psql",
