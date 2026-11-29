@@ -1,6 +1,8 @@
 # 构建上下文是仓库根目录（见 docker-compose.yml 的 build.context），
 # 这样根目录 scripts/ 下的发布编排工具才能随镜像交付（AUD8-01）。
-FROM python:3.13-slim
+# 钉死 Debian 发行版：PGDG 源写的是 trixie，若基础镜像漂移到别的发行版，apt 源会
+# 404 导致构建失败（2026-11 审计）。显式用 slim-trixie 与源保持一致。
+FROM python:3.13-slim-trixie
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 

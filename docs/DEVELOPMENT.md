@@ -71,6 +71,20 @@
 **容器名说明**：下文故障排查记录里的 `exampracticesystem-backend-1` 等以默认 Compose 项目名为例；
 实际名称请用 `docker compose ps -q` 获取，避免项目名不同导致命令失效。
 
+## 2026-11-29 运维：可用性探针与宿主重启恢复（Q132）
+
+- 新增 `scripts/health_watch.sh`：cron 定时探测后端 `/api/v1/about/health` 与前端首页，连续
+  `HEALTH_FAIL_THRESHOLD`（默认 3）次失败写 `ALERT` 日志并以退出码 2 结束。**仅本地日志，无 webhook**；
+  外部工具（如 Uptime Kuma/监控系统）可读日志或独立探测。cron 示例：
+  `*/2 * * * * HEALTH_STATE_DIR=/var/log/exam-health /opt/exam-practice-system/scripts/health_watch.sh`
+- 探针必须从容器或**外部节点**发起；宿主 `curl` 局域网 IP 在 WSL mirrored 网络下会收到伪 RST（Q132），
+  不可作为可达性判据。
+- **宿主重启后标准恢复**：`docker compose ps` 检查三容器是否 `Up`；若出现 `Restarting` 或容器未挂网络，
+  执行 `docker compose up -d --force-recreate backend frontend`（db 与卷不动），必要时
+  `docker network connect --alias backend|frontend <project>_default <container>`。
+- Dockerfile 基础镜像钉为 `python:3.13-slim-trixie`，与 PGDG `trixie` 源一致（此前 `python:3.13-slim`
+  会随上游漂移到别的发行版导致 apt 源 404）。
+
 ## 2026-11-27 审计复审修复（Q148 P1 + 后台清扫 + A2 契约）
 
 - **pre-restore 备份失败不再锁死系统**：数据库在 `restore_backup` 之前未被改动时，任何失败都退出维护模式、

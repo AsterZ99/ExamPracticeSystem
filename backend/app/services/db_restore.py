@@ -119,9 +119,6 @@ def _run(task_id: str, backup_id: str) -> None:
     # 必须退出维护并清除标记，否则全站 503 且重启被标记拦住。
     touched = False
 
-    def _mark_touched() -> None:
-        nonlocal touched
-        touched = True
     # 落盘标记：进程若在 DROP SCHEMA 之后被杀，启动时必须能发现“库处于半恢复状态”，
     # 而不是把它当作空库迁移到 head 并继续对外服务。
     db_backup.begin_restore_marker(
@@ -131,6 +128,10 @@ def _run(task_id: str, backup_id: str) -> None:
             "started_at": time.time(),
         }
     )
+
+    def _mark_touched() -> None:
+        nonlocal touched
+        touched = True
 
     def step(phase: str, progress: int, message: str) -> None:
         _update(task, phase=phase, progress=progress, message=message)

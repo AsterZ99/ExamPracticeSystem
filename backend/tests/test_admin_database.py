@@ -255,6 +255,55 @@ class RestoreMarkerTests(_BackupBase):
         self.assertIsNone(db_backup.restore_in_progress())
 
 
+class RestoreValidationTests(_BackupBase):
+    """校验（sha256）失败不得触发 on_touch、也不得重置 schema。"""
+
+    def test_sha256_mismatch_does_not_touch_or_reset(self) -> None:
+        import json
+        path = Path(self._tmp.name) / "pre-migration-014-to-044-x.sql"
+        path.write_text(f"-- d\n{MARKER}\n", encoding="utf-8")
+        (Path(self._tmp.name) / (path.name + ".json")).write_text(
+            json.dumps({"sha256": "deadbeef"}), encoding="utf-8"
+        )
+        touched: list[int] = []
+        with patch.object(db_backup, "create_engine") as engine, \
+             patch.object(db_backup.subprocess, "run") as run:
+            with self.assertRaises(RuntimeError):
+                db_backup.restore_backup(path.name, on_touch=lambda: touched.append(1))
+        self.assertEqual(touched, [], "sha256 校验失败不能触发 on_touch")
+        engine.assert_not_called()
+        run.assert_not_called()
+
+    def test_touch_fires_only_after_validation_passes(self) -> None:
+        path = Path(self._tmp.name) / "pre-restore-y.sql"
+        path.write_text(f"-- d\n{MARKER}\n", encoding="utf-8")
+        # 无 sidecar → 跳过 sha256；校验通过后 on_touch 必须在 reset 之前触发。
+        events: list[str] = []
+        with patch.object(db_backup, "create_engine", return_value=_NullEngine()), \
+             patch.object(db_backup.subprocess, "run", side_effect=lambda *a, **k: events.append("psql")):
+            db_backup.restore_backup(path.name, on_touch=lambda: events.append("touch"))
+        self.assertEqual(events[0], "touch")
+        self.assertEqual(events[-1], "psql")
+
+
+class _NullEngine:
+    def connect(self):
+        class _Conn:
+            def execute(self, _statement):
+                return None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        return _Conn()
+
+    def dispose(self):
+        return None
+
+
 class StartupMigrationTests(_BackupBase):
     def _run(self):
         from app.main import _prepare_database_on_startup
