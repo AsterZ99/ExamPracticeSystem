@@ -73,10 +73,13 @@
 
 ## 2026-11-29 运维：可用性探针与宿主重启恢复（Q132）
 
-- 新增 `scripts/health_watch.sh`：cron 定时探测后端 `/api/v1/about/health` 与前端首页，连续
-  `HEALTH_FAIL_THRESHOLD`（默认 3）次失败写 `ALERT` 日志并以退出码 2 结束。**仅本地日志，无 webhook**；
-  外部工具（如 Uptime Kuma/监控系统）可读日志或独立探测。cron 示例：
-  `*/2 * * * * HEALTH_STATE_DIR=/var/log/exam-health /opt/exam-practice-system/scripts/health_watch.sh`
+- 新增 `scripts/health_watch.sh`：cron 定时探测**未鉴权的**后端 `/health`（进程级存活）与前端首页，
+  连续 `HEALTH_FAIL_THRESHOLD`（正整数，默认 3）次失败写 `ALERT` 日志并以退出码 2 结束；恢复时写
+  `RECOVERED`。ALERT 去重（长时间故障只写一次），日志超 5MiB 轮转为 `.1`；状态目录不可写或阈值非法
+  时直接报错（64/65），不静默降级。**仅本地日志，无 webhook**；外部工具（Uptime Kuma 等）可读日志或独立探测。
+  cron 示例：`*/2 * * * * HEALTH_STATE_DIR=/var/log/exam-health /opt/exam-practice-system/scripts/health_watch.sh`
+  注意：**不要**用 `/api/v1/about/health`（挂 require_admin，未带令牌恒 401）；`/health` 只证明进程存活，
+  不覆盖数据库/业务可用性；维护模式（数据库恢复）期间业务接口按设计返回 503，探针会判失败，属预期。
 - 探针必须从容器或**外部节点**发起；宿主 `curl` 局域网 IP 在 WSL mirrored 网络下会收到伪 RST（Q132），
   不可作为可达性判据。
 - **宿主重启后标准恢复**：`docker compose ps` 检查三容器是否 `Up`；若出现 `Restarting` 或容器未挂网络，
