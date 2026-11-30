@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     STATISTICS_FACT_WRITES: bool = False
     # Q147：启动前自动备份（仅当库落后于 head 时执行）与备份保留份数。
     AUTO_BACKUP_BEFORE_MIGRATION: bool = True
+    # 同 from→to 已有完整 pre-migration 备份时复用它（避免迁移失败重启循环反复全量 dump）。
+    # 若希望每次启动都取新快照（例如失败后有人手工改过数据），置 false。
+    AUTO_BACKUP_REUSE: bool = True
     DB_BACKUP_DIR: str = "/data/db_backups"
     DB_BACKUP_KEEP: int = Field(5, ge=1, le=100)
     STATISTICS_FACT_READS: bool = False

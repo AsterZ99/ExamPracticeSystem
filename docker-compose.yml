@@ -84,6 +84,7 @@ services:
       DB_BACKUP_DIR: ${DB_BACKUP_DIR:-/data/db_backups}
       DB_BACKUP_KEEP: ${DB_BACKUP_KEEP:-5}
       AUTO_BACKUP_BEFORE_MIGRATION: ${AUTO_BACKUP_BEFORE_MIGRATION:-true}
+      AUTO_BACKUP_REUSE: ${AUTO_BACKUP_REUSE:-true}
     volumes:
       # Q51/AUD-AI-01：原件必须落在**独立具名卷**上（§6.1），否则容器替换或重建后
       # 原件随容器可写层一起消失，而数据库里的版本/chunk/存储键都还在 —— 之后

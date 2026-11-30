@@ -68,9 +68,14 @@ def _prepare_database_on_startup() -> None:
 
     if settings.AUTO_BACKUP_BEFORE_MIGRATION:
         # 迁移失败重启循环时不必每次全量 dump：同一 from→to 已有完整备份就复用。
-        existing = db_backup.find_backup(current, head)
+        # 取舍（审计 2026-11-30）：若上次失败后有人手工改过数据，这个回退点不含那些改动；
+        # 需要每次取新快照时把 AUTO_BACKUP_REUSE 置 false。
+        existing = db_backup.find_backup(current, head) if settings.AUTO_BACKUP_REUSE else None
         if existing is not None:
-            logger.info("复用已有迁移前备份：%s", existing["id"])
+            logger.warning(
+                "复用已有迁移前备份 %s（若上次失败后手工改过数据，此回退点不含这些改动）",
+                existing["id"],
+            )
         else:
             info = db_backup.create_backup(
                 "pre-migration", from_revision=current, to_revision=head

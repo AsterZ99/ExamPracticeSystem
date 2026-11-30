@@ -348,6 +348,32 @@ class StartupMigrationTests(_BackupBase):
             self._run()
         self.assertEqual(order, ["backup", "upgrade"], "必须先生成备份再迁移")
 
+    def test_reuse_disabled_always_creates_fresh_backup(self) -> None:
+        with patch.object(settings, "DATABASE_URL", "postgresql://u:p@h/db"), \
+             patch.object(settings, "AUTO_BACKUP_BEFORE_MIGRATION", True), \
+             patch.object(settings, "AUTO_BACKUP_REUSE", False), \
+             patch.object(db_backup, "current_revision", return_value="014"), \
+             patch.object(db_backup, "head_revision", return_value="044"), \
+             patch.object(db_backup, "find_backup") as find, \
+             patch.object(db_backup, "create_backup", return_value={"id": "x", "size_bytes": 1}) as create, \
+             patch("app.main.command.upgrade"):
+            self._run()
+        find.assert_not_called()
+        create.assert_called_once()
+
+    def test_reuse_enabled_consults_existing_backup(self) -> None:
+        with patch.object(settings, "DATABASE_URL", "postgresql://u:p@h/db"), \
+             patch.object(settings, "AUTO_BACKUP_BEFORE_MIGRATION", True), \
+             patch.object(settings, "AUTO_BACKUP_REUSE", True), \
+             patch.object(db_backup, "current_revision", return_value="014"), \
+             patch.object(db_backup, "head_revision", return_value="044"), \
+             patch.object(db_backup, "find_backup", return_value={"id": "old"}) as find, \
+             patch.object(db_backup, "create_backup") as create, \
+             patch("app.main.command.upgrade"):
+            self._run()
+        find.assert_called_once_with("014", "044")
+        create.assert_not_called()
+
     def test_backup_failure_is_fail_stop(self) -> None:
         with patch.object(settings, "DATABASE_URL", "postgresql://u:p@h/db"), \
              patch.object(settings, "AUTO_BACKUP_BEFORE_MIGRATION", True), \
@@ -491,6 +517,41 @@ class RestoreTaskTests(unittest.TestCase):
         self.assertEqual(task["status"], "failed")
         self.assertIn("保持维护模式", task["message"])
         self.assertNotIn(False, maintenance_calls, "回退也失败时绝不能关闭维护模式")
+
+
+class AuthDatabaseErrorTests(unittest.TestCase):
+    """认证查库失败：维护模式 503；非维护模式按 500（真缺陷不再伪装）。"""
+
+    def _status(self) -> int | None:
+        from unittest.mock import MagicMock
+        from fastapi import HTTPException
+        from sqlalchemy.exc import SQLAlchemyError
+        from app.core import security
+
+        class _Creds:
+            credentials = "token"
+
+        db = MagicMock()
+        db.query.side_effect = SQLAlchemyError("boom")
+        with patch.object(security, "decode_token_payload", return_value={"sub": "1", "ver": "0"}):
+            try:
+                security.get_authenticated_user(credentials=_Creds(), db=db)
+            except HTTPException as exc:
+                return exc.status_code
+            except SQLAlchemyError:
+                return 500
+        return None
+
+    def test_maintenance_mode_returns_503(self) -> None:
+        maintenance.set_maintenance(True, "数据库恢复中")
+        try:
+            self.assertEqual(self._status(), 503)
+        finally:
+            maintenance.set_maintenance(False)
+
+    def test_non_maintenance_returns_500(self) -> None:
+        maintenance.set_maintenance(False)
+        self.assertEqual(self._status(), 500)
 
 
 if __name__ == "__main__":

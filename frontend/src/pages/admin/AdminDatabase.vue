@@ -269,7 +269,15 @@ function startPolling() {
           ElMessage.error(res.data.message || '数据库恢复失败')
         }
       }
-    } catch {
+    } catch (error: unknown) {
+      const status = (error as { response?: { status?: number } }).response?.status
+      if (status === 401 || status === 403) {
+        // 恢复后备份中的管理员账号/令牌版本可能与当前不同：恢复本身不受影响，
+        // 只是当前登录态失效，提示重新登录而不是静默跳走。
+        stopPolling()
+        ElMessage.warning('恢复可能已完成，但登录状态已失效，请重新登录后刷新本页查看结果')
+        return
+      }
       pollFailures += 1
       if (pollFailures > MAX_POLL_FAILURES) {
         stopPolling()
