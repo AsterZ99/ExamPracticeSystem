@@ -30,15 +30,17 @@ set -u
 
 BACKEND_URL="${HEALTH_BACKEND_URL:-http://127.0.0.1:8000/health}"
 FRONTEND_URL="${HEALTH_FRONTEND_URL:-http://127.0.0.1:4074/}"
-FAIL_THRESHOLD_RAW="${HEALTH_FAIL_THRESHOLD:-3}"
+FAIL_THRESHOLD_RAW="${HEALTH_FAIL_THRESHOLD-3}"
 TIMEOUT="${HEALTH_TIMEOUT:-5}"
 STATE_DIR="${HEALTH_STATE_DIR:-/var/tmp/exam-health}"
 LOG="${HEALTH_LOG_FILE:-$STATE_DIR/health.log}"
 MAX_LOG_BYTES="${HEALTH_LOG_MAX_BYTES:-5242880}"
 
-# 阈值必须是正整数（0/abc 拒绝，避免“首次失败即告警/直接报错”）。
-if [[ ! "$FAIL_THRESHOLD_RAW" =~ ^[1-9][0-9]*$ ]]; then
-  echo "health_watch: invalid HEALTH_FAIL_THRESHOLD='$FAIL_THRESHOLD_RAW' (需正整数)" >&2
+# 阈值必须是 1..1000 的整数。上限是必需的：纯数字的巨值能通过“正整数”正则，
+# 但 bash 算术/比较放不下，会在 `-ge` 处报 “integer expected” 并让告警被绕过。
+# 空字符串（变量已设置但为空）同样视为非法，而不是悄悄回落到默认值。
+if [[ ! "$FAIL_THRESHOLD_RAW" =~ ^([1-9][0-9]{0,2}|1000)$ ]]; then
+  echo "health_watch: invalid HEALTH_FAIL_THRESHOLD='$FAIL_THRESHOLD_RAW' (需 1..1000 的整数)" >&2
   exit 64
 fi
 FAIL_THRESHOLD="$FAIL_THRESHOLD_RAW"
@@ -71,6 +73,7 @@ rotate_log() {
 
 check() { curl -fsS -m "$TIMEOUT" -o /dev/null "$1" 2>/dev/null; }
 
+# 注：轮转在每次运行开头检查，因此日志可能先超过阈值一轮再滚动（.1 完整保留，不丢数据）。
 rotate_log
 timestamp="$(date '+%F %T')"
 
@@ -93,7 +96,7 @@ echo "$timestamp FAIL(连续 $fail 次) backend=$BACKEND_URL frontend=$FRONTEND_
 if [ "$fail" -ge "$FAIL_THRESHOLD" ]; then
   # 到达阈值后只写一次 ALERT，避免长时间故障刷屏；恢复时清除标记。
   if [ ! -f "$alerted_file" ]; then
-    echo "$timestamp ALERT: 连续 $fail 次探测失败。检查 docker compose ps；必要时 docker compose up -d --force-recreate backend frontend（启用 ai-worker 时再补 worker；db 与数据卷不要动）" >>"$LOG"
+    echo "$timestamp ALERT: 连续 $fail 次探测失败。检查 docker compose ps；先确认镜像 tag 与库版本一致（latest 可能已指向更新镜像，重建会换到新代码），再 docker compose up -d --force-recreate backend frontend（启用 ai-worker 时再补 worker；db 与数据卷不要动）" >>"$LOG"
     : >"$alerted_file"
   fi
   exit 2
