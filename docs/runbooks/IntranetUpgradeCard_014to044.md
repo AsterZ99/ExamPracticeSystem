@@ -1,0 +1,125 @@
+# 内网升级操作卡：`014 → 044`（迁移包 7ef5cc1）
+
+> **本卡用途**：把迁移包部署到仍是 `014` 的内网实例并升级到最新版本（`044`），供运维 / 内网 Agent 直接按步骤执行。
+> **每次重出包后，包的具体身份以包内 `manifest.json` 为准**，本卡第 0 节的 SHA 是当前包的快照。
+
+## 0. 包信息（以 `manifest.json` 为准）
+
+| 项 | 值 |
+|---|---|
+| schema_version | 2 |
+| build_commit | `7ef5cc13a51e46e37612f6522492bddd8f47fb85`（= 7ef5cc1） |
+| worktree_dirty / production_candidate | `false` / `true` |
+| backend_image / id | `exampracticesystem-backend:latest` / `sha256:66ef60f6…` |
+| frontend_image / id | `exampracticesystem-frontend:latest` / `sha256:5597d893…` |
+| database_image / id | `epcs-postgres-pgvector:16-alpine-0.8.6` / `sha256:4853d463…` |
+
+制品与 SHA-256（在 `migration_package/`）：
+
+| 文件 | 大小 | SHA-256 |
+|---|---|---|
+| `postgres-pgvector-16-alpine.tar` | 111 MB | `32a1be9d4cfb39571cced44ce0677993e2b7043926febf64001625b67c50f6a7` |
+| `exam-backend.tar` | 104 MB | `a1bff089ffafebcf572d47cd73b6dfa24e9089c515a1a4ffff745c7973bd9efd` |
+| `exam-frontend.tar` | 28 MB | `ac9a619577751f1cff8f179bf5d58512c3083b223b6170bbf75bdbb1b49acc3f` |
+| `exam-system-source.tar` | 6 MB | `56a231567227c40e1092fe06298233df674444138818703002b00c3f0a5df05f` |
+
+> 包**不含**真实 `.env`、不含数据库数据。已有实例升级必须沿用目标机自己的 `.env`、Compose 项目名与 `pgdata` 卷。
+
+## 1. 包内 `014 → 044` 迁移流程
+
+包内含完整迁移链与发布工具：
+
+- `alembic/versions/014_… → … → 032_ai_enable_pgvector_extension.py → … → 044_…`
+- `scripts/release.sh`、`scripts/release_check.py`、`scripts/backfill_attempt_bank_snapshots.py`、`scripts/verify_answer_facts.py`
+- `scripts/onsite_014_copy_drill.sh`（副本预演，数据不出机）、`scripts/verify_release_package.sh`（包级演练）、`scripts/backup.sh` / `restore.sh`、`scripts/health_watch.sh`
+
+`bash scripts/release.sh --phase database` 默认起点就是 `014`，依次执行：
+
+1. 读 `manifest` 并核对 backend/frontend/database 三镜像身份（image ID / baked commit）
+2. 停止 backend/frontend，**自动备份**
+3. `release-check --phase database`：precheck(014) → `alembic upgrade head`（014→…→044）→ 回填 → 只读对账 → 044 复核
+4. 失败即 **fail-stop**，不写库；通过后才进入 `--phase service`（只绑回环探针 → 开放 LAN）
+
+## 2. 执行清单（Ubuntu，原 Compose 目录）
+
+```bash
+PROJECT_DIR=/opt/exam-practice-system
+PACKAGE_DIR=<上传后的 migration_package 目录>
+BACKUP_DIR=/opt/exam-practice-backups; TS=$(date +%Y%m%d_%H%M%S)
+cd "$PROJECT_DIR"
+docker compose ps
+docker volume ls --filter name=pgdata          # 确认 pgdata 卷存在
+mkdir -p "$BACKUP_DIR"
+
+# ① 用【包内】校验器核验完整性（旧机可能没有该脚本）
+mkdir -p /tmp/pkgcheck
+tar -xf "$PACKAGE_DIR/exam-system-source.tar" -C /tmp/pkgcheck scripts/verify_release_manifest.py
+python3 /tmp/pkgcheck/scripts/verify_release_manifest.py "$PACKAGE_DIR/manifest.json"   # 期望 artifacts_verified=4
+
+# ② 保全旧应用镜像（回滚用）
+docker save "$(docker compose config --images | grep backend)" \
+            "$(docker compose config --images | grep frontend)" \
+            -o "$BACKUP_DIR/rollback-app-$TS.tar"
+
+# ③ load 镜像 + 解包源码（更新 scripts/ 与 compose）
+docker load -i "$PACKAGE_DIR/postgres-pgvector-16-alpine.tar"
+docker load -i "$PACKAGE_DIR/exam-backend.tar"
+docker load -i "$PACKAGE_DIR/exam-frontend.tar"
+tar -xf "$PACKAGE_DIR/exam-system-source.tar" -C "$PROJECT_DIR"
+cd "$PROJECT_DIR" && docker compose config --quiet
+
+# ④ 停机 + 用目标机自身脚本备份（数据不出机）
+docker compose stop backend frontend
+bash "$PROJECT_DIR/scripts/backup.sh" --output "$BACKUP_DIR/before-upgrade-$TS.sql"
+test -s "$BACKUP_DIR/before-upgrade-$TS.sql" || { echo "备份为空，停止"; exit 1; }
+
+# ⑤ 换数据库容器到 pgvector 镜像（只换镜像，pgdata 卷原样保留）
+docker compose up -d --no-build --force-recreate db
+docker inspect --format '{{.Image}}' "$(docker compose ps -q db)"   # 应= manifest.database_image_id
+
+# ⑥ 包级演练 + 升级（fail-stop 编排，含 precheck / 备份 / 回填 / 对账）
+bash "$PROJECT_DIR/scripts/verify_release_package.sh" "$PACKAGE_DIR"
+bash "$PROJECT_DIR/scripts/release.sh" --package-dir "$PACKAGE_DIR"
+
+# ⑦ 验收
+docker compose ps && docker compose logs --tail=100 backend
+```
+
+> **升级前强烈建议先预演**：`bash scripts/onsite_014_copy_drill.sh`（在临时容器里对副本跑完整 database 阶段，输出 `status=pass` 再动真库；数据不出机）。
+
+## 3. 验收
+
+```bash
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "
+select ''alembic=''||version_num from alembic_version
+union all select ''vector=''||extversion from pg_extension where extname=''vector''
+union all select ''users=''||count(*) from users
+union all select ''questions=''||count(*) from questions
+union all select ''attempts=''||count(*) from attempts"'
+```
+
+期望：`alembic=044`、`vector=0.8.6`，行数与升级前基线一致；随后抽查登录、题库、练习提交、错题、排行榜。
+
+## 4. 回滚
+
+| 情形 | 动作 |
+|---|---|
+| R1 迁移在执行中失败（release.sh fail-stop，未提交） | 修因后重跑 `release.sh`；库通常仍在 014（或已停在前一步），以 `release-check` 报告为准 |
+| R2 迁移后业务异常 | `bash scripts/restore.sh --input "$BACKUP_DIR/before-upgrade-$TS.sql"` 回放备份，再 `docker load` 旧镜像并 `docker compose up -d --force-recreate backend frontend`（保留卷） |
+| R3 应用镜像问题 | 用 `$BACKUP_DIR/rollback-app-$TS.tar` 恢复旧应用镜像重建；db 与卷不动 |
+
+## 5. 故障处置
+
+- **`032` 报 `extension "vector" is not available`**：db 还是 stock 镜像。先换成包内 pgvector 镜像（第⑤步），再重启 backend（启动会自动重试迁移；Q147 会在迁移前自动备份）。
+- **启动报“检测到未完成的数据库恢复标记”**：上次恢复/迁移异常中断。人工确认数据库状态后，删除备份卷里的 `.restore-in-progress.json` 再启动。
+- **恢复/迁移期间业务返回 503**：维护模式属预期，等待完成或查看恢复任务进度。
+- **宿主重启后容器 `Restarting`、容器无网络**：`docker compose up -d --force-recreate backend frontend`（db 与卷不动）；启用 AI worker 时一并 `worker`。用 `scripts/health_watch.sh` 做可用性巡检。
+
+## 6. 红线
+
+1. 沿用目标机原 `.env`、Compose 项目名、`pgdata` 卷；不要用包内 `.env.example` 覆盖。
+2. **禁止** `docker compose down -v` / `--volumes` / 删除 `pgdata` 卷。
+3. **升级场景不要跑 `restore.sh`**（仅新部署或明确恢复时用）；升级前只做 `backup.sh`。
+4. 必须先换 **pgvector db 镜像**，并确认运行镜像 ID = `manifest.database_image_id`。
+5. 不要手工 `stamp alembic_version`，也不要手工 `create extension` 绕过迁移。
+6. 升级前务必确认 `before-upgrade-*.sql` 非空；建议先跑 `onsite_014_copy_drill.sh`。
