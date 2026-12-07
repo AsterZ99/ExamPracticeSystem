@@ -271,6 +271,10 @@
 
 **P2 登记（未做，避免深重构即将被 facts 取代的 legacy 路径）**：legacy 题库作用域下推 SQL、`load_only` 只取必要列、错题本下推、题目列表真分页、`/about` 降频。若先开启 `STATISTICS_FACT_READS=true`，这些可跳过。
 
+**历史重写通告（2026-12-07）**：误提交的 245 MB 离线包已从历史移除并重建仓库；所有 clone 需
+`git fetch --force --prune` + `git reset --hard origin/feature/ai-foundation`（或重新 clone），
+旧 clone 不得直接 push。
+
 **验收结论（proposals:write）**：UI 已放开最高档 scope，但 AC-AI-21~28 仍为「判定暂缓」；
 本轮不改变该判定，建议按「仅限试运行、可随时回收」标注，避免默认放行。
 

@@ -10,7 +10,7 @@ Claude Code、OpenCode、Codex 等 Agent 客户端在内网调用。
 服务端 `.env`：
 
 ```bash
-MCP_ENABLED=true          # 关掉时所有 /mcp 请求返回 503 MCP_DISABLED
+MCP_ENABLED=true          # 关掉时所有 /mcp 请求返回 503 FEATURE_DISABLED
 AI_SOURCE_ENABLED=true    # 资料库接口与检索的闸门
 ```
 
@@ -110,7 +110,7 @@ url = "http://192.168.5.5:4074/mcp"
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `503` + `FEATURE_DISABLED` | `MCP_ENABLED=false`（MCP 闸门） | 打开开关并重建 backend |
-| 资料库工具报错/`/api/v1/source-documents` 不可用 | 资料库闸门 `AI_SOURCE_ENABLED=false`（**/mcp 路由本身仍可连**） | 打开开关 |
+| `/api/v1/source-documents` 不可用（REST 上传/管理资料被闸门拦截） | `AI_SOURCE_ENABLED=false`；**MCP 工具不检查该闸门**，已存资料仍可检索、/mcp 仍可连 | 需要上传/管理资料时打开开关 |
 | `401` + `MALFORMED` | 缺 `Authorization` 或不是 `Bearer` | 补请求头 |
 | `401` + `UNKNOWN` | 令牌不存在/已被物理删除 | 重新创建 |
 | `401` + `REVOKED` | 令牌已撤销 | 重新创建 |

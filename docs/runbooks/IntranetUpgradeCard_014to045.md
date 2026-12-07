@@ -1,6 +1,6 @@
-# 内网升级操作卡：`014 → 045`（迁移包 7ef5cc1）
+# 内网升级操作卡：`014 → 045`（迁移包以 `manifest.json` 为准）
 
-> **本卡用途**：把迁移包部署到仍是 `014` 的内网实例并升级到最新版本（`044`），供运维 / 内网 Agent 直接按步骤执行。
+> **本卡用途**：把迁移包部署到仍是 `014` 的内网实例并升级到最新版本（`045`），供运维 / 内网 Agent 直接按步骤执行。
 > **每次重出包后，包的具体身份以包内 `manifest.json` 为准**，本卡第 0 节的 SHA 是当前包的快照。
 
 ## 0. 包信息（以 `manifest.json` 为准）
@@ -8,7 +8,7 @@
 | 项 | 值 |
 |---|---|
 | schema_version | 2 |
-| build_commit | `7ef5cc13a51e46e37612f6522492bddd8f47fb85`（= 7ef5cc1） |
+| build_commit | 以包内 `manifest.json` 为准（本卡配套 045 包） |
 | worktree_dirty / production_candidate | `false` / `true` |
 | backend_image / id | `exampracticesystem-backend:latest` / `sha256:66ef60f6…` |
 | frontend_image / id | `exampracticesystem-frontend:latest` / `sha256:5597d893…` |
@@ -29,7 +29,7 @@
 
 包内含完整迁移链与发布工具：
 
-- `alembic/versions/014_… → … → 032_ai_enable_pgvector_extension.py → … → 044_…`
+- `alembic/versions/014_… → … → 032_ai_enable_pgvector_extension.py → … → 044_… → 045_statistics_query_indexes.py`
 - `scripts/release.sh`、`scripts/release_check.py`、`scripts/backfill_attempt_bank_snapshots.py`、`scripts/verify_answer_facts.py`
 - `scripts/onsite_014_copy_drill.sh`（副本预演，数据不出机）、`scripts/verify_release_package.sh`（包级演练）、`scripts/backup.sh` / `restore.sh`、`scripts/health_watch.sh`
 
@@ -37,7 +37,7 @@
 
 1. 读 `manifest` 并核对 backend/frontend/database 三镜像身份（image ID / baked commit）
 2. 停止 backend/frontend，**自动备份**
-3. `release-check --phase database`：precheck(014) → `alembic upgrade head`（014→…→044）→ 回填 → 只读对账 → 044 复核
+3. `release-check --phase database`：precheck(014) → `alembic upgrade head`（014→…→045）→ 回填 → 只读对账 → 045 复核
 4. 失败即 **fail-stop**，不写库；通过后才进入 `--phase service`（只绑回环探针 → 开放 LAN）
 
 ## 2. 执行清单（Ubuntu，原 Compose 目录）
@@ -99,6 +99,17 @@ union all select ''attempts=''||count(*) from attempts"'
 ```
 
 期望：`alembic=045`、`vector=0.8.6`，行数与升级前基线一致；随后抽查登录、题库、练习提交、错题、排行榜。
+
+**额外验收（本轮新增）**：
+
+```sql
+-- ① 045 索引必须有效（CONCURRENTLY 中断会留下 invalid index）
+SELECT indexrelid::regclass, indrelid::regclass FROM pg_index WHERE NOT indisvalid;
+
+-- ② user_id_snapshot 单列查询的数据前提（不为 0 时这些用户的历史看板会消失，需先回填）
+SELECT count(*) FROM attempts WHERE user_id IS NOT NULL AND user_id_snapshot IS NULL;
+SELECT count(*) FROM practice_attempts WHERE user_id IS NOT NULL AND user_id_snapshot IS NULL;
+```
 
 ## 4. 回滚
 

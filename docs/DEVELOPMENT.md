@@ -71,6 +71,21 @@
 **容器名说明**：下文故障排查记录里的 `exampracticesystem-backend-1` 等以默认 Compose 项目名为例；
 实际名称请用 `docker compose ps -q` 获取，避免项目名不同导致命令失效。
 
+## 2026-12-07 仓库历史重写通告（团队必读）
+
+2026-12-07 因误提交 245 MB 离线包（`exam-upgrade-7ef5cc1.tar.gz`），已用 `git filter-branch`
+重写历史并清理对象（本地 2.87 MiB；随后仓库被删除重建，Gitea `size` 247 MB → 3.5 MB）。
+
+**所有协作者必须**：
+
+```bash
+git fetch --force --prune
+git reset --hard origin/feature/ai-foundation   # 或直接重新 clone
+```
+
+**旧 clone 不得直接 push**：旧历史仍含该 blob，一旦推送会把它带回远端并造成分叉。
+CI runner / Windows 旧快照 / 构建机缓存同样需要重新同步。
+
 ## 2026-12-07 上线测试（044）问题修复
 
 - **MCP 接入**：`nginx.conf` 增加 `location = /mcp` 转发；管理页「连接方式」卡片；新增
