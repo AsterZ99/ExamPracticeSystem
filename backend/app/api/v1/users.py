@@ -285,10 +285,10 @@ def _compute_user_dashboard(user_id: int, db: Session):
     if settings.STATISTICS_FACT_READS:
         return _compute_user_dashboard_from_facts(user_id, db)
     practice_attempts = db.query(PracticeAttempt).filter(
-        or_(PracticeAttempt.user_id == user_id, PracticeAttempt.user_id_snapshot == user_id)
+        PracticeAttempt.user_id_snapshot == user_id
     ).all()
     all_exam_attempts = db.query(Attempt).filter(
-        or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id)
+        Attempt.user_id_snapshot == user_id
     ).order_by(Attempt.timestamp.desc()).all()
     record_items: list[tuple[Attempt | PracticeAttempt, list]] = [
         (record, list(historical_answered_items(record)))
@@ -575,7 +575,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         .select_from(PracticeAttempt)
         .outerjoin(unknown_fact_counts, unknown_fact_counts.c.source_id == PracticeAttempt.id)
         .filter(
-            or_(PracticeAttempt.user_id == user_id, PracticeAttempt.user_id_snapshot == user_id),
+            PracticeAttempt.user_id_snapshot == user_id,
             PracticeAttempt.bank_id_snapshot.is_(None),
             PracticeAttempt.bank_id.is_(None),
         )
@@ -742,7 +742,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         .select_from(Attempt)
         .outerjoin(Exam, Attempt.exam_id == Exam.id)
         .outerjoin(fact_exam_banks, fact_exam_banks.c.source_id == Attempt.id)
-        .filter(or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id))
+        .filter(Attempt.user_id_snapshot == user_id)
         .group_by(resolved_bank, Attempt.bank_name_snapshot)
         .all()
     )
@@ -773,7 +773,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         .select_from(Attempt)
         .outerjoin(Exam, Attempt.exam_id == Exam.id)
         .outerjoin(fact_exam_banks, fact_exam_banks.c.source_id == Attempt.id)
-        .filter(or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id))
+        .filter(Attempt.user_id_snapshot == user_id)
         .group_by(resolved_bank)
         .order_by(
             func.max(Attempt.timestamp).is_(None).asc(),
@@ -804,7 +804,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         .select_from(Attempt)
         .outerjoin(Exam, Attempt.exam_id == Exam.id)
         .outerjoin(fact_exam_banks, fact_exam_banks.c.source_id == Attempt.id)
-        .filter(or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id))
+        .filter(Attempt.user_id_snapshot == user_id)
         .filter(history_bank_filter)
         .subquery()
     )
@@ -827,7 +827,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
     # bounded too.  NULL timestamps sort last, matching the old string sort.
     global_history_rows = (
         db.query(Attempt.id, Attempt.exam_id, Attempt.score, Attempt.timestamp)
-        .filter(or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id))
+        .filter(Attempt.user_id_snapshot == user_id)
         .order_by(Attempt.timestamp.is_(None).asc(), Attempt.timestamp.desc(), Attempt.id.desc())
         .limit(20)
         .all()

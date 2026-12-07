@@ -45,7 +45,7 @@
               {{ formatBeijingDateTime(row.created_at) }}
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="110" fixed="right">
+          <el-table-column label="操作" width="150" fixed="right">
             <template #default="{ row }">
               <el-button
                 v-if="isUsable(row)"
@@ -56,9 +56,33 @@
               >
                 撤销
               </el-button>
+              <el-button v-else size="small" type="danger" text @click="purge(row)">
+                删除
+              </el-button>
             </template>
           </el-table-column>
         </el-table>
+      </el-card>
+
+      <el-card class="connection-card">
+        <template #header>
+          <div class="card-header">
+            <span>连接方式</span>
+            <el-button size="small" @click="copyConnectionJson">复制客户端配置</el-button>
+          </div>
+        </template>
+        <el-descriptions :column="1" border size="small">
+          <el-descriptions-item label="端点">POST {{ mcpEndpoint }}</el-descriptions-item>
+          <el-descriptions-item label="认证">Authorization: Bearer &lt;令牌明文&gt;</el-descriptions-item>
+          <el-descriptions-item label="协议版本">2025-06-18（无状态，无 SSE / 无会话 ID；通知返回 202）</el-descriptions-item>
+          <el-descriptions-item label="工具">10 个：sources:read 4 / questions:read +审核运行 / proposals:write +候选提交</el-descriptions-item>
+        </el-descriptions>
+        <p class="connection-hint">客户端配置示例（Claude Code / 通用 mcpServers）：</p>
+        <pre class="config-block">{{ connectionConfig }}</pre>
+        <p class="connection-hint">
+          也可直连后端 <code>http://&lt;内网IP&gt;:8000/mcp</code>（仅排障用）。完整说明见
+          <code>docs/McpClientGuide.md</code>。
+        </p>
       </el-card>
 
       <!-- 明文只出现这一次：弹窗关掉就再也拿不回来（§5.9） -->
@@ -75,9 +99,14 @@
           title="请立即复制保存"
           description="服务端只存哈希，关闭本窗口后无法再次查看明文；忘了就撤销重发。"
         />
-        <div class="plaintext-box">
-          <code>{{ plaintext }}</code>
-        </div>
+        <el-input
+          :model-value="plaintext"
+          readonly
+          type="textarea"
+          :rows="3"
+          class="plaintext-input"
+          @focus="selectPlaintext"
+        />
         <template #footer>
           <el-button type="primary" @click="copyPlaintext">复制令牌</el-button>
           <el-button @click="plaintextVisible = false">我已保存，关闭</el-button>
@@ -88,16 +117,14 @@
         <el-form label-width="90px">
           <el-form-item label="scope">
             <el-select v-model="createForm.scope" style="width: 100%">
-              <el-option label="sources:read（P3 只读资料）" value="sources:read" />
+              <el-option label="sources:read（资料检索/读取）" value="sources:read" />
               <el-option
-                label="questions:read（P4 读题，尚未生效）"
+                label="questions:read（+ 审核运行/读审核页）"
                 value="questions:read"
-                disabled
               />
               <el-option
-                label="proposals:write（P4 写候选，尚未生效）"
+                label="proposals:write（+ 候选校验/提交）"
                 value="proposals:write"
-                disabled
               />
             </el-select>
           </el-form-item>
@@ -133,6 +160,7 @@ import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '../../services/http'
 import { formatBeijingDateTime } from '../../utils/time'
+import { copyText } from '../../utils/clipboard'
 
 interface McpToken {
   id: number
@@ -158,6 +186,35 @@ const createForm = ref({
 
 const plaintextVisible = ref(false)
 const plaintext = ref('')
+
+// P4 连接信息：端点随当前访问地址（内网 IP:4074）变化，需真实展示给 Agent。
+const mcpEndpoint = `${window.location.origin}/mcp`
+const connectionConfig = JSON.stringify(
+  {
+    mcpServers: {
+      exam: {
+        type: 'http',
+        url: mcpEndpoint,
+        headers: { Authorization: 'Bearer <令牌明文>' },
+      },
+    },
+  },
+  null,
+  2,
+)
+
+function selectPlaintext(event: FocusEvent): void {
+  const target = event.target as HTMLTextAreaElement | null
+  target?.select()
+}
+
+async function copyConnectionJson(): Promise<void> {
+  if (await copyText(connectionConfig)) {
+    ElMessage.success('已复制客户端配置')
+  } else {
+    ElMessage.warning('复制失败，请手动选中复制')
+  }
+}
 
 function isFeatureDisabled(error: unknown): boolean {
   const response = (error as { response?: { status?: number; data?: { detail?: { code?: string } } } })
@@ -235,11 +292,35 @@ async function submitCreate(): Promise<void> {
 }
 
 async function copyPlaintext(): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(plaintext.value)
+  if (await copyText(plaintext.value)) {
     ElMessage.success('已复制')
+    return
+  }
+  // 自动复制被浏览器策略拦截：聚焦输入框并全选明文，提示手动 Ctrl+C。
+  const textarea = document.querySelector<HTMLTextAreaElement>('.plaintext-input textarea')
+  textarea?.focus()
+  textarea?.select()
+  ElMessage.warning('自动复制被浏览器拦截，已全选明文，请按 Ctrl+C 复制')
+}
+
+async function purge(row: McpToken): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '删除后不可恢复。该令牌已撤销/过期，调用会立即失败；审计记录会保留（可按前缀追溯）。确认删除？',
+      '删除令牌',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
   } catch {
-    ElMessage.warning('复制失败，请手动选中复制')
+    return
+  }
+  try {
+    await http.delete(`/mcp-tokens/${row.id}/purge`)
+    ElMessage.success('已删除')
+    await loadTokens()
+  } catch (error) {
+    const code = (error as { response?: { data?: { detail?: { code?: string } } } }).response
+      ?.data?.detail?.code
+    ElMessage.error(code === 'TOKEN_STILL_ACTIVE' ? '令牌仍有效，请先撤销再删除' : '删除失败')
   }
 }
 
@@ -285,12 +366,29 @@ onMounted(loadTokens)
   border-radius: 4px;
 }
 
-.plaintext-box {
+.plaintext-input {
   margin-top: 12px;
+  font-family: monospace;
+}
+
+.connection-card {
+  margin-top: 16px;
+}
+
+.connection-hint {
+  margin: 12px 0 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.config-block {
+  margin: 0;
   padding: 12px;
   border-radius: 6px;
   background: var(--el-fill-color-light);
-  word-break: break-all;
   font-family: monospace;
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre;
 }
 </style>

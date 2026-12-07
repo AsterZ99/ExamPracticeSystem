@@ -367,7 +367,8 @@ def answer_practice_session_question(
         db.rollback()
         raise
     if created:
-        invalidate_statistics_cache()
+        # 只失效该用户看板，不清空其他用户的统计快照。
+        invalidate_statistics_cache(user_id)
     return PracticeAnswerResult(
         practice_session_id=session.id,
         question_id=question.id,

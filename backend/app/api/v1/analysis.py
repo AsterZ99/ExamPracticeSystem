@@ -1134,7 +1134,8 @@ def record_practice_attempt(
     """Record a full practice attempt (all answers, correct + wrong)."""
     _attempt, created = _record_practice_attempt(body, user_id, db)
     if created:
-        invalidate_statistics_cache()
+        # 只失效该用户看板，不清空其他用户的统计快照。
+        invalidate_statistics_cache(user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

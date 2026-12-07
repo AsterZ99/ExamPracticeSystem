@@ -255,6 +255,20 @@
 
 ## 新增待解决问题
 
+### Q151: 上线测试（044）发现的问题（2026-12-07，P0 已修，P2 登记）
+
+**P0 已修**：
+1. **MCP 路径不可用（真 bug）**：`frontend/nginx.conf` 只转发 `/api/` 与静态回退，`POST /mcp` 得到 405/HTML。已加 `location = /mcp` 转发到 `backend:8000/mcp`（`proxy_read_timeout 120s`、关闭缓冲）；管理页新增「连接方式」卡片；新增 `docs/McpClientGuide.md`（curl 三步、客户端示例、排错表）。**前端镜像与 nginx 配置烤在一起，必须重建。**
+2. **令牌复制失败**：内网 HTTP 下 `navigator.clipboard` 不存在。新增 `utils/clipboard.ts`（安全上下文用 Clipboard API，否则 textarea + `execCommand` 回退），明文弹窗改只读输入框（聚焦全选）；补 vitest 覆盖回退。
+3. **撤销后无法删除**：新增 `DELETE /mcp-tokens/{id}/purge`（204/404/409）。仍可用时 409 `TOKEN_STILL_ACTIVE`，已撤销/已过期才物删；审计表外键 `ON DELETE SET NULL` 且审计事件带 `token_prefix`，删除后仍可追溯。
+4. **scope 不可用/映射不一致**：UI 放开 `questions:read`/`proposals:write`；后端把 `start_bank_audit`/`get_audit_status`/`finish_bank_audit` 由 level 1 提到 level 2，与 `get_audit_page` 同档（开跑—读页—收尾闭合）。
+5. **统计面板慢**：新增迁移 `045`（6 组索引，PG 用 `CONCURRENTLY`）；`users.py` 的 `OR(user_id, user_id_snapshot)` 简化为 `user_id_snapshot`（017 已回填）；缓存 `invalidate_statistics_cache(user_id)` 支持细粒度（练习提交不再清空其他用户看板）；`max_entries` 256→1024、`max_concurrent` 2→8。
+6. **文档漂移**：`.env.example` 的 `MCP_ENABLED` 注释改为“已落地”。
+
+**P2 登记（未做，避免深重构即将被 facts 取代的 legacy 路径）**：legacy 题库作用域下推 SQL、`load_only` 只取必要列、错题本下推、题目列表真分页、`/about` 降频。若先开启 `STATISTICS_FACT_READS=true`，这些可跳过。
+
+**注意**：`045` 改变迁移 head，且 nginx 配置在前端镜像内，**必须重新出包再升级**，不能只替换源码。
+
 ### Q148: Q147 备份/恢复审计发现的缺陷（2026-11-27 审计，修复中）
 
 **P1（已修）**：

@@ -8,13 +8,15 @@
 - `GET /mcp-tokens`：列表。只有前缀与元数据，永远没有明文。
 - `DELETE /mcp-tokens/{id}`：撤销。行不物理删除（`revoked_at` 留痕，
   审计历史仍能对上号）。
+- `DELETE /mcp-tokens/{id}/purge`：物理删除**已撤销/已过期**令牌；仍可用时
+  返回 409 `TOKEN_STILL_ACTIVE`（必须先撤销，避免误删正在用的凭据）。
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -107,6 +109,37 @@ def list_mcp_tokens(
     _admin: User = Depends(require_admin),
 ) -> list[McpTokenOut]:
     return [McpTokenOut.of(row) for row in ai_mcp_tokens.list_tokens(db)]
+
+
+@router.delete("/{token_id}/purge", status_code=status.HTTP_204_NO_CONTENT)
+def purge_mcp_token(
+    token_id: int,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+) -> Response:
+    """物理删除已撤销/已过期的令牌（审计事件按 token_prefix 仍可追溯）。"""
+
+    try:
+        row = ai_mcp_tokens.purge_token(db, token_id)
+    except ai_mcp_tokens.TokenStillActiveError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "TOKEN_STILL_ACTIVE",
+                "message": str(exc),
+                "context": {"token_id": token_id},
+            },
+        ) from exc
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "TOKEN_NOT_FOUND",
+                "message": "令牌不存在",
+                "context": {"token_id": token_id},
+            },
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.delete("/{token_id}", response_model=McpTokenOut)

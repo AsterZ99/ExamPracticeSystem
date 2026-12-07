@@ -71,6 +71,16 @@
 **容器名说明**：下文故障排查记录里的 `exampracticesystem-backend-1` 等以默认 Compose 项目名为例；
 实际名称请用 `docker compose ps -q` 获取，避免项目名不同导致命令失效。
 
+## 2026-12-07 上线测试（044）问题修复
+
+- **MCP 接入**：`nginx.conf` 增加 `location = /mcp` 转发；管理页「连接方式」卡片；新增
+  `docs/McpClientGuide.md`。令牌复制改为 `utils/clipboard.ts` 降级（HTTP 内网可用），明文用只读输入框。
+- **令牌删除**：新增 `DELETE /mcp-tokens/{id}/purge`（仅已撤销/已过期，仍可用 409）。
+- **scope**：UI 放开 `questions:read`/`proposals:write`；审核运行类工具（start/status/finish）提到 level 2。
+- **统计性能**：迁移 `045` 加 6 组索引（PG CONCURRENTLY）；`user_id_snapshot` 单列查询替代 OR；
+  统计缓存按用户细粒度失效（练习提交不清空他人看板）；`max_entries=1024`、`max_concurrent=8`。
+- 待办（P2，登记 Q151）：legacy 作用域下推、load_only、错题本下推、题目列表分页、/about 降频。
+
 ## 2026-11-30 审计补充修复（恢复轮询/备份复用/认证 503）
 
 - **恢复后轮询 401**：恢复的备份可能来自旧版本，其中管理员账号/令牌版本与当前不一致，轮询会 401。

@@ -412,9 +412,13 @@ _RUN_TOOLS = frozenset(
 #: §5.9 三种 scope 的层级（Q：谁能调什么工具）。
 #: 层级语义：`proposals:write` ⊃ `questions:read` ⊃ `sources:read` ——
 #: 一把单 scope 钥匙能调用**所有层级 ≤ 自己**的工具。读候选/提交候选必须
-#: 持 `proposals:write`；读题目内容必须 ≥ `questions:read`；资料检索/读取
-#: 与运行生命周期 ≥ `sources:read` 即可。一把 `sources:read` 钥匙永远提不了
-#: 候选（AC-AI-15 的 scope 维度、AC-AI-20 的机制基础）。
+#: 持 `proposals:write`；读题目内容必须 ≥ `questions:read`；仅资料检索/读取
+#: 与题库解析 ≥ `sources:read` 即可。一把 `sources:read` 钥匙永远提不了候选
+#: （AC-AI-15 的 scope 维度、AC-AI-20 的机制基础）。
+#:
+#: 2026-12 审计修正：审核是「开跑 → 读页 → 收尾」的闭环，三个运行类工具
+#: 与 `get_audit_page` 必须同档（level 2）。此前它们为 level 1，导致
+#: `sources:read` 能开跑/收尾却读不到审核页。
 _SCOPE_LEVELS: dict[str, int] = {
     "sources:read": 1,
     "questions:read": 2,
@@ -426,9 +430,9 @@ _TOOL_MIN_SCOPE_LEVEL: dict[str, int] = {
     "get_bank_ai_context": 1,
     "search_bank_sources": 1,
     "read_source_chunks": 1,
-    "start_bank_audit": 1,
-    "get_audit_status": 1,
-    "finish_bank_audit": 1,
+    "start_bank_audit": 2,
+    "get_audit_status": 2,
+    "finish_bank_audit": 2,
     "get_audit_page": 2,
     "validate_question_candidate": 3,
     "submit_audit_proposals": 3,

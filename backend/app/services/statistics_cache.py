@@ -142,32 +142,47 @@ class StatisticsCache:
             entry.event.set()
         return value
 
-    def invalidate(self, prefix: str | None = None) -> int:
-        """Invalidate all entries, or entries whose key starts with prefix."""
+    def invalidate(self, prefix: str | tuple | None = None) -> int:
+        """Invalidate all entries, or entries whose key starts with prefix.
+
+        ``prefix`` 可以是字符串（匹配 key 第一项的前缀）或 tuple（匹配 key 的前
+        ``len(prefix)`` 项），后者用于「只失效某个用户」这类精确范围。
+        """
 
         with self._lock:
             def matches(key: Hashable) -> bool:
                 if prefix is None:
                     return True
+                if isinstance(prefix, tuple):
+                    return isinstance(key, tuple) and key[: len(prefix)] == prefix
                 if isinstance(key, tuple) and key:
                     return str(key[0]).startswith(prefix)
                 return str(key).startswith(prefix)
 
-            keys = [key for key in self._entries if matches(key)]
-            count = 0
-            for key in keys:
-                entry = self._entries.get(key)
-                if entry is None:
-                    continue
-                if entry.computing:
-                    # Let the leader finish and wake followers, but prevent
-                    # the now-stale result from being retained in the cache.
-                    entry.invalidated = True
-                else:
-                    self._entries.pop(key, None)
-                count += 1
+            return self._drop_locked(matches)
+
+    def invalidate_except(self, keep: Callable[[Hashable], bool]) -> int:
+        """Invalidate every entry for which ``keep`` returns False."""
+
+        with self._lock:
+            return self._drop_locked(lambda key: not keep(key))
+
+    def _drop_locked(self, matches: Callable[[Hashable], bool]) -> int:
+        keys = [key for key in self._entries if matches(key)]
+        count = 0
+        for key in keys:
+            entry = self._entries.get(key)
+            if entry is None:
+                continue
+            if entry.computing:
+                # Let the leader finish and wake followers, but prevent
+                # the now-stale result from being retained in the cache.
+                entry.invalidated = True
+            else:
+                self._entries.pop(key, None)
+            count += 1
         if count:
-            logger.info("statistics cache invalidated count=%d prefix=%s", count, prefix)
+            logger.info("statistics cache invalidated count=%d", count)
         return count
 
     def clear(self) -> None:
@@ -195,7 +210,20 @@ statistics_cache = StatisticsCache(
 )
 
 
-def invalidate_statistics_cache() -> None:
-    """Invalidate all statistics snapshots after a successful write."""
+def invalidate_statistics_cache(user_id: int | None = None) -> None:
+    """Invalidate statistics snapshots after a successful write.
 
-    statistics_cache.clear()
+    给定 ``user_id`` 时保留**其他用户**的个人看板缓存（用户 A 答题不应清空用户 B 的
+    看板），其余（排行榜 / 管理员看板 / 题库统计等全局聚合）仍然全清。不传则全清
+    （改题、题库、错题等影响面不确定的写路径保持原有行为）。
+    """
+
+    if user_id is None:
+        statistics_cache.invalidate()
+        return
+    statistics_cache.invalidate_except(
+        lambda key: isinstance(key, tuple)
+        and len(key) == 2
+        and key[0] == "users/dashboard"
+        and key[1] != user_id
+    )

@@ -109,6 +109,37 @@ def revoke_token(db: Session, token_id: int) -> McpAccessToken | None:
     return row
 
 
+class TokenStillActiveError(RuntimeError):
+    """物理删除被拒绝：令牌仍可用（未撤销且未过期）。"""
+
+
+def is_token_usable(row: McpAccessToken, now: datetime | None = None) -> bool:
+    if row.revoked_at is not None:
+        return False
+    if row.expires_at is not None and row.expires_at <= (now or datetime.now(timezone.utc)):
+        return False
+    return True
+
+
+def purge_token(db: Session, token_id: int) -> McpAccessToken | None:
+    """物理删除已撤销/已过期的令牌行。
+
+    - 不存在 → 返回 None（路由转 404）；
+    - 仍可用 → 抛 `TokenStillActiveError`（路由转 409），避免误删正在用的凭据；
+    - 已撤销/已过期 → 物删。审计表外键均为 ON DELETE SET NULL，且审计事件自带
+      `token_prefix`，删除后仍可按前缀追溯。
+    """
+
+    row = db.get(McpAccessToken, token_id)
+    if row is None:
+        return None
+    if is_token_usable(row):
+        raise TokenStillActiveError("令牌仍有效，请先撤销再删除")
+    db.delete(row)
+    db.commit()
+    return row
+
+
 def authenticate(db: Session, bearer: str | None) -> McpAccessToken:
     """校验 ``Authorization: Bearer <token>``，成功返回令牌行。
 
