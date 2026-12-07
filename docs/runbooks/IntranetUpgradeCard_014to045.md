@@ -8,10 +8,10 @@
 | 项 | 值 |
 |---|---|
 | schema_version | 2 |
-| build_commit | `8a174d74b8595631b261935f5c184591a8162e72`（= 8a174d7） |
+| build_commit | `52af6261a422b440d5de980d937858ab0e364a0a`（= 52af626） |
 | worktree_dirty / production_candidate | `false` / `true` |
-| backend_image / id | `exampracticesystem-backend:latest` / `sha256:dc94abd276a1674cb8f73ad943b0ffc552b246c0e3f9d6b03c25901af881a4c2` |
-| frontend_image / id | `exampracticesystem-frontend:latest` / `sha256:4d6b7825eec9716e48d20fe2291fd9c0e497eefa1694f207c0c14f0d3ada9189` |
+| backend_image / id | `exampracticesystem-backend:latest` / sha256:756ebf48868814d551ee74fa5bb6960fd2fa3eeac0ee705d4566b838ef8582aa |
+| frontend_image / id | `exampracticesystem-frontend:latest` / sha256:b718d7c8701aca8a31803b74bf21a1adbdbbc4341cdb519baa161c5bc20e7c1b |
 | database_image / id | `epcs-postgres-pgvector:16-alpine-0.8.6` / `sha256:4853d463fa1fd377527a8de82cb6c441142188e8b474be8da5efc55c2e91bb49` |
 
 制品与 SHA-256（在 `migration_package/`）：
@@ -19,9 +19,9 @@
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
 | `postgres-pgvector-16-alpine.tar` | 111 MB | `32a1be9d4cfb39571cced44ce0677993e2b7043926febf64001625b67c50f6a7` |
-| `exam-backend.tar` | 104 MB | `25c19b2b627342e18b04bbaf3e6cfeac399b201ed0f23dd7bc8d92cdde2dd30b` |
-| `exam-frontend.tar` | 28 MB | `5baf12c4e9cab38af01233f3a5e7fa9df433342a9de7f9051fca16f5f275c5ff` |
-| `exam-system-source.tar` | 6 MB | `d2d32d9ed992389c79c5ff86bc532159b996d2986fae56e40857f4bfefb27dce` |
+| `exam-backend.tar` | 104 MB | `284a2c99b6ec3d2da86ef8f0a60abfb6676c1a424a9cf310f49e7789c4c67b85` |
+| `exam-frontend.tar` | 28 MB | `76d3604dd5b9b79718e3931b5d47edec4af68d7b9892c6c6cae557f2cbb945a8` |
+| `exam-system-source.tar` | 6 MB | `1ad57781bc9f67df91bf1e0e92acd403583c59c9433f2da5279ee4f9f7a67bcf` |
 
 > 包**不含**真实 `.env`、不含数据库数据。已有实例升级必须沿用目标机自己的 `.env`、Compose 项目名与 `pgdata` 卷。
 
