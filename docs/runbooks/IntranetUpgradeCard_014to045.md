@@ -87,6 +87,26 @@ docker compose ps && docker compose logs --tail=100 backend
 
 > **升级前强烈建议先预演**：`bash scripts/onsite_014_copy_drill.sh`（在临时容器里对副本跑完整 database 阶段，输出 `status=pass` 再动真库；数据不出机）。
 
+## 2.1 从 044 升级（实例已是 044 的走这一节）
+
+本卡默认按 `014` 起点写。**若目标实例已经升到 `044`**（本次报障实例即是），不要用默认
+`--expect-revision 014`（`release_check` 会与库内实际版本**精确比对**，不一致直接拒绝），
+而是显式声明起点：
+
+```bash
+cd "$PROJECT_DIR"
+bash scripts/verify_release_package.sh "$PACKAGE_DIR"
+bash scripts/release.sh --phase all \
+  --expect-revision 044 \
+  --build-commit "$(python3 -c "import json;print(json.load(open('$PACKAGE_DIR/manifest.json'))['build_commit'])")" \
+  --package-dir "$PACKAGE_DIR" --report-dir release-reports
+```
+
+- 第 2 节的 load 镜像/换库镜像/备份步骤不变，只是把 `release.sh` 的起点换成 `044`。
+- `045` 是**纯索引迁移**（`CREATE INDEX CONCURRENTLY`），大库上按数据量耗时；**仍走 `release.sh`
+  的停机+备份+对账车道**，不要依赖应用启动自动迁移（启动迁移不做 precheck/对账/流量门禁）。
+- 迁移前请先跑一次 `scripts/onsite_014_copy_drill.sh`（或等价副本演练）确认。
+
 ## 3. 验收
 
 ```bash
