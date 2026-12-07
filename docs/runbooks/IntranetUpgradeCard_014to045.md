@@ -95,6 +95,7 @@ docker compose ps && docker compose logs --tail=100 backend
 
 ```bash
 cd "$PROJECT_DIR"
+# 若第 2 节第 ⑥ 步已跑过 verify_release_package.sh，可跳过这一行（幂等）
 bash scripts/verify_release_package.sh "$PACKAGE_DIR"
 bash scripts/release.sh --phase all \
   --expect-revision 044 \
