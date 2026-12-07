@@ -45,6 +45,9 @@ __all__ = [
     "create_token",
     "list_tokens",
     "revoke_token",
+    "purge_token",
+    "TokenStillActiveError",
+    "is_token_usable",
     "authenticate",
     "record_audit",
 ]
@@ -114,11 +117,8 @@ class TokenStillActiveError(RuntimeError):
 
 
 def is_token_usable(row: McpAccessToken, now: datetime | None = None) -> bool:
-    if row.revoked_at is not None:
-        return False
-    if row.expires_at is not None and row.expires_at <= (now or datetime.now(timezone.utc)):
-        return False
-    return True
+    """复用模型的归一化判定：SQLite 读回 naive datetime 也不会 TypeError。"""
+    return row.is_usable(now=now)
 
 
 def purge_token(db: Session, token_id: int) -> McpAccessToken | None:

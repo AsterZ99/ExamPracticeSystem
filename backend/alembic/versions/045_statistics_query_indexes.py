@@ -14,6 +14,14 @@ Create Date: 2026-12-07
 
 生产用 `CREATE INDEX CONCURRENTLY` 避免长时间锁表（需 autocommit block）；SQLite
 （测试/轻量环境）不支持 CONCURRENTLY，走普通建索引分支。
+
+**运维提醒**：`CREATE INDEX CONCURRENTLY IF NOT EXISTS` 若上次建索引被中断留下
+invalid index，会静默跳过、永不重建。迁移前检测：
+
+    SELECT indexrelid::regclass, indrelid::regclass
+    FROM pg_index WHERE NOT indisvalid;
+
+并用 `REINDEX INDEX CONCURRENTLY <index>` 重建。
 """
 
 from alembic import op

@@ -3,7 +3,7 @@
 本系统通过 **MCP（Model Context Protocol）** 暴露「资料检索 / 题目审核 / 候选提交」工具，供
 Claude Code、OpenCode、Codex 等 Agent 客户端在内网调用。
 
-> 适用版本：`feat/ai-foundation`（迁移 `044` 起）。管理入口：管理后台 → **MCP 访问**（`/admin/mcp-access`）。
+> 适用版本：`feat/ai-foundation`（迁移 `045` 起）。管理入口：管理后台 → **MCP 访问**（`/admin/mcp-access`）。
 
 ## 1. 前置开关（缺一不可）
 
@@ -14,7 +14,7 @@ MCP_ENABLED=true          # 关掉时所有 /mcp 请求返回 503 MCP_DISABLED
 AI_SOURCE_ENABLED=true    # 资料库接口与检索的闸门
 ```
 
-改完 `docker compose up -d --force-recreate backend frontend` 生效。
+改完 `docker compose up -d --force-recreate backend frontend` 生效；**先确认镜像 tag 与库版本一致**（`latest` 可能已指向更新镜像，重建会换到新代码）。
 
 ## 2. 令牌与 scope
 
@@ -65,7 +65,7 @@ curl -sS -X POST "http://$IP:4074/mcp" \
 curl -sS -X POST "http://$IP:4074/mcp" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"resolve_bank","arguments":{"query":"示例题库"}}}'
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"resolve_bank","arguments":{"name_or_id":"示例题库"}}}'
 ```
 
 ## 5. 客户端配置示例
@@ -109,13 +109,13 @@ url = "http://192.168.5.5:4074/mcp"
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `503` + `MCP_DISABLED` | `MCP_ENABLED=false` | 打开开关并重建 backend |
-| `503` + `FEATURE_DISABLED` | 资料库闸门 `AI_SOURCE_ENABLED=false` | 打开开关 |
+| `503` + `FEATURE_DISABLED` | `MCP_ENABLED=false`（MCP 闸门） | 打开开关并重建 backend |
+| 资料库工具报错/`/api/v1/source-documents` 不可用 | 资料库闸门 `AI_SOURCE_ENABLED=false`（**/mcp 路由本身仍可连**） | 打开开关 |
 | `401` + `MALFORMED` | 缺 `Authorization` 或不是 `Bearer` | 补请求头 |
 | `401` + `UNKNOWN` | 令牌不存在/已被物理删除 | 重新创建 |
 | `401` + `REVOKED` | 令牌已撤销 | 重新创建 |
 | `401` + `EXPIRED` | 令牌已过期 | 重新创建 |
-| `403` + `SCOPE_DENIED` | scope 级别不够 | 用更高 level 的令牌 |
+| HTTP `200` + `result.isError=true` + `code=SCOPE_NOT_ALLOWED` | scope 级别不够（MCP 用 JSON-RPC 错误，不是 HTTP 403） | 用更高 level 的令牌 |
 | `405` / 返回 HTML | Nginx 未转发 `/mcp`（旧前端镜像） | 重建 frontend 镜像；应急可在容器内改 `nginx.conf` 后 `nginx -s reload` |
 | 连接超时 | 反向代理读超时 | 已配置 `proxy_read_timeout 120s`，确认镜像版本 |
 

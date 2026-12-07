@@ -186,6 +186,7 @@ class StatisticsCache:
         return count
 
     def clear(self) -> None:
+        # 保留：兼容旧调用方（invalidate_statistics_cache 已改走 invalidate 细粒度）。
         self.invalidate()
 
     def _trim_locked(self) -> None:

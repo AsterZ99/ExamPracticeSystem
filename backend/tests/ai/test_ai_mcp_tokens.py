@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from app.models.mcp_token import (
     DEFAULT_TOKEN_TTL_DAYS,
     McpAuditEvent,
+    McpAccessToken,
     hash_token,
 )
 from app.services import ai_mcp_tokens
@@ -226,6 +227,46 @@ class TouchLastUsedTests(unittest.TestCase):
             ):
                 # 不应抛异常 —— 它只是个展示字段。
                 ai_mcp_tokens.touch_last_used(db, row)
+
+
+class TokenPurgeTests(unittest.TestCase):
+    """P1-1：purge_token 的三分支，SQLite 车道（naive datetime 归一化）。"""
+
+    def _make_token(self, db, **kw):
+        return ai_mcp_tokens.create_token(
+            db=db, owner_admin_id=1, scope="sources:read", **kw
+        )
+
+    def test_purge_revoked_deletes(self):
+        with sqlite_session() as db:
+            plain, token = self._make_token(db)
+            with self.assertRaises(ai_mcp_tokens.TokenStillActiveError):
+                ai_mcp_tokens.purge_token(db, token.id)
+            ai_mcp_tokens.revoke_token(db, token.id)
+            row = ai_mcp_tokens.purge_token(db, token.id)
+            self.assertIsNotNone(row, "已撤销令牌应可删除")
+            self.assertIsNone(db.get(McpAccessToken, token.id))
+
+    def test_purge_expired_deletes(self):
+        with sqlite_session() as db:
+            plain, token = self._make_token(db, expires_at=NOW - timedelta(days=1))
+            row = ai_mcp_tokens.purge_token(db, token.id)
+            self.assertIsNotNone(row, "已过期令牌应可删除")
+
+    def test_purge_active_409(self):
+        with sqlite_session() as db:
+            plain, token = self._make_token(db, expires_at=NOW + timedelta(days=1))
+            with self.assertRaises(ai_mcp_tokens.TokenStillActiveError):
+                ai_mcp_tokens.purge_token(db, token.id)
+
+    def test_is_token_usable_handles_naive_and_aware(self):
+        with sqlite_session() as db:
+            plain, token = self._make_token(db, expires_at=NOW + timedelta(days=1))
+            db.expire_all()
+            row = db.get(McpAccessToken, token.id)
+            self.assertTrue(ai_mcp_tokens.is_token_usable(row),
+                            "naive/aware 不可直接比较，必须走 is_usable 归一化")
+
 
 
 if __name__ == "__main__":

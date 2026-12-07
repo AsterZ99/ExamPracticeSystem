@@ -265,7 +265,14 @@
 5. **统计面板慢**：新增迁移 `045`（6 组索引，PG 用 `CONCURRENTLY`）；`users.py` 的 `OR(user_id, user_id_snapshot)` 简化为 `user_id_snapshot`（017 已回填）；缓存 `invalidate_statistics_cache(user_id)` 支持细粒度（练习提交不再清空其他用户看板）；`max_entries` 256→1024、`max_concurrent` 2→8。
 6. **文档漂移**：`.env.example` 的 `MCP_ENABLED` 注释改为“已落地”。
 
+**进度说明（2026-12-07 复核）**：本轮只解决**个人看板（最高频）+ 按时间排序 + 错题本索引 + 缓存不互相清空**；
+`_collect_statistics`（学情分析）、`_load_history`（排行榜）、管理员看板仍全量加载历史 JSON 在 Python 聚合，
+"各类面板都慢"里的全局面板仍会慢。方向正确但不要理解为已全面优化。
+
 **P2 登记（未做，避免深重构即将被 facts 取代的 legacy 路径）**：legacy 题库作用域下推 SQL、`load_only` 只取必要列、错题本下推、题目列表真分页、`/about` 降频。若先开启 `STATISTICS_FACT_READS=true`，这些可跳过。
+
+**验收结论（proposals:write）**：UI 已放开最高档 scope，但 AC-AI-21~28 仍为「判定暂缓」；
+本轮不改变该判定，建议按「仅限试运行、可随时回收」标注，避免默认放行。
 
 **注意**：`045` 改变迁移 head，且 nginx 配置在前端镜像内，**必须重新出包再升级**，不能只替换源码。
 
