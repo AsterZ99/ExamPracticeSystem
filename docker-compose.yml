@@ -80,6 +80,7 @@ services:
       EMBEDDING_MAX_CONCURRENT: ${EMBEDDING_MAX_CONCURRENT:-1}
       EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-60}
       TZ: Asia/Shanghai
+      UV_NO_SYNC: "1"
       # Q147：启动前自动备份与页面化恢复。
       DB_BACKUP_DIR: ${DB_BACKUP_DIR:-/data/db_backups}
       DB_BACKUP_KEEP: ${DB_BACKUP_KEEP:-5}
@@ -147,6 +148,7 @@ services:
       EMBEDDING_MAX_CONCURRENT: ${EMBEDDING_MAX_CONCURRENT:-1}
       EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-60}
       TZ: Asia/Shanghai
+      UV_NO_SYNC: "1"
       # Q148：worker 读取 backend 写在备份卷上的“恢复进行中”标记后暂停轮询。
       DB_BACKUP_DIR: ${DB_BACKUP_DIR:-/data/db_backups}
     volumes:

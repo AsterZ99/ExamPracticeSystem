@@ -8,6 +8,11 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 WORKDIR /app
 
+# 离线部署：镜像内 .venv 由 `uv sync --frozen --no-dev` 构建，目标机无网络。
+# 让所有 `uv run`（backend CMD / worker / release-check / release.sh 容器内）默认不 sync，
+# 否则裸 `uv run` 会尝试联网解析/安装 dev 依赖而失败。
+ENV UV_NO_SYNC=1
+
 # Q147：pg_dump/psql 供「启动前自动备份」与「管理页面恢复」使用。
 # 必须是**与服务端一致的 16 客户端**：17 的 pg_dump 会把 PG17 专属的
 # `SET transaction_timeout` 写进 dump，回放到 16 服务端会直接报

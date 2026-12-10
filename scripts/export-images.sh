@@ -349,6 +349,14 @@ fi
 # --- Summary ---
 echo ""
 echo "========================================"
+# Q153：出包后把升级卡 §0 同步为本次 manifest 身份，并逐项校验（fail-stop，防卡面漂移）。
+CARD="$PROJECT_ROOT/docs/runbooks/IntranetUpgradeCard_014to046.md"
+if [[ -f "$CARD" && -n "${PYTHON_BIN:-}" ]]; then
+  "$PYTHON_BIN" "$PROJECT_ROOT/scripts/update_upgrade_card_manifest.py" "$OUTPUT_DIR/manifest.json" "$CARD" || fail "更新升级卡 §0 失败"
+  "$PYTHON_BIN" "$PROJECT_ROOT/scripts/verify_upgrade_card_manifest.py" "$OUTPUT_DIR/manifest.json" "$CARD" || fail "升级卡 §0 与 manifest 不一致"
+  echo "[card] 升级卡 §0 已同步并校验一致（$(basename "$CARD")）"
+fi
+
 echo " Migration Package Generated"
 echo "   Location: $OUTPUT_DIR"
 echo "   Contents:"

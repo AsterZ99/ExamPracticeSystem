@@ -10,8 +10,8 @@
 | schema_version | 2 |
 | build_commit | `c6eb844a0dd29c751a241e9f7cafcaa5d2bcc8f6`（= c6eb844） |
 | worktree_dirty / production_candidate | `false` / `true` |
-| backend_image / id | `exampracticesystem-backend:latest` / sha256:6692598f628ce2ce590bb67b03f4e0c639e2a7e8e0f6efc6ba89fcfee922a247 |
-| frontend_image / id | `exampracticesystem-frontend:latest` / sha256:ca59bca61fba3cc04ef2a25fe97ed0ee1acf95b2a98d13102d0ff2fb6f013cfe |
+| backend_image / id | `exampracticesystem-backend:latest` / `sha256:6692598f628ce2ce590bb67b03f4e0c639e2a7e8e0f6efc6ba89fcfee922a247` |
+| frontend_image / id | `exampracticesystem-frontend:latest` / `sha256:ca59bca61fba3cc04ef2a25fe97ed0ee1acf95b2a98d13102d0ff2fb6f013cfe` |
 | database_image / id | `epcs-postgres-pgvector:16-alpine-0.8.6` / `sha256:4853d463fa1fd377527a8de82cb6c441142188e8b474be8da5efc55c2e91bb49` |
 
 制品与 SHA-256（在 `migration_package/`）：

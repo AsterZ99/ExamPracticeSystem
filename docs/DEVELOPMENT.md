@@ -71,6 +71,15 @@
 **容器名说明**：下文故障排查记录里的 `exampracticesystem-backend-1` 等以默认 Compose 项目名为例；
 实际名称请用 `docker compose ps -q` 获取，避免项目名不同导致命令失效。
 
+## 2026-12-10 uv 离线补齐（应用/worker/release-check）+ 卡面校验接入出包
+
+- `backend/Dockerfile` 增加 `ENV UV_NO_SYNC=1`：同一镜像的 backend CMD / worker / release-check
+  默认 `uv run` 不 sync，离线目标机不再尝试联网解析 dev 依赖（此前只改了 release.sh 等发布脚本）。
+- compose backend/worker 亦显式 `UV_NO_SYNC: "1"`（保险，release-check 继承镜像 ENV）。
+- 新增 `scripts/update_upgrade_card_manifest.py`：出包生成 manifest 后把升级卡 §0 同步为实际身份；
+  `export-images.sh` 末尾调用 update + `verify_upgrade_card_manifest.py`（fail-stop），杜绝卡面漂移。
+- `verify_upgrade_card_manifest.py` 选卡改为按 mtime 最新（避免字典序在 014to100/014to99 时选错）。
+
 ## 2026-12-10 发布链 uv 离线修复
 
 - 目标机/容器内发布链（`release.sh`/`release.ps1`、`release_check.py`、`onsite_014_copy_drill.sh`、

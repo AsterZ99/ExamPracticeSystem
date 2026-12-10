@@ -24,7 +24,10 @@ def main(argv: list[str]) -> int:
     if len(argv) > 2:
         card_path = Path(argv[2])
     else:
-        cards = sorted((ROOT / "docs" / "runbooks").glob("IntranetUpgradeCard_014to0*.md"))
+        cards = sorted(
+            (ROOT / "docs" / "runbooks").glob("IntranetUpgradeCard_014to0*.md"),
+            key=lambda path: path.stat().st_mtime,
+        )
         if not cards:
             print("FAIL: 未找到升级卡 IntranetUpgradeCard_014to0*.md", file=sys.stderr)
             return 1
