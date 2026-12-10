@@ -229,6 +229,16 @@
         </template>
         <p v-else class="missing-question">（题目已不存在或已被删除，只能看到候选载荷）</p>
 
+        <template v-if="(detail.rule_issues || []).length">
+          <h4>自动校验发现的问题（{{ detail.rule_issues?.length }} 项，按类型）</h4>
+          <el-table :data="detail.rule_issues" size="small" border class="rule-issue-table">
+            <el-table-column prop="code" label="类型" width="230" />
+            <el-table-column prop="field" label="字段" width="110" />
+            <el-table-column prop="message" label="说明" />
+          </el-table>
+        </template>
+        <p v-else-if="detail.question_current" class="summary-line">自动校验未发现问题。</p>
+
         <h4>本次候选的字段 diff（当前 → 拟改为）</h4>
         <el-table :data="diffRows" size="small" border>
           <el-table-column prop="field" label="字段" width="110" />
@@ -406,6 +416,7 @@ interface BatchRow {
 }
 
 interface DetailRow extends ProposalRow {
+  rule_issues?: { code: string; field: string; message: string }[]
   question_current: {
     type: string
     content: string
@@ -466,17 +477,27 @@ const proposalsTitle = computed(() => {
   return activeRun.value ? `运行 #${activeRun.value.run_id} 的候选` : ''
 })
 
-// after 只含出现的字段；diff 行 = 当前题目内容 vs 拟改字段。
+const EDITABLE_FIELDS = ['content', 'options', 'answer', 'explanation', 'tags'] as const
+
+// 「接受」模式：只列候选拟改字段（只读）。
+// 「编辑后接受」模式：列出**全部可编辑字段**（候选没给建议时以当前题目值为初值），
+// 这样人工可以直接改题并保存，而不是只能改 agent 恰好提供的字段。
 const diffRows = computed(() => {
   if (!detail.value) return []
   const after = detail.value.after_payload ?? {}
-  const current = detail.value.question_current
-  return Object.keys(after).map((field) => ({
-    field,
-    current: current ? formatValue((current as Record<string, unknown>)[field]) : '（题目已不存在）',
-    proposed: formatValue(after[field]),
-    editable: current !== null,
-  }))
+  const current = (detail.value.question_current ?? null) as Record<string, unknown> | null
+  const fields = detailMode.value === 'accept_edited'
+    ? Array.from(new Set<string>([...EDITABLE_FIELDS, ...Object.keys(after)]))
+    : Object.keys(after)
+  return fields.map((field) => {
+    const proposed = field in after ? after[field] : (current ? current[field] : undefined)
+    return {
+      field,
+      current: current ? formatValue(current[field]) : '（题目已不存在）',
+      proposed: formatValue(proposed),
+      editable: current !== null,
+    }
+  })
 })
 
 function formatValue(value: unknown): string {
@@ -764,8 +785,15 @@ function openDetail(row: ProposalRow, mode: 'accept' | 'accept_edited') {
       detail.value = res.data
       Object.keys(editedPayload).forEach((k) => delete editedPayload[k])
       const after = (res.data.after_payload ?? {}) as Record<string, unknown>
-      Object.keys(after).forEach((field) => {
-        editedPayload[field] = typeof after[field] === 'string' ? (after[field] as string) : JSON.stringify(after[field])
+      const current = (res.data.question_current ?? {}) as Record<string, unknown>
+      const fields = mode === 'accept_edited'
+        ? [...new Set<string>([...EDITABLE_FIELDS, ...Object.keys(after)])]
+        : Object.keys(after)
+      fields.forEach((field) => {
+        const value = field in after ? after[field] : current[field]
+        editedPayload[field] = value === undefined || value === null
+          ? ''
+          : (typeof value === 'string' ? value : JSON.stringify(value))
       })
       // Q102：题目当前正式引用（独立于候选的暂存引用）。
       return http.get('/ai-review/citations', {

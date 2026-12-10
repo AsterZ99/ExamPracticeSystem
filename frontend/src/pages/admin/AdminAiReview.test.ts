@@ -481,8 +481,9 @@ describe('AdminAiReview 详情弹窗：完整题目上下文与决策文案（Q1
     const wrapper2 = mountPage()
     await flushPromises()
     await openDialog(wrapper2, '编辑后接受')
-    // 编辑模式：拟改字段 textarea + 审核意见 textarea。
-    expect(wrapper2.findAll('textarea').length).toBe(2)
+    // 编辑模式：全部可编辑字段（content/options/answer/explanation/tags）+ 审核意见 = 6 个输入框
+    // （Q153：即使候选没给建议字段，也能直接编辑题目并保存）。
+    expect(wrapper2.findAll('textarea').length).toBe(6)
     expect(wrapper2.text()).toContain('保存编辑并接受')
     wrapper2.unmount()
   })

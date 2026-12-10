@@ -71,6 +71,13 @@
 **容器名说明**：下文故障排查记录里的 `exampracticesystem-backend-1` 等以默认 Compose 项目名为例；
 实际名称请用 `docker compose ps -q` 获取，避免项目名不同导致命令失效。
 
+## 2026-12-10 审核页问题分类与直接编辑题目（Q153）
+
+- `get_proposal` 详情新增 `rule_issues`（当前题目的自动校验问题 code/field/message）。
+- 审核页详情新增「自动校验发现的问题」表格；「编辑后接受」列出全部可编辑字段
+  （content/options/answer/explanation/tags），候选无建议字段时以当前题目值为初值，可直接改题保存。
+- 证据字段改动仍按 `_changed_evidence_fields` 要求 citation（不绕过）。
+
 ## 2026-12-10 规则校验器单选误报与判断题口径修复（Q152）
 
 - `ai_audit` 单选分支先整串原文匹配选项文本，再回退字母键/拆分；`ANSWER_NOT_IN_OPTIONS` 的 message

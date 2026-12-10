@@ -325,6 +325,11 @@ def get_proposal(db: Session, *, item_id: int) -> dict[str, Any]:
             "tags": list(question.tags) if question.tags else [],
             "base_question_hash": base_question_hash(question),
         }
+        # 供审核页展示自动校验的细分问题（此前前端只显示候选 kind）。
+        view["rule_issues"] = [
+            {"code": issue.code, "field": issue.field, "message": issue.message}
+            for issue in rule_issues(question)
+        ]
     return view
 
 
