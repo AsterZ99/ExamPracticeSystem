@@ -10,8 +10,8 @@
 | schema_version | 2 |
 | build_commit | `c6eb844a0dd29c751a241e9f7cafcaa5d2bcc8f6`（= c6eb844） |
 | worktree_dirty / production_candidate | `false` / `true` |
-| backend_image / id | `exampracticesystem-backend:latest` / sha256:756ebf48868814d551ee74fa5bb6960fd2fa3eeac0ee705d4566b838ef8582aa |
-| frontend_image / id | `exampracticesystem-frontend:latest` / sha256:b718d7c8701aca8a31803b74bf21a1adbdbbc4341cdb519baa161c5bc20e7c1b |
+| backend_image / id | `exampracticesystem-backend:latest` / sha256:6692598f628ce2ce590bb67b03f4e0c639e2a7e8e0f6efc6ba89fcfee922a247 |
+| frontend_image / id | `exampracticesystem-frontend:latest` / sha256:ca59bca61fba3cc04ef2a25fe97ed0ee1acf95b2a98d13102d0ff2fb6f013cfe |
 | database_image / id | `epcs-postgres-pgvector:16-alpine-0.8.6` / `sha256:4853d463fa1fd377527a8de82cb6c441142188e8b474be8da5efc55c2e91bb49` |
 
 制品与 SHA-256（在 `migration_package/`）：
@@ -98,13 +98,13 @@ cd "$PROJECT_DIR"
 # 若第 2 节第 ⑥ 步已跑过 verify_release_package.sh，可跳过这一行（幂等）
 bash scripts/verify_release_package.sh "$PACKAGE_DIR"
 bash scripts/release.sh --phase all \
-  --expect-revision 044 \
+  --expect-revision <库内实际版本，写 044 或 045> \
   --build-commit "$(python3 -c "import json;print(json.load(open('$PACKAGE_DIR/manifest.json'))['build_commit'])")" \
   --package-dir "$PACKAGE_DIR" --report-dir release-reports
 ```
 
 - 第 2 节的 load 镜像/换库镜像/备份步骤不变，只是把 `release.sh` 的起点换成库内实际版本（`044` 或 `045`）。
-- `045` 是**纯索引迁移**（`CREATE INDEX CONCURRENTLY`），大库上按数据量耗时；**仍走 `release.sh`
+- `045` 是纯索引迁移（`CREATE INDEX CONCURRENTLY`，大库按数据量耗时）；`046` 是 `ADD COLUMN`（nullable、无默认，很快）。两者都必须走 `release.sh`
   的停机+备份+对账车道**，不要依赖应用启动自动迁移（启动迁移不做 precheck/对账/流量门禁）。
 - 迁移前请先跑一次 `scripts/onsite_014_copy_drill.sh`（或等价副本演练）确认。
 

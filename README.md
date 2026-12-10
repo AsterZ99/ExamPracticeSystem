@@ -447,7 +447,7 @@ sed -i 's/\r$//' scripts/backup.sh scripts/restore.sh
 - 当前正式支持 Microsoft Edge 与 Google Chrome（Chromium）；Firefox/Safari(WebKit) 暂不保证兼容。完整 GitHub CI 暂缓，发布前仍须执行本地/容器 release-check 与 Chromium 真实业务验收。
 - `docs/DEVELOPMENT.md` — 工程规范、部署、调试指南
 - [`docs/runbooks/IntranetUpgradeRunbook20261023.md`](docs/runbooks/IntranetUpgradeRunbook20261023.md) — **内网升级实操线路图（Alembic 014 → 044）**：包校验、备份与恢复演练、pgvector 底座更换（保留数据卷）、`release.sh` 全流程、验收与回滚预案（数据库安全铁律）
-- [`docs/runbooks/IntranetUpgradeCard_014to045.md`](docs/runbooks/IntranetUpgradeCard_014to045.md) — **升级操作卡（014/044 → 045）**：含 7 步执行清单、`--expect-revision` 起点说明、验收 SQL（`alembic=045`、索引有效、NULL-snapshot 核对）、回滚与红线
+- [`docs/runbooks/IntranetUpgradeCard_014to046.md`](docs/runbooks/IntranetUpgradeCard_014to046.md) — **升级操作卡（014/044/045 → 046）**：含 7 步执行清单、`--expect-revision` 起点说明、验收 SQL（`alembic=046`、索引有效、NULL-snapshot 核对）、回滚与红线
 - `docs/requirements/ExamPracticeSystem.md` — 业务需求、验收标准、进度和变更记录
 - `docs/requirements/Review6AcceptanceReport.md` — 2026-09-16 第六轮验收及 AUD6 施工历史记录
 - `docs/requirements/Review7AcceptanceReport.md` — 2026-09-16 第七轮审计与 R7-S0～S2 施工历史记录
