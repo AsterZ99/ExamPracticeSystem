@@ -137,9 +137,9 @@ _AFTER_SCHEMA: dict[str, Any] = {
         },
         "answer": {
             "type": "string",
-            "description": "判断题填 `对`/`错`；选择题填**选项原文**"
+            "description": "判断题填 `正确`/`错误`（与题库存储一致；也接受 `对`/`错`）；选择题填**选项原文**"
             "（与题库现网存储一致，如 `F=ma`），也接受选项字母"
-            "（如 `B`）；多选可用 JSON 数组或英文逗号分隔的选项文本",
+            "（如 `B`）；多选可用 JSON 数组，或 `,` / `，` / `、` 分隔的选项文本",
         },
         "explanation": {"type": "string"},
         "tags": {

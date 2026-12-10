@@ -71,6 +71,13 @@
 **容器名说明**：下文故障排查记录里的 `exampracticesystem-backend-1` 等以默认 Compose 项目名为例；
 实际名称请用 `docker compose ps -q` 获取，避免项目名不同导致命令失效。
 
+## 2026-12-10 规则校验器单选误报与判断题口径修复（Q152）
+
+- `ai_audit` 单选分支先整串原文匹配选项文本，再回退字母键/拆分；`ANSWER_NOT_IN_OPTIONS` 的 message
+  不再嵌 `keys`（避免改 options 被误判为新问题而阻断提交）。
+- `_changed_evidence_fields` 对 `judge` 用 `normalize_judge` 同义比较（`对`≈`正确`，不算证据变更）。
+- MCP 工具描述：判断题填 `正确`/`错误`（也接受 `对`/`错`）；多选分隔符补 `,`/`，`/`、`。
+
 ## 2026-12-07 仓库历史重写通告（团队必读）
 
 2026-12-07 因误提交 245 MB 离线包（`exam-upgrade-7ef5cc1.tar.gz`），已用 `git filter-branch`

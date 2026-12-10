@@ -560,15 +560,21 @@ def rule_issues(question: Question) -> list[AuditRuleIssue]:
             answer = str(question.answer or "").strip()
             if qtype == "single":
                 if options_from_list:
-                    # Q124：list 形态（现网写入口径）的答案可以是选项文本，
-                    # 也可以是字母键；两者都解析不出才报。
-                    if len(_list_answer_option_keys(answer, options)) != 1:
+                    # Q152：单选必须先做**整串原文匹配**——答案文本里可能含
+                    # `，/、/,`（如选项本身就是「北京，上海」），无条件拆分会
+                    # 系统性误报。原文命中即合法；否则才按字母键/拆分解析。
+                    by_text = {str(v).strip().casefold() for v in options.values()}
+                    if answer.casefold() not in by_text and len(
+                        _list_answer_option_keys(answer, options)
+                    ) != 1:
                         issues.append(
                             AuditRuleIssue(
                                 "ANSWER_NOT_IN_OPTIONS",
                                 "answer",
-                                f"单选答案 {question.answer!r} 不是 options {keys}"
-                                " 中的键，也不匹配任何选项文本",
+                                # message 不嵌 keys：否则改 options 会让 (code,
+                                # field, message) 三元组变化，被误判为“新引入”。
+                                f"单选答案 {question.answer!r} 不匹配任何选项文本，"
+                                "也不是唯一字母键",
                             )
                         )
                 elif len(answer) != 1 or (options and answer not in keys):
@@ -576,7 +582,7 @@ def rule_issues(question: Question) -> list[AuditRuleIssue]:
                         AuditRuleIssue(
                             "ANSWER_NOT_IN_OPTIONS",
                             "answer",
-                            f"单选答案 {question.answer!r} 不是 options {keys} 中的单个键",
+                            f"单选答案 {question.answer!r} 不是 options 中的单个键",
                         )
                     )
             else:  # multiple
@@ -1334,6 +1340,13 @@ def _changed_evidence_fields(question: Question, after: dict) -> list[str]:
                 and incoming_formal is not None
                 and current_formal == incoming_formal
             ):
+                continue
+        if key == "answer" and getattr(question, "type", None) == "judge":
+            # Q152：判断题 `对/错` 与存储口径 `正确/错误` 语义相同，不能算证据变更，
+            # 否则工具描述诱导的等价写法会凭空触发引用要求。
+            from app.services.answers import normalize_judge
+            left, right = normalize_judge(current), normalize_judge(incoming)
+            if left is not None and left == right:
                 continue
         if current != incoming:
             changed.append(key)

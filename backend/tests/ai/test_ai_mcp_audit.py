@@ -1455,5 +1455,50 @@ class AfterPayloadTests(unittest.TestCase):
             self.assertNotEqual(item.before_snapshot["content"], "完全伪造的原题")
 
 
+class SingleAnswerSeparatorRegressionTests(unittest.TestCase):
+    """Q152：单选答案整串原文匹配优先，含 ，/、/, 的选项文本不得误报。"""
+
+    def _q(self, **kw: object) -> Question:
+        defaults: dict = {
+            "id": 1, "bank_id": 1, "type": "single", "content": "题干",
+            "options": ["北京，上海", "广州", "深圳"], "answer": "北京，上海",
+        }
+        defaults.update(kw)
+        return Question(**defaults)
+
+    def _codes(self, question: Question) -> set[str]:
+        return {issue.code for issue in rule_issues(question)}
+
+    def test_fullwidth_comma_option_not_flagged(self) -> None:
+        self.assertNotIn("ANSWER_NOT_IN_OPTIONS", self._codes(self._q()))
+
+    def test_ideographic_comma_option_not_flagged(self) -> None:
+        issues = self._codes(self._q(options=["甲、乙、丙", "丁", "戊"], answer="甲、乙、丙"))
+        self.assertNotIn("ANSWER_NOT_IN_OPTIONS", issues)
+
+    def test_ascii_comma_option_not_flagged(self) -> None:
+        issues = self._codes(self._q(options=["a,b", "c", "d"], answer="a,b"))
+        self.assertNotIn("ANSWER_NOT_IN_OPTIONS", issues)
+
+    def test_truly_invalid_answer_still_flagged(self) -> None:
+        issues = self._codes(self._q(options=["北京", "上海"], answer="广州"))
+        self.assertIn("ANSWER_NOT_IN_OPTIONS", issues)
+
+    def test_multiple_unchanged(self) -> None:
+        issues = self._codes(self._q(type="multiple", options=["甲", "乙", "丙"], answer='["甲","乙"]'))
+        self.assertNotIn("ANSWER_NOT_IN_OPTIONS", issues)
+
+
+class JudgeEvidenceEquivalenceTests(unittest.TestCase):
+    """P2：判断题 对/错 与 正确/错误 语义相同，不算证据变更。"""
+
+    def test_judge_synonym_is_not_evidence_change(self) -> None:
+        from app.services.ai_audit import _changed_evidence_fields
+        question = Question(id=1, bank_id=1, type="judge", content="题干", options=None, answer="正确")
+        self.assertNotIn("answer", _changed_evidence_fields(question, {"answer": "对"}))
+        self.assertIn("answer", _changed_evidence_fields(question, {"answer": "错误"}))
+
+
+
 if __name__ == "__main__":
     unittest.main()
