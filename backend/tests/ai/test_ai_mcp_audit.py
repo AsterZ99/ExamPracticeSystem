@@ -1523,6 +1523,5 @@ class ApplyPayloadRegressionTests(unittest.TestCase):
         self.assertEqual(changed.explanation_origin, "ai")
 
 
-
 if __name__ == "__main__":
     unittest.main()

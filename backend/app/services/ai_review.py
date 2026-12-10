@@ -35,6 +35,8 @@ Q116 把题干（`content`）按**潜在事实字段**纳入同一判定；Q117-
 
 from __future__ import annotations
 
+import copy
+
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -782,7 +784,7 @@ def decide_proposal(
             )
             applied_fields = _apply_to_question(question, after)
             # Q153：留痕真正应用的最终载荷（含人工编辑），供审计追溯。
-            item.applied_payload = dict(after)
+            item.applied_payload = copy.deepcopy(dict(after))
             # Q111/Q113：带引用候选接受即替换整题引用集合（删掉本次未
             # 使用的旧行）；无引用候选在 _copy_citations 内早退保留原集合。
             copied, updated, removed = _copy_citations(

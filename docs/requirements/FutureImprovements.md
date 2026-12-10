@@ -291,6 +291,8 @@
 - P2 判断题落库漂移：`_apply_to_question` 对 `judge` 走 `normalize_judge` 归一化。
 - P3 `rule_issues` 标题改为「当前题目已有的规则问题（与本候选无关）」。
 - 测试：后端 judge 归一化 + explanation_origin 条件；前端 `options/tags/explanation=null` 可提交且只提交改动字段。
+- **复核补修（P1）**：「只提交改动字段」曾把 agent 提案字段静默丢弃。已改为提交集合 = **agent 提案字段 ∪ 管理员改动字段**，
+  只排除“既非提案、又未改动”的预填字段；补「提案 answer + 管理员改 explanation → 两者都提交」用例。
 
 ### Q151: 上线测试（044）发现的问题（2026-12-07，P0 已修，P2 登记）
 

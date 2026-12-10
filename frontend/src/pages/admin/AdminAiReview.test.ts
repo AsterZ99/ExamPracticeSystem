@@ -511,9 +511,34 @@ describe('AdminAiReview 详情弹窗：完整题目上下文与决策文案（Q1
     const body = call![1] as Record<string, unknown>
     const edited = body.edited_after as Record<string, unknown>
     expect(edited.content).toBe('新的题干')
+    // agent 提案的 answer 必须保留提交（不能因“只提交改动字段”被丢弃）
+    expect(edited.answer).toBe('北京')
     expect(edited.options).toBeUndefined()
     expect(edited.tags).toBeUndefined()
     expect(edited.explanation).toBeUndefined()
+  })
+
+  it('agent 提案字段与管理员改动字段都要提交（提案不被丢弃，Q153 P1 回归）', async () => {
+    mockDetail({
+      type: 'single', content: '题干', options: ['A', 'B'], answer: 'A',
+      explanation: '原解析', tags: ['t'], base_question_hash: 'h',
+    })
+    httpMock.post.mockResolvedValue({ data: { ok: true, item_id: 6 } })
+    const wrapper = mountPage()
+    await flushPromises()
+    await openDialog(wrapper, '编辑后接受')
+
+    // 只改 explanation（字段顺序 content/options/answer/explanation/tags → 索引 3）。
+    const textareas = wrapper.findAll('textarea')
+    await textareas[3].setValue('管理员改的解析')
+    await wrapper.findAll('button').find((b) => b.text() === '保存编辑并接受')!.trigger('click')
+    await flushPromises()
+
+    const call = httpMock.post.mock.calls.find((c) => String(c[0]).endsWith('/decision'))!
+    const edited = (call[1] as Record<string, unknown>).edited_after as Record<string, unknown>
+    // agent 提案的 answer 与管理员改的 explanation 都在。
+    expect(edited.answer).toBe('北京')
+    expect(edited.explanation).toBe('管理员改的解析')
   })
 
   it('题目已不存在时给出明确提示而不是空白', async () => {

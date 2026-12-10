@@ -849,12 +849,19 @@ function parseEdited(): Record<string, unknown> | null {
   // Q153：只提交用户**实际改动**的字段。未改字段不提交，避免：
   // - options/tags 的 NULL 被填成 '' 后 JSON 解析失败；
   // - explanation 的 NULL 被填成 '' 造成假证据变更（要求无谓 citation）。
+  const proposed = (detail.value?.after_payload ?? {}) as Record<string, unknown>
   const changed: Record<string, string> = {}
   Object.keys(editedPayload).forEach((key) => {
-    if (editedPayload[key] !== initialPayload[key]) changed[key] = editedPayload[key]
+    // 提交集合 = agent 提案过的字段 ∪ 管理员实际改动的字段。
+    // 只排除“既非提案、又未改动”的字段（它们只是为规避 NULL 而预填的），
+    // 否则会把 agent 的核心修改（如改答案）静默丢弃。
+    const isProposed = key in proposed
+    if (isProposed || editedPayload[key] !== initialPayload[key]) {
+      changed[key] = editedPayload[key]
+    }
   })
   if (Object.keys(changed).length === 0) {
-    ElMessage.warning('没有修改任何字段；如需原样接受请用「接受」')
+    ElMessage.warning('没有可提交的字段；如需原样接受请用「接受」')
     return null
   }
   const result = parseEditedPayload(changed)
