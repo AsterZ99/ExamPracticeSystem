@@ -488,6 +488,34 @@ describe('AdminAiReview 详情弹窗：完整题目上下文与决策文案（Q1
     wrapper2.unmount()
   })
 
+  it('options/tags/explanation 为 NULL 时「编辑后接受」可提交且只提交改动字段（Q153 回归）', async () => {
+    mockDetail({
+      type: 'single', content: '题干', options: null, answer: 'A',
+      explanation: null, tags: null, base_question_hash: 'h',
+    })
+    httpMock.post.mockResolvedValue({ data: { ok: true, item_id: 6 } })
+    const wrapper = mountPage()
+    await flushPromises()
+    await openDialog(wrapper, '编辑后接受')
+
+    // 只改题干（第一个可编辑字段），options/tags/explanation 均保持 NULL、不应被提交。
+    const textareas = wrapper.findAll('textarea')
+    await textareas[0].setValue('新的题干')
+    const save = wrapper.findAll('button').find((b) => b.text() === '保存编辑并接受')!
+    expect(save, '未找到保存按钮').toBeTruthy()
+    await save.trigger('click')
+    await flushPromises()
+
+    const call = httpMock.post.mock.calls.find((c) => String(c[0]).endsWith('/decision'))
+    expect(call, '请求未发出（NULL 容器字段被空串 JSON.parse 卡住）').toBeTruthy()
+    const body = call![1] as Record<string, unknown>
+    const edited = body.edited_after as Record<string, unknown>
+    expect(edited.content).toBe('新的题干')
+    expect(edited.options).toBeUndefined()
+    expect(edited.tags).toBeUndefined()
+    expect(edited.explanation).toBeUndefined()
+  })
+
   it('题目已不存在时给出明确提示而不是空白', async () => {
     mockDetail(null)
     const wrapper = mountPage()

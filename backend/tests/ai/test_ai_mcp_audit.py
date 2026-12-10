@@ -1500,5 +1500,29 @@ class JudgeEvidenceEquivalenceTests(unittest.TestCase):
 
 
 
+class ApplyPayloadRegressionTests(unittest.TestCase):
+    """Q152/Q153：判断题落库归一化、解析来源只在真正改动时标 AI。"""
+
+    def test_judge_answer_normalized_on_apply(self) -> None:
+        from app.services.ai_review import _apply_to_question
+        question = Question(id=1, bank_id=1, type="judge", content="题干", options=None, answer="错误")
+        _apply_to_question(question, {"answer": "对"})
+        self.assertEqual(question.answer, "正确")
+
+    def test_explanation_origin_only_when_changed(self) -> None:
+        from app.services.ai_review import _apply_to_question
+        unchanged = Question(id=1, bank_id=1, type="single", content="题干",
+                             options=["A", "B"], answer="A", explanation="旧解析",
+                             explanation_origin="human")
+        _apply_to_question(unchanged, {"explanation": "旧解析"})
+        self.assertEqual(unchanged.explanation_origin, "human", "未改动解析不得改标 AI")
+        changed = Question(id=2, bank_id=1, type="single", content="题干",
+                           options=["A", "B"], answer="A", explanation="旧解析",
+                           explanation_origin="human")
+        _apply_to_question(changed, {"explanation": "新解析"})
+        self.assertEqual(changed.explanation_origin, "ai")
+
+
+
 if __name__ == "__main__":
     unittest.main()

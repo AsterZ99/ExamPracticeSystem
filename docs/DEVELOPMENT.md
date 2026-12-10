@@ -71,6 +71,13 @@
 **容器名说明**：下文故障排查记录里的 `exampracticesystem-backend-1` 等以默认 Compose 项目名为例；
 实际名称请用 `docker compose ps -q` 获取，避免项目名不同导致命令失效。
 
+## 2026-12-10 审核编辑 P1/P2 修复（Q153 复核）
+
+- 前端编辑预填：容器字段 null→`[]`，只提交**实际改动**字段（避免 NULL→'' 的 JSON 解析失败与假证据变更）。
+- `_apply_to_question`：judge 用 `normalize_judge` 归一化；`explanation_origin` 仅在解析实际改变时标 `ai`。
+- 迁移 `046`：`ai_proposal_items.applied_payload` 记录最终应用载荷（含人工编辑）；`decide_proposal` 写入。
+- 审核详情「rule_issues」标题澄清为「当前题目已有的规则问题（与本候选无关）」。
+
 ## 2026-12-10 审核页问题分类与直接编辑题目（Q153）
 
 - `get_proposal` 详情新增 `rule_issues`（当前题目的自动校验问题 code/field/message）。

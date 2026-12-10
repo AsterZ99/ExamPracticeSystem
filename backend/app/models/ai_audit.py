@@ -249,6 +249,9 @@ class AiProposalItem(Base):
     )
     review_comment = Column(Text, nullable=True)
     reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    #: 实际应用到题目的最终载荷（含人工「编辑后接受」的改动）。agent 的
+    #: `after_payload` 是原始提案，人工最终写了什么必须单独留痕（Q153 审计）。
+    applied_payload = Column(JSON, nullable=True)
 
     __table_args__ = (
         CheckConstraint(

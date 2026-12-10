@@ -282,6 +282,16 @@
 （content/options/answer/explanation/tags），候选未给建议时以当前题目值为初值，人工可直接改题并保存；
 证据字段（answer/explanation/options/content）改动仍按既有规则要求 citation，不可绕过。
 
+**复核修复（2026-12-10，P1/P2）**：
+- P1 `options`/`tags` 为 NULL 时无法提交：前端预填容器字段用 `[]`（不再空串），且**只提交实际改动字段**，
+  避免 `JSON.parse('')` 抛错卡住请求。
+- P2 `explanation=NULL` 假证据变更：只提交改动字段，未改的 NULL 不提交，不再触发无谓 citation。
+- P2 `explanation_origin` 误标 AI：仅在解析**实际改变**时标 `ai`。
+- P2 编辑载荷不落库：迁移 `046` 新增 `ai_proposal_items.applied_payload`，`decide_proposal` 写入最终应用载荷。
+- P2 判断题落库漂移：`_apply_to_question` 对 `judge` 走 `normalize_judge` 归一化。
+- P3 `rule_issues` 标题改为「当前题目已有的规则问题（与本候选无关）」。
+- 测试：后端 judge 归一化 + explanation_origin 条件；前端 `options/tags/explanation=null` 可提交且只提交改动字段。
+
 ### Q151: 上线测试（044）发现的问题（2026-12-07，P0 已修，P2 登记）
 
 **P0 已修**：

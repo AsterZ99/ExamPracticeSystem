@@ -378,12 +378,21 @@ def _apply_to_question(question: Question, after: dict) -> list[str]:
             "AFTER_RULE_VIOLATION",
             f"应用载荷后引入新问题：{issue.code}（{issue.field}）{issue.message}",
         )
+    # Q152 遗留：判断题 `对/错` 与存储口径 `正确/错误` 统一，避免落库漂移。
+    if getattr(question, "type", None) == "judge" and "answer" in after:
+        from app.services.answers import normalize_judge
+        normalized_judge = normalize_judge(after["answer"])
+        if normalized_judge is not None:
+            after["answer"] = normalized_judge
+    # Q153：只有解析**实际改变**时才标 AI 来源，避免把未改动的人工解析错标为 AI。
+    explanation_changed = (
+        "explanation" in after and after["explanation"] != question.explanation
+    )
     touched: list[str] = []
     for key, value in after.items():
         setattr(question, key, value)
         touched.append(key)
-    if "explanation" in touched:
-        # 解析由 AI 候选经审批写入——打来源标记；管理员日后改写会由题目接口改回 human。
+    if explanation_changed:
         question.explanation_origin = "ai"
     return touched
 
@@ -772,6 +781,8 @@ def decide_proposal(
                 subject_text=evidence_subject_text(question, after),
             )
             applied_fields = _apply_to_question(question, after)
+            # Q153：留痕真正应用的最终载荷（含人工编辑），供审计追溯。
+            item.applied_payload = dict(after)
             # Q111/Q113：带引用候选接受即替换整题引用集合（删掉本次未
             # 使用的旧行）；无引用候选在 _copy_citations 内早退保留原集合。
             copied, updated, removed = _copy_citations(

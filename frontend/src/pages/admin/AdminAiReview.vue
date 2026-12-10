@@ -230,7 +230,7 @@
         <p v-else class="missing-question">（题目已不存在或已被删除，只能看到候选载荷）</p>
 
         <template v-if="(detail.rule_issues || []).length">
-          <h4>自动校验发现的问题（{{ detail.rule_issues?.length }} 项，按类型）</h4>
+          <h4>当前题目已有的规则问题（{{ detail.rule_issues?.length }} 项，与本候选无关）</h4>
           <el-table :data="detail.rule_issues" size="small" border class="rule-issue-table">
             <el-table-column prop="code" label="类型" width="230" />
             <el-table-column prop="field" label="字段" width="110" />
@@ -460,6 +460,8 @@ const detail = ref<DetailRow | null>(null)
 const detailMode = ref<'accept' | 'accept_edited'>('accept')
 const reviewComment = ref('')
 const editedPayload = reactive<Record<string, string>>({})
+const initialPayload = reactive<Record<string, string>>({})
+const CONTAINER_FIELDS = new Set(['options', 'tags'])
 // Q102：题目当前正式引用（与候选的暂存引用分开展示）。
 const formalCitations = ref<CitationRow[]>([])
 
@@ -784,6 +786,7 @@ function openDetail(row: ProposalRow, mode: 'accept' | 'accept_edited') {
     .then((res) => {
       detail.value = res.data
       Object.keys(editedPayload).forEach((k) => delete editedPayload[k])
+      Object.keys(initialPayload).forEach((k) => delete initialPayload[k])
       const after = (res.data.after_payload ?? {}) as Record<string, unknown>
       const current = (res.data.question_current ?? {}) as Record<string, unknown>
       const fields = mode === 'accept_edited'
@@ -791,9 +794,18 @@ function openDetail(row: ProposalRow, mode: 'accept' | 'accept_edited') {
         : Object.keys(after)
       fields.forEach((field) => {
         const value = field in after ? after[field] : current[field]
-        editedPayload[field] = value === undefined || value === null
-          ? ''
-          : (typeof value === 'string' ? value : JSON.stringify(value))
+        let text: string
+        if (value === undefined || value === null) {
+          // 容器字段（options/tags）在非选择题里为 NULL 是常态：预填空数组，
+          // 否则空串会让 JSON.parse 抛错、请求都发不出去。
+          text = CONTAINER_FIELDS.has(field) ? '[]' : ''
+        } else if (typeof value === 'string') {
+          text = value
+        } else {
+          text = JSON.stringify(value)
+        }
+        editedPayload[field] = text
+        initialPayload[field] = text
       })
       // Q102：题目当前正式引用（独立于候选的暂存引用）。
       return http.get('/ai-review/citations', {
@@ -834,8 +846,18 @@ async function decide(decision: 'accept' | 'accept_edited' | 'reject') {
 }
 
 function parseEdited(): Record<string, unknown> | null {
-  // Q101：容器字段（options/tags）按 JSON 解析、字符串字段原样提交。
-  const result = parseEditedPayload({ ...editedPayload })
+  // Q153：只提交用户**实际改动**的字段。未改字段不提交，避免：
+  // - options/tags 的 NULL 被填成 '' 后 JSON 解析失败；
+  // - explanation 的 NULL 被填成 '' 造成假证据变更（要求无谓 citation）。
+  const changed: Record<string, string> = {}
+  Object.keys(editedPayload).forEach((key) => {
+    if (editedPayload[key] !== initialPayload[key]) changed[key] = editedPayload[key]
+  })
+  if (Object.keys(changed).length === 0) {
+    ElMessage.warning('没有修改任何字段；如需原样接受请用「接受」')
+    return null
+  }
+  const result = parseEditedPayload(changed)
   if (!result.ok) {
     ElMessage.error(`字段 ${result.field} 不是合法的 JSON`)
     return null
