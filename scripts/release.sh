@@ -266,7 +266,7 @@ if [[ "$PHASE" == "all" || "$PHASE" == "database" ]]; then
 
   # --- 4. database phase（失败绝不启动应用） ---
   echo "[release] 4/5 release-check --phase database..."
-  docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run python scripts/release_check.py \
+  docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run --no-sync python scripts/release_check.py \
     --phase database --expect-database "$DB_NAME" --confirm-backup-taken \
     --expect-revision "$EXPECT_REVISION" \
     --build-commit "$BUILD_COMMIT" \
@@ -286,7 +286,7 @@ if [[ "$PHASE" == "all" || "$PHASE" == "service" ]]; then
   # --- 5c. service phase（只读探针；失败立即下线 backend，LAN 入口从未打开） ---
   echo "[release] release-check --phase service..."
   set +e
-  docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run python scripts/release_check.py \
+  docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run --no-sync python scripts/release_check.py \
     --phase service --expect-database "$DB_NAME" --build-commit "$BUILD_COMMIT" \
     --base-url http://backend:8000/api/v1 \
     --report-file "/reports/release-service-$STAMP.json"

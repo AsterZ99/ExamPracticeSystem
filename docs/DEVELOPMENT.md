@@ -71,6 +71,15 @@
 **容器名说明**：下文故障排查记录里的 `exampracticesystem-backend-1` 等以默认 Compose 项目名为例；
 实际名称请用 `docker compose ps -q` 获取，避免项目名不同导致命令失效。
 
+## 2026-12-10 发布链 uv 离线修复
+
+- 目标机/容器内发布链（`release.sh`/`release.ps1`、`release_check.py`、`onsite_014_copy_drill.sh`、
+  `verify_probe_zero_change.sh`、`verify_release_image.py` 文档）的 `uv run` 改为 **`uv run --no-sync`**：
+  镜像 `.venv` 已由 `uv sync --frozen --no-dev` 构建，离线无需再解析/同步（尤其 dev 依赖）。
+- CI 的 `uv run --directory backend` 改为 **`uv run --frozen --directory backend`**（用锁定版本、不更新锁）。
+- 真实验证：`docker run --network none <backend> uv run --no-sync python -c 'import fastapi,alembic,sqlalchemy'` → ok。
+- `database_image_id` 由 `export-images.sh` 用 `docker image inspect` 生成（非硬编码），当前 manifest 与实际镜像一致。
+
 ## 2026-12-10 审核编辑 P1/P2 修复（Q153 复核）
 
 - 前端编辑预填：容器字段 null→`[]`，只提交**实际改动**字段（避免 NULL→'' 的 JSON 解析失败与假证据变更）。

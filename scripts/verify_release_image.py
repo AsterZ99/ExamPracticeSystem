@@ -15,7 +15,7 @@ class of regression, so this script does what they cannot:
    it to be the expected full 40-hex commit - a ``development`` or stale
    identity fails the gate (AUD10-01/AC-R10-02: the audit showed the old
    gate passed a ``development`` image);
-4. run ``uv run python scripts/release_check.py --help`` inside the fresh
+4. run ``uv run --no-sync python scripts/release_check.py --help`` inside the fresh
    image and require exit 0, proving the interpreter can import the project
    dependencies (the audit showed the bare system Python cannot).
 

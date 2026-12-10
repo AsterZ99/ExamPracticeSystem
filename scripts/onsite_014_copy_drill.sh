@@ -220,7 +220,7 @@ STEP="release-check-database"
 BAKED_COMMIT="$(docker run --rm --entrypoint /bin/sh "$BACKEND_IMAGE" -c 'cat /app/release_build_commit.txt' | tr -d '\r\n')"
 [[ -n "$BAKED_COMMIT" ]] || fail "$STEP" "读取镜像 baked commit 失败"
 HEAD_REVISION="$(docker run --rm --entrypoint /bin/sh "$BACKEND_IMAGE" \
-  -c 'uv run alembic heads' 2>/dev/null | tr -d '\r' | head -n1 | awk '{print $1}')"
+  -c 'uv run --no-sync alembic heads' 2>/dev/null | tr -d '\r' | head -n1 | awk '{print $1}')"
 [[ -n "$HEAD_REVISION" ]] || fail "$STEP" "读取 head revision 失败"
 log "镜像 commit=$BAKED_COMMIT head=$HEAD_REVISION"
 
@@ -231,7 +231,7 @@ MIGRATION_OUTPUT="$(docker run --rm --network "$NET_NAME" \
   -e ADMIN_PASSWORD="drill-only-password" \
   -e STATISTICS_FACT_WRITES=false -e STATISTICS_FACT_READS=false \
   -v "$WORK_DIR:/reports" \
-  "$BACKEND_IMAGE" uv run python scripts/release_check.py \
+  "$BACKEND_IMAGE" uv run --no-sync python scripts/release_check.py \
     --phase database --expect-database "$DB_NAME" \
     --expect-revision "$EXPECTED_REVISION" \
     --max-unresolved "$MAX_UNRESOLVED" \
