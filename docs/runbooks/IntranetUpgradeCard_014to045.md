@@ -1,6 +1,6 @@
-# 内网升级操作卡：`014 → 045`（迁移包以 `manifest.json` 为准）
+# 内网升级操作卡：`014 → 046`（迁移包以 `manifest.json` 为准）
 
-> **本卡用途**：把迁移包部署到仍是 `014` 的内网实例并升级到最新版本（`045`），供运维 / 内网 Agent 直接按步骤执行。
+> **本卡用途**：把迁移包部署到仍是 `014` 的内网实例并升级到最新版本（`046`），供运维 / 内网 Agent 直接按步骤执行。
 > **每次重出包后，包的具体身份以包内 `manifest.json` 为准**，本卡第 0 节的 SHA 是当前包的快照。
 
 ## 0. 包信息（以 `manifest.json` 为准）
@@ -8,28 +8,28 @@
 | 项 | 值 |
 |---|---|
 | schema_version | 2 |
-| build_commit | `52af6261a422b440d5de980d937858ab0e364a0a`（= 52af626） |
+| build_commit | 以包内 `manifest.json` 为准（本卡配套 046 包） |
 | worktree_dirty / production_candidate | `false` / `true` |
 | backend_image / id | `exampracticesystem-backend:latest` / sha256:756ebf48868814d551ee74fa5bb6960fd2fa3eeac0ee705d4566b838ef8582aa |
 | frontend_image / id | `exampracticesystem-frontend:latest` / sha256:b718d7c8701aca8a31803b74bf21a1adbdbbc4341cdb519baa161c5bc20e7c1b |
-| database_image / id | `epcs-postgres-pgvector:16-alpine-0.8.6` / `sha256:4853d463fa1fd377527a8de82cb6c441142188e8b474be8da5efc55c2e91bb49` |
+| database_image / id | 见包内 `manifest.json` |
 
 制品与 SHA-256（在 `migration_package/`）：
 
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
-| `postgres-pgvector-16-alpine.tar` | 111 MB | `32a1be9d4cfb39571cced44ce0677993e2b7043926febf64001625b67c50f6a7` |
-| `exam-backend.tar` | 104 MB | `284a2c99b6ec3d2da86ef8f0a60abfb6676c1a424a9cf310f49e7789c4c67b85` |
-| `exam-frontend.tar` | 28 MB | `76d3604dd5b9b79718e3931b5d47edec4af68d7b9892c6c6cae557f2cbb945a8` |
-| `exam-system-source.tar` | 6 MB | `1ad57781bc9f67df91bf1e0e92acd403583c59c9433f2da5279ee4f9f7a67bcf` |
+| `postgres-pgvector-16-alpine.tar` | 111 MB | 见 `SHA256SUMS` |
+| `exam-backend.tar` | 104 MB | 见 `SHA256SUMS` |
+| `exam-frontend.tar` | 28 MB | 见 `SHA256SUMS` |
+| `exam-system-source.tar` | 6 MB | 见 `SHA256SUMS` |
 
 > 包**不含**真实 `.env`、不含数据库数据。已有实例升级必须沿用目标机自己的 `.env`、Compose 项目名与 `pgdata` 卷。
 
-## 1. 包内 `014 → 045` 迁移流程
+## 1. 包内 `014 → 046` 迁移流程
 
 包内含完整迁移链与发布工具：
 
-- `alembic/versions/014_… → … → 032_ai_enable_pgvector_extension.py → … → 044_… → 045_statistics_query_indexes.py`
+- `alembic/versions/014_… → … → 032_ai_enable_pgvector_extension.py → … → 044_… → 045_statistics_query_indexes.py → 046_ai_proposal_applied_payload.py`
 - `scripts/release.sh`、`scripts/release_check.py`、`scripts/backfill_attempt_bank_snapshots.py`、`scripts/verify_answer_facts.py`
 - `scripts/onsite_014_copy_drill.sh`（副本预演，数据不出机）、`scripts/verify_release_package.sh`（包级演练）、`scripts/backup.sh` / `restore.sh`、`scripts/health_watch.sh`
 
@@ -37,7 +37,7 @@
 
 1. 读 `manifest` 并核对 backend/frontend/database 三镜像身份（image ID / baked commit）
 2. 停止 backend/frontend，**自动备份**
-3. `release-check --phase database`：precheck(014) → `alembic upgrade head`（014→…→045）→ 回填 → 只读对账 → 045 复核
+3. `release-check --phase database`：precheck(014) → `alembic upgrade head`（014→…→046）→ 回填 → 只读对账 → 046 复核
 4. 失败即 **fail-stop**，不写库；通过后才进入 `--phase service`（只绑回环探针 → 开放 LAN）
 
 ## 2. 执行清单（Ubuntu，原 Compose 目录）
@@ -87,9 +87,9 @@ docker compose ps && docker compose logs --tail=100 backend
 
 > **升级前强烈建议先预演**：`bash scripts/onsite_014_copy_drill.sh`（在临时容器里对副本跑完整 database 阶段，输出 `status=pass` 再动真库；数据不出机）。
 
-## 2.1 从 044 升级（实例已是 044 的走这一节）
+## 2.1 从 044 / 045 升级（实例已升过 044 或 045 的走这一节）
 
-本卡默认按 `014` 起点写。**若目标实例已经升到 `044`**（本次报障实例即是），不要用默认
+本卡默认按 `014` 起点写。**若目标实例已经升到 `044` 或 `045`**，不要用默认
 `--expect-revision 014`（`release_check` 会与库内实际版本**精确比对**，不一致直接拒绝），
 而是显式声明起点：
 
@@ -103,7 +103,7 @@ bash scripts/release.sh --phase all \
   --package-dir "$PACKAGE_DIR" --report-dir release-reports
 ```
 
-- 第 2 节的 load 镜像/换库镜像/备份步骤不变，只是把 `release.sh` 的起点换成 `044`。
+- 第 2 节的 load 镜像/换库镜像/备份步骤不变，只是把 `release.sh` 的起点换成库内实际版本（`044` 或 `045`）。
 - `045` 是**纯索引迁移**（`CREATE INDEX CONCURRENTLY`），大库上按数据量耗时；**仍走 `release.sh`
   的停机+备份+对账车道**，不要依赖应用启动自动迁移（启动迁移不做 precheck/对账/流量门禁）。
 - 迁移前请先跑一次 `scripts/onsite_014_copy_drill.sh`（或等价副本演练）确认。
@@ -119,7 +119,7 @@ union all select ''questions=''||count(*) from questions
 union all select ''attempts=''||count(*) from attempts"'
 ```
 
-期望：`alembic=045`、`vector=0.8.6`，行数与升级前基线一致；随后抽查登录、题库、练习提交、错题、排行榜。
+期望：`alembic=046`、`vector=0.8.6`，行数与升级前基线一致；随后抽查登录、题库、练习提交、错题、排行榜。
 
 **额外验收（本轮新增）**：
 
