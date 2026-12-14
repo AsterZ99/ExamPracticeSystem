@@ -137,19 +137,41 @@ SELECT count(*) FROM attempts WHERE user_id IS NOT NULL AND user_id_snapshot IS 
 SELECT count(*) FROM practice_attempts WHERE user_id IS NOT NULL AND user_id_snapshot IS NULL;
 ```
 
-## 3.1 是否开启 facts 读（`STATISTICS_FACT_READS`）
+## 3.1 是否开启 facts 读（`STATISTICS_FACT_READS`）——前置条件与 agent 执行清单
 
-**本包不默认开启**（代码/compose 默认 `false`）。升级后按以下判定：
+**本包不默认开启**（代码/compose 默认 `false`）。开启是**运维决策**，建议由目标机 Agent 在
+**副本**上验证后再决定；**未通过就保持 `false`，legacy 照常可用，不影响本次升级**。
 
-```sql
--- ① 看 facts 表是否有数据（从未开启 writes 时通常为 0）
-SELECT count(*) FROM answer_facts;
+### 前置条件（缺一不可）
+
+1. `answer_facts` 有数据：`SELECT count(*) FROM answer_facts;` → **> 0**（此前 `STATISTICS_FACT_WRITES=false`
+   的实例通常为 0，需先开双写或回填）；
+2. **副本**上 `python scripts/verify_answer_facts.py`（全局 + 逐题库）→ **0 差异**；
+3. 容量/灰度与回滚预案确认（按团队要求）；
+4. 回滚方式：把 `STATISTICS_FACT_READS` 设回 `false` 重启即可（`answer_facts` 为 expand-only，**无需回滚迁移**）。
+
+### Agent 执行清单（在副本/临时容器，不碰生产库）
+
+```bash
+# ① 副本库确认 facts 数据量（生产实例此前 writes=false 时通常为 0）
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select count(*) from answer_facts"'
+
+# ② 若为 0/不全：先在副本回填（回填脚本随镜像交付）
+docker run --rm --network <副本网络> --entrypoint /bin/sh <backend-image> -c \
+  'uv run --no-sync python scripts/backfill_answer_facts.py --kind all'
+
+# ③ parity 对账：全局 + 逐题库都必须 0 差异
+docker run --rm --network <副本网络> --entrypoint /bin/sh <backend-image> -c \
+  'uv run --no-sync python scripts/verify_answer_facts.py'
+
+# ④ 通过后：生产 .env 设 STATISTICS_FACT_READS=true 并重启 backend；未通过则保持 false
 ```
 
-1. 在**副本**库跑 `python scripts/verify_answer_facts.py`（全局 + 逐题库）→ 必须 **0 差异**；
-2. 只有 ① > 0 且 ② 为 0 差异，才允许在 `.env` 设 `STATISTICS_FACT_READS=true` 并重启 backend；
-3. 运行时保护：若打开后 `answer_facts` 为空，后端会**自动回退 legacy** 并记录 error（不会静默显示 0）；
-4. 回滚：设回 `false` 重启即可（facts 表 expand-only，无需回滚迁移）。
+### 与升级的关系
+
+- 升级流程（`014/044/045 → 046`）**不依赖** `READS`，可以先升级、后评估再开；
+- 运行时保护：若误开且 `answer_facts` 为空，后端会**自动回退 legacy** 并记录 error（不会静默 0，也不会比现在更慢/更错）；
+- 本包在 `READS=false` 下已包含缓存失效收窄、列表真分页、facts 空回退等优化，**不开 facts 也有收益**。
 
 ## 4. 回滚
 
