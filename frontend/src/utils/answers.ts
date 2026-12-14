@@ -1,6 +1,21 @@
-/** Parse the answer formats used by imported and manually entered questions. */
-export function answerValues(answer: string | null | undefined): string[] {
+/**
+ * Parse the answer formats used by imported and manually entered questions.
+ *
+ * `options` 传入时**整串原文优先**：单选题的答案文本本身可能含 `，`/`、`/`,`（如选项
+ * 「北京，上海」），此时不能按分隔符拆开，否则背题/详情页会把「正确答案」截成前半段，
+ * 正确选项匹配也会失效。只有整串不匹配任何选项时才回退到分隔解析（多选口径）。
+ */
+export function answerValues(
+  answer: string | null | undefined,
+  options?: string[] | null,
+): string[] {
   if (!answer) return []
+  const raw = String(answer).trim()
+  if (!raw) return []
+  if (options?.length) {
+    const target = normalize(raw)
+    if (options.some((option) => normalize(option) === target)) return [raw]
+  }
   try {
     const parsed: unknown = JSON.parse(answer)
     if (Array.isArray(parsed)) {
@@ -33,7 +48,7 @@ export function formatAnswerLines(
   options: string[] | null | undefined,
   type?: string,
 ): string[] {
-  const values = answerValues(answer)
+  const values = answerValues(answer, options)
   if (!values.length) return ['']
   if (type === 'multiple' && options?.length) {
     return values.map((value) => formatOption(value, options))

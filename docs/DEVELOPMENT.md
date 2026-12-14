@@ -80,6 +80,12 @@
   `export-images.sh` 末尾调用 update + `verify_upgrade_card_manifest.py`（fail-stop），杜绝卡面漂移。
 - `verify_upgrade_card_manifest.py` 选卡改为按 mtime 最新（避免字典序在 014to100/014to99 时选错）。
 
+## 2026-12-14 单选答案含分隔符的前端显示修复
+
+- `utils/answers.ts`：`answerValues(answer, options?)` 整串原文优先（整串等于某选项文本时不按
+  `，/、/,` 拆分）；`formatAnswerLines` 及 `QuestionReviewDialog`、`Questions.vue` 调用处传 `options`。
+- 修复背题/详情页「正确答案」被截断、正确选项匹配失效；多选分隔解析不变；补 4 条 vitest。
+
 ## 2026-12-14 统计面板性能优化（Q159，046 基线）
 
 - 缓存失效收窄（WP-1）：考试过期清扫按被结算 `user_ids`、交卷/错题按 `user_id`、题目/题库按

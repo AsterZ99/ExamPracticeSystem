@@ -113,7 +113,7 @@ function normalize(value: string): string {
 
 function isCorrectOption(option: string, index: number): boolean {
   const letter = String.fromCharCode(65 + index)
-  return answerValues(props.question?.answer).some((answer) => normalize(answer) === normalize(option) || normalize(answer) === letter)
+  return answerValues(props.question?.answer, props.question?.options).some((answer) => normalize(answer) === normalize(option) || normalize(answer) === letter)
 }
 
 const formattedAnswerLines = computed(() => {

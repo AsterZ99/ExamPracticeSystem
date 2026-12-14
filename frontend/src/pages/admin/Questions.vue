@@ -431,7 +431,7 @@ function answerLines(row: Question | null): string[] {
 const viewOptions = computed(() => {
   const row = viewRow.value
   if (!row?.options?.length) return []
-  const correct = answerValues(row.answer).map((value) => value.trim())
+  const correct = answerValues(row.answer, row.options).map((value) => value.trim())
   return row.options.map((text, index) => {
     const letter = String.fromCharCode(65 + index)
     return {
