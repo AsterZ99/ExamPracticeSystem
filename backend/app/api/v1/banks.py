@@ -47,7 +47,7 @@ def update_bank_settings(
         bank_by_id[body.default_bank_id].is_default = True
 
     db.commit()
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     return db.query(QuestionBank).order_by(QuestionBank.sort_order, QuestionBank.id).all()
 
 
@@ -73,7 +73,7 @@ def create_bank(body: BankCreate, db: Session = Depends(get_db), _=Depends(requi
     db.add(bank)
     db.commit()
     db.refresh(bank)
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     return bank
 
 
@@ -90,7 +90,7 @@ def update_bank(bank_id: int, body: BankUpdate, db: Session = Depends(get_db), _
         bank.source_config = body.source_config
     db.commit()
     db.refresh(bank)
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     return bank
 
 
@@ -115,4 +115,4 @@ def delete_bank(bank_id: int, db: Session = Depends(get_db), _=Depends(require_a
         if replacement:
             replacement.is_default = True
     db.commit()
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))

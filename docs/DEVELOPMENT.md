@@ -80,6 +80,17 @@
   `export-images.sh` 末尾调用 update + `verify_upgrade_card_manifest.py`（fail-stop），杜绝卡面漂移。
 - `verify_upgrade_card_manifest.py` 选卡改为按 mtime 最新（避免字典序在 014to100/014to99 时选错）。
 
+## 2026-12-14 统计面板性能优化（Q159，046 基线）
+
+- 缓存失效收窄（WP-1）：考试过期清扫按被结算 `user_ids`、交卷/错题按 `user_id`、题目/题库按
+  `prefixes`；TTL 15→60s、wait 5→15s、enqueue 0.2→2s；Home 轮询 5s→30s。
+- 列表真分页（WP-3）：`/questions` 无答案过滤时 `count()+offset/limit`；`/questions/practice`
+  顺序/随机改 SQL 排序+limit。
+- facts 运行时保护（WP-5）：`READS=true` 但 `answer_facts` 为空时回退 legacy 并记 error。
+- 未做：`load_only`（收益有限）、考试按 attempt bank 下推（破坏 item-bank parity）、047 迁移（不需要）。
+- 口径澄清：代码/compose 默认 `STATISTICS_FACT_WRITES=false`；文档旧句「生产保持 writes=true」
+  为历史口径，线上实际值以运维 `.env` 为准。
+
 ## 2026-12-10 发布链 uv 离线修复
 
 - 目标机/容器内发布链（`release.sh`/`release.ps1`、`release_check.py`、`onsite_014_copy_drill.sh`、
@@ -2839,7 +2850,7 @@ run with `--dry-run` before any write pass.
 
 - facts 排行榜考试卡使用 PostgreSQL 聚合 Attempt 标量列，避免在统计请求中装载历史 JSON；白卷仍计入考试次数、总分和平均分。
 - `backend/tests/conftest.py` 固定 pytest 的最小环境默认值，允许单文件测试独立运行；新增回归覆盖同用户多次考试聚合。
-- 隔离数据库 `exam_system_r4_ci` 上 facts off/on 基础并发测试通过；业务库仅全局 facts 对账通过，bank 553 定向对账失败。生产开关保持 writes=true、reads=false。
+- 隔离数据库 `exam_system_r4_ci` 上 facts off/on 基础并发测试通过；业务库仅全局 facts 对账通过，bank 553 定向对账失败。生产开关历史上为 writes=true、reads=false（代码/compose 默认 false，线上以 .env 实测为准）。
 
 ### 8.10 2026-09-15 第四轮发布工程约束
 

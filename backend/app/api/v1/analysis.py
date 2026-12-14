@@ -81,7 +81,15 @@ def _historical_item(item: dict[str, Any], question: Question | None) -> dict[st
 def _collect_statistics(db: Session, bank_id: int | None = None) -> dict[str, Any]:
     """Aggregate answered historical events, including deleted questions/banks."""
     if settings.STATISTICS_FACT_READS:
-        return collect_statistics_from_facts(db, bank_id)
+        # WP-5：运行时保护——answer_facts 为空（未回填/回填失败）时若直接走 facts，
+        # 面板会静默显示 0。此时回退 legacy 并记录 error，等待人工修复回填。
+        facts_ready = db.query(AnswerFact.id).limit(1).first() is not None
+        if facts_ready:
+            return collect_statistics_from_facts(db, bank_id)
+        logger.error(
+            "STATISTICS_FACT_READS=true 但 answer_facts 为空：已回退 legacy。"
+            "请先完成 backfill_answer_facts 并通过 verify_answer_facts 对账后再开启 reads"
+        )
     current_questions = {q.id: q for q in db.query(Question).all()}
     bank_names = {bank.id: bank.name for bank in db.query(QuestionBank).all()}
     total_count: dict[int, int] = {}

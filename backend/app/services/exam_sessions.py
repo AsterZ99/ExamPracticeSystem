@@ -238,6 +238,7 @@ def expire_active_sessions_once(now: datetime | None = None) -> int:
     failed = 0
     max_latency = 0.0
     failed_ids: set[int] = set()
+    finished_user_ids: set[int] = set()
     started = time.monotonic()
 
     while True:
@@ -282,6 +283,7 @@ def expire_active_sessions_once(now: datetime | None = None) -> int:
             )
             db.commit()
             finalized += 1
+            finished_user_ids.add(int(session.user_id))
             max_latency = max(max_latency, time.monotonic() - claim_started)
         except ExamSessionFinalizationError:
             db.rollback()
@@ -328,7 +330,8 @@ def expire_active_sessions_once(now: datetime | None = None) -> int:
             db.close()
 
     if finalized:
-        invalidate_statistics_cache()
+        # WP-1：只让被结算用户的看板失效，保留其他用户缓存（此前每 30s 全清一次）。
+        invalidate_statistics_cache(user_ids=finished_user_ids)
     backlog: int | None = None
     probe_db = SessionLocal()
     try:

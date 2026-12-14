@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Response, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DataError
@@ -445,9 +446,14 @@ def list_questions(
             q = q.filter(Question.id.in_(id_list))
     if search:
         q = q.filter(Question.content.ilike(f"%{search}%"))
+    # WP-3：无“答案内容”过滤时下推分页，避免每翻一页都拉全表。
+    answer_filters = any([single_answer, exclude_all_correct_multi, judge_answer])
+    if not answer_filters:
+        total = q.count()
+        response.headers["X-Total-Count"] = str(total)
+        return q.offset(skip).limit(limit).all()
     all_qs = q.all()
-    if any([single_answer, exclude_all_correct_multi, judge_answer]):
-        all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
+    all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
     response.headers["X-Total-Count"] = str(len(all_qs))
     return all_qs[skip : skip + limit]
 
@@ -481,13 +487,20 @@ def practice_questions(
         q = q.filter(Question.type.in_(type_list))
     if bank_id:
         q = q.filter(Question.bank_id == bank_id)
-    all_qs = q.all()
-    if any([single_answer, exclude_all_correct_multi, judge_answer]):
-        all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
-    if order == "random":
-        random.shuffle(all_qs)
+    # WP-3：无“答案内容”过滤时用 SQL 排序+limit，避免拉全表后在 Python 里 shuffle/sort。
+    answer_filters = any([single_answer, exclude_all_correct_multi, judge_answer])
+    if not answer_filters:
+        if order == "random":
+            all_qs = q.order_by(func.random()).limit(limit).all()
+        else:
+            all_qs = q.order_by(Question.id).limit(limit).all()
     else:
-        all_qs.sort(key=lambda x: x.id)
+        all_qs = q.all()
+        all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
+        if order == "random":
+            random.shuffle(all_qs)
+        else:
+            all_qs.sort(key=lambda x: x.id)
     result = all_qs[:limit]
     if shuffle_options:
         return [_shuffled_question_out(q) for q in result]
@@ -514,7 +527,7 @@ def create_question(body: QuestionCreate, db: Session = Depends(get_db), _=Depen
     db.add(q)
     db.commit()
     db.refresh(q)
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     return q
 
 
@@ -537,7 +550,7 @@ def update_question(question_id: int, body: QuestionCreate, db: Session = Depend
         q.explanation_origin = "human" if str(q.explanation or "").strip() else None
     db.commit()
     db.refresh(q)
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     return q
 
 
@@ -708,7 +721,7 @@ def deduplicate_questions(
             db.query(Question).filter(Question.id == dup["id"]).delete()
             deleted.append(dup["id"])
     db.commit()
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     return {"deleted_count": len(deleted), "deleted_ids": deleted}
 
 
@@ -719,7 +732,7 @@ def delete_question(question_id: int, db: Session = Depends(get_db), _=Depends(r
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
     db.delete(q)
     db.commit()
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
 
 
 def _apply_mapping(rows: list[dict], mapping: dict[str, str]) -> list[dict]:
@@ -848,7 +861,7 @@ def import_questions(
             )
             db.add(exam)
         db.commit()  # 题目和组卷在同一个事务中提交
-        invalidate_statistics_cache()
+        invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     except DataError as e:
         db.rollback()
         diag = getattr(e.orig, 'diag', None)

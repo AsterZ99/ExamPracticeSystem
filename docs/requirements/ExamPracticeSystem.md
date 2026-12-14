@@ -502,6 +502,9 @@
 > 2026-09-14 F3 运行验收补充：Docker Desktop 混合探针同时发起 30 个 `/pk/rankings` 请求和业务写入，统计与业务请求均返回 2xx。练习保存 P95 为 0.2821 秒（统计 P95 0.2399 秒），重复考试交卷 P95 为 0.2736 秒（统计 P95 0.2494 秒），均低于 500ms 门禁。压力脚本新增 `--business-body-file`，规避 PowerShell JSON 引号转义；探针会话已定向删除。并发超限 429/Retry-After 与写入失效可见性已补验，F3 AC-FIX-11～14 全部通过。
 
 ### 当前进度
+
+> 2026-12-12 统计面板复核：已登记学情分析空筛选、组卷排行直达路径、榜单题库范围、纯白卷考试次数和个人看板跨库成绩归属五项发现，见[待解决问题 Q154～Q158](FutureImprovements.md#新增待解决问题)。本机运行库停在 `030`，答题历史为空。代表性数据下的冷缓存、热缓存及交卷混合容量仍待测量。
+
 | 模块 | 状态 | 说明 |
 |------|------|------|
 | 优化专项施工计划 | 第十一轮 R11-S0～S2 施工完成，仍不可发布 | 最新基线为 `Review11AuditReport.md`（含 §9 施工关闭记录）。Q45～Q48 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 升级为版本化 Schema v1（固定 required artifacts + backend/frontend 双身份）、service 探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本升级/恢复演练、Chromium/Edge/Chrome、混合容量、灰度/回滚与具名签字）。完整 CI 和 Firefox/WebKit 继续后移 |
@@ -657,6 +660,8 @@
 | 2026-08-06 | 导出接口 500 修复 + 导出按钮移入成绩弹窗：`export_exam_results` 误用 `a.answers not in accuracy_by_user`（dict 不可哈希触发 TypeError），改为 `a.user_id not in accuracy_by_user`；官方试卷操作列移除「导出成绩」按钮，移至「成绩」弹窗 footer | L2 | backend/app/api/v1/exams.py、frontend/src/pages/ExamList.vue、docs/* | 后端 compileall：通过；前端 type-check：通过；API 实测 GET /exams/10/export 返回 200 且 CSV 内容正确 | 手工验证：成绩弹窗内导出 CSV 下载正常；操作列按钮布局正常 | 无 |
 
 ### 变更记录
+
+- **2026-12-12** 复核统计面板的前端请求、旧版及事实表聚合、缓存和索引。只读核验本机数据库版本及统计开关，登记 [Q154～Q158](FutureImprovements.md#新增待解决问题)。本次为分析与文档记录，性能验收待代表性数据压测。
 
 | 2026-09-13 | OPT-06 自动组卷均衡随机与预览 | L3 | `backend/app/api/v1/exams.py`、`backend/app/schemas/exam.py`、`frontend/src/pages/ExamList.vue`、`backend/tests/test_exam_composition.py`、`scripts/smoke-api.py` | 后端剪枝搜索、100 分/库存校验、`composition_token` 预览确认；前端预览表格与重新随机 | AC-OPT06-1/2/3/4 已由单元测试、构建和 smoke 覆盖；AC-OPT06-5/6 待补 token 边界与库存并发验收 | 大库存极端分值组合仍需性能基线；浏览器人工验收待执行 |
 | 2026-09-14 | OPT-01/F5 选择题答案完整性校验 | L3 | `backend/app/services/answers.py`、`backend/app/api/v1/questions.py`、`scripts/audit_question_integrity.py`、`backend/tests/test_answers.py`、docs/* | `compileall`：通过；后端 unittest 41 项：通过；Docker backend 重建与 API smoke：通过；创建/编辑非法答案实测 400 结构化错误；审计运行库阻断问题 0、warning 47 | AC-FIX-20/21 已由共享函数、单元测试和 CRUD 实测覆盖；AC-FIX-22 已输出只读审计报告，需管理员确认 warning 处置后归档 | 审计发现 47 条旧客户端逗号选项 warning，未自动修改存量题；导入 multipart 预览/最终导入浏览器验收待补 |

@@ -206,6 +206,28 @@ class StatisticsRegressionTests(unittest.TestCase):
         self.assertEqual(bank["wrong_count"], 2)
         self.assertEqual(out["global"]["wrong_count"], 2)
 
+    def test_facts_reads_falls_back_to_legacy_when_fact_table_empty(self) -> None:
+        """WP-5：READS=true 但 answer_facts 为空时必须回退 legacy，不能静默 0。"""
+        from unittest.mock import patch
+        from app.api.v1.analysis import _collect_statistics
+        self.db.add(self._attempt())
+        self.db.commit()
+        with patch.object(settings, "STATISTICS_FACT_READS", True):
+            stats = _collect_statistics(self.db, None)
+        self.assertGreater(sum(stats["total_count"].values()), 0,
+                           "facts 表为空时应回退 legacy，而非返回 0")
+
+    def test_cache_invalidation_keeps_other_users_dashboard(self) -> None:
+        """WP-1：用户 A 写操作不应清掉用户 B 的看板缓存。"""
+        from app.services.statistics_cache import statistics_cache, invalidate_statistics_cache
+        statistics_cache.invalidate()
+        statistics_cache.get_or_compute(("users/dashboard", 1), lambda: {"user": 1})
+        statistics_cache.get_or_compute(("users/dashboard", 2), lambda: {"user": 2})
+        invalidate_statistics_cache(user_id=1)
+        self.assertNotIn(("users/dashboard", 1), statistics_cache._entries)
+        self.assertIn(("users/dashboard", 2), statistics_cache._entries,
+                      "其他用户的看板缓存必须保留")
+
     # 审计 2026-11-27 ------------------------------------------------------
     def test_practice_judge_filter_matches_trimmed_answer(self) -> None:
         """B1/TRIM 行为：答案带 \r\n 与首尾空格时，SQL 归一化后仍能命中。"""

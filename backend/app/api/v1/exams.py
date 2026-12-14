@@ -713,7 +713,7 @@ def start_exam(
                 now=now,
             )
             db.commit()
-            invalidate_statistics_cache()
+            invalidate_statistics_cache(user_id=current_user.id)
         except ExamSessionFinalizationError:
             db.rollback()
             stale = db.query(ExamSession).filter(ExamSession.id == active.id).with_for_update().first()
@@ -815,7 +815,7 @@ def save_exam_draft(
                 now=now,
             )
             db.commit()
-            invalidate_statistics_cache()
+            invalidate_statistics_cache(user_id=user.id)
         except ExamSessionFinalizationError:
             db.rollback()
             stale = db.query(ExamSession).filter(ExamSession.id == session.id).with_for_update().first()
@@ -968,7 +968,7 @@ def submit_exam(
 
     db.commit()
     db.refresh(attempt)
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(user_id=current_user.id)
     return _attempt_result_from_record(attempt)
 
 

@@ -15,11 +15,11 @@ class Settings(BaseSettings):
     DB_POOL_SIZE: int = Field(10, ge=1, le=100)
     DB_MAX_OVERFLOW: int = Field(10, ge=0, le=200)
     DB_POOL_TIMEOUT: float = Field(5.0, gt=0, le=300)
-    STATISTICS_CACHE_TTL_SECONDS: float = Field(15.0, ge=0, le=3600)
+    STATISTICS_CACHE_TTL_SECONDS: float = Field(60.0, ge=0, le=3600)
     STATISTICS_CACHE_MAX_ENTRIES: int = Field(1024, ge=1, le=10_000)
     STATISTICS_CACHE_MAX_CONCURRENT: int = Field(8, ge=1, le=32)
-    STATISTICS_CACHE_WAIT_TIMEOUT_SECONDS: float = Field(5.0, gt=0, le=60)
-    STATISTICS_CACHE_ENQUEUE_TIMEOUT_SECONDS: float = Field(0.2, gt=0, le=5)
+    STATISTICS_CACHE_WAIT_TIMEOUT_SECONDS: float = Field(15.0, gt=0, le=60)
+    STATISTICS_CACHE_ENQUEUE_TIMEOUT_SECONDS: float = Field(2.0, gt=0, le=5)
     # OPT-11 is staged behind explicit flags.  Writes remain off until the
     # migration/backfill parity check is complete; reads must not be enabled
     # before facts are populated in every deployment.

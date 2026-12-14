@@ -137,6 +137,20 @@ SELECT count(*) FROM attempts WHERE user_id IS NOT NULL AND user_id_snapshot IS 
 SELECT count(*) FROM practice_attempts WHERE user_id IS NOT NULL AND user_id_snapshot IS NULL;
 ```
 
+## 3.1 是否开启 facts 读（`STATISTICS_FACT_READS`）
+
+**本包不默认开启**（代码/compose 默认 `false`）。升级后按以下判定：
+
+```sql
+-- ① 看 facts 表是否有数据（从未开启 writes 时通常为 0）
+SELECT count(*) FROM answer_facts;
+```
+
+1. 在**副本**库跑 `python scripts/verify_answer_facts.py`（全局 + 逐题库）→ 必须 **0 差异**；
+2. 只有 ① > 0 且 ② 为 0 差异，才允许在 `.env` 设 `STATISTICS_FACT_READS=true` 并重启 backend；
+3. 运行时保护：若打开后 `answer_facts` 为空，后端会**自动回退 legacy** 并记录 error（不会静默显示 0）；
+4. 回滚：设回 `false` 重启即可（facts 表 expand-only，无需回滚迁移）。
+
 ## 4. 回滚
 
 | 情形 | 动作 |
