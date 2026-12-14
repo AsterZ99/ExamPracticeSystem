@@ -331,7 +331,12 @@ def expire_active_sessions_once(now: datetime | None = None) -> int:
 
     if finalized:
         # WP-1：只让被结算用户的看板失效，保留其他用户缓存（此前每 30s 全清一次）。
-        invalidate_statistics_cache(user_ids=finished_user_ids)
+        # 不变式：finished_user_ids 与 finalized 同步递增，实际不会为空；若将来重构
+        # 导致不同步，空集会让全局面板静默过期，这里显式补全局前缀作防御。
+        if finished_user_ids:
+            invalidate_statistics_cache(user_ids=finished_user_ids)
+        else:
+            invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     backlog: int | None = None
     probe_db = SessionLocal()
     try:

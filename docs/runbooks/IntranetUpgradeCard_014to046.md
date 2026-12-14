@@ -145,7 +145,9 @@ SELECT count(*) FROM practice_attempts WHERE user_id IS NOT NULL AND user_id_sna
 ### 前置条件（缺一不可）
 
 1. `answer_facts` 有数据：`SELECT count(*) FROM answer_facts;` → **> 0**（此前 `STATISTICS_FACT_WRITES=false`
-   的实例通常为 0，需先开双写或回填）；
+   的实例通常为 0，需先开双写或回填）。**注意：表非空只是必要条件，不保证完整**——
+   部分回填（有行但不全）时后端守卫会放行并返回**少算**的数据；**是否完整必须以下面第 2 步
+   `verify_answer_facts` 的全局+逐题库 0 差异为准**，不能仅凭“有数据”就开 READS。
 2. **副本**上 `python scripts/verify_answer_facts.py`（全局 + 逐题库）→ **0 差异**；
 3. 容量/灰度与回滚预案确认（按团队要求）；
 4. 回滚方式：把 `STATISTICS_FACT_READS` 设回 `false` 重启即可（`answer_facts` 为 expand-only，**无需回滚迁移**）。

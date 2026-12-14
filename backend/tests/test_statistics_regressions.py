@@ -258,6 +258,18 @@ class StatisticsRegressionTests(unittest.TestCase):
             out = _compute_admin_dashboard(self.db)
         self.assertTrue(out.get("user_activity"), "管理员看板在 facts 空时必须回退 legacy")
 
+    def test_facts_reads_uses_facts_when_ready(self) -> None:
+        """P3-3：answer_facts 非空时必须走 facts 实现（防止守卫被误改导致优化静默失效）。"""
+        from unittest.mock import patch
+        from app.api.v1.analysis import _collect_statistics
+        sentinel = {"facts": True, "total_count": {1: 1}}
+        with patch.object(settings, "STATISTICS_FACT_READS", True), \
+             patch("app.api.v1.analysis.answer_facts_ready", return_value=True), \
+             patch("app.api.v1.analysis.collect_statistics_from_facts", return_value=sentinel) as facts:
+            out = _collect_statistics(self.db, None)
+        facts.assert_called_once()
+        self.assertEqual(out, sentinel, "facts 就绪时必须走 facts 实现，而非 legacy")
+
     # 审计 2026-11-27 ------------------------------------------------------
     def test_practice_judge_filter_matches_trimmed_answer(self) -> None:
         """B1/TRIM 行为：答案带 \r\n 与首尾空格时，SQL 归一化后仍能命中。"""
