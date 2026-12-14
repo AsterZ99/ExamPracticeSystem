@@ -335,7 +335,16 @@
   `bank_id_snapshot` 下推同理有跨库风险，留待 facts/预聚合。
 - 047 迁移：不需要（045 已覆盖；分页 count 用现有索引）。
 
-**新增测试**：facts 空回退 legacy、用户 A 写不清用户 B 看板缓存。
+**新增测试**：facts 空回退 legacy（学情/个人看板/排行榜/管理员看板四处）、用户 A 写不清用户 B 看板缓存。
+
+**复核修复（2026-12-14 P1/P2）**：
+- facts 运行时判据抽为 `statistics_facts.answer_facts_ready`，**四处读路径**（学情/个人看板/排行榜/管理员看板）
+  统一覆盖；文档明确真正门禁仍是 `verify_answer_facts.py`（弱判据只防“表空静默 0”）。
+- `list_questions` 真分页补 `order_by(Question.id)`（避免无序分页重复/漏行）。
+- `.env.example` 同步 TTL=60 / wait=15 / enqueue=2（旧示例显式写 .env 的部署不会吃到新默认）。
+- 删题/去重路径的失效前缀加 `users/dashboard`（删题影响“待复习错题数”，改题干不影响）。
+- `invalidate_statistics_cache(user_ids=[])` 改为 no-op（不再退化为全清）。
+- 升级卡明确：READS=false 下个人看板/列表改善明显，**学情/排行榜/管理员看板改善依赖开 READS**。
 
 ### Q153: MCP 审核结果分类粒度 + 人工直接编辑题目（2026-12-10，待决策）
 

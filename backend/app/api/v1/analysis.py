@@ -36,7 +36,7 @@ from app.services.history import (
 from app.services.statistics_cache import invalidate_statistics_cache, statistics_cache
 from app.services.answer_facts import add_answer_facts, build_answer_facts
 from app.services.display_names import USER_FALLBACK, BankNames, UserNames
-from app.services.statistics_facts import collect_statistics_from_facts
+from app.services.statistics_facts import answer_facts_ready, collect_statistics_from_facts
 from app.services.attempt_scope import scoped_attempt_count
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
@@ -83,8 +83,7 @@ def _collect_statistics(db: Session, bank_id: int | None = None) -> dict[str, An
     if settings.STATISTICS_FACT_READS:
         # WP-5：运行时保护——answer_facts 为空（未回填/回填失败）时若直接走 facts，
         # 面板会静默显示 0。此时回退 legacy 并记录 error，等待人工修复回填。
-        facts_ready = db.query(AnswerFact.id).limit(1).first() is not None
-        if facts_ready:
+        if answer_facts_ready(db):
             return collect_statistics_from_facts(db, bank_id)
         logger.error(
             "STATISTICS_FACT_READS=true 但 answer_facts 为空：已回退 legacy。"
@@ -328,7 +327,9 @@ def _compute_admin_dashboard(
     """Admin operational dashboard: user activity, bank usage, type accuracy, recent submissions."""
 
     if settings.STATISTICS_FACT_READS:
-        return _compute_admin_dashboard_from_facts(db)
+        if answer_facts_ready(db):
+            return _compute_admin_dashboard_from_facts(db)
+        logger.error("STATISTICS_FACT_READS=true 但 answer_facts 为空：管理员看板回退 legacy")
 
     # Parse each historical snapshot once.  The previous implementation
     # walked the same JSON snapshots separately for activity and bank usage,

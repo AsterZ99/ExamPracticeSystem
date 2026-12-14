@@ -232,7 +232,7 @@ def invalidate_statistics_cache(
     if user_ids is not None:
         finished = {int(value) for value in user_ids}
         if not finished:
-            statistics_cache.invalidate()
+            # “失效这些用户”传空集 = 无事可做（不要退化成全清）。
             return
         statistics_cache.invalidate_except(
             lambda key: isinstance(key, tuple)

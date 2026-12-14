@@ -56,6 +56,16 @@ def fact_distinct_user_count() -> Any:
     )
 
 
+def answer_facts_ready(db: Session) -> bool:
+    """facts 读的运行时**弱判据**：表里至少有一行。
+
+    真正的门禁仍是流程性的 ``verify_answer_facts.py``（全局 + 逐题库 0 差异）；
+    这里只用于避免“READS=true 但表完全为空”时四处面板静默显示 0。
+    """
+
+    return db.query(AnswerFact.id).limit(1).first() is not None
+
+
 def collect_statistics_from_facts(
     db: Session,
     bank_id: int | None = None,

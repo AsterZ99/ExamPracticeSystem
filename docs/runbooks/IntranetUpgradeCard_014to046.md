@@ -167,6 +167,13 @@ docker run --rm --network <副本网络> --entrypoint /bin/sh <backend-image> -c
 # ④ 通过后：生产 .env 设 STATISTICS_FACT_READS=true 并重启 backend；未通过则保持 false
 ```
 
+### 本包在 READS=false 下的性能边界（重要）
+
+- **个人看板**：缓存 TTL 15→60s 且不再被他人写操作清空 → **明显改善**；
+- **列表接口**（题目/练习列表）：真分页 → **明显改善**；
+- **学情分析 / 排行榜 / 管理员看板**：仍为全量物化 + Python 聚合（O(全站历史)），
+  **明显改善依赖开启 READS**（见本节判定）或后续 SQL 下推；不开 READS 时只有缓存 TTL 的边际改善。
+
 ### 与升级的关系
 
 - 升级流程（`014/044/045 → 046`）**不依赖** `READS`，可以先升级、后评估再开；

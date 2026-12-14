@@ -29,6 +29,7 @@ from app.models.answer_fact import AnswerFact
 from app.models.password_reset_request import PasswordResetRequest
 from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, RefreshTokenRequest, UserOut, ChangePassword, ForgotPassword, ResetPassword
 from app.services.notifications import create_notification
+from app.services.statistics_facts import answer_facts_ready
 from app.services.history import historical_answered_items, item_correct, record_bank_id, record_bank_name
 from app.services.display_names import BankNames
 from app.services.statistical_identity import HistoricalName, resolve_display_name
@@ -283,7 +284,9 @@ def _compute_user_dashboard(user_id: int, db: Session):
     from app.models.practice_attempt import PracticeAttempt
     from app.models.question_bank import QuestionBank
     if settings.STATISTICS_FACT_READS:
-        return _compute_user_dashboard_from_facts(user_id, db)
+        if answer_facts_ready(db):
+            return _compute_user_dashboard_from_facts(user_id, db)
+        logger.error("STATISTICS_FACT_READS=true 但 answer_facts 为空：个人看板回退 legacy")
     practice_attempts = db.query(PracticeAttempt).filter(
         PracticeAttempt.user_id_snapshot == user_id
     ).all()

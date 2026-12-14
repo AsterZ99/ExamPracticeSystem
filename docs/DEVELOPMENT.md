@@ -80,6 +80,13 @@
   `export-images.sh` 末尾调用 update + `verify_upgrade_card_manifest.py`（fail-stop），杜绝卡面漂移。
 - `verify_upgrade_card_manifest.py` 选卡改为按 mtime 最新（避免字典序在 014to100/014to99 时选错）。
 
+## 2026-12-14 统计优化复核修复（Q159 P1/P2）
+
+- facts 判据抽 `statistics_facts.answer_facts_ready`，四处读路径统一回退 legacy。
+- `list_questions` 分页补 `order_by(Question.id)`；`.env.example` 同步 TTL/wait/enqueue 新默认。
+- 删题/去重失效前缀补 `users/dashboard`；`user_ids=[]` 改为 no-op。
+- 升级卡注明：全局面板（学情/排行榜/管理员）改善依赖开 READS。
+
 ## 2026-12-14 单选答案含分隔符的前端显示修复
 
 - `utils/answers.ts`：`answerValues(answer, options?)` 整串原文优先（整串等于某选项文本时不按

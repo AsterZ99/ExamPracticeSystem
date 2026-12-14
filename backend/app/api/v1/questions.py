@@ -451,7 +451,7 @@ def list_questions(
     if not answer_filters:
         total = q.count()
         response.headers["X-Total-Count"] = str(total)
-        return q.offset(skip).limit(limit).all()
+        return q.order_by(Question.id).offset(skip).limit(limit).all()
     all_qs = q.all()
     all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
     response.headers["X-Total-Count"] = str(len(all_qs))
@@ -721,7 +721,7 @@ def deduplicate_questions(
             db.query(Question).filter(Question.id == dup["id"]).delete()
             deleted.append(dup["id"])
     db.commit()
-    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings", "users/dashboard"))
     return {"deleted_count": len(deleted), "deleted_ids": deleted}
 
 
@@ -732,7 +732,7 @@ def delete_question(question_id: int, db: Session = Depends(get_db), _=Depends(r
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
     db.delete(q)
     db.commit()
-    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings", "users/dashboard"))
 
 
 def _apply_mapping(rows: list[dict], mapping: dict[str, str]) -> list[dict]:

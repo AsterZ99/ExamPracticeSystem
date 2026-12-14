@@ -228,6 +228,36 @@ class StatisticsRegressionTests(unittest.TestCase):
         self.assertIn(("users/dashboard", 2), statistics_cache._entries,
                       "其他用户的看板缓存必须保留")
 
+    def test_user_dashboard_facts_empty_falls_back_to_legacy(self) -> None:
+        from unittest.mock import patch
+        from app.api.v1.users import _compute_user_dashboard
+        self.db.add(self._attempt())
+        self.db.commit()
+        with patch.object(settings, "STATISTICS_FACT_READS", True):
+            out = _compute_user_dashboard(1, self.db)
+        self.assertGreater(out["global"]["total_attempts"], 0,
+                           "个人看板在 facts 空时必须回退 legacy，而非 0")
+
+    def test_rankings_facts_empty_falls_back_to_legacy(self) -> None:
+        from unittest.mock import patch
+        from app.api.v1.rankings import _cached_rankings
+        from app.services.statistics_cache import statistics_cache
+        statistics_cache.invalidate()
+        self.db.add(self._attempt())
+        self.db.commit()
+        with patch.object(settings, "STATISTICS_FACT_READS", True):
+            out = _cached_rankings(self.db, None)
+        self.assertTrue(out, "排行榜在 facts 空时必须回退 legacy，而非空结果")
+
+    def test_admin_dashboard_facts_empty_falls_back_to_legacy(self) -> None:
+        from unittest.mock import patch
+        from app.api.v1.analysis import _compute_admin_dashboard
+        self.db.add(self._attempt())
+        self.db.commit()
+        with patch.object(settings, "STATISTICS_FACT_READS", True):
+            out = _compute_admin_dashboard(self.db)
+        self.assertTrue(out.get("user_activity"), "管理员看板在 facts 空时必须回退 legacy")
+
     # 审计 2026-11-27 ------------------------------------------------------
     def test_practice_judge_filter_matches_trimmed_answer(self) -> None:
         """B1/TRIM 行为：答案带 \r\n 与首尾空格时，SQL 归一化后仍能命中。"""
