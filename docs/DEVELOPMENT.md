@@ -24,7 +24,7 @@ backfill/parity 已通过，负责人确认）**。新部署仍按升级卡 §3.
 - CI 由 **GitHub Actions** 运行：`https://github.com/AsterZ99/ExamPracticeSystem/actions`；workflow 仍为 `.github/workflows/quality-gates.yml`。
 - Gitea 仓库已设置 `has_actions=false`：**只做仓库托管，不再运行 Actions**（禁用前已触发的 run 已取消）。
 - GitHub `ubuntu-latest` 默认 Python 3.14 与 `pydantic-core 2.27.1`（pyo3 0.22.6）不兼容；通过 `backend/.python-version=3.13` 固定 uv 使用的 Python 版本（不改 workflow 文件）。
-- 双远端：`origin`=Gitea（托管）、`github`=GitHub（CI）；提交后需同时 push 两端。
+- 远端：`origin`=Gitea（托管）、`github`=GitHub（CI）——提交后需手工 push 这两个；`gitee`=Gitee（已设自动同步，**不手工 push**，本地 push URL 已禁用防误推）。
 
 ---
 
