@@ -2,6 +2,9 @@
 
 最后更新：2026-09-16
 
+> **2026-12-16 放行更新**：真实环境已上线最新迁移包 `build_commit=5a5e7d2`（046），真实环境测试通过（负责人确认）；
+> R11-S3 按真实环境测试闭环，批准 `feature/ai-foundation` 合入 `main`。本文历史“不可发布/冻结”结论为当时状态。
+
 ## 1. 审查目标与结论
 
 本轮以提交 `2de338e fix(review10): pre-write image identity guard, enforced manifest, traffic gate`（基线 `4f51f40`）为对象，复核 Review10 的 R10-S0～S2 施工关闭结论，重点检查“被验证的产物是否就是最终执行 014→030 迁移的产物”。

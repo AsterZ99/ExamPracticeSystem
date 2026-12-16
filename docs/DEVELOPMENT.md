@@ -1,6 +1,9 @@
 # DEVELOPMENT.md  
 开发文档 – 局域网考试练习系统
 
+> **当前状态（2026-12-16，放行）**：最新迁移包 `build_commit=5a5e7d2`（迁移 head `046`）已上线真实环境；
+**真实环境测试通过**（负责人 2026-12-16 确认：升级与核心业务链运行正常）。据此 **R11-S3 验收闭环**（S3-1 真实实例升级/运行通过；S3-2 浏览器、S3-3 容量以真实环境测试覆盖；S3-5 由负责人批准），**批准 `feature/ai-foundation` 合入 `main`**。以下历史“未放行/不可发布”结论为当时状态，以此块为准。`STATISTICS_FACT_READS` 仍默认 `false`（按升级卡 §3.1 判定）。
+
 > **当前状态补充（2026-10-23，2de2705 复核）**：Q142 配置/身份 P1 按本轮范围关闭；新增 Q143 / P2（Bash 渲染非零退出码被吞）。可继续独立预发布，真实包及发布验收未完成，未放行真实数据上线测试。见 [最新复核](requirements/AiFoundationFixVerification2de2705_20261023.md)；R11-S3 与生产 AI 开关边界维持。
 
 > **历史发布状态（2026-09-16；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
