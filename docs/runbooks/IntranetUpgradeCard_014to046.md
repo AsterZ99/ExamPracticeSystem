@@ -169,6 +169,9 @@ docker run --rm --network <副本网络> --entrypoint /bin/sh <backend-image> -c
 # ④ 通过后：生产 .env 设 STATISTICS_FACT_READS=true 并重启 backend；未通过则保持 false
 ```
 
+> **线上记录（2026-12-16）**：本系统线上实例已成功开启 `STATISTICS_FACT_READS=true`，统计以 v2 facts
+> 路径运行（已完成回填与 parity 校验，负责人确认）。**新部署/新实例仍按本节判定后再开启**，不要照抄线上状态。
+
 ### 本包在 READS=false 下的性能边界（重要）
 
 - **个人看板**：缓存 TTL 15→60s 且不再被他人写操作清空 → **明显改善**；
