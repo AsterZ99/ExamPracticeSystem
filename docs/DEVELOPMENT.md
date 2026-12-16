@@ -9,6 +9,13 @@ backfill/parity 已通过，负责人确认）**。新部署仍按升级卡 §3.
 
 > **历史发布状态（2026-09-16；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
 
+## 2026-12-16 CI 托管切换（GitHub Actions 运行，Gitea 仅托管）
+
+- CI 由 **GitHub Actions** 运行：`https://github.com/AsterZ99/ExamPracticeSystem/actions`；workflow 仍为 `.github/workflows/quality-gates.yml`。
+- Gitea 仓库已设置 `has_actions=false`：**只做仓库托管，不再运行 Actions**（禁用前已触发的 run 已取消）。
+- GitHub `ubuntu-latest` 默认 Python 3.14 与 `pydantic-core 2.27.1`（pyo3 0.22.6）不兼容；通过 `backend/.python-version=3.13` 固定 uv 使用的 Python 版本（不改 workflow 文件）。
+- 双远端：`origin`=Gitea（托管）、`github`=GitHub（CI）；提交后需同时 push 两端。
+
 ---
 
 ## 2026-10-23 2de2705 整改独立复核（最新）
