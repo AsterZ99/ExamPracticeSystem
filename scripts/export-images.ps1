@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
     导出 Docker 镜像+源码归档，供内网迁移使用。
-    在有网络的机器上运行，生成四份 tar（postgres + backend + frontend + 源码归档）
+    在有网络的机器上运行，生成四份 tar（pgvector 数据库 + backend + frontend + 源码归档）
     + manifest 到 migration_package/。数据库备份请使用 scripts/backup.ps1 单独执行。
 .DESCRIPTION
     迁移包不包含真实 .env，也不包含数据库数据。已有内网实例升级时，必须保留目标机器原有的 .env、Compose 项目名和 pgdata 数据卷。
-    该脚本只导出应用镜像和源码，绝不会执行 docker compose down -v 或删除数据库卷。
+    该脚本只导出应用镜像、数据库镜像和源码，绝不会执行 docker compose down -v 或删除数据库卷。
 
     AUD9-02：backend 与 release-check 共用同一镜像 tag（compose 单镜像），
     因此导出唯一的 backend tar 即可让目标机 `docker compose run --pull never release-check ...`。
@@ -13,12 +13,19 @@
     并写入 manifest.json（commit、镜像 ID、各 tar 与源码归档的 SHA-256），
     目标机据此核验包完整性。
 
-    AUD11-02：manifest 升级为版本化生产 Schema（schema_version=1）——
+    AUD11-02：manifest 升级为版本化生产 Schema（Schema v1）——
     backend 与 frontend 都记录 image 引用、image ID 与 build commit
     （frontend 烧录在 /usr/share/nginx/html/release_build_commit.txt）。
     只有完整包（含 exam-system-source.tar）才可能是生产候选；构建完成后会重新读取
     两个镜像的 baked commit，构建结果与身份不符即中止。判定逻辑与目标机 runner
-    共用 scripts/verify_release_manifest.py。
+    共用 scripts/verify_release_manifest.py。Schema v2（Q140）保留这些字段，
+    并增加数据库镜像身份。
+
+    Q140：Schema v2 额外记录数据库镜像（`POSTGRES_IMAGE`，缺省
+    `epcs-postgres-pgvector:16-alpine-0.8.6`）及其 image ID，并以
+    `postgres-pgvector-16-alpine.tar` 交付。原版 `postgres:16-alpine` 没有
+    `vector` 扩展，离线目标机加载旧 tar 后仍会在迁移 032 失败；镜像缺失时
+    本脚本会提示先运行 docker/pgvector-pg16-alpine/build.sh。
 .PARAMETER NoBuild
     跳过构建（使用已有镜像）。AUD10-02/AUD11-02：必须先读取 backend 与 frontend
     两个镜像内的 baked commit 且都等于 HEAD，否则拒绝导出陈旧镜像。
@@ -74,6 +81,20 @@ $env:RELEASE_BUILD_COMMIT = $BuildCommit
 $ImageTag = if ($env:RELEASE_IMAGE_TAG) { $env:RELEASE_IMAGE_TAG } else { "latest" }
 $BackendImageRef  = "exampracticesystem-backend:$ImageTag"
 $FrontendImageRef = "exampracticesystem-frontend:$ImageTag"
+# Q140：离线包必须携带 Compose 实际运行的那个数据库镜像（含 pgvector），
+# 不能固定导出没有 `vector` 扩展的 postgres:16-alpine。
+# Q142：Compose 会读 `.env`，出包必须用**同一优先级**（进程环境 > .env > 缺省），
+# 否则只设 `.env` 时会导出与 Compose 实际运行不同的镜像。
+# Q142：以**最终 Compose 渲染**的 services.db.image 为准，不再手写解析 `.env`；
+# Compose 负责空白/export/引号/插值/空进程覆盖与 override 文件，脚本不再另立语义。
+$ComposeRender = docker compose config --format json 2>$null
+if ($LASTEXITCODE -ne 0 -or -not $ComposeRender) {
+    throw "FAIL-STOP: docker compose config failed; cannot determine the database image the target will run (Q142)"
+}
+$DatabaseImage = "$(($ComposeRender | ConvertFrom-Json).services.db.image)".Trim()
+if (-not $DatabaseImage) {
+    throw "FAIL-STOP: the Compose render has no services.db.image; set POSTGRES_IMAGE or fix docker-compose.yml (Q142)"
+}
 
 # 读取镜像内烧录的构建 commit（AUD10-02/AUD11-02：防陈旧镜像冒充新 HEAD）。
 function Get-BakedCommit([string]$Image, [string]$CommitFile) {
@@ -118,15 +139,23 @@ if (-not $NoBuild) {
     Write-Host "[2/5] Skipped build (-NoBuild; both image identities verified: $backendBaked)"
 }
 
-# --- Step 3: Save Docker images ---
-Write-Host "[3/5] Saving Docker images..."
+# --- Step 3: Verify and save Docker images ---
+Write-Host "[3/5] Verifying and saving Docker images..."
+
+# Q140：数据库镜像属于交付契约。先证明它存在，再 save——否则只会得到一个目标机
+# 无法加载的包，而不是一个可诊断的失败。
+$null = docker image inspect $DatabaseImage
+if ($LASTEXITCODE -ne 0) {
+    throw "database image '$DatabaseImage' is not available locally (POSTGRES_IMAGE); build it first: bash docker/pgvector-pg16-alpine/build.sh, or set POSTGRES_IMAGE to the image Compose runs"
+}
 
 # AUD9-02：backend 与 release-check 共用同一 tag，导出这一个镜像就覆盖两阶段。
 # AUD11-02：frontend 必须导出 manifest 里记录的那个 tag，不能硬编码 :latest。
+# Q140：数据库 tar 以 pgvector 镜像命名，替换旧版 postgres-16-alpine.tar。
 $images = [ordered]@{
-    "postgres-16-alpine" = "postgres:16-alpine"
-    "exam-backend"       = $BackendImageRef
-    "exam-frontend"      = $FrontendImageRef
+    "postgres-pgvector-16-alpine" = $DatabaseImage
+    "exam-backend"                = $BackendImageRef
+    "exam-frontend"               = $FrontendImageRef
 }
 
 foreach ($entry in $images.GetEnumerator()) {
@@ -156,11 +185,13 @@ $envTemplate = Join-Path $OutputDir ".env.example"
 Copy-Item -LiteralPath $envExample -Destination $envTemplate -Force
 Write-Host "[5/5] Copied .env.example template (real .env is intentionally excluded)."
 
-# --- Manifest: versioned production schema (AUD11-02) ---
+# --- Manifest: versioned production schema (AUD11-02 / Q140) ---
 $imageId = docker image inspect --format "{{.Id}}" $BackendImageRef
 if ($LASTEXITCODE -ne 0) { throw "docker image inspect $BackendImageRef failed" }
 $frontendImageId = docker image inspect --format "{{.Id}}" $FrontendImageRef
 if ($LASTEXITCODE -ne 0) { throw "docker image inspect $FrontendImageRef failed" }
+$databaseImageId = docker image inspect --format "{{.Id}}" $DatabaseImage
+if ($LASTEXITCODE -ne 0) { throw "docker image inspect $DatabaseImage failed" }
 
 # AUD11-02：只有"干净工作树 + 完整交付物集合"才是生产候选。缺源码归档的包
 # 永远不能进生产车道，这里显式记录原因而不是留给下游猜测。
@@ -170,7 +201,7 @@ if ($NoArchive) { [void]$productionBlockers.Add("no_source_archive") }
 $productionCandidate = ($productionBlockers.Count -eq 0)
 
 $manifest = [ordered]@{
-    schema_version       = 1
+    schema_version       = 2
     generated_at         = (Get-Date).ToUniversalTime().ToString("o")
     build_commit         = $BuildCommit
     worktree_dirty       = $WorktreeDirty
@@ -180,6 +211,8 @@ $manifest = [ordered]@{
     backend_image_id     = $imageId
     frontend_image       = $FrontendImageRef
     frontend_image_id    = $frontendImageId
+    database_image       = $DatabaseImage
+    database_image_id    = $databaseImageId
     frontend_build_commit = $BuildCommit
     artifacts            = [ordered]@{}
 }
@@ -247,7 +280,8 @@ Write-Host "   BACKUP_PATH=`"`$BACKUP_DIR/before-upgrade_`$(date +%Y%m%d_%H%M%S)
 Write-Host "   bash `"`$PROJECT_DIR/scripts/backup.sh`" --output `"`$BACKUP_PATH`""
 Write-Host "   test -s `"`$BACKUP_PATH`""
 Write-Host "   # 旧版本无 .env 时：cp `"`$PACKAGE_DIR/.env.example`" `"`$PROJECT_DIR/.env`" && nano `"`$PROJECT_DIR/.env`""
-Write-Host "   docker load -i `"`$PACKAGE_DIR/postgres-16-alpine.tar`""
+Write-Host "   # Q140：数据库镜像随包交付（pgvector）；.env 若覆盖 POSTGRES_IMAGE 必须与 manifest 的 database_image 一致"
+Write-Host "   docker load -i `"`$PACKAGE_DIR/postgres-pgvector-16-alpine.tar`""
 Write-Host "   docker load -i `"`$PACKAGE_DIR/exam-backend.tar`""
 Write-Host "   docker load -i `"`$PACKAGE_DIR/exam-frontend.tar`""
 Write-Host "   tar -xf `"`$PACKAGE_DIR/exam-system-source.tar`" -C `"`$PROJECT_DIR`""

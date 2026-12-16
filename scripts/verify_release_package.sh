@@ -6,10 +6,10 @@
 # `latest` cache.  Sequence, fail-stop at every step:
 #
 #   1. the shared validator judges manifest.json (schema, required artifacts,
-#      path safety, SHA-256, backend *and* frontend identity);
+#      path safety, SHA-256, backend/frontend/database identity);
 #   2. remove the local target tags (simulating a machine that never had them);
-#   3. `docker load` the real backend and frontend tars from the package;
-#   4. assert both loaded image IDs and both baked commits against the manifest;
+#   3. `docker load` the real backend, frontend and database tars from the package;
+#   4. assert all three loaded image IDs and both baked commits against the manifest;
 #   5. assert the frontend image really carries a built index.html;
 #   6. a throwaway Compose project runs `--pull never --no-deps release-check --help`
 #      from the loaded image, proving the package needs no build and no pull.
@@ -83,21 +83,25 @@ read_manifest() {
 
 BUILD_COMMIT="$(read_manifest build_commit)"
 FRONTEND_BUILD_COMMIT="$(read_manifest frontend_build_commit)"
+SCHEMA_VERSION="$(read_manifest schema_version)"
 BACKEND_TAG="$(read_manifest backend_image)"
 FRONTEND_TAG="$(read_manifest frontend_image)"
+DATABASE_TAG="$(read_manifest database_image)"
 BACKEND_IMAGE_ID="$(read_manifest backend_image_id)"
 FRONTEND_IMAGE_ID="$(read_manifest frontend_image_id)"
-echo "[1/6] manifest accepted: schema v1, commit $BUILD_COMMIT"
+DATABASE_IMAGE_ID="$(read_manifest database_image_id)"
+echo "[1/6] manifest accepted: schema v$SCHEMA_VERSION, commit $BUILD_COMMIT"
 
 BACKEND_TAR="$PACKAGE_DIR/exam-backend.tar"
 FRONTEND_TAR="$PACKAGE_DIR/exam-frontend.tar"
-for tar in "$BACKEND_TAR" "$FRONTEND_TAR"; do
+DATABASE_TAR="$PACKAGE_DIR/postgres-pgvector-16-alpine.tar"
+for tar in "$BACKEND_TAR" "$FRONTEND_TAR" "$DATABASE_TAR"; do
   [[ -f "$tar" ]] || fail "$tar missing"
 done
 
 # --- 2. remove the local target tags (untagging leaves running containers alone,
 #        and a failed drill is repaired by loading the delivered tars again) ---
-for tag in "$BACKEND_TAG" "$FRONTEND_TAG"; do
+for tag in "$BACKEND_TAG" "$FRONTEND_TAG" "$DATABASE_TAG"; do
   if ! docker image inspect "$tag" >/dev/null 2>&1; then
     echo "[2/6] $tag not present locally (nothing to remove)"
     continue
@@ -110,13 +114,13 @@ for tag in "$BACKEND_TAG" "$FRONTEND_TAG"; do
   docker rmi "$tag" >/dev/null || fail "docker rmi $tag (stop the Compose stack first: docker compose down, without -v)"
 done
 
-# --- 3. load the real delivered tars (AUD11-02: both application images) ---
-echo "[3/6] docker load backend + frontend package tars"
-for tar in "$BACKEND_TAR" "$FRONTEND_TAR"; do
+# --- 3. load the real delivered tars (AUD11-02 + Q140: all three images) ---
+echo "[3/6] docker load backend + frontend + database package tars"
+for tar in "$BACKEND_TAR" "$FRONTEND_TAR" "$DATABASE_TAR"; do
   docker load -i "$tar" || fail "docker load $(basename "$tar")"
 done
 
-# --- 4. assert both loaded images match the manifest ---
+# --- 4. assert all loaded images match the manifest ---
 echo "[4/6] asserting image identity against the manifest"
 loaded_backend_id="$(docker image inspect --format '{{.Id}}' "$BACKEND_TAG" | tr -d '\r\n')" \
   || fail "image inspect backend after load"
@@ -127,6 +131,13 @@ loaded_frontend_id="$(docker image inspect --format '{{.Id}}' "$FRONTEND_TAG" | 
   || fail "image inspect frontend after load"
 if [[ "$loaded_frontend_id" != "$FRONTEND_IMAGE_ID" ]]; then
   fail "loaded frontend image id $loaded_frontend_id != manifest frontend_image_id $FRONTEND_IMAGE_ID"
+fi
+# Q140: the package must carry the database image Compose will run, not the stock
+# postgres:16-alpine image (which has no vector extension and fails migration 032).
+loaded_database_id="$(docker image inspect --format '{{.Id}}' "$DATABASE_TAG" | tr -d '\r\n')" \
+  || fail "image inspect database after load"
+if [[ "$loaded_database_id" != "$DATABASE_IMAGE_ID" ]]; then
+  fail "loaded database image id $loaded_database_id != manifest database_image_id $DATABASE_IMAGE_ID"
 fi
 
 loaded_backend_commit="$(docker run --rm --entrypoint /bin/sh "$BACKEND_TAG" -c "cat $BACKEND_COMMIT_FILE" 2>/dev/null | tr -d '\r\n' || true)"
@@ -139,6 +150,7 @@ if [[ "$loaded_frontend_commit" != "$FRONTEND_BUILD_COMMIT" ]]; then
 fi
 echo "      backend  id=$BACKEND_IMAGE_ID commit=$BUILD_COMMIT"
 echo "      frontend id=$FRONTEND_IMAGE_ID commit=$FRONTEND_BUILD_COMMIT"
+echo "      database id=$DATABASE_IMAGE_ID ($DATABASE_TAG)"
 
 # --- 5. the frontend must really serve a built page (not an empty nginx shell) ---
 echo "[5/6] verifying the frontend image serves a built index.html"
@@ -170,4 +182,4 @@ fi
 
 ELAPSED=$(( $(date +%s) - START ))
 echo ""
-echo "[pkg-verify] PASSED in ${ELAPSED}s: real backend+frontend tars -> load -> identity match -> run --pull never works end to end"
+echo "[pkg-verify] PASSED in ${ELAPSED}s: real backend+frontend+database tars -> load -> identity match -> run --pull never works end to end"

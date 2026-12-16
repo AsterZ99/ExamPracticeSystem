@@ -15,10 +15,16 @@
     开发构建不属于本入口；构建侧门禁见 scripts/verify_release_image.py。
 
     AUD11-02（P1）：包身份判定收敛到 scripts/verify_release_manifest.py 这一个
-    版本化校验器（schema_version=1、固定 required artifacts、production
+    版本化校验器（schema_version=2、固定 required artifacts、production
     candidate、路径安全、backend+frontend 双镜像 ID/commit）。Windows 与 Linux
     runner 不再各自维护一份宽松的内联实现。manifest 里的镜像引用还会被解析成
     RELEASE_IMAGE_TAG 交给 compose，保证"被验证的镜像"就是"实际运行的镜像"。
+
+    Q140（P1）：Schema v2 还要求数据库镜像引用/ID 与
+    `postgres-pgvector-16-alpine.tar` 制品，旧的 Schema v1 包会被共享校验器拒绝。
+    本入口的流程语义不变（manifest 校验 → 停机 → 备份 → database phase →
+    只读探针 → 切流）；数据库镜像由目标机在发布前 `docker load` 包内 tar 提供，
+    Compose 的 `POSTGRES_IMAGE` 必须指向 manifest 记录的 `database_image`。
 
     AUD11-03（P1）：流量门禁。service 分支无条件先停 frontend；探针用的 backend
     以 BACKEND_BIND_HOST=127.0.0.1 启动，宿主/LAN 的 API 端口在验收通过前不可达；
@@ -37,10 +43,18 @@ param(
     [string]$PackageDir = "",
     [string]$ManifestPath = "",
     [string]$BuildCommit = "",
-    [string]$ReportDir = ""
+    [string]$ReportDir = "",
+    # Q145：升级起点。默认 014；显式传入时 release_check 会与库内实际版本精确比对。
+    [string]$ExpectRevision = "014"
 )
 
 $ErrorActionPreference = "Stop"
+
+# Q150：与 bash 侧一致，起点只接受 Alembic 版本号字符，避免可疑值先停机备份再被拒。
+if ($ExpectRevision -notmatch '^[0-9A-Za-z_.]+$') {
+    Write-Host "FAIL-STOP: invalid -ExpectRevision '$ExpectRevision' (expected an Alembic revision id)" -ForegroundColor Red
+    exit 2
+}
 $Start = Get-Date
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $ProjectRoot
@@ -133,7 +147,7 @@ $env:RELEASE_REPORTS_DIR = ($ReportDir -replace '\\', '/')
 $Stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 
 # --- 0. 包身份门禁（AUD11-02）：单一校验器强制 schema/required artifacts/
-#        production candidate/路径安全/SHA-256/backend+frontend 双身份；
+#        production candidate/路径安全/SHA-256/backend+frontend+database 三身份；
 #        先于任何停机、备份或写库。 ---
 if (-not (Test-Path $ManifestPath)) {
     throw "FAIL-STOP: manifest not found: $ManifestPath - the release lane refuses to guess the build identity (AUD11-02)"
@@ -175,6 +189,40 @@ $FrontendImage = "exampracticesystem-frontend:$FrontendTag"
 Assert-ImageIdentity "backend" $BackendImage $manifest.backend_image_id $BackendCommitFile
 Assert-ImageIdentity "frontend" $FrontendImage $manifest.frontend_image_id $FrontendCommitFile
 
+# --- Q142：数据库镜像身份必须贯穿实际发布（配置源、已加载 ID、运行容器） ---
+$DatabaseImageRef = "$($manifest.database_image)".Trim()
+$DatabaseImageId = "$($manifest.database_image_id)".Trim()
+if (-not $DatabaseImageRef -or -not $DatabaseImageId) {
+    throw "FAIL-STOP: manifest has no database_image/database_image_id (schema v2, Q142)"
+}
+$composeRender = docker compose config --format json 2>$null
+if ($LASTEXITCODE -ne 0 -or -not $composeRender) {
+    throw "FAIL-STOP: cannot render services.db.image from the target Compose config; refusing to release without a verifiable database image (Q142)"
+}
+$targetDatabaseImage = "$(($composeRender | ConvertFrom-Json).services.db.image)".Trim()
+if (-not $targetDatabaseImage) {
+    throw "FAIL-STOP: the target Compose render has no services.db.image (Q142)"
+}
+if ($targetDatabaseImage -ne $DatabaseImageRef) {
+    throw "FAIL-STOP: target Compose would run database image '$targetDatabaseImage' but the manifest names '$DatabaseImageRef'; align POSTGRES_IMAGE/.env before releasing (Q142)"
+}
+docker image inspect $DatabaseImageRef | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    throw "FAIL-STOP: database image $DatabaseImageRef is not loaded; docker load the package database tar first (Q142)"
+}
+$loadedDatabaseId = (docker image inspect --format '{{.Id}}' $DatabaseImageRef).Trim()
+if ($loadedDatabaseId -ne $DatabaseImageId) {
+    throw "FAIL-STOP: loaded database image id $loadedDatabaseId != manifest database_image_id $DatabaseImageId (Q142)"
+}
+$dbContainerId = (docker compose ps -q db 2>$null | Select-Object -First 1)
+if ($dbContainerId) {
+    $runningDatabaseId = (docker inspect --format '{{.Image}}' $dbContainerId.Trim()).Trim()
+    if ($runningDatabaseId -ne $DatabaseImageId) {
+        throw "FAIL-STOP: running db container uses image $runningDatabaseId but the manifest names $DatabaseImageId; recreate it first: docker compose up -d --force-recreate db (pgdata volume kept), then re-run the release (Q142)"
+    }
+}
+Write-Host "[release] database image identity verified: $DatabaseImageRef @ $DatabaseImageId"
+
 if ($Phase -in @("all", "database")) {
     # --- 1. 停业务写入 ---
     Write-Host "[release] 1/5 stopping backend/frontend..."
@@ -197,8 +245,9 @@ if ($Phase -in @("all", "database")) {
 
     # --- 4. database phase（失败绝不启动应用） ---
     Write-Host "[release] 4/5 release-check --phase database..."
-    docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run python scripts/release_check.py `
+    docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run --no-sync python scripts/release_check.py `
         --phase database --expect-database $DbName --confirm-backup-taken `
+        --expect-revision $ExpectRevision `
         --build-commit $BuildCommit `
         --report-file /reports/release-database-$Stamp.json
     Assert-LastExit "release-check --phase database (the application has NOT been started)"
@@ -223,7 +272,7 @@ if ($Phase -in @("all", "service")) {
 
     # --- 5c. service phase（只读探针；失败立即下线 backend，LAN 入口从未打开） ---
     Write-Host "[release] release-check --phase service..."
-    docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run python scripts/release_check.py `
+    docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run --no-sync python scripts/release_check.py `
         --phase service --expect-database $DbName --build-commit $BuildCommit `
         --base-url http://backend:8000/api/v1 `
         --report-file /reports/release-service-$Stamp.json

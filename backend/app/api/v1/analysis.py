@@ -20,10 +20,12 @@ from app.schemas.question_bank import BankOut
 from app.services.answers import (
     is_correct_answer,
     normalize_answer,
+    normalize_judge,
     update_wrong_on_correct,
     update_wrong_on_incorrect,
 )
 from app.services.history import (
+    answer_present,
     historical_answered_items,
     item_correct,
     record_bank_id,
@@ -34,7 +36,7 @@ from app.services.history import (
 from app.services.statistics_cache import invalidate_statistics_cache, statistics_cache
 from app.services.answer_facts import add_answer_facts, build_answer_facts
 from app.services.display_names import USER_FALLBACK, BankNames, UserNames
-from app.services.statistics_facts import collect_statistics_from_facts
+from app.services.statistics_facts import answer_facts_ready, collect_statistics_from_facts
 from app.services.attempt_scope import scoped_attempt_count
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
@@ -79,7 +81,14 @@ def _historical_item(item: dict[str, Any], question: Question | None) -> dict[st
 def _collect_statistics(db: Session, bank_id: int | None = None) -> dict[str, Any]:
     """Aggregate answered historical events, including deleted questions/banks."""
     if settings.STATISTICS_FACT_READS:
-        return collect_statistics_from_facts(db, bank_id)
+        # WP-5：运行时保护——answer_facts 为空（未回填/回填失败）时若直接走 facts，
+        # 面板会静默显示 0。此时回退 legacy 并记录 error，等待人工修复回填。
+        if answer_facts_ready(db):
+            return collect_statistics_from_facts(db, bank_id)
+        logger.error(
+            "STATISTICS_FACT_READS=true 但 answer_facts 为空：已回退 legacy。"
+            "请先完成 backfill_answer_facts 并通过 verify_answer_facts 对账后再开启 reads"
+        )
     current_questions = {q.id: q for q in db.query(Question).all()}
     bank_names = {bank.id: bank.name for bank in db.query(QuestionBank).all()}
     total_count: dict[int, int] = {}
@@ -318,7 +327,9 @@ def _compute_admin_dashboard(
     """Admin operational dashboard: user activity, bank usage, type accuracy, recent submissions."""
 
     if settings.STATISTICS_FACT_READS:
-        return _compute_admin_dashboard_from_facts(db)
+        if answer_facts_ready(db):
+            return _compute_admin_dashboard_from_facts(db)
+        logger.error("STATISTICS_FACT_READS=true 但 answer_facts 为空：管理员看板回退 legacy")
 
     # Parse each historical snapshot once.  The previous implementation
     # walked the same JSON snapshots separately for activity and bank usage,
@@ -395,6 +406,11 @@ def _compute_admin_dashboard(
     # 1. User activity ranking (top 20), counted from immutable events.
     activity_map: dict[object, dict[str, Any]] = {}
     for record, _is_exam, items in history:
+        # 白卷（无已答项）只计入 exam 级卡片，绝不进入“活跃度/答题量”排行
+        # （frozen 语义见 attempt_scope：activity 只由已答项定义）。此前会对
+        # len(items)==0 的 record 也建一行，导致“只有白卷的用户”以答题量 0 上榜。
+        if not items:
+            continue
         key = names.key(
             getattr(record, "user_id_snapshot", None),
             getattr(record, "user_id", None),
@@ -551,6 +567,7 @@ def generate_mistake_bank(
             options=src.options,
             answer=src.answer,
             explanation=src.explanation,
+            explanation_origin=src.explanation_origin,
             tags=list(src.tags or []),
             bank_id=bank.id,
         ))
@@ -592,10 +609,11 @@ def _compute_bank_summary(
                     pass
 
         elif q.type == "judge":
-            norm = q.answer.strip() if q.answer else ""
-            if norm.upper() in ("正确", "对", "√", "T"):
+            # 与判分/导入/筛选共用同一同义集合，避免题库统计把 X/×、TRUE/true 等漏计。
+            norm = normalize_judge(q.answer)
+            if norm == "正确":
                 judge_answers["正确"] += 1
-            elif norm.upper() in ("错误", "错", "×", "F"):
+            elif norm == "错误":
                 judge_answers["错误"] += 1
 
         elif q.type == "multiple":
@@ -987,13 +1005,22 @@ def _record_practice_attempt(
     idempotent retry returning an existing row).
     """
     effective_event_id = event_id if event_id is not None else body.event_id
-    if effective_event_id:
-        existing = db.query(PracticeAttempt).filter(
-            PracticeAttempt.user_id == user_id,
-            PracticeAttempt.event_id == effective_event_id,
-        ).first()
-        if existing:
-            return existing, False
+    if not effective_event_id:
+        # 没有幂等键就无法区分“重试”与“两次合法作答”：猜测（时间桶/派生键）
+        # 都会在某一侧出错，因此显式要求调用方提供 event_id。
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "EVENT_ID_REQUIRED",
+                "message": "练习记录必须携带 event_id（幂等键），否则无法保证重试不重复计数",
+            },
+        )
+    existing = db.query(PracticeAttempt).filter(
+        PracticeAttempt.user_id == user_id,
+        PracticeAttempt.event_id == effective_event_id,
+    ).first()
+    if existing:
+        return existing, False
 
     question_ids = [a.question_id for a in body.answers]
     if len(question_ids) != len(set(question_ids)):
@@ -1039,6 +1066,7 @@ def _record_practice_attempt(
             "options": question.options,
             "answer": question.answer,
             "explanation": question.explanation,
+            "explanation_origin": question.explanation_origin,
             "tags": list(question.tags or []),
             "bank_id": question.bank_id,
             "bank_name": bank_names.get(question.bank_id) or bank_name,
@@ -1056,7 +1084,10 @@ def _record_practice_attempt(
         answers=answers_dict,
         question_snapshot=question_snapshot,
         correct_count=correct_count,
-        total_count=len(body.answers),
+        total_count=sum(
+            1 for item, question, _correct in evaluated_answers
+            if answer_present(item.user_answer, question.type)
+        ),
     )
     db.add(pa)
     if settings.STATISTICS_FACT_WRITES:
@@ -1112,7 +1143,8 @@ def record_practice_attempt(
     """Record a full practice attempt (all answers, correct + wrong)."""
     _attempt, created = _record_practice_attempt(body, user_id, db)
     if created:
-        invalidate_statistics_cache()
+        # 只失效该用户看板，不清空其他用户的统计快照。
+        invalidate_statistics_cache(user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

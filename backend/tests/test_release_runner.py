@@ -23,10 +23,10 @@ layers of evidence are pinned here:
   already running" initial state (AUD11-04 / AC-R11-07).
 
 The package chain must also prove that the exported tar/manifest pair is
-consumed directly (the drill loads the real ``exam-backend.tar`` *and*
-``exam-frontend.tar`` and matches image IDs and baked commits), and
-``verify_release_manifest.py`` must refuse structurally broken, incomplete,
-dirty or non-production packages.
+consumed directly (the drill loads the real ``exam-backend.tar``,
+``exam-frontend.tar`` *and* ``postgres-pgvector-16-alpine.tar`` and matches
+image IDs and baked commits), and ``verify_release_manifest.py`` must refuse
+structurally broken, incomplete, dirty or non-production packages.
 """
 
 from __future__ import annotations
@@ -53,13 +53,15 @@ TEST_COMMIT = "4f51f400b2c65147b63a77221dd13631d23c9c18"
 #: fake docker reports for a *verified* image (AUD11-01).
 BACKEND_IMAGE_ID = "sha256:" + "a" * 64
 FRONTEND_IMAGE_ID = "sha256:" + "b" * 64
+DATABASE_IMAGE_ID = "sha256:" + "e" * 64
 BACKEND_IMAGE_REF = "exampracticesystem-backend:latest"
 FRONTEND_IMAGE_REF = "exampracticesystem-frontend:latest"
+DATABASE_IMAGE_REF = "epcs-postgres-pgvector:16-alpine-0.8.6"
 
 REQUIRED_ARTIFACTS = (
     "exam-backend.tar",
     "exam-frontend.tar",
-    "postgres-16-alpine.tar",
+    "postgres-pgvector-16-alpine.tar",
     "exam-system-source.tar",
 )
 
@@ -92,17 +94,19 @@ def _executable_source(name: str) -> str:
 def _package_manifest(
     *,
     build_commit: str = TEST_COMMIT,
-    schema_version: int = 1,
+    schema_version: int = 2,
     worktree_dirty: bool = False,
     production_candidate: bool | None = None,
     backend_image: str = BACKEND_IMAGE_REF,
     backend_image_id: str = BACKEND_IMAGE_ID,
     frontend_image: str = FRONTEND_IMAGE_REF,
     frontend_image_id: str = FRONTEND_IMAGE_ID,
+    database_image: str = DATABASE_IMAGE_REF,
+    database_image_id: str = DATABASE_IMAGE_ID,
     frontend_build_commit: str | None = None,
     artifacts: dict[str, str] | None = None,
 ) -> dict[str, object]:
-    """A manifest that satisfies the versioned production schema (AUD11-02)."""
+    """A manifest that satisfies the versioned production schema (Schema v2, Q140)."""
 
     manifest: dict[str, object] = {
         "schema_version": schema_version,
@@ -113,6 +117,8 @@ def _package_manifest(
         "backend_image_id": backend_image_id,
         "frontend_image": frontend_image,
         "frontend_image_id": frontend_image_id,
+        "database_image": database_image,
+        "database_image_id": database_image_id,
         "frontend_build_commit": build_commit if frontend_build_commit is None else frontend_build_commit,
         "artifacts": {} if artifacts is None else artifacts,
     }
@@ -136,6 +142,15 @@ def _write_package(package: Path, manifest: dict[str, object]) -> None:
 
 class ReleaseRunnerFailStopTests(unittest.TestCase):
     """Static pins: every failure point stops the lane before the next step."""
+
+    def test_both_runners_expose_expect_revision_defaulting_to_014(self) -> None:
+        # Q145：非 014 起点实例需要能显式声明起点，但默认必须仍是 014，
+        # 且不能变成一个放宽校验的开关（真正的比对在 release_check 里）。
+        for name in ("release.sh", "release.ps1"):
+            with self.subTest(runner=name):
+                self.assertIn("--expect-revision", _executable_source(name))
+        self.assertIn('EXPECT_REVISION="014"', _script_source("release.sh"))
+        self.assertIn('$ExpectRevision = "014"', _script_source("release.ps1"))
 
     def test_powershell_runner_checks_every_exit_code(self) -> None:
         source = _script_source("release.ps1")
@@ -288,14 +303,18 @@ class OfflinePackageClosureTests(unittest.TestCase):
         # AC-R10-04 / AC-R11-04: the drill must exercise the delivered package
         # itself - manifest validation, the real backend *and* frontend tars,
         # the loaded images' IDs and baked commits - not a retagged :latest.
+        # Q140: the pgvector database tar is a third delivered image and must
+        # be loaded and identity-checked too.
         source = _script_source("verify_release_package.ps1")
         self.assertIn("migration_package", source)
         self.assertIn("verify_release_manifest.py", source)
         self.assertIn("exam-backend.tar", source)
         self.assertIn("exam-frontend.tar", source)
+        self.assertIn("postgres-pgvector-16-alpine.tar", source)
         self.assertIn("docker load -i", source)
         self.assertIn("backend_image_id", source)
         self.assertIn("frontend_image_id", source)
+        self.assertIn("database_image_id", source)
         self.assertIn("release_build_commit.txt", source)
         self.assertNotIn("pkg-verify\" tag of the local latest", source)
 
@@ -324,6 +343,28 @@ class OfflinePackageClosureTests(unittest.TestCase):
         self.assertIn("frontend_build_commit", source)
         self.assertIn("frontend_image_id", source)
         self.assertIn("schema_version", source)
+
+    def test_exporters_ship_the_pgvector_database_image(self) -> None:
+        # Q140: the offline package must carry the database image Compose runs,
+        # never the stock postgres:16-alpine tar (no `vector` extension).
+        for name in ("export-images.ps1", "export-images.sh"):
+            source = _script_source(name)
+            with self.subTest(exporter=name):
+                self.assertIn("POSTGRES_IMAGE", source)
+                self.assertIn("epcs-postgres-pgvector:16-alpine-0.8.6", source)
+                self.assertIn("docker/pgvector-pg16-alpine/build.sh", source)
+                self.assertIn("postgres-pgvector-16-alpine.tar", source)
+                self.assertIn("database_image", source)
+                self.assertIn("database_image_id", source)
+                # Q142：数据库镜像必须取最终 Compose 渲染（services.db.image），
+                # 不是脚本自己解析 `.env`。
+                self.assertIn("compose config", source)
+                self.assertIn("services", source)
+                # Comments may explain the old name; the executable lane must
+                # never save or load it again.
+                self.assertNotIn("postgres-16-alpine.tar", _executable_source(name))
+        compose = self._compose()
+        self.assertIn("${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}", compose)
 
     def test_image_gate_covers_the_frontend_half(self) -> None:
         source = _script_source("verify_release_image.py")
@@ -368,6 +409,7 @@ class OfflinePackageClosureTests(unittest.TestCase):
         # AC-R10-04 / AC-R11-04 on the POSIX side: the drill must exercise the
         # delivered package itself - manifest validation, the real backend *and*
         # frontend tars, the loaded images' IDs and baked commits.
+        # Q140: the pgvector database tar is a third delivered image.
         path = _repo_root() / "scripts" / "verify_release_package.sh"
         self.assertTrue(path.is_file(), "scripts/verify_release_package.sh is missing")
         self.assertTrue(path.read_text(encoding="utf-8").startswith("#!/usr/bin/env bash"))
@@ -376,9 +418,11 @@ class OfflinePackageClosureTests(unittest.TestCase):
         self.assertIn("verify_release_manifest.py", source)
         self.assertIn("exam-backend.tar", source)
         self.assertIn("exam-frontend.tar", source)
+        self.assertIn("postgres-pgvector-16-alpine.tar", source)
         self.assertIn("docker load -i", source)
         self.assertIn("backend_image_id", source)
         self.assertIn("frontend_image_id", source)
+        self.assertIn("database_image_id", source)
         self.assertIn("release_build_commit.txt", source)
         self.assertIn("--pull never", source)
 
@@ -396,13 +440,18 @@ class OfflinePackageClosureTests(unittest.TestCase):
                     "production_blockers",
                     "backend_image_id",
                     "frontend_image_id",
+                    "database_image_id",
                     "frontend_build_commit",
                 ):
                     self.assertIn(field, source)
         self.assertIn("verify_release_manifest.py", _script_source("export-images.sh"))
         for name in ("verify_release_package.ps1", "verify_release_package.sh"):
+            source = _script_source(name)
             with self.subTest(drill=name):
-                self.assertIn("verify_release_manifest.py", _script_source(name))
+                self.assertIn("verify_release_manifest.py", source)
+                self.assertIn("database_image", source)
+                self.assertIn("database_image_id", source)
+                self.assertIn("postgres-pgvector-16-alpine.tar", source)
 
 
 class ProbeZeroChangeDrillTests(unittest.TestCase):
@@ -463,7 +512,7 @@ class ManifestValidatorTests(unittest.TestCase):
             self.module.validate_manifest(path)
         return str(ctx.exception)
 
-    def test_valid_manifest_passes_and_returns_both_identities(self) -> None:
+    def test_valid_manifest_passes_and_returns_all_identities(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             path = self._manifest(Path(raw))
             identity = self.module.validate_manifest(path)
@@ -471,7 +520,9 @@ class ManifestValidatorTests(unittest.TestCase):
         self.assertEqual(identity["artifacts_verified"], len(REQUIRED_ARTIFACTS))
         self.assertEqual(identity["backend_image_id"], BACKEND_IMAGE_ID)
         self.assertEqual(identity["frontend_image_id"], FRONTEND_IMAGE_ID)
-        self.assertEqual(identity["schema_version"], 1)
+        self.assertEqual(identity["database_image"], DATABASE_IMAGE_REF)
+        self.assertEqual(identity["database_image_id"], DATABASE_IMAGE_ID)
+        self.assertEqual(identity["schema_version"], 2)
 
     def test_missing_manifest_file_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -497,7 +548,9 @@ class ManifestValidatorTests(unittest.TestCase):
                     self._refuse(self._manifest(Path(raw), build_commit=bad))
 
     def test_wrong_schema_version_refuses(self) -> None:
-        for bad in (0, 2, "1", None):
+        # Schema v2 is the only accepted contract: the old v1 package (stock
+        # postgres tar, no database identity) must be re-exported (Q140).
+        for bad in (0, 1, 3, "2", None):
             with self.subTest(schema_version=bad):
                 with tempfile.TemporaryDirectory() as raw:
                     reason = self._refuse(self._manifest(Path(raw), schema_version=bad))
@@ -512,11 +565,28 @@ class ManifestValidatorTests(unittest.TestCase):
             {"frontend_image_id": "sha256:short"},
             {"backend_image": ""},
             {"frontend_image": ""},
+            {"database_image": ""},
+            {"database_image": "   "},
+            {"database_image_id": ""},
+            {"database_image_id": "sha256:deadbeef"},
+            {"database_image_id": "e" * 64},
         )
         for override in cases:
             with self.subTest(override=override):
                 with tempfile.TemporaryDirectory() as raw:
                     self._refuse(self._manifest(Path(raw), **override))
+
+    def test_missing_database_image_reference_refuses(self) -> None:
+        # Q140: a schema-v2 manifest without the database role is incomplete.
+        for override in (
+            {"database_image": ""},
+            {"database_image_id": ""},
+            {"database_image": "epcs-postgres-pgvector:16-alpine-0.8.6", "database_image_id": "not-a-digest"},
+        ):
+            with self.subTest(override=override):
+                with tempfile.TemporaryDirectory() as raw:
+                    reason = self._refuse(self._manifest(Path(raw), **override))
+                self.assertIn("database_image", reason)
 
     def test_stale_frontend_commit_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -577,6 +647,35 @@ class ManifestValidatorTests(unittest.TestCase):
             reason = self._refuse(path)
         self.assertIn("missing", reason)
 
+    def test_missing_database_tar_refuses(self) -> None:
+        # Q140: a manifest that lists the pgvector tar but ships no file is not
+        # a package - the target would load two images and then find no database.
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            artifacts = {
+                name: hashlib.sha256(("payload-" + name).encode()).hexdigest()
+                for name in REQUIRED_ARTIFACTS
+            }
+            path = self._manifest(tmp, artifacts=artifacts)
+            (tmp / "postgres-pgvector-16-alpine.tar").unlink()
+            reason = self._refuse(path)
+        self.assertIn("postgres-pgvector-16-alpine.tar", reason)
+
+    def test_legacy_stock_postgres_artifact_is_not_a_release(self) -> None:
+        # Q140: the old postgres-16-alpine.tar (no vector extension) is not a
+        # required artifact any more; it is refused as unknown *and* the new
+        # pgvector artifact is reported missing.
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            artifacts = {
+                "exam-backend.tar": hashlib.sha256(b"payload-exam-backend.tar").hexdigest(),
+                "exam-frontend.tar": hashlib.sha256(b"payload-exam-frontend.tar").hexdigest(),
+                "exam-system-source.tar": hashlib.sha256(b"payload-exam-system-source.tar").hexdigest(),
+                "postgres-16-alpine.tar": hashlib.sha256(b"payload-postgres-16-alpine.tar").hexdigest(),
+            }
+            reason = self._refuse(self._manifest(tmp, artifacts=artifacts))
+        self.assertIn("postgres-pgvector-16-alpine.tar", reason)
+
 
 def _to_bash_path(value: Path) -> str:
     """Convert a Windows path to a Git-Bash-usable POSIX path when needed."""
@@ -601,10 +700,25 @@ case "$*" in
   *"compose up"*)
     printf 'ENV:BACKEND_BIND_HOST=%s\\n' "${BACKEND_BIND_HOST-<unset>}" >> "$DOCKER_CALL_LOG"
     exit 0 ;;
-  *"image inspect --format"*)
+  *"compose config --format json"*)
+    printf '{"services":{"db":{"image":"%s"}}}\\n' "${FAKE_COMPOSE_DB_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}"
+    exit "${FAKE_COMPOSE_EXIT:-0}" ;;
+  *"compose ps -q db"*) printf '%s\\n' "${FAKE_DB_CONTAINER_ID:-}"; exit 0 ;;
+  *"{{.Image}}"*) printf '%s\\n' "${FAKE_DB_RUNNING_ID:-}"; exit 0 ;;
+  *"image inspect"*)
+    if [ "${FAKE_DATABASE_MISSING:-0}" = "1" ]; then
+      case "$*" in
+        *"${FAKE_DATABASE_MISSING_IMAGE}"*) exit 1 ;;
+      esac
+    fi
     case "$*" in
       *exampracticesystem-backend*) printf 'sha256:%s\\n' "$FAKE_BACKEND_ID" ;;
       *exampracticesystem-frontend*) printf 'sha256:%s\\n' "$FAKE_FRONTEND_ID" ;;
+      *postgres*|*pgvector*)
+        case "$*" in
+          *"--format"*) printf 'sha256:%s\\n' "${FAKE_DATABASE_ID:-}" ;;
+        esac
+        exit 0 ;;
       *) exit 1 ;;
     esac
     exit 0 ;;
@@ -708,8 +822,24 @@ class BashRunnerDynamicTests(unittest.TestCase):
         fake_frontend_id: str = FRONTEND_IMAGE_ID.split(":", 1)[1],
         fake_baked_commit: str = TEST_COMMIT,
         phase: str = "all",
+        fake_database_id: str = DATABASE_IMAGE_ID.split(":", 1)[1],
+        db_container_id: str = "",
+        db_running_id: str = "",
+        database_missing: bool = False,
+        compose_db_image: str = DATABASE_IMAGE_REF,
+        env_extra: dict[str, str] | None = None,
+        process_env: dict[str, str] | None = None,
+        compose_exit: str = "0",
+        extra_args: list[str] | None = None,
     ) -> tuple[int, list[str]]:
         self._project(tmp)
+        if env_extra:
+            env_file = tmp / ".env"
+            env_file.write_text(
+                env_file.read_text(encoding="utf-8")
+                + "".join(f"{key}={value}\n" for key, value in env_extra.items()),
+                encoding="utf-8",
+            )
         shim = self._shims(tmp)
         log = tmp / "docker_calls.log"
         log.touch()
@@ -718,12 +848,20 @@ class BashRunnerDynamicTests(unittest.TestCase):
             "FAKE_BAKED_COMMIT": fake_baked_commit,
             "FAKE_BACKEND_ID": fake_backend_id,
             "FAKE_FRONTEND_ID": fake_frontend_id,
+            "FAKE_DATABASE_ID": fake_database_id,
+            "FAKE_DB_CONTAINER_ID": db_container_id,
+            "FAKE_DB_RUNNING_ID": db_running_id,
+            "FAKE_DATABASE_MISSING": "1" if database_missing else "0",
+            "FAKE_DATABASE_MISSING_IMAGE": DATABASE_IMAGE_REF,
+            "FAKE_COMPOSE_DB_IMAGE": compose_db_image,
+            "FAKE_COMPOSE_EXIT": compose_exit,
             "FAKE_DATABASE_EXIT": fake_database_exit,
             "FAKE_SERVICE_EXIT": fake_service_exit,
+            **(process_env or {}),
         })
         bash = type(self).bash
         result = subprocess.run(
-            [bash, "scripts/release.sh", "--phase", phase],
+            [bash, "scripts/release.sh", "--phase", phase, *(extra_args or [])],
             cwd=str(tmp), env=env, capture_output=True, text=True,
             errors="replace", timeout=300,
         )
@@ -756,6 +894,128 @@ class BashRunnerDynamicTests(unittest.TestCase):
     def _assert_no_build(self, calls: list[str]) -> None:
         self.assertFalse([call for call in calls if "compose build" in call],
                          f"the production lane must never build: {calls}")
+
+    def test_runner_refuses_missing_database_image(self) -> None:
+        """Q142：数据库镜像没 load 时，停机/备份之前就必须拒绝。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(Path(raw), database_missing=True)
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call],
+            f"the runner must verify the database image before downtime: {calls}",
+        )
+
+    def test_runner_refuses_database_image_id_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw), fake_database_id="f" * 64,
+            )
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
+
+    def test_runner_refuses_env_database_image_drift(self) -> None:
+        """Q142：目标机 .env 指向别的数据库镜像时拒绝发布。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw),
+                compose_db_image="registry.local:5000/other:1",
+                env_extra={"POSTGRES_IMAGE": "registry.local:5000/other:1"},
+            )
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
+
+    def test_runner_rejects_a_failed_render_with_parseable_output(self) -> None:
+        """Q143：Compose 先输出完整 JSON 再以非零退出，runner 也必须拒绝。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(Path(raw), compose_exit="17")
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
+        self.assertFalse(
+            [call for call in calls if "--phase database" in call], calls
+        )
+
+    def test_runner_uses_the_compose_render_for_a_spaced_env_line(self) -> None:
+        """Q142：`.env` 的 `POSTGRES_IMAGE = custom`（Compose 合法）必须按渲染值
+        对账，而不是手写解析后当成缺省。"""
+
+        custom = "registry.local/pgvector:custom"
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw),
+                compose_db_image=custom,
+                env_extra={"POSTGRES_IMAGE": f" {custom}"},
+            )
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
+
+    def test_runner_uses_the_compose_render_with_an_empty_process_override(self) -> None:
+        """Q142：进程变量为空、`.env` 为 custom 时，Compose 渲染回缺省；
+        runner 必须跟随渲染值（manifest 缺省）并放行，而不是拿 `.env` 的 custom 拒绝。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw),
+                compose_db_image=DATABASE_IMAGE_REF,
+                env_extra={"POSTGRES_IMAGE": "registry.local/pgvector:ignored"},
+                process_env={"POSTGRES_IMAGE": ""},
+            )
+        self.assertEqual(code, 0, calls)
+
+    def test_runner_forwards_expect_revision(self) -> None:
+        """Q145：显式传入的起点必须原样透传给 release_check。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw), extra_args=["--expect-revision", "030"],
+            )
+        self.assertEqual(code, 0, calls)
+        db_calls = [call for call in calls if "--phase database" in call]
+        self.assertTrue(db_calls, calls)
+        self.assertIn("--expect-revision 030", db_calls[0])
+
+    def test_runner_defaults_expect_revision_to_014(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(Path(raw))
+        self.assertEqual(code, 0, calls)
+        db_calls = [call for call in calls if "--phase database" in call]
+        self.assertTrue(db_calls, calls)
+        self.assertIn("--expect-revision 014", db_calls[0])
+
+    def test_runner_rejects_a_suspicious_expect_revision(self) -> None:
+        """Q145：起点只接受版本号字符，任何可疑输入在启动前就应该退出 2。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw), extra_args=["--expect-revision", "030; rm -rf /"],
+            )
+        self.assertEqual(code, 2, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
+
+    def test_runner_refuses_running_old_database_container(self) -> None:
+        """Q142：本地 tag 对但运行中的 db 容器仍是旧镜像时拒绝。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, calls = self._run_runner(
+                Path(raw), db_container_id="old-db-container",
+                db_running_id="sha256:" + "f" * 64,
+            )
+        self.assertNotEqual(code, 0, calls)
+        self.assertFalse(
+            [call for call in calls if "stop backend frontend" in call], calls
+        )
 
     def test_runner_hands_compose_an_absolute_reports_dir(self) -> None:
         # Q49: compose parses a bind source that does not start with "." or
@@ -890,15 +1150,21 @@ exit 0
 """
 
 #: Fake docker for the bash export lane: records every invocation, answers the
-#: two baked-commit probes and the two image-id probes, and writes the saved tars.
+#: two baked-commit probes, the application image-id probes, the database image
+#: probe (optionally "missing") and writes the saved tars.
 FAKE_EXPORT_DOCKER_SH = """#!/bin/sh
 printf 'docker %s\\n' "$*" >> "$DOCKER_CALL_LOG"
 case "$*" in
+  "compose config --format json"*)
+    printf '{"services":{"db":{"image":"%s"}}}\n' "${FAKE_COMPOSE_DB_IMAGE:-${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}}"
+    exit "${FAKE_COMPOSE_EXIT:-0}" ;;
   "image inspect "*)
     case "$*" in
       *exampracticesystem-backend*) printf 'sha256:%s\\n' "$FAKE_BACKEND_ID" ;;
       *exampracticesystem-frontend*) printf 'sha256:%s\\n' "$FAKE_FRONTEND_ID" ;;
-      *) exit 1 ;;
+      *)
+        if [ "${FAKE_DATABASE_MISSING:-0}" = "1" ]; then exit 1; fi
+        printf 'sha256:%s\\n' "$FAKE_DATABASE_ID" ;;
     esac ;;
   "run --rm --entrypoint /bin/sh exampracticesystem-backend"*)
     printf '%s\\n' "$FAKE_BACKEND_BAKED" ;;
@@ -964,7 +1230,16 @@ class BashExportLaneDynamicTests(unittest.TestCase):
         dirty: bool = False,
         backend_baked: str = TEST_COMMIT,
         frontend_baked: str = TEST_COMMIT,
+        database_missing: bool = False,
+        postgres_image: str | None = None,
+        compose_db_image: str | None = None,
+        env_lines: list[str] | None = None,
+        compose_exit: str = "0",
     ) -> tuple[int, str, list[str]]:
+        if env_lines:
+            (tmp / ".env").write_text(
+                "".join(f"{line}\n" for line in env_lines), encoding="utf-8"
+            )
         shim = self._sandbox(tmp)
         git_log = tmp / "git_calls.log"
         docker_log = tmp / "docker_calls.log"
@@ -977,8 +1252,19 @@ class BashExportLaneDynamicTests(unittest.TestCase):
             "FAKE_DIRTY": "1" if dirty else "0",
             "FAKE_BACKEND_ID": BACKEND_IMAGE_ID.split(":", 1)[1],
             "FAKE_FRONTEND_ID": FRONTEND_IMAGE_ID.split(":", 1)[1],
+            "FAKE_DATABASE_ID": DATABASE_IMAGE_ID.split(":", 1)[1],
+            "FAKE_DATABASE_MISSING": "1" if database_missing else "0",
+            "FAKE_COMPOSE_DB_IMAGE": (
+                compose_db_image
+                if compose_db_image is not None
+                else (postgres_image or "epcs-postgres-pgvector:16-alpine-0.8.6")
+            ),
+            "FAKE_COMPOSE_EXIT": compose_exit,
             "FAKE_BACKEND_BAKED": backend_baked,
             "FAKE_FRONTEND_BAKED": frontend_baked,
+            # Keep the lane deterministic: an inherited override must not turn a
+            # fixture that pins the default pgvector tag into a false failure.
+            "POSTGRES_IMAGE": "" if postgres_image is None else postgres_image,
         })
         result = subprocess.run(
             [type(self).bash, "scripts/export-images.sh", *args],
@@ -995,13 +1281,18 @@ class BashExportLaneDynamicTests(unittest.TestCase):
             package = tmp / "migration_package"
             manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
             identity = type(self).validator.validate_manifest(package / "manifest.json")
+            database_tar = (package / "postgres-pgvector-16-alpine.tar").is_file()
         self.assertEqual(code, 0, output)
-        self.assertEqual(manifest["schema_version"], 1)
+        self.assertEqual(manifest["schema_version"], 2)
         self.assertIs(manifest["production_candidate"], True)
         self.assertEqual(manifest["production_blockers"], [])
         self.assertEqual(sorted(manifest["artifacts"]), sorted(REQUIRED_ARTIFACTS))
+        self.assertEqual(manifest["database_image"], DATABASE_IMAGE_REF)
+        self.assertEqual(manifest["database_image_id"], DATABASE_IMAGE_ID)
+        self.assertTrue(database_tar, "the pgvector database tar is a required artifact")
         self.assertEqual(identity["build_commit"], TEST_COMMIT)
         self.assertEqual(identity["artifacts_verified"], len(REQUIRED_ARTIFACTS))
+        self.assertEqual(identity["database_image"], DATABASE_IMAGE_REF)
         self.assertIn("Self-check passed", output)
 
     def test_export_refuses_a_dirty_worktree_and_leaves_no_package(self) -> None:
@@ -1052,6 +1343,105 @@ class BashExportLaneDynamicTests(unittest.TestCase):
         reads = [call for call in calls if "release_build_commit.txt" in call]
         self.assertTrue(any("backend" in call for call in reads), calls)
         self.assertTrue(any("frontend" in call for call in reads), calls)
+
+    def test_export_records_the_pgvector_database_image(self) -> None:
+        # Q140: the database image is resolved with docker image inspect, saved
+        # under the pgvector tar name and recorded (reference + ID) in the
+        # manifest the shared validator accepts.
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, calls = self._run_export(tmp, "--no-build")
+            manifest = json.loads(
+                (tmp / "migration_package" / "manifest.json").read_text(encoding="utf-8")
+            )
+        self.assertEqual(code, 0, output)
+        self.assertEqual(manifest["database_image"], DATABASE_IMAGE_REF)
+        self.assertEqual(manifest["database_image_id"], DATABASE_IMAGE_ID)
+        self.assertTrue(
+            [call for call in calls if "docker save" in call and DATABASE_IMAGE_REF in call],
+            f"the database image must be saved from the package: {calls}",
+        )
+
+    def test_export_refuses_a_missing_pgvector_image(self) -> None:
+        # Q140: a machine without the image must get an actionable failure that
+        # points at the build script, not a package missing its database.
+        with tempfile.TemporaryDirectory() as raw:
+            code, output, calls = self._run_export(Path(raw), "--no-build", database_missing=True)
+        self.assertNotEqual(code, 0)
+        self.assertIn("docker/pgvector-pg16-alpine/build.sh", output)
+        self.assertIn("POSTGRES_IMAGE", output)
+        self.assertFalse([call for call in calls if call.startswith("docker save")],
+                         f"nothing may be saved when the database image is missing: {calls}")
+
+    def test_export_rejects_a_failed_render_with_parseable_output(self) -> None:
+        """Q143：完整 JSON + 非零退出，出包也必须拒绝且不保存。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            code, output, calls = self._run_export(
+                Path(raw), "--no-build", compose_exit="17",
+            )
+        self.assertNotEqual(code, 0, output)
+        self.assertFalse([call for call in calls if call.startswith("docker save")], calls)
+
+    def test_export_reads_the_final_compose_render_not_a_hand_parsed_env(self) -> None:
+        """Q142：`.env` 写成 `POSTGRES_IMAGE = custom`（Compose 合法）时，
+        出包必须跟随 Compose 渲染值，而不是自己按 `^POSTGRES_IMAGE=` 解析。"""
+
+        custom = "registry.local:5000/epcs-postgres-pgvector:custom"
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, calls = self._run_export(
+                tmp, "--no-build",
+                env_lines=["POSTGRES_DB=exam_system", f"POSTGRES_IMAGE = {custom}"],
+                compose_db_image=custom,
+            )
+            manifest = json.loads(
+                (tmp / "migration_package" / "manifest.json").read_text(encoding="utf-8")
+            )
+        self.assertEqual(code, 0, output)
+        self.assertEqual(manifest["database_image"], custom)
+        self.assertTrue(
+            [call for call in calls if "docker save" in call and custom in call], calls,
+        )
+
+    def test_export_follows_compose_when_env_and_render_disagree(self) -> None:
+        """Q142：`.env` 写了 custom 但最终 Compose 渲染仍是缺省（例如空进程变量
+        覆盖），出包必须交付 Compose 实际会跑的那个镜像。"""
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, _ = self._run_export(
+                tmp, "--no-build",
+                env_lines=["POSTGRES_DB=exam_system",
+                           "POSTGRES_IMAGE=registry.local:5000/ignored:1"],
+                compose_db_image="epcs-postgres-pgvector:16-alpine-0.8.6",
+            )
+            manifest = json.loads(
+                (tmp / "migration_package" / "manifest.json").read_text(encoding="utf-8")
+            )
+        self.assertEqual(code, 0, output)
+        self.assertEqual(
+            manifest["database_image"], "epcs-postgres-pgvector:16-alpine-0.8.6"
+        )
+
+    def test_export_honours_the_postgres_image_override(self) -> None:
+        # Q140: the export follows POSTGRES_IMAGE (the image Compose runs), so
+        # an operator override is packaged under the same identity.
+        override = "registry.local:5000/epcs-postgres-pgvector:test"
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            code, output, calls = self._run_export(
+                tmp, "--no-build", postgres_image=override,
+            )
+            manifest = json.loads(
+                (tmp / "migration_package" / "manifest.json").read_text(encoding="utf-8")
+            )
+        self.assertEqual(code, 0, output)
+        self.assertEqual(manifest["database_image"], override)
+        self.assertEqual(manifest["database_image_id"], DATABASE_IMAGE_ID)
+        self.assertTrue(
+            [call for call in calls if "docker save" in call and override in call], calls,
+        )
 
 
 #: Fake docker for the PowerShell lane: a batch file delegates to this script
@@ -1223,7 +1613,7 @@ class PowerShellRunnerDynamicTests(unittest.TestCase):
         self._assert_traffic_gate(calls)
 
     def test_manifest_failure_stops_before_any_docker_call(self) -> None:
-        broken = _package_manifest(schema_version=2)
+        broken = _package_manifest(schema_version=1)
         with tempfile.TemporaryDirectory() as raw:
             code, calls, _output = self._run_runner(Path(raw), manifest=broken)
         self.assertNotEqual(code, 0)

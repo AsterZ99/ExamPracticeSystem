@@ -79,6 +79,7 @@
         </div>
         <div class="qp-field"><label>正确答案</label><div v-for="(line, index) in formatAnswerLines(questionDetail.answer, optionsList, questionDetail.type)" :key="index">{{ line }}</div></div>
         <div class="qp-field"><label>当前解析</label>
+          <AiOriginTag :origin="questionDetail.explanation_origin" />
           <MdPreview :modelValue="questionDetail.explanation || ''"  />
         </div>
       </div>
@@ -93,6 +94,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { formatBeijingDateTime } from '../../utils/time'
 import { formatAnswerLines } from '../../utils/answers'
 import { MdEditor, MdPreview } from 'md-editor-v3'
+import AiOriginTag from '../../components/AiOriginTag.vue'
 import 'md-editor-v3/lib/style.css'
 
 interface Supplement {

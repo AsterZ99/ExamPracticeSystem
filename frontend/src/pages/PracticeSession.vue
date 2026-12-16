@@ -33,15 +33,16 @@
   </div>
 
   <div v-else class="practice-layout">
-    <div class="practice-sidebar">
-      <div class="sidebar-header">题目列表</div>
+    <!-- 与考试页的题目导航保持一致：卡片容器（自带内边距）+ 内部超出时滚动。 -->
+    <el-card class="practice-sidebar" shadow="never">
+      <template #header>题目列表</template>
       <QuestionNavigator
         :items="navigatorItems"
         :current-index="currentIndex"
         :group-by-type="true"
         @select="goTo"
       />
-    </div>
+    </el-card>
 
     <div class="practice-main">
       <div class="top-bar">
@@ -143,7 +144,9 @@
         </div>
 
         <div v-if="answered && currentQuestion.explanation" class="explanation-box">
-          <div class="explanation-title">解析</div>
+          <div class="explanation-title">
+            解析<AiOriginTag :origin="currentQuestion.explanation_origin" />
+          </div>
           <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" /></div>
         </div>
 
@@ -174,6 +177,7 @@ import SupplementSubmit from '../components/SupplementSubmit.vue'
 import QuestionNavigator from '../components/QuestionNavigator.vue'
 import type { NavigatorItem } from '../utils/questionNavigator'
 import { MdPreview } from 'md-editor-v3'
+import AiOriginTag from '../components/AiOriginTag.vue'
 import { formatAnswerLines } from '../utils/answers'
 import 'md-editor-v3/lib/style.css'
 
@@ -349,12 +353,12 @@ function restoreQuestion(index: number) {
   }
 }
 
-async function submitAnswer(q: Question, userAnswer: UserAnswer): Promise<{ correct: boolean; answer: string; explanation: string | null } | null> {
+async function submitAnswer(q: Question, userAnswer: UserAnswer): Promise<{ correct: boolean; answer: string; explanation: string | null; explanation_origin: string | null } | null> {
   if (!sessionId.value) return null
   const eventId = eventIds.value[q.id] ?? `practice-session-${sessionId.value}-${q.id}`
   eventIds.value[q.id] = eventId
   try {
-    const res = await http.post<{ correct: boolean; answer: string; explanation: string | null }>(`/practice-sessions/${sessionId.value}/answers`, {
+    const res = await http.post<{ correct: boolean; answer: string; explanation: string | null; explanation_origin: string | null }>(`/practice-sessions/${sessionId.value}/answers`, {
       question_id: q.id,
       user_answer: userAnswer,
       event_id: eventId,
@@ -377,6 +381,7 @@ async function recordAnswer(userAnswer: UserAnswer) {
     if (!result) return
     q.answer = result.answer
     q.explanation = result.explanation
+    q.explanation_origin = result.explanation_origin
     const correct = result.correct
     answerStates.value[answerIndex] = { correct, userAnswer }
     refreshNavigatorItem(answerIndex)
@@ -455,6 +460,7 @@ async function fetchPage(page: number): Promise<void> {
         options: item.options,
         answer: item.answer ?? existingQuestion?.answer ?? '',
         explanation: item.explanation ?? existingQuestion?.explanation ?? null,
+        explanation_origin: item.explanation_origin ?? existingQuestion?.explanation_origin ?? null,
         tags: item.tags || [],
         bank_id: item.bank_id,
       }
@@ -488,25 +494,38 @@ async function ensurePage(index: number, token: number): Promise<void> {
   }
 }
 
+/** 会话请求体：首次创建与「旧会话已失效」时退回新建都要用同一份配置。 */
+function sessionBody(): Record<string, unknown> {
+  return {
+    mode: 'practice',
+    types: route.query.types ? String(route.query.types).split(',').filter(Boolean) : [],
+    order: route.query.order || 'sequential',
+    limit: Number(route.query.limit) || 50,
+    bank_id: route.query.bank_id ? Number(route.query.bank_id) : null,
+    single_answer: route.query.single_answer ? String(route.query.single_answer).split(',') : [],
+    exclude_all_correct_multi: route.query.exclude_all_correct_multi === 'true',
+    judge_answer: route.query.judge_answer || null,
+    shuffle_options: route.query.shuffle_options === 'true',
+  }
+}
+
 async function initialiseSession() {
   let id = Number(route.query.session_id)
   if (!Number.isInteger(id) || id <= 0) {
-    const body: Record<string, unknown> = {
-      mode: 'practice',
-      types: route.query.types ? String(route.query.types).split(',').filter(Boolean) : [],
-      order: route.query.order || 'sequential',
-      limit: Number(route.query.limit) || 50,
-      bank_id: route.query.bank_id ? Number(route.query.bank_id) : null,
-      single_answer: route.query.single_answer ? String(route.query.single_answer).split(',') : [],
-      exclude_all_correct_multi: route.query.exclude_all_correct_multi === 'true',
-      judge_answer: route.query.judge_answer || null,
-      shuffle_options: route.query.shuffle_options === 'true',
-    }
-    const created = await http.post<{ practice_session_id: number }>('/practice-sessions', body)
+    const created = await http.post<{ practice_session_id: number }>('/practice-sessions', sessionBody())
     id = created.data.practice_session_id
   }
   sessionId.value = id
-  const summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[]; answered_question_ids?: number[]; correct_question_ids?: number[] }>(`/practice-sessions/${id}`)
+  let summary
+  try {
+    summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[]; answered_question_ids?: number[]; correct_question_ids?: number[] }>(`/practice-sessions/${id}`)
+  } catch {
+    // 会话可能已被释放（上次离开时 DELETE）或 TTL 到期——退回新建，而不是报错。
+    const created = await http.post<{ practice_session_id: number }>('/practice-sessions', sessionBody())
+    id = created.data.practice_session_id
+    sessionId.value = id
+    summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[]; answered_question_ids?: number[]; correct_question_ids?: number[] }>(`/practice-sessions/${id}`)
+  }
   pageSize.value = summary.data.page_size || 50
   totalCount.value = summary.data.total ?? summary.data.question_ids.length
   questions.value = summary.data.question_ids.map((questionId, index) => ({
@@ -526,7 +545,27 @@ async function initialiseSession() {
 }
 
 onMounted(() => document.addEventListener('keydown', onKeydown))
-onUnmounted(() => document.removeEventListener('keydown', onKeydown))
+/**
+ * 释放本页会话：`PRACTICE_SESSION_MAX_ACTIVE` 按用户跨模式计数，而本页是会话终端
+ * （没有续做入口），不释放会让后续练习/背题全部 409 且只能等 2 小时 TTL。
+ * 删除会话不影响练习记录：`practice_attempts` 与 `practice_sessions` 没有外键。
+ */
+let sessionReleased = false
+async function releaseSession() {
+  const id = sessionId.value
+  if (!id || sessionReleased) return
+  sessionReleased = true
+  try {
+    await http.delete(`/practice-sessions/${id}`)
+  } catch {
+    /* 释放失败不应影响离开：最长由 2 小时 TTL 兜底 */
+  }
+}
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', onKeydown)
+  void releaseSession()
+})
 
 onMounted(async () => {
   try {
@@ -548,11 +587,11 @@ onMounted(async () => {
 .summary-stat .num { display: block; font-size: 32px; font-weight: 700; color: #409eff; }
 .summary-stat .lbl { font-size: 14px; color: #909399; }
 
-.practice-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; gap: 20px; align-items: flex-start; }
-.practice-sidebar { width: clamp(180px, 25vw, 400px); flex-shrink: 0; border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; background: var(--el-bg-color); }
+.practice-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; gap: 12px; align-items: flex-start; }
+/* 与考试页 `.nav-panel` 同口径：宽度、最大高度、内部滚动方式都一致。 */
+.practice-sidebar { width: clamp(220px, 28vw, 420px); flex-shrink: 0; max-height: calc(100vh - 160px); overflow-y: auto; position: sticky; top: 12px; }
 .practice-main { flex: 1; min-width: 0; }
 
-.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-light); flex-shrink: 0; color: var(--el-text-color-primary); }
 
 .top-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .progress-info { display: flex; align-items: center; gap: 12px; }

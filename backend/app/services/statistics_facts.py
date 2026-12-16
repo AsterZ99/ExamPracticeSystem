@@ -14,6 +14,7 @@ from sqlalchemy import and_, case, func, literal
 from sqlalchemy.orm import Session
 
 from app.models.answer_fact import AnswerFact
+from app.models.attempt import Attempt
 from app.models.question import Question
 from app.models.question_bank import QuestionBank
 from app.services.attempt_scope import scoped_attempt_ids_query
@@ -53,6 +54,16 @@ def fact_distinct_user_count() -> Any:
             )
         )
     )
+
+
+def answer_facts_ready(db: Session) -> bool:
+    """facts 读的运行时**弱判据**：表里至少有一行。
+
+    真正的门禁仍是流程性的 ``verify_answer_facts.py``（全局 + 逐题库 0 差异）；
+    这里只用于避免“READS=true 但表完全为空”时四处面板静默显示 0。
+    """
+
+    return db.query(AnswerFact.id).limit(1).first() is not None
 
 
 def collect_statistics_from_facts(
@@ -202,7 +213,15 @@ def collect_statistics_from_facts(
     # source IDs keeps the metric idempotent while still counting white
     # attempts from the scalar table.  The union is evaluated in PostgreSQL so
     # the ID collection never grows the Python heap.
-    fact_exam_query = db.query(AnswerFact.source_id).filter(AnswerFact.source_type == "exam")
+    # B2：有 Attempt 行时，考试是否属于某 bank 一律按 Attempt 级归属
+    # （``scoped_attempt_ids_query``，用 attempt.bank_id_snapshot 回退 Exam.bank_id）。
+    # 只有「Attempt 行缺失的孤儿 fact」（迁移/测试夹具）才用 fact 的题目 bank 兜底，
+    # 否则跨库组卷的考试会按题目 bank 被误算进别的 bank。
+    missing_attempt = ~db.query(Attempt.id).filter(Attempt.id == AnswerFact.source_id).exists()
+    fact_exam_query = db.query(AnswerFact.source_id).filter(
+        AnswerFact.source_type == "exam",
+        missing_attempt,
+    )
     if bank_id is not None:
         fact_exam_query = fact_exam_query.filter(AnswerFact.bank_id_snapshot == bank_id)
     attempt_union = scoped_attempt_ids_query(db, bank_id).union(fact_exam_query).subquery()

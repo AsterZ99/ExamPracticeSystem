@@ -16,15 +16,17 @@
   </div>
 
   <div v-else class="browse-layout">
-    <div class="browse-sidebar">
-      <div class="sidebar-header">题目列表</div>
+    <!-- 与考试页的题目导航保持一致：卡片容器（自带内边距）+ 内部超出时滚动，
+         而不是 `overflow: hidden` 把内容压缩裁剪。 -->
+    <el-card class="browse-sidebar" shadow="never">
+      <template #header>题目列表</template>
       <QuestionNavigator
         :items="navigatorItems"
         :current-index="currentIndex"
         :group-by-type="true"
         @select="goTo"
       />
-    </div>
+    </el-card>
 
     <div class="browse-main">
       <div class="top-bar">
@@ -51,7 +53,9 @@
         </div>
 
         <div v-if="currentQuestion.explanation" class="explanation-box">
-          <div class="explanation-title">解析</div>
+          <div class="explanation-title">
+            解析<AiOriginTag :origin="currentQuestion.explanation_origin" />
+          </div>
           <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" /></div>
         </div>
 
@@ -81,6 +85,7 @@ import SupplementSubmit from '../components/SupplementSubmit.vue'
 import QuestionNavigator from '../components/QuestionNavigator.vue'
 import type { NavigatorItem } from '../utils/questionNavigator'
 import { MdPreview } from 'md-editor-v3'
+import AiOriginTag from '../components/AiOriginTag.vue'
 import { formatAnswerLines } from '../utils/answers'
 import 'md-editor-v3/lib/style.css'
 
@@ -138,26 +143,59 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => document.addEventListener('keydown', onKeydown))
-onUnmounted(() => document.removeEventListener('keydown', onKeydown))
+onUnmounted(() => {
+  document.removeEventListener('keydown', onKeydown)
+  void releaseSession()
+})
+
+async function createSession(): Promise<number> {
+  const created = await http.post<{ practice_session_id: number }>('/practice-sessions', {
+    mode: 'browse',
+    bank_id: route.query.bank_id ? Number(route.query.bank_id) : null,
+    types: route.query.types ? String(route.query.types).split(',').filter(Boolean) : [],
+    order: 'sequential',
+    limit: Number(route.query.limit) || 100,
+    single_answer: route.query.single_answer ? String(route.query.single_answer).split(',') : [],
+    exclude_all_correct_multi: route.query.exclude_all_correct_multi === 'true',
+    judge_answer: route.query.judge_answer || null,
+  })
+  return created.data.practice_session_id
+}
+
+/**
+ * 释放本页会话。
+ *
+ * 本页是会话终端：没有"续做"入口，离开就再也回不到这个会话，而
+ * `PRACTICE_SESSION_MAX_ACTIVE` 是**按用户跨模式**计数的——不释放的话进 3 次
+ * 背题/练习就会把练习模式一起堵死（且只能等 2 小时 TTL）。
+ * 删除会话不影响练习记录：`practice_attempts` 与 `practice_sessions` 之间没有外键。
+ */
+let sessionReleased = false
+async function releaseSession() {
+  const id = sessionId.value
+  if (!id || sessionReleased) return
+  sessionReleased = true
+  try {
+    await http.delete(`/practice-sessions/${id}`)
+  } catch {
+    /* 释放失败不应影响离开：最长由 2 小时 TTL 兜底 */
+  }
+}
 
 onMounted(async () => {
   try {
     let id = Number(route.query.session_id)
-    if (!Number.isInteger(id) || id <= 0) {
-      const created = await http.post<{ practice_session_id: number }>('/practice-sessions', {
-        mode: 'browse',
-        bank_id: route.query.bank_id ? Number(route.query.bank_id) : null,
-        types: route.query.types ? String(route.query.types).split(',').filter(Boolean) : [],
-        order: 'sequential',
-        limit: Number(route.query.limit) || 100,
-        single_answer: route.query.single_answer ? String(route.query.single_answer).split(',') : [],
-        exclude_all_correct_multi: route.query.exclude_all_correct_multi === 'true',
-        judge_answer: route.query.judge_answer || null,
-      })
-      id = created.data.practice_session_id
-    }
+    if (!Number.isInteger(id) || id <= 0) id = await createSession()
     sessionId.value = id
-    const summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[] }>(`/practice-sessions/${id}`)
+    let summary
+    try {
+      summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[] }>(`/practice-sessions/${id}`)
+    } catch {
+      // 会话可能已被释放（上次离开时 DELETE）或 TTL 到期——退回新建，而不是报错。
+      id = await createSession()
+      sessionId.value = id
+      summary = await http.get<{ total: number; page_size: number; question_ids: number[]; question_types: string[] }>(`/practice-sessions/${id}`)
+    }
     pageSize.value = summary.data.page_size || 50
     totalCount.value = summary.data.total ?? summary.data.question_ids.length
     questions.value = summary.data.question_ids.map((questionId, index) => ({
@@ -178,7 +216,7 @@ async function fetchPage(page: number): Promise<void> {
   if (!sessionId.value || page < 0 || page >= totalPages || loadedPages.has(page)) return
   const existing = pageRequests.get(page)
   if (existing) return existing
-  const request = http.get<{ items: Array<{ index: number; id: number; type: string; content: string; options: string[] | null; answer: string | null; explanation: string | null; tags: string[]; bank_id: number | null }> }>(`/practice-sessions/${sessionId.value}/items`, {
+  const request = http.get<{ items: Array<{ index: number; id: number; type: string; content: string; options: string[] | null; answer: string | null; explanation: string | null; explanation_origin: string | null; tags: string[]; bank_id: number | null }> }>(`/practice-sessions/${sessionId.value}/items`, {
     params: { offset: page * pageSize.value, limit: pageSize.value },
   }).then((res) => {
     for (const item of res.data.items) {
@@ -190,6 +228,7 @@ async function fetchPage(page: number): Promise<void> {
         options: item.options,
         answer: item.answer ?? old?.answer ?? '',
         explanation: item.explanation ?? old?.explanation ?? null,
+        explanation_origin: item.explanation_origin ?? old?.explanation_origin ?? null,
         tags: item.tags || [],
         bank_id: item.bank_id,
       }
@@ -217,10 +256,10 @@ async function ensurePage(index: number, token: number): Promise<void> {
 
 <style scoped>
 .loading-container { max-width: min(700px, calc(100% - 32px)); margin: 40px auto; padding: 20px; }
-.browse-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; gap: 20px; align-items: flex-start; }
-.browse-sidebar { width: clamp(180px, 25vw, 400px); flex-shrink: 0; border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; max-height: calc(100vh - 140px); position: sticky; top: 12px; display: flex; flex-direction: column; }
+.browse-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; gap: 12px; align-items: flex-start; }
+/* 与考试页 `.nav-panel` 同口径：宽度、最大高度、内部滚动方式都一致。 */
+.browse-sidebar { width: clamp(220px, 28vw, 420px); flex-shrink: 0; max-height: calc(100vh - 160px); overflow-y: auto; position: sticky; top: 12px; }
 .browse-main { flex: 1; min-width: 0; }
-.sidebar-header { padding: 10px 14px; font-weight: 600; font-size: 14px; background: var(--el-fill-color-light); border-bottom: 1px solid var(--el-border-color-light); flex-shrink: 0; color: var(--el-text-color-primary); }
 .top-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .q-position { font-size: 16px; font-weight: 600; }
 .question-card { margin-bottom: 16px; }

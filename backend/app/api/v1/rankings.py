@@ -16,6 +16,7 @@ from app.models.practice_attempt import PracticeAttempt
 from app.models.knowledge_supplement import KnowledgeSupplement
 from app.models.user import User
 from app.models.answer_fact import AnswerFact
+from app.services.statistics_facts import answer_facts_ready
 from app.services.display_names import UserNames
 from app.services.history import (
     historical_answered_items,
@@ -34,10 +35,14 @@ logger = logging.getLogger(__name__)
 # shared key prevents a burst that mixes old and new clients from launching
 # two identical history scans.
 def _cached_rankings(db: Session, bank_id: int | None) -> dict[str, list[dict[str, Any]]]:
-    return statistics_cache.get_or_compute(
-        ("pk/rankings", bank_id),
-        lambda: _build_rankings_from_facts_v2(db, bank_id) if settings.STATISTICS_FACT_READS else _build_rankings(db, bank_id),
-    )
+    def compute() -> dict[str, list[dict[str, Any]]]:
+        if settings.STATISTICS_FACT_READS:
+            if answer_facts_ready(db):
+                return _build_rankings_from_facts_v2(db, bank_id)
+            logger.error("STATISTICS_FACT_READS=true 但 answer_facts 为空：排行榜回退 legacy")
+        return _build_rankings(db, bank_id)
+
+    return statistics_cache.get_or_compute(("pk/rankings", bank_id), compute)
 
 
 def _sort_key(key: Hashable) -> tuple[int, object]:

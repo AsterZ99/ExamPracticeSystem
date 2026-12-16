@@ -1,10 +1,30 @@
 # 构建上下文是仓库根目录（见 docker-compose.yml 的 build.context），
 # 这样根目录 scripts/ 下的发布编排工具才能随镜像交付（AUD8-01）。
-FROM python:3.13-slim
+# 钉死 Debian 发行版：PGDG 源写的是 trixie，若基础镜像漂移到别的发行版，apt 源会
+# 404 导致构建失败（2026-11 审计）。显式用 slim-trixie 与源保持一致。
+FROM python:3.13-slim-trixie
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 WORKDIR /app
+
+# 离线部署：镜像内 .venv 由 `uv sync --frozen --no-dev` 构建，目标机无网络。
+# 让所有 `uv run`（backend CMD / worker / release-check / release.sh 容器内）默认不 sync，
+# 否则裸 `uv run` 会尝试联网解析/安装 dev 依赖而失败。
+ENV UV_NO_SYNC=1
+
+# Q147：pg_dump/psql 供「启动前自动备份」与「管理页面恢复」使用。
+# 必须是**与服务端一致的 16 客户端**：17 的 pg_dump 会把 PG17 专属的
+# `SET transaction_timeout` 写进 dump，回放到 16 服务端会直接报
+# `unrecognized configuration parameter "transaction_timeout"`（实测）。
+# Debian trixie 默认源只有 17，故从 PGDG 安装 16。
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates gnupg \
+ && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg \
+ && echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt trixie-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-client-16 \
+ && rm -rf /var/lib/apt/lists/*
 
 # 依赖层（利用缓存）
 COPY backend/pyproject.toml backend/uv.lock ./

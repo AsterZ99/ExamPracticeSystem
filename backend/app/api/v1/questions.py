@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Response, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DataError
@@ -19,6 +20,7 @@ from app.schemas.question import QuestionCreate, QuestionOut
 
 from app.utils.word_parser import parse_word, reparse_single_question
 from app.services.answers import (
+    normalize_judge,
     ChoiceAnswerValidationError,
     validate_choice_answer,
     validate_choice_options,
@@ -248,10 +250,11 @@ def _normalize_answer(r: dict) -> None:
         return
 
     if qtype == "judge":
-        if answer in ("√", "✔", "✓"):
-            r["answer"] = "正确"
-        elif answer in ("×", "✗", "✘", "X", "x"):
-            r["answer"] = "错误"
+        # 统一走 answers.normalize_judge：把 √/×/T/F/TRUE/是/否/1/0 等同义值都规范成
+        # 正确/错误，与判分（normalize_answer）用同一套映射，避免导入与判分口径不一致。
+        normalized = normalize_judge(answer)
+        if normalized is not None:
+            r["answer"] = normalized
         return
 
     if qtype in ("single", "multiple"):
@@ -401,13 +404,8 @@ def _matches_answer_filters(
             return False
 
     if q.type == "judge" and judge_answer:
-        norm = q.answer.strip() if q.answer else ""
-        expected = judge_answer.strip()
-        is_correct = norm in ("正确", "对", "√")
-        is_wrong = norm in ("错误", "错", "×")
-        if expected == "正确" and not is_correct:
-            return False
-        if expected == "错误" and not is_wrong:
+        expected = normalize_judge(judge_answer)
+        if expected is not None and normalize_judge(q.answer) != expected:
             return False
 
     return True
@@ -448,9 +446,14 @@ def list_questions(
             q = q.filter(Question.id.in_(id_list))
     if search:
         q = q.filter(Question.content.ilike(f"%{search}%"))
+    # WP-3：无“答案内容”过滤时下推分页，避免每翻一页都拉全表。
+    answer_filters = any([single_answer, exclude_all_correct_multi, judge_answer])
+    if not answer_filters:
+        total = q.count()
+        response.headers["X-Total-Count"] = str(total)
+        return q.order_by(Question.id).offset(skip).limit(limit).all()
     all_qs = q.all()
-    if any([single_answer, exclude_all_correct_multi, judge_answer]):
-        all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
+    all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
     response.headers["X-Total-Count"] = str(len(all_qs))
     return all_qs[skip : skip + limit]
 
@@ -484,13 +487,20 @@ def practice_questions(
         q = q.filter(Question.type.in_(type_list))
     if bank_id:
         q = q.filter(Question.bank_id == bank_id)
-    all_qs = q.all()
-    if any([single_answer, exclude_all_correct_multi, judge_answer]):
-        all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
-    if order == "random":
-        random.shuffle(all_qs)
+    # WP-3：无“答案内容”过滤时用 SQL 排序+limit，避免拉全表后在 Python 里 shuffle/sort。
+    answer_filters = any([single_answer, exclude_all_correct_multi, judge_answer])
+    if not answer_filters:
+        if order == "random":
+            all_qs = q.order_by(func.random()).limit(limit).all()
+        else:
+            all_qs = q.order_by(Question.id).limit(limit).all()
     else:
-        all_qs.sort(key=lambda x: x.id)
+        all_qs = q.all()
+        all_qs = [x for x in all_qs if _matches_answer_filters(x, single_answer, exclude_all_correct_multi, judge_answer)]
+        if order == "random":
+            random.shuffle(all_qs)
+        else:
+            all_qs.sort(key=lambda x: x.id)
     result = all_qs[:limit]
     if shuffle_options:
         return [_shuffled_question_out(q) for q in result]
@@ -512,11 +522,12 @@ def create_question(body: QuestionCreate, db: Session = Depends(get_db), _=Depen
     qdict = body.model_dump()
     _normalize_answer(qdict)
     qdict["answer"] = _validate_and_normalize_answer(qdict["type"], qdict.get("options"), qdict.get("answer"))
+    qdict["explanation_origin"] = "human" if str(qdict.get("explanation") or "").strip() else None
     q = Question(**qdict)
     db.add(q)
     db.commit()
     db.refresh(q)
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     return q
 
 
@@ -530,11 +541,16 @@ def update_question(question_id: int, body: QuestionCreate, db: Session = Depend
     qdict = body.model_dump()
     _normalize_answer(qdict)
     qdict["answer"] = _validate_and_normalize_answer(qdict["type"], qdict.get("options"), qdict.get("answer"))
+    previous_explanation = q.explanation
     for k, v in qdict.items():
         setattr(q, k, v)
+    # PUT 是全量提交：只有解析正文真的变了才算「人工改写」。否则（例如只改答案、
+    # 解析原样回传）不能把 AI 来源标记误刷成 human。
+    if (q.explanation or None) != (previous_explanation or None):
+        q.explanation_origin = "human" if str(q.explanation or "").strip() else None
     db.commit()
     db.refresh(q)
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     return q
 
 
@@ -705,7 +721,7 @@ def deduplicate_questions(
             db.query(Question).filter(Question.id == dup["id"]).delete()
             deleted.append(dup["id"])
     db.commit()
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings", "users/dashboard"))
     return {"deleted_count": len(deleted), "deleted_ids": deleted}
 
 
@@ -716,7 +732,7 @@ def delete_question(question_id: int, db: Session = Depends(get_db), _=Depends(r
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found")
     db.delete(q)
     db.commit()
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings", "users/dashboard"))
 
 
 def _apply_mapping(rows: list[dict], mapping: dict[str, str]) -> list[dict]:
@@ -814,12 +830,14 @@ def import_questions(
         elif r.get("tags"):
             tags = [tag.strip() for tag in _cell_text(r["tags"]).split(",") if tag.strip()]
 
+        explanation_text = _cell_text(r.get("explanation")) or None
         q = Question(
             type=r["type"],
             content=_cell_text(r["content"]),
             options=opts,
             answer=_cell_text(r["answer"]),
-            explanation=_cell_text(r.get("explanation")) or None,
+            explanation=explanation_text,
+            explanation_origin="human" if explanation_text else None,
             tags=tags,
             bank_id=bank_id,
         )
@@ -843,7 +861,7 @@ def import_questions(
             )
             db.add(exam)
         db.commit()  # 题目和组卷在同一个事务中提交
-        invalidate_statistics_cache()
+        invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     except DataError as e:
         db.rollback()
         diag = getattr(e.orig, 'diag', None)

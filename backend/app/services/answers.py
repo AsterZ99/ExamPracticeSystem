@@ -7,6 +7,40 @@ from sqlalchemy.dialects.postgresql import insert
 from app.core.time import now_beijing
 
 
+#: Canonical "true"/"false" synonyms for judge questions.  Kept here so grading
+#: (`normalize_answer`), import/CRUD normalisation (`questions._normalize_answer`)
+#: and every answer filter share one definition — previously each site carried
+#: its own subset and `TRUE/是/1` could be graded wrong or filtered out.
+JUDGE_TRUE_VALUES = ("正确", "对", "√", "✓", "✔", "T", "TRUE", "是", "Y", "YES", "1")
+JUDGE_FALSE_VALUES = ("错误", "错", "×", "✗", "✘", "X", "F", "FALSE", "否", "N", "NO", "0")
+_JUDGE_TRUE = {value.upper() for value in JUDGE_TRUE_VALUES}
+_JUDGE_FALSE = {value.upper() for value in JUDGE_FALSE_VALUES}
+
+
+def normalize_judge(value: Any) -> str | None:
+    """Return ``"正确"``/``"错误"`` for a recognisable judge answer, else ``None``.
+
+    Accepts the whole synonym family (``正确/对/√/✓/✔/T/TRUE/是/Y/YES/1`` and the
+    false counterparts) case-insensitively for the ASCII members.  ``None`` means
+    "not a recognised judge answer", so callers keep their own fallback instead
+    of silently treating it as wrong.
+    """
+
+    if isinstance(value, bool):
+        return "正确" if value else "错误"
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    key = text.upper()
+    if key in _JUDGE_TRUE or text in _JUDGE_TRUE:
+        return "正确"
+    if key in _JUDGE_FALSE or text in _JUDGE_FALSE:
+        return "错误"
+    return None
+
+
 class ChoiceAnswerValidationError(ValueError):
     """Raised when a choice answer cannot be represented by its options."""
 
@@ -155,12 +189,10 @@ def normalize_answer(value: Any, question_type: str) -> Any:
 
     text = str(value).strip()
     if question_type == "judge":
-        normalized = text.upper()
-        if normalized in {"正确", "对", "√", "T"}:
-            return "正确"
-        if normalized in {"错误", "错", "×", "F"}:
-            return "错误"
-        return normalized
+        normalized = normalize_judge(text)
+        if normalized is not None:
+            return normalized
+        return text.upper()
     if question_type == "single":
         return text.upper()
     return text

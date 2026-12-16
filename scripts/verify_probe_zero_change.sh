@@ -136,7 +136,7 @@ echo "=== [5/8] run the production read-only service probe"
 docker run --rm --network "$NET" \
   -e DATABASE_URL="$DSN" -e SECRET_KEY="$SECRET" -e ADMIN_PASSWORD="$ADMINPW" \
   -e RELEASE_BUILD_COMMIT="$COMMIT" \
-  "$IMG" uv run python scripts/release_check.py \
+  "$IMG" uv run --no-sync python scripts/release_check.py \
     --phase service --expect-database "$DB" --build-commit "$COMMIT" \
     --base-url "http://$API_CT:8000/api/v1" \
     > "$REPORT_DIR/probe.json" 2>"$REPORT_DIR/probe.err"

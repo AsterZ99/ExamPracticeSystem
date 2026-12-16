@@ -209,6 +209,10 @@ def finalize_exam_session(
                 username=user.username,
                 exam_id=exam.id,
                 exam_name=exam.name,
+                # Q148/B1：在线写入也要带事件级题库，与 backfill 的回退顺序一致，
+                # 否则题目快照缺 bank_id 时两套构建结果不同。
+                bank_id=exam_bank_id,
+                bank_name=bank_name,
             ),
         )
     return attempt
@@ -234,6 +238,7 @@ def expire_active_sessions_once(now: datetime | None = None) -> int:
     failed = 0
     max_latency = 0.0
     failed_ids: set[int] = set()
+    finished_user_ids: set[int] = set()
     started = time.monotonic()
 
     while True:
@@ -278,6 +283,7 @@ def expire_active_sessions_once(now: datetime | None = None) -> int:
             )
             db.commit()
             finalized += 1
+            finished_user_ids.add(int(session.user_id))
             max_latency = max(max_latency, time.monotonic() - claim_started)
         except ExamSessionFinalizationError:
             db.rollback()
@@ -324,7 +330,13 @@ def expire_active_sessions_once(now: datetime | None = None) -> int:
             db.close()
 
     if finalized:
-        invalidate_statistics_cache()
+        # WP-1：只让被结算用户的看板失效，保留其他用户缓存（此前每 30s 全清一次）。
+        # 不变式：finished_user_ids 与 finalized 同步递增，实际不会为空；若将来重构
+        # 导致不同步，空集会让全局面板静默过期，这里显式补全局前缀作防御。
+        if finished_user_ids:
+            invalidate_statistics_cache(user_ids=finished_user_ids)
+        else:
+            invalidate_statistics_cache(prefixes=("analysis", "pk/rankings", "exams/rankings"))
     backlog: int | None = None
     probe_db = SessionLocal()
     try:

@@ -40,8 +40,8 @@
             <span>第 {{ currentIndex + 1 }} / {{ detail.details.length }} 题</span>
             <el-tag :type="tagType(currentQuestion.type)" size="small">{{ typeLabel(currentQuestion.type) }}</el-tag>
             <el-tag size="small">{{ currentQuestion.max_score ?? currentQuestion.score }}分</el-tag>
-            <el-tag :type="currentQuestion.correct ? 'success' : 'danger'" size="small">
-              {{ currentQuestion.correct ? '正确' : '错误' }}
+            <el-tag :type="!hasAnswered(currentQuestion) ? 'info' : (currentQuestion.correct ? 'success' : 'danger')" size="small">
+              {{ !hasAnswered(currentQuestion) ? '未作答' : (currentQuestion.correct ? '正确' : '错误') }}
             </el-tag>
           </div>
         </template>
@@ -61,8 +61,8 @@
         </el-checkbox-group>
 
         <el-radio-group v-else-if="currentQuestion.type === 'judge'" :model-value="currentQuestion.user_answer" class="options-group" disabled>
-          <el-radio label="正确" class="option-item" :class="{ 'correct-option': currentQuestion.correct_answer === '正确', 'wrong-option': currentQuestion.user_answer === '正确' && currentQuestion.correct_answer !== '正确' }" border>正确</el-radio>
-          <el-radio label="错误" class="option-item" :class="{ 'correct-option': currentQuestion.correct_answer === '错误', 'wrong-option': currentQuestion.user_answer === '错误' && currentQuestion.correct_answer !== '错误' }" border>错误</el-radio>
+          <el-radio label="正确" class="option-item" :class="{ 'correct-option': isJudgeTrue(currentQuestion.correct_answer), 'wrong-option': isJudgeTrue(currentQuestion.user_answer) && !isJudgeTrue(currentQuestion.correct_answer) }" border>正确</el-radio>
+          <el-radio label="错误" class="option-item" :class="{ 'correct-option': normalizeJudge(currentQuestion.correct_answer) === '错误', 'wrong-option': normalizeJudge(currentQuestion.user_answer) === '错误' && normalizeJudge(currentQuestion.correct_answer) !== '错误' }" border>错误</el-radio>
         </el-radio-group>
 
         <div v-else-if="currentQuestion.type === 'fill' || currentQuestion.type === 'essay'">
@@ -74,7 +74,9 @@
         </div>
 
         <div v-if="currentQuestion.explanation" class="explanation-box">
-          <div class="explanation-title">解析</div>
+          <div class="explanation-title">
+            解析<AiOriginTag :origin="currentQuestion.explanation_origin" />
+          </div>
           <div class="explanation-content"><MdPreview :modelValue="currentQuestion.explanation" /></div>
         </div>
 
@@ -97,8 +99,10 @@ import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { AttemptDetail, QuestionDetail } from '../types'
 import { MdPreview } from 'md-editor-v3'
+import AiOriginTag from '../components/AiOriginTag.vue'
 import QuestionNavigator from '../components/QuestionNavigator.vue'
 import type { NavigatorItem } from '../utils/questionNavigator'
+import { isJudgeTrue, normalizeJudge } from '../utils/answers'
 import { formatBeijingDateTime } from '../utils/time'
 import 'md-editor-v3/lib/style.css'
 
@@ -118,9 +122,15 @@ const navigatorItems = computed<NavigatorItem[]>(() => detail.value.details.map(
   id: item.question_id,
   index,
   type: item.type,
-  state: item.correct ? 'correct' : 'wrong',
+  state: !hasAnswered(item) ? 'unanswered' : (item.correct ? 'correct' : 'wrong'),
   marked: false,
 })))
+
+function hasAnswered(q: QuestionDetail): boolean {
+  // 未作答（user_answer 为空串；多选空列表序列化后也是空串）应显示中性态，
+  // 不能与“答错”混为一谈——统计口径里未作答不计入正确率分母。
+  return (q.user_answer || '').trim() !== ''
+}
 
 function getArrAnswer(q: QuestionDetail): string[] {
   const ua = q.user_answer

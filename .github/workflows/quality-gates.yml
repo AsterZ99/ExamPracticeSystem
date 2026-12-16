@@ -18,28 +18,38 @@ jobs:
             reads: "false"
           - writes: "true"
             reads: "true"
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: exam_system_ci
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: ci-password-only
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d exam_system_ci"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
-      DATABASE_URL: postgresql://postgres:ci-password-only@127.0.0.1:5432/exam_system_ci
       SECRET_KEY: ci-secret-key-with-at-least-32-characters
       ADMIN_PASSWORD: ci-admin-password
       STATISTICS_FACT_WRITES: ${{ matrix.facts.writes }}
       STATISTICS_FACT_READS: ${{ matrix.facts.reads }}
     steps:
       - uses: actions/checkout@v4
+      # 自托管 host-mode runner 不支持 `services:`，改为显式起一个 Postgres 容器；
+      # 该写法在 GitHub 托管 runner 上同样可用（matrix 并行时各占独立 VM）。
+      # Q137：容器名与宿主端口都按 job 唯一化并只绑回环 —— 多个 run / matrix
+      # 项共用同一 Docker daemon 时不会互删对方的数据库，也不会抢端口。
+      - name: Start PostgreSQL
+        run: |
+          NAME="ci-pg-backend-$(date +%s)-$$-$RANDOM"
+          echo "CI_PG_NAME=$NAME" >> "$GITHUB_ENV"
+          docker rm -f "$NAME" >/dev/null 2>&1 || true
+          docker run -d --name "$NAME" \
+            -e POSTGRES_DB=exam_system_ci \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=ci-password-only \
+            -p 127.0.0.1::5432 pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+          for _ in $(seq 1 60); do
+            if docker exec "$NAME" pg_isready -U postgres -d exam_system_ci >/dev/null 2>&1; then
+              PORT=$(docker port "$NAME" 5432/tcp | head -1 | sed 's/.*://')
+              echo "DATABASE_URL=postgresql://postgres:ci-password-only@127.0.0.1:${PORT}/exam_system_ci" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready in 120s"
+          docker logs "$NAME"
+          exit 1
       - uses: astral-sh/setup-uv@v5
         with:
           version: "0.12.16"   # 固定版本：避免 setup-uv 走 GitHub API 解析 latest 被限流
@@ -48,21 +58,21 @@ jobs:
       - name: Install backend dependencies
         run: uv sync --directory backend --frozen
       - name: Compile backend
-        run: uv run --directory backend python -m compileall app
+        run: uv run --frozen --directory backend python -m compileall app
       - name: Backend unit tests
-        run: uv run --directory backend python -m unittest discover -s tests -q
+        run: uv run --frozen --directory backend python -m unittest discover -s tests -q
       - name: Pytest collection and tests
-        run: uv run --directory backend pytest -q
+        run: uv run --frozen --directory backend pytest -q
       - name: Ruff lint
-        run: uv run --directory backend ruff check app tests ../scripts
+        run: uv run --frozen --directory backend ruff check app tests ../scripts
       - name: Dependency audit
-        run: uv run --directory backend pip-audit --strict
+        run: uv run --frozen --directory backend pip-audit --strict
       - name: Compile maintenance scripts
-        run: uv run --directory backend python -m py_compile ../scripts/backfill_answer_facts.py ../scripts/backfill_attempt_bank_snapshots.py ../scripts/verify_answer_facts.py ../scripts/seed_parity_fixture.py ../scripts/audit_question_integrity.py ../scripts/audit_time_contract.py
+        run: uv run --frozen --directory backend python -m py_compile ../scripts/backfill_answer_facts.py ../scripts/backfill_attempt_bank_snapshots.py ../scripts/verify_answer_facts.py ../scripts/seed_parity_fixture.py ../scripts/audit_question_integrity.py ../scripts/audit_time_contract.py
       - name: Upgrade database migrations
-        run: uv run --directory backend alembic upgrade head
+        run: uv run --frozen --directory backend alembic upgrade head
       - name: Verify migration head
-        run: uv run --directory backend alembic current
+        run: uv run --frozen --directory backend alembic current
       # A migrated-but-empty database made the parity gate pass by
       # construction, which is how the bank_id=553 regression shipped.  The
       # fixture seeds a deterministic non-empty matrix (white paper, renamed
@@ -73,19 +83,27 @@ jobs:
       # ID range, so it refuses to run without that explicit confirmation and
       # without an isolation marker in the database name (AUD5-01).
       - name: Seed non-empty parity fixture
-        run: uv run --directory backend python ../scripts/seed_parity_fixture.py --allow-reset --expect-database exam_system_ci
+        run: uv run --frozen --directory backend python ../scripts/seed_parity_fixture.py --allow-reset --expect-database exam_system_ci
       - name: Backfill attempt bank snapshots
-        run: uv run --directory backend python ../scripts/backfill_attempt_bank_snapshots.py
+        run: uv run --frozen --directory backend python ../scripts/backfill_attempt_bank_snapshots.py
       # Both lanes run the backfill: the verifier compares the two readers
       # directly, so it needs answer facts present regardless of the ambient
       # STATISTICS_FACT_READS flag the application under test uses.
       - name: Backfill answer facts
-        run: uv run --directory backend python ../scripts/backfill_answer_facts.py --batch-size 500 --kind all
+        run: uv run --frozen --directory backend python ../scripts/backfill_answer_facts.py --batch-size 500 --kind all
       - name: Facts on/off parity gate (global and every bank)
-        run: uv run --directory backend python ../scripts/verify_answer_facts.py --max-diffs 20
+        run: uv run --frozen --directory backend python ../scripts/verify_answer_facts.py --max-diffs 20
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker rm -f "${CI_PG_NAME:-ci-pg-backend}" >/dev/null 2>&1 || true
 
   frontend:
     runs-on: ubuntu-latest
+    env:
+      # 自托管宿主上 4074 可能被生产前端占用；预览服务用独立端口。
+      # 冷门端口，避免与宿主其它服务/临时端口（大规模 4xxxx ephemeral）碰撞；
+      # 配合 vite preview --strictPort，冲突会立即失败而不是静默漂移。
+      E2E_PORT: "5317"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -112,39 +130,66 @@ jobs:
         run: pnpm run test
       - name: Install Playwright browsers
         working-directory: frontend
-        run: pnpm exec playwright install --with-deps chromium firefox webkit
+        run: |
+          if sudo -n true 2>/dev/null; then
+            pnpm exec playwright install --with-deps chromium
+          else
+            # 自托管 runner 没有免密 sudo，`--with-deps` 会在 apt 阶段失败。
+            # 本机只缺 NSS 运行库：解包到工作区本地前缀，其余依赖已具备。
+            if ! ldconfig -p | grep -q 'libnss3\.so'; then
+              mkdir -p .pw-libs
+              ( cd .pw-libs && apt-get download libnss3 libnspr4 \
+                && for deb in *.deb; do dpkg-deb -x "$deb" root; done )
+              echo "LD_LIBRARY_PATH=$PWD/.pw-libs/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+            fi
+            # 只装 chromium：Firefox/WebKit 另需 GTK/GStreamer 等系统库，
+            # host-mode runner 无免密 sudo 装不了；需要三浏览器矩阵时先在
+            # runner 上执行 `pnpm exec playwright install-deps` 并改这一行。
+            pnpm exec playwright install chromium
+          fi
       - name: Browser regression tests
         working-directory: frontend
-        run: pnpm run test:e2e
+        # 用 pnpm exec 直接跑：`pnpm run test:e2e -- --project=...` 会把 `--`
+        # 也转发给 Playwright，过滤不生效、三个浏览器全跑（未装的两个必失败）。
+        run: pnpm exec playwright test --project=chromium
       - name: Dependency audit
         working-directory: frontend
-        run: pnpm audit --prod --audit-level high
+        # .npmrc 指向 npmmirror（无 audit 端点）；审计必须走官方 registry。
+        run: pnpm audit --prod --audit-level high --registry=https://registry.npmjs.org
 
   postgres-integration:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: exam_system_r4
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: ci-password-only
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d exam_system_r4"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
-      DATABASE_URL: postgresql://postgres:ci-password-only@127.0.0.1:5433/exam_system_r4
-      INTEGRATION_DATABASE_URL: postgresql://postgres:ci-password-only@127.0.0.1:5433/exam_system_r4
       SECRET_KEY: ci-secret-key-with-at-least-32-characters
       ADMIN_PASSWORD: ci-admin-password
       STATISTICS_FACT_WRITES: "false"
       STATISTICS_FACT_READS: "false"
     steps:
       - uses: actions/checkout@v4
+      # Q137：同 backend job —— 容器名/端口按 job 唯一、只绑回环。
+      - name: Start PostgreSQL
+        run: |
+          NAME="ci-pg-integration-$(date +%s)-$$-$RANDOM"
+          echo "CI_PG_NAME=$NAME" >> "$GITHUB_ENV"
+          docker rm -f "$NAME" >/dev/null 2>&1 || true
+          docker run -d --name "$NAME" \
+            -e POSTGRES_DB=exam_system_r4 \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=ci-password-only \
+            -p 127.0.0.1::5432 pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+          for _ in $(seq 1 60); do
+            if docker exec "$NAME" pg_isready -U postgres -d exam_system_r4 >/dev/null 2>&1; then
+              PORT=$(docker port "$NAME" 5432/tcp | head -1 | sed 's/.*://')
+              URL="postgresql://postgres:ci-password-only@127.0.0.1:${PORT}/exam_system_r4"
+              echo "DATABASE_URL=$URL" >> "$GITHUB_ENV"
+              echo "INTEGRATION_DATABASE_URL=$URL" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready in 120s"
+          docker logs "$NAME"
+          exit 1
       - uses: astral-sh/setup-uv@v5
         with:
           version: "0.12.16"   # 固定版本：避免 setup-uv 走 GitHub API 解析 latest 被限流
@@ -153,13 +198,71 @@ jobs:
       - name: Install backend dependencies
         run: uv sync --directory backend --frozen
       - name: Upgrade isolated database
-        run: uv run --directory backend alembic upgrade head
+        run: uv run --frozen --directory backend alembic upgrade head
       # ``test_postgres_concurrency`` covers AC-REV4-17..20 against this
       # database; ``test_postgres_migration_lanes`` creates and drops its own
       # throwaway databases to cover the 023 -> head normal/duplicate lanes
       # (AC-REV4-21).
       - name: PostgreSQL concurrency and migration contracts
-        run: uv run --directory backend python -m unittest discover -s tests -p 'test_postgres_*.py' -v
+        run: uv run --frozen --directory backend python -m unittest discover -s tests -p 'test_postgres_*.py' -v
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker rm -f "${CI_PG_NAME:-ci-pg-integration}" >/dev/null 2>&1 || true
+
+  ai-postgres:
+    # Q138：AI 真库车道（112 项）此前被默认跳过。独立库、独立实例，
+    # 先迁移到 head 再注入 AI_TEST_DATABASE_URL，守卫要求回环 +
+    # 库名精确为 exam_system_ai_test。
+    runs-on: ubuntu-latest
+    env:
+      SECRET_KEY: ci-secret-key-with-at-least-32-characters
+      ADMIN_PASSWORD: ci-admin-password
+      STATISTICS_FACT_WRITES: "false"
+      STATISTICS_FACT_READS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start PostgreSQL
+        run: |
+          NAME="ci-pg-ai-$(date +%s)-$$-$RANDOM"
+          echo "CI_PG_NAME=$NAME" >> "$GITHUB_ENV"
+          docker rm -f "$NAME" >/dev/null 2>&1 || true
+          docker run -d --name "$NAME" \
+            -e POSTGRES_DB=exam_system_ci \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=ci-password-only \
+            -p 127.0.0.1::5432 pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+          for _ in $(seq 1 60); do
+            if docker exec "$NAME" pg_isready -U postgres -d exam_system_ci >/dev/null 2>&1; then
+              PORT=$(docker port "$NAME" 5432/tcp | head -1 | sed 's/.*://')
+              BASE="postgresql://postgres:ci-password-only@127.0.0.1:${PORT}"
+              echo "DATABASE_URL=$BASE/exam_system_ci" >> "$GITHUB_ENV"
+              echo "AI_TEST_DATABASE_URL=$BASE/exam_system_ai_test" >> "$GITHUB_ENV"
+              docker exec "$NAME" psql -U postgres -d postgres -c "CREATE DATABASE exam_system_ai_test" >/dev/null
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready in 120s"
+          docker logs "$NAME"
+          exit 1
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.12.16"   # 固定版本：避免 setup-uv 走 GitHub API 解析 latest 被限流
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install backend dependencies
+        run: uv sync --directory backend --frozen
+      - name: Migrate main database
+        run: uv run --frozen --directory backend alembic upgrade head
+      - name: Migrate AI database
+        run: |
+          DATABASE_URL="$AI_TEST_DATABASE_URL" uv run --frozen --directory backend alembic upgrade head
+      # AI 真库车道按 pytest 标记/夹具自动启用；默认车道会跳过这 112 项。
+      - name: AI PostgreSQL lane (pytest with AI_TEST_DATABASE_URL)
+        run: uv run --frozen --directory backend pytest -q
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker rm -f "${CI_PG_NAME:-ci-pg-ai}" >/dev/null 2>&1 || true
 
   repository:
     runs-on: ubuntu-latest
@@ -172,15 +275,34 @@ jobs:
       ADMIN_PASSWORD: ci-admin-password
     steps:
       - uses: actions/checkout@v4
+        with:
+          # push 事件的 DIFF_BASE 是上一个提交；浅克隆里它不在本地，
+          # `git diff --check A...B` 会报 "Invalid symmetric difference expression"。
+          fetch-depth: 0
       - name: Compose syntax
         run: docker compose config --quiet
+      - name: Assert production database image carries pgvector
+        # Q135：AI 迁移 032 需要 vector 扩展。这里做静态断言防止 Compose 底座
+        # 回退到不含 pgvector 的 postgres:16-alpine；镜像本身的构建与全关迁移
+        # 验证放在发布期执行（self-hosted runner 下载 Alpine 包过慢，不适合每次跑）。
+        run: |
+          grep -q 'epcs-postgres-pgvector' docker-compose.yml
+          if grep -qE '^[[:space:]]+image:[[:space:]]+postgres:16-alpine[[:space:]]*$' docker-compose.yml; then
+            echo "docker-compose.yml 仍在使用不含 pgvector 的 postgres:16-alpine"
+            exit 1
+          fi
       - name: Check whitespace
         env:
           DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           DIFF_HEAD: ${{ github.sha }}
         run: |
           if [ -n "$DIFF_BASE" ] && [ "$DIFF_BASE" != "0000000000000000000000000000000000000000" ]; then
-            git diff --check "$DIFF_BASE...$DIFF_HEAD"
+            if git cat-file -e "$DIFF_BASE^{commit}" 2>/dev/null; then
+              git diff --check "$DIFF_BASE...$DIFF_HEAD"
+            else
+              echo "base $DIFF_BASE unavailable after full checkout; checking whole tree"
+              git diff --check
+            fi
           else
             git diff --check
           fi

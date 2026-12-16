@@ -149,6 +149,8 @@ class PracticeSessionContractTests(unittest.TestCase):
             answer="A",
             options=["A", "B"],
             explanation=None,
+            # 模型新增解析来源列后，假对象必须同步，否则响应构造会 AttributeError。
+            explanation_origin=None,
         )
         db = _AnswerDb(session, question)
         captured = {}

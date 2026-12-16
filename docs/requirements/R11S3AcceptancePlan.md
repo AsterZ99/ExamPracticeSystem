@@ -1,11 +1,17 @@
 # R11-S3 外部验收执行计划
 
-最后更新：2026-09-22
+最后更新：2026-10-23
 
 > 本计划只安排 `Review11AuditReport.md` §5 定义的 **R11-S3（唯一剩余阻断）**。
 > 代码侧 R11-S0～S2 已关闭，执行期间不得改变已冻结项：
 > `STATISTICS_FACT_WRITES=true`、`STATISTICS_FACT_READS=false`、线上库停留 Alembic `014`、
 > 目标 `030 (head)`、AI 接入冻结。全部通过并稳定观察后，才启动 AI 接入。
+
+> **2026-10-23 候选检核补充**：`feature/ai-foundation@f220685` 仍有 Q141 多选规范化漂移、Q142 数据库镜像未绑定最终 Compose/发布两项 P1。v2 制品接线测试通过不等于真实包终验；先关闭工程缺口，再冻结并生成最终包，当前候选尚未获主线/上线测试准入。独立预发布取证可继续，本计划既有主线签收边界维持。见 [检核报告](AiFoundationPreReleaseReview20261023.md)、进度 §3.82。
+
+> **1948006 复核补充（2026-10-23，更新上方 f220685 状态）**：Q141 指定回归已关闭；Q142 原四拒绝通过，但 `.env` 合法语法/空进程覆盖仍不等价于实际 Compose，P1 尚未整体关闭。先收口实际配置解析，再冻结/重出真包并按本计划验收；独立预发布可继续，主线和真实数据切流未放行。见 [最新复核](AiFoundationFixVerification1948006_20261023.md)、进度 §3.84。
+
+> **2de2705 复核补充（2026-10-23）**：Q142 配置/身份 P1 按本轮范围关闭；冻结正式候选前补齐 Q143 / P2 的渲染失败拒绝。真实 v2 包与目标环境终验未完成，其余发布验收边界维持。独立预发布可继续，未放行真实数据上线测试或主线合并。见 [最新复核](AiFoundationFixVerification2de2705_20261023.md)、进度 §3.85。
 
 ## 1. 阻断分解与本机可完成度
 
@@ -18,9 +24,17 @@
 | 5 | 灰度/回滚 | 分阶段切流与回滚演练 | 是 | 无 |
 | 6 | 具名签字 | 验收人签署 | 否 | **人工** |
 
+**（2026-12-16 补充：线上实例已成功开启 `STATISTICS_FACT_READS=true`，统计以 v2 facts 路径运行；
+backfill/parity 校验通过，负责人确认。）**
+
+**（2026-12-16 更新：真实环境已上线最新迁移包 `build_commit=5a5e7d2`（迁移 head `046`），真实环境测试通过（负责人确认）。
+据此记录：**S3-1 通过**（真实实例升级与运行）；**S3-2 浏览器 / S3-3 容量**以真实环境测试覆盖；**S3-5 具名签字/放行**由负责人 2026-12-16 批准。**R11-S3 验收闭环**，进入合入主线流程。）**
+
 **产物盘点（2026-09-22 核查）**：发布链的脚本与工具齐备，但证据产物处于**零起点** ——
 （2026-09-21 更新：S3-0 已在 WSL 侧完成并留下可复核记录，见 §7；**S3-1～S3-5 的证据仍为零起点**，§7 的包只能作为 S3-1 起点的候选，一旦代码/脚本再改动必须重新导出。）
-**（2026-09-22 更新：S3-0 已按此要求在修复提交 `4b49a99` 上重跑 —— 新包 manifest 记 `build_commit=4b49a99…`、`worktree_dirty=false`、`production_candidate=true`、4 artifact 全通过，包级演练 `PASSED in 10s`，见 §9；**S3-4 两个分支（正常切流 + 失败注入）均已取得实测证据，本阶段完成**，见 §8.1 与 §9。仍为零起点的是 S3-1、S3-2、S3-3、S3-5。）**
+****（2026-11-29 更新：自 9 月候选 `4b49a99` 后，代码又经历 Q147 备份恢复、统计口径 A/B 修复与多轮审计修复，`migration_package/` 现有制品为 2026-11-26，均已过期；S3-0/S3-4 需基于最新 head 重新出包重跑，S3-1/S3-2/S3-3/S3-5 仍为零起点。Q147 的启动自动备份 + 页面化恢复已可用，S3-1 的副本升级/恢复演练可直接复用。）**
+
+（2026-09-22 更新：S3-0 已按此要求在修复提交 `4b49a99` 上重跑 —— 新包 manifest 记 `build_commit=4b49a99…`、`worktree_dirty=false`、`production_candidate=true`、4 artifact 全通过，包级演练 `PASSED in 10s`，见 §9；**S3-4 两个分支（正常切流 + 失败注入）均已取得实测证据，本阶段完成**，见 §8.1 与 §9。仍为零起点的是 S3-1、S3-2、S3-3、S3-5。）**
 `migration_package/`、`release-reports/`、`backup_*.sql` 与历史 `.tar` 在 WSL 侧和 Windows 旧快照侧
 **都不存在**（均为 gitignore 产物，未随仓库保留）。`Review11AuditReport.md` §9.3 记录的包级演练
 PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 的证据**全部需要重新生成**，
@@ -41,18 +55,23 @@ PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 
 
 前置：工作树完全干净（`git status` 无输出）。
 
-两条等价车道任选其一，产出必须完全一致（同一 Schema v1、同一校验器）：
+两条等价车道任选其一，产出必须完全一致（同一 Schema v2、同一校验器）：
 
 1. 在干净发布树上构建并导出：
    - WSL/Linux：`./scripts/export-images.sh`（脚本自带生产候选自检）
    - Windows：`scripts\export-images.ps1`
 2. 校验：`python3 scripts/verify_release_manifest.py migration_package/manifest.json`。
-3. 包级演练（实际 `docker load` backend + frontend 两份真实 tar）：
+3. 包级演练（实际 `docker load` backend + frontend + pgvector 数据库三份真实 tar）：
    - WSL/Linux：先 `docker compose down`（**不带 `-v`**，保留 pgdata 卷）再 `./scripts/verify_release_package.sh`
    - Windows：`scripts\verify_release_package.ps1`
 
 产出：`migration_package/`（4 个 artifact + `manifest.json`）、演练日志。
-判据：`schema_version=1`、`worktree_dirty=false`、`production_candidate=true`、四个 artifact SHA-256 全通过、包级演练 PASSED。
+判据：`schema_version=2`、`worktree_dirty=false`、`production_candidate=true`、四个 artifact SHA-256 全通过、`database_image_id` 与加载后的数据库镜像 ID 一致、包级演练 PASSED。
+
+> **Q140（2026-10-22）更新**：数据库制品由旧 `postgres-16-alpine.tar` 改为
+> `postgres-pgvector-16-alpine.tar`（`database_image` 缺省
+> `epcs-postgres-pgvector:16-alpine-0.8.6`，可用 `POSTGRES_IMAGE` 覆盖）。旧 Schema v1 包会被
+> 校验器拒绝，S3-0 起的最终不可变包必须按 v2 重新导出；演练也会 untag/load/核对数据库镜像。
 
 > 演练会先移除本机两个应用 tag（模拟目标机没有镜像），再从交付 tar 重新 `load`。因此必须先停栈；
 > 演练结束用 `docker compose up -d` 恢复。这不会删除 pgdata 卷。
@@ -194,6 +213,10 @@ PASSED 与零变化演练 PASS 属于当时的临时产物。因此 S3-0～S3-5 
 - **包级演练**：先 `docker compose down`（**不带 `-v`**，`exampracticesystem_pgdata` 卷保留），再 `./scripts/verify_release_package.sh` → **PASSED in 13s**。
 
 manifest（`migration_package/manifest.json`，Schema v1）：
+
+> **历史证据**：本节记录的是 2026-09-21 的 Schema v1 包（旧 `postgres-16-alpine.tar`），早于
+> Q140；当前出包为 Schema v2，数据库制品为 `postgres-pgvector-16-alpine.tar`，见 §3 S3-0 的
+> Q140 注。下表数值仅作为当时包的留存证据，不得当作当前候选的 manifest 字段集合。
 
 | 字段 | 值 |
 |---|---|

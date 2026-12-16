@@ -109,7 +109,7 @@ def retry_submit_wrongs(
         results.append({"question_id": qid, "correct": correct})
 
     db.commit()
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(user_id)
     return {"results": results}
 
 
@@ -122,7 +122,7 @@ def clear_wrongs(
     require_self_or_admin(user_id, current_user)
     db.query(Wrong).filter(Wrong.user_id == user_id).delete()
     db.commit()
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(user_id)
 
 
 @router.delete("/{question_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -138,4 +138,4 @@ def delete_wrong(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wrong record not found")
     db.delete(w)
     db.commit()
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(user_id)

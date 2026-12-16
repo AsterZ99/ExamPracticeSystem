@@ -164,6 +164,8 @@ def review_supplement(
         question = db.query(Question).filter(Question.id == sup.question_id).first()
         if question:
             question.explanation = sup.content
+            # 知识补充由用户提交、管理员采纳——属人工内容，不是 AI 生成。
+            question.explanation_origin = "human"
 
     if body.status == "approved":
         notification_title = "知识补充已采纳"

@@ -1,0 +1,53 @@
+# AI 基础建设的**隔离测试库**（P0）。
+#
+# 这是一个独立 compose 文件：只定义 AI 测试用数据库，**不引用生产 compose 的任何
+# 服务/卷/网络**，用 `name:` 固定项目名，因此它的卷叫 `epcs-ai-test_ai_test_pgdata`，
+# 与生产的 `exampracticesystem_pgdata` 物理隔离 —— 即使误执行 `down -v` 也波及不到生产。
+#
+# 隔离契约（对应 AiMcpIntegration.md AC-AI-03「测试环境无法连接生产数据库或生产原文目录」）：
+#   1. 只定义测试库；不挂任何宿主目录，尤其**不挂**生产原文目录；
+#   2. 端口只绑 `127.0.0.1`，不对局域网暴露；
+#   3. 数据库名固定为 `exam_system_ai_test`，测试守卫用它做身份校验（名字不符即拒绝）；
+#   4. 镜像按**摘要**固定（§14.2「固定版本/摘要的 pgvector 镜像」），避免 `pg16` 标签漂移。
+#
+# 用法（不要直接 `docker compose -f` 手敲，走带守卫的入口）：
+#   bash scripts/ai_test_env.sh up       # 启动并等健康
+#   bash scripts/ai_test_env.sh status
+#   bash scripts/ai_test_env.sh url      # 打印可用作 DATABASE_URL 的连接串
+#   bash scripts/ai_test_env.sh reset    # 删卷重建（只删测试卷）
+#   bash scripts/ai_test_env.sh down
+name: epcs-ai-test
+
+x-ai-test-logging: &ai-test-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+
+  ai-test-db:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    container_name: epcs-ai-test-db
+    logging: *ai-test-logging
+    environment:
+      POSTGRES_DB: exam_system_ai_test
+      POSTGRES_USER: ai_test
+      # 测试库专用口令，与生产凭据无关；它只监听回环，且容器名/卷名都是专用的。
+      POSTGRES_PASSWORD: ai-test-only-not-a-secret
+      TZ: Asia/Shanghai
+    command: ["postgres", "-c", "timezone=Asia/Shanghai", "-c", "log_timezone=Asia/Shanghai"]
+    volumes:
+      - ai_test_pgdata:/var/lib/postgresql/data
+    ports:
+      # 只绑回环：AC-AI-03 要求测试环境不对局域网开放。
+      - "127.0.0.1:${AI_TEST_DB_PORT:-55436}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ai_test -d exam_system_ai_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  ai_test_pgdata:

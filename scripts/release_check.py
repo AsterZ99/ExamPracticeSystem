@@ -64,7 +64,7 @@ this database until the report's failing step is resolved.
 Usage (one-off container from the project directory, reports persist on the
 host under ``./release-reports/``)::
 
-    docker compose run --rm release-check uv run python scripts/release_check.py \
+    docker compose run --rm release-check uv run --no-sync python scripts/release_check.py \
         --phase database \
         --expect-database <exact database name> \
         --confirm-backup-taken \
@@ -73,7 +73,7 @@ host under ``./release-reports/``)::
     # after `docker compose up -d backend frontend` (strictly read-only:
     # the full smoke-api.py chain must only ever run against an isolated
     # replica, never production - AUD9-01):
-    docker compose run --rm release-check uv run python scripts/release_check.py \
+    docker compose run --rm release-check uv run --no-sync python scripts/release_check.py \
         --phase service \
         --expect-database <exact database name> \
         --build-commit <commit of the loaded release image> \

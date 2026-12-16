@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import logging
 import threading
 import time
+from collections.abc import Iterable
 from typing import Any, Callable, Hashable
 
 from fastapi import HTTPException, status
@@ -142,35 +143,51 @@ class StatisticsCache:
             entry.event.set()
         return value
 
-    def invalidate(self, prefix: str | None = None) -> int:
-        """Invalidate all entries, or entries whose key starts with prefix."""
+    def invalidate(self, prefix: str | tuple | None = None) -> int:
+        """Invalidate all entries, or entries whose key starts with prefix.
+
+        ``prefix`` 可以是字符串（匹配 key 第一项的前缀）或 tuple（匹配 key 的前
+        ``len(prefix)`` 项），后者用于「只失效某个用户」这类精确范围。
+        """
 
         with self._lock:
             def matches(key: Hashable) -> bool:
                 if prefix is None:
                     return True
+                if isinstance(prefix, tuple):
+                    return isinstance(key, tuple) and key[: len(prefix)] == prefix
                 if isinstance(key, tuple) and key:
                     return str(key[0]).startswith(prefix)
                 return str(key).startswith(prefix)
 
-            keys = [key for key in self._entries if matches(key)]
-            count = 0
-            for key in keys:
-                entry = self._entries.get(key)
-                if entry is None:
-                    continue
-                if entry.computing:
-                    # Let the leader finish and wake followers, but prevent
-                    # the now-stale result from being retained in the cache.
-                    entry.invalidated = True
-                else:
-                    self._entries.pop(key, None)
-                count += 1
+            return self._drop_locked(matches)
+
+    def invalidate_except(self, keep: Callable[[Hashable], bool]) -> int:
+        """Invalidate every entry for which ``keep`` returns False."""
+
+        with self._lock:
+            return self._drop_locked(lambda key: not keep(key))
+
+    def _drop_locked(self, matches: Callable[[Hashable], bool]) -> int:
+        keys = [key for key in self._entries if matches(key)]
+        count = 0
+        for key in keys:
+            entry = self._entries.get(key)
+            if entry is None:
+                continue
+            if entry.computing:
+                # Let the leader finish and wake followers, but prevent
+                # the now-stale result from being retained in the cache.
+                entry.invalidated = True
+            else:
+                self._entries.pop(key, None)
+            count += 1
         if count:
-            logger.info("statistics cache invalidated count=%d prefix=%s", count, prefix)
+            logger.info("statistics cache invalidated count=%d", count)
         return count
 
     def clear(self) -> None:
+        # 保留：兼容旧调用方（invalidate_statistics_cache 已改走 invalidate 细粒度）。
         self.invalidate()
 
     def _trim_locked(self) -> None:
@@ -195,7 +212,45 @@ statistics_cache = StatisticsCache(
 )
 
 
-def invalidate_statistics_cache() -> None:
-    """Invalidate all statistics snapshots after a successful write."""
+def invalidate_statistics_cache(
+    user_id: int | None = None,
+    *,
+    user_ids: Iterable[int] | None = None,
+    prefixes: Iterable[str] | None = None,
+) -> None:
+    """Invalidate statistics snapshots after a successful write.
 
-    statistics_cache.clear()
+    三种收窄方式（都不传时保持“全清”的旧行为）：
+
+    - ``user_id``：用户 A 答题/交卷时保留**其他用户**的个人看板，其余全局聚合清空；
+    - ``user_ids``：后台批量结算（如考试过期清扫）只让**这些用户**的看板失效，
+      其他用户看板保留；
+    - ``prefixes``：题目/题库内容变更只清 ``analysis/*``、``pk/rankings`` 等受影响
+      前缀，不动 ``users/dashboard``（历史答题统计不受题干改动影响）。
+    """
+
+    if user_ids is not None:
+        finished = {int(value) for value in user_ids}
+        if not finished:
+            # “失效这些用户”传空集 = 无事可做（不要退化成全清）。
+            return
+        statistics_cache.invalidate_except(
+            lambda key: isinstance(key, tuple)
+            and len(key) == 2
+            and key[0] == "users/dashboard"
+            and key[1] not in finished
+        )
+        return
+    if prefixes is not None:
+        for prefix in prefixes:
+            statistics_cache.invalidate(prefix)
+        return
+    if user_id is None:
+        statistics_cache.invalidate()
+        return
+    statistics_cache.invalidate_except(
+        lambda key: isinstance(key, tuple)
+        and len(key) == 2
+        and key[0] == "users/dashboard"
+        and key[1] != user_id
+    )

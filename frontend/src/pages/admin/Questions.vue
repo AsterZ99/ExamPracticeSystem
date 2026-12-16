@@ -187,12 +187,28 @@ tags: 地理</pre>
 
     <el-table :data="questions" border stripe v-loading="loading">
       <el-table-column prop="id" label="编号" width="60" />
-      <el-table-column prop="content" label="题干" min-width="300" show-overflow-tooltip />
+      <el-table-column prop="content" label="题干" min-width="240" show-overflow-tooltip />
       <el-table-column label="题型" width="100">
         <template #default="{ row }">{{ typeLabel(row.type) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="160">
+      <!-- Q130：列表原先既无答案列也无解析列，不点「编辑」看不到解析。 -->
+      <el-table-column label="答案" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">
+          <span v-for="line in answerLines(row)" :key="line" class="answer-line">{{ line }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="解析" min-width="200">
+        <template #default="{ row }">
+          <template v-if="row.explanation">
+            <AiOriginTag :origin="row.explanation_origin" />
+            <span class="explanation-cell">{{ row.explanation }}</span>
+          </template>
+          <el-tag v-else size="small" type="info">无解析</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="210">
+        <template #default="{ row }">
+          <el-button @click="openView(row)" size="small">查看</el-button>
           <el-button @click="openEdit(row)" size="small">编辑</el-button>
           <el-button @click="remove(row.id)" type="danger" size="small">删除</el-button>
         </template>
@@ -279,6 +295,50 @@ tags: 地理</pre>
       </template>
     </el-dialog>
 
+    <el-dialog v-model="viewVisible" title="查看题目" width="720px">
+      <template v-if="viewRow">
+        <el-descriptions :column="2" size="small" border>
+          <el-descriptions-item label="编号">{{ viewRow.id }}</el-descriptions-item>
+          <el-descriptions-item label="题型">{{ typeLabel(viewRow.type) }}</el-descriptions-item>
+          <el-descriptions-item label="标签" :span="2">
+            <el-tag v-for="t in viewRow.tags || []" :key="t" size="small" class="tag-item">{{ t }}</el-tag>
+            <span v-if="!(viewRow.tags || []).length">—</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="题干" :span="2">
+            <pre class="view-pre">{{ viewRow.content }}</pre>
+          </el-descriptions-item>
+        </el-descriptions>
+
+        <el-table v-if="viewOptions.length" :data="viewOptions" size="small" border class="view-options">
+          <el-table-column prop="key" label="选项" width="70" />
+          <el-table-column prop="text" label="内容" min-width="200" />
+          <el-table-column label="正确答案" width="110">
+            <template #default="{ row }">
+              <el-tag v-if="row.correct" size="small" type="success">正确</el-tag>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <el-descriptions :column="1" size="small" border class="view-answer">
+          <el-descriptions-item label="答案">
+            <pre class="view-pre">{{ answerLines(viewRow).join('\n') }}</pre>
+          </el-descriptions-item>
+          <el-descriptions-item label="解析">
+            <div v-if="viewRow.explanation" class="explanation-content">
+              <AiOriginTag :origin="viewRow.explanation_origin" />
+              <MdPreview :modelValue="viewRow.explanation" />
+            </div>
+            <el-tag v-else size="small" type="info">该题暂无解析</el-tag>
+          </el-descriptions-item>
+        </el-descriptions>
+      </template>
+      <template #footer>
+        <el-button @click="viewVisible = false">关闭</el-button>
+        <el-button type="primary" @click="viewToEdit">编辑此题</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="dialogVisible" :title="editingId ? '编辑题目' : '新建题目'" width="600px">
       <el-form :model="form" label-width="80px">
         <el-form-item label="题型">
@@ -320,9 +380,10 @@ import { useRoute } from 'vue-router'
 import http from '../../services/http'
 import type { Question } from '../../types'
 import { ElMessage } from 'element-plus'
-import { MdEditor } from 'md-editor-v3'
+import { MdEditor, MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/style.css'
-import { formatAnswerLines } from '../../utils/answers'
+import { answerValues, formatAnswerLines } from '../../utils/answers'
+import AiOriginTag from '../../components/AiOriginTag.vue'
 
 const route = useRoute()
 const typeLabels: Record<string, string> = {
@@ -344,6 +405,44 @@ const loading = ref(false)
 const dialogVisible = ref(false)
 const editingId = ref<number | null>(null)
 const saving = ref(false)
+
+// Q130：只读查看（列表看不到解析时容易误判成"没有解析"）。
+const viewVisible = ref(false)
+const viewRow = ref<Question | null>(null)
+
+function openView(row: Question) {
+  viewRow.value = row
+  viewVisible.value = true
+}
+
+function viewToEdit() {
+  const row = viewRow.value
+  viewVisible.value = false
+  if (row) openEdit(row)
+}
+
+/** 答案显示行：多选逐行（A. 鲸鱼），单选/判断/填空原样，与练习页口径一致。 */
+function answerLines(row: Question | null): string[] {
+  if (!row) return []
+  return formatAnswerLines(row.answer, row.options, row.type)
+}
+
+/** 查看弹窗的选项行：逐项标注是否为当前正确答案。 */
+const viewOptions = computed(() => {
+  const row = viewRow.value
+  if (!row?.options?.length) return []
+  const correct = answerValues(row.answer, row.options).map((value) => value.trim())
+  return row.options.map((text, index) => {
+    const letter = String.fromCharCode(65 + index)
+    return {
+      key: letter,
+      text,
+      correct: correct.some(
+        (value) => value === text.trim() || value.toUpperCase() === letter,
+      ),
+    }
+  })
+})
 
 const searchQuery = ref('')
 const page = ref(1)
@@ -924,4 +1023,26 @@ onMounted(fetchQuestions)
 <style scoped>
 .questions-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .page-header h1 { display: flex; align-items: center; gap: 4px; font-size: 20px; }
+.answer-line { display: block; }
+/* 列表里的解析：单行省略（hover 全文由单元格 tooltip 负责），标签不被压掉。 */
+.explanation-cell {
+  display: inline-block;
+  max-width: calc(100% - 72px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.view-pre {
+  margin: 0;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.view-options { margin-top: 8px; }
+.view-answer { margin-top: 8px; }
+.explanation-content { font-size: 13px; line-height: 1.6; }
+.tag-item { margin-right: 4px; }
 </style>

@@ -18,6 +18,7 @@
                 <template #title>后台管理</template>
                 <el-menu-item index="/admin/dashboard">数据看板</el-menu-item>
                 <el-menu-item index="/admin/health">系统健康</el-menu-item>
+                <el-menu-item index="/admin/database">数据库维护</el-menu-item>
                 <el-menu-item index="/admin/supplements">
                   <span class="admin-menu-item-label">知识审批</span>
                   <span v-if="pendingSupplementCount > 0" class="admin-menu-count">
@@ -25,6 +26,9 @@
                   </span>
                 </el-menu-item>
                 <el-menu-item index="/admin/announcements">系统公告</el-menu-item>
+                <el-menu-item index="/admin/source-library">AI 资料库</el-menu-item>
+                <el-menu-item index="/admin/ai-review">AI 审核</el-menu-item>
+                <el-menu-item index="/admin/mcp-access">MCP 访问</el-menu-item>
                 <el-menu-item index="/admin/feedback">
                   <span class="admin-menu-item-label">反馈处理</span>
                   <span v-if="pendingFeedbackCount > 0" class="admin-menu-count">

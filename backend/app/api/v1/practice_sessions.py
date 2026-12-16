@@ -3,7 +3,7 @@ import random
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import false, or_
+from sqlalchemy import false, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -26,6 +26,17 @@ from app.services.postgres_locks import (
     acquire_advisory_xact_lock,
 )
 from app.api.v1.questions import VALID_TYPES, _matches_answer_filters
+from app.services.answers import JUDGE_FALSE_VALUES, JUDGE_TRUE_VALUES, normalize_judge
+
+def _normalized_answer_expr(column):
+    """判断题答案的 SQL 归一化：去掉 \r\n 再 trim 首尾空格。
+
+    与 Python 侧 ``normalize_judge`` 的 ``strip()`` 对称（``trim`` 只去空格，
+    所以先 ``replace`` 掉换行符）；SQLite 与 PostgreSQL 都支持这两个函数。
+    """
+
+    return func.trim(func.replace(func.replace(column, "\r", ""), "\n", ""))
+
 
 router = APIRouter(prefix="/practice-sessions", tags=["practice-sessions"])
 
@@ -102,6 +113,10 @@ def _item(session: PracticeSession, question: Question, index: int, *, reveal_an
         options=_ordered_options(question, session),
         answer=question.answer if reveal_answer or answered else None,
         explanation=question.explanation if reveal_answer or answered else None,
+        # 来源与解析同进同出：未揭示解析时也不该透露它是 AI 写的。
+        explanation_origin=(
+            question.explanation_origin if reveal_answer or answered else None
+        ),
         tags=list(question.tags or []),
         bank_id=question.bank_id,
         user_answer=answered.get("user_answer") if answered else None,
@@ -170,11 +185,15 @@ def create_practice_session(
         single_match = or_(*single_conditions) if single_conditions else false()
         query = query.filter(or_(Question.type != "single", single_match))
     if body.judge_answer and not requires_metadata_filters:
-        expected = str(body.judge_answer).strip()
-        if expected in {"正确", "对", "√"}:
-            judge_match = Question.answer.in_(["正确", "对", "√"])
-        elif expected in {"错误", "错", "×"}:
-            judge_match = Question.answer.in_(["错误", "错", "×"])
+        # 与判分/导入共用 answers.normalize_judge 的同义集合；SQL 侧用 func.upper
+        # 兼容英文大小写（TRUE/true），中文不受 upper 影响。
+        expected = normalize_judge(body.judge_answer)
+        # 与 Python 侧 strip() 对称：先去掉 \r\n，再 trim 首尾空格（SQLite/PG 都支持）。
+        normalized_answer = _normalized_answer_expr(Question.answer)
+        if expected == "正确":
+            judge_match = func.upper(normalized_answer).in_([v.upper() for v in JUDGE_TRUE_VALUES])
+        elif expected == "错误":
+            judge_match = func.upper(normalized_answer).in_([v.upper() for v in JUDGE_FALSE_VALUES])
         else:
             judge_match = None
         if judge_match is not None:
@@ -291,6 +310,7 @@ def answer_practice_session_question(
             correct=bool(existing["correct"]),
             answer=question.answer,
             explanation=question.explanation,
+            explanation_origin=question.explanation_origin,
             user_answer=existing.get("user_answer", body.user_answer),
         )
 
@@ -347,13 +367,15 @@ def answer_practice_session_question(
         db.rollback()
         raise
     if created:
-        invalidate_statistics_cache()
+        # 只失效该用户看板，不清空其他用户的统计快照。
+        invalidate_statistics_cache(user_id)
     return PracticeAnswerResult(
         practice_session_id=session.id,
         question_id=question.id,
         correct=correct,
         answer=question.answer,
         explanation=question.explanation,
+        explanation_origin=question.explanation_origin,
         user_answer=stored_user_answer,
     )
 

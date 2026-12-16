@@ -11,6 +11,12 @@ import { useUserStore } from '../store/user'
 
 const router = createRouter({
   history: createWebHistory(),
+  // 路由切换必须重置滚动位置：否则从长页面切到短页面时会停在下方空白区，
+  // 表现为「点击后白屏、刷新才可见」（vue-router 默认不改变滚动位置）。
+  // 浏览器前进/后退则恢复原位置。
+  scrollBehavior(_to, _from, savedPosition) {
+    return savedPosition ?? { top: 0 }
+  },
   routes: [
     { path: '/login', name: 'Login', component: () => import('../pages/Login.vue'), meta: { title: '登录' } },
     { path: '/', name: 'Home', component: () => import('../pages/Home.vue'), meta: { requiresAuth: true, title: '首页' } },
@@ -56,6 +62,12 @@ const router = createRouter({
       meta: { requiresAuth: true, requiresAdmin: true, title: '系统健康' },
     },
     {
+      path: '/admin/database',
+      name: 'AdminDatabase',
+      component: () => import('../pages/admin/AdminDatabase.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true, title: '数据库维护' },
+    },
+    {
       path: '/admin/supplements',
       name: 'AdminSupplements',
       component: () => import('../pages/admin/AdminSupplements.vue'),
@@ -66,6 +78,24 @@ const router = createRouter({
       name: 'AdminAnnouncements',
       component: () => import('../pages/admin/AdminAnnouncements.vue'),
       meta: { requiresAuth: true, requiresAdmin: true, title: '系统公告' },
+    },
+    {
+      path: '/admin/source-library',
+      name: 'AdminSourceLibrary',
+      component: () => import('../pages/admin/AdminSourceLibrary.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true, title: 'AI 资料库' },
+    },
+    {
+      path: '/admin/mcp-access',
+      name: 'AdminMcpAccess',
+      component: () => import('../pages/admin/AdminMcpAccess.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true, title: 'MCP 访问' },
+    },
+    {
+      path: '/admin/ai-review',
+      name: 'AdminAiReview',
+      component: () => import('../pages/admin/AdminAiReview.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true, title: 'AI 审核候选' },
     },
     { path: '/analysis', name: 'Analysis', component: () => import('../pages/admin/Analysis.vue'), meta: { requiresAuth: true, title: '学情分析' } },
     { path: '/changelog', name: 'Changelog', component: () => import('../pages/Changelog.vue'), meta: { requiresAuth: true, title: '更新日志' } },

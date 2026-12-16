@@ -216,7 +216,7 @@ async function fetchData() {
 
 onMounted(() => {
   fetchData()
-  timer = setInterval(fetchData, 5000)
+  timer = setInterval(fetchData, 30000)
 })
 
 onUnmounted(() => {

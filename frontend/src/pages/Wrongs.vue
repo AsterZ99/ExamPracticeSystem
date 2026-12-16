@@ -142,7 +142,9 @@
 
           <template v-if="retryFeedback">
             <div v-if="currentRetryQuestion.explanation" class="explanation-box">
-              <div class="explanation-title">解析</div>
+              <div class="explanation-title">
+                解析<AiOriginTag :origin="currentRetryQuestion.explanation_origin" />
+              </div>
               <div class="explanation-content"><MdPreview :modelValue="currentRetryQuestion.explanation" /></div>
             </div>
             <div class="supplement-wrapper">
@@ -178,6 +180,7 @@ import type { Question, QuestionBank } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import { MdPreview } from 'md-editor-v3'
+import AiOriginTag from '../components/AiOriginTag.vue'
 import QuestionReviewDialog from '../components/QuestionReviewDialog.vue'
 import QuestionNavigator from '../components/QuestionNavigator.vue'
 import type { NavigatorItem } from '../utils/questionNavigator'

@@ -5,13 +5,13 @@
 # Linux/WSL side too: without this script the migration package could only ever be
 # produced on a Windows host with PowerShell, which is precisely the gap recorded in
 # docs/requirements/R11S3AcceptancePlan.md.  Both exporters write the same versioned
-# production manifest (Schema v1) and are judged by the same
+# production manifest (Schema v2) and are judged by the same
 # scripts/verify_release_manifest.py - there is no second, looser schema on Linux.
 #
-# The package contains application images and source only.  It never contains a real
-# .env and never contains database data: an existing intranet instance upgrades with its
-# OWN .env, Compose project name and pgdata volume.  This script never runs
-# `docker compose down -v` and never deletes a database volume.
+# The package contains application images, the database image and source only.  It never
+# contains a real .env and never contains database data: an existing intranet instance
+# upgrades with its OWN .env, Compose project name and pgdata volume.  This script never
+# runs `docker compose down -v` and never deletes a database volume.
 #
 # AUD9-02: backend and release-check share one image tag, so exporting the single backend
 #          tar covers both phases (`compose run --pull never release-check ...`).
@@ -21,6 +21,12 @@
 #          bakes /usr/share/nginx/html/release_build_commit.txt); only a package with a
 #          clean worktree and the full artifact set is a production candidate, and both
 #          images' baked commits are re-read after the build rather than trusted.
+#          Schema v2 (Q140 below) keeps these fields and adds the database identity.
+# Q140:    Schema v2 also records the database image the Compose stack runs
+#          (`POSTGRES_IMAGE`, default `epcs-postgres-pgvector:16-alpine-0.8.6`) and ships
+#          it as `postgres-pgvector-16-alpine.tar`.  The stock `postgres:16-alpine` image
+#          has no `vector` extension, so a package without the pgvector image cannot run
+#          migration 032 on an offline target.
 #
 # Usage:
 #   ./scripts/export-images.sh                 # build -> verify identity -> save -> archive -> manifest
@@ -30,6 +36,9 @@
 #
 # Environment:
 #   RELEASE_IMAGE_TAG   image tag to export (default: latest)
+#   POSTGRES_IMAGE      database image to export; must be the image Compose runs
+#                       (default: epcs-postgres-pgvector:16-alpine-0.8.6, built by
+#                       docker/pgvector-pg16-alpine/build.sh)
 #   PYTHON_BIN          interpreter for the optional manifest self-check (default: python3, python)
 
 set -euo pipefail
@@ -41,6 +50,12 @@ PROJECT_ROOT="$(pwd)"
 OUTPUT_DIR="$PROJECT_ROOT/migration_package"
 BACKEND_COMMIT_FILE="/app/release_build_commit.txt"
 FRONTEND_COMMIT_FILE="/usr/share/nginx/html/release_build_commit.txt"
+# Q140: the offline package must carry the pgvector database image, not the stock
+# postgres:16-alpine tar (which has no `vector` extension and fails migration 032).
+# Q142: resolve it from the **final Compose render** (`services.db.image`) instead of
+# hand-parsing `.env`.  Compose owns the interpolation rules (whitespace around `=`,
+# `export` prefixes, quotes/comments, variable substitution, empty process overrides,
+# override files); any second parser is a drift source.
 
 NO_BUILD=0
 NO_ARCHIVE=0
@@ -69,6 +84,27 @@ done
 fail() {
   echo "FAIL-STOP: $*" >&2
   exit 1
+}
+
+# Q142: Compose is the single source of truth for the database image.  Render the
+# final config (process env + .env + compose files) and read `services.db.image`;
+# never hand-parse `.env`.  This runs before the first `docker save`, so a broken
+# render aborts the export instead of shipping a package the target cannot load.
+resolve_compose_database_image() {
+  local python_bin="${1:?python interpreter required}"
+  local rendered
+  rendered="$(docker compose config --format json 2>/dev/null)" \
+    || fail "docker compose config failed; cannot determine the database image the target will run (Q142)"
+  printf '%s' "$rendered" | "$python_bin" -c '
+import json
+import sys
+
+try:
+    image = json.load(sys.stdin)["services"]["db"]["image"]
+except (KeyError, TypeError, ValueError) as exc:
+    raise SystemExit(f"cannot read services.db.image from the Compose render: {exc!r}")
+print(image)
+' || fail "the Compose render has no usable services.db.image (Q142)"
 }
 
 sha256_of() {
@@ -155,8 +191,33 @@ else
   echo "[2/5] Skipped build (--no-build; both image identities verified: $backend_baked)"
 fi
 
-# --- Step 3: save the Docker images ---
-echo "[3/5] Saving Docker images..."
+# --- Step 3: verify and save the Docker images ---
+echo "[3/5] Verifying and saving Docker images..."
+# Q142: resolve the database image from the final Compose render before saving
+# anything.  A missing Python or a failed render aborts here with a clear reason.
+if [[ -z "${PYTHON_BIN:-}" ]]; then
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'print(1)' >/dev/null 2>&1; then
+      PYTHON_BIN="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "${PYTHON_BIN:-}" ]]; then
+  fail "no Python 3 interpreter found; cannot read services.db.image from the Compose render (Q142)"
+fi
+DATABASE_IMAGE="$(resolve_compose_database_image "$PYTHON_BIN")"
+if [[ -z "$DATABASE_IMAGE" ]]; then
+  fail "the Compose render has an empty services.db.image; set POSTGRES_IMAGE or fix docker-compose.yml (Q142)"
+fi
+echo "        Compose database image: $DATABASE_IMAGE"
+# Q140: the database image is part of the delivery contract.  Resolve its ID (and prove it
+# exists) before saving anything, so a missing pgvector build fails with an actionable
+# message instead of producing a package the target cannot load.
+DATABASE_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$DATABASE_IMAGE" 2>/dev/null | tr -d '\r\n')" || true
+if [[ -z "$DATABASE_IMAGE_ID" ]]; then
+  fail "database image '$DATABASE_IMAGE' is not available locally (POSTGRES_IMAGE); build it first: bash docker/pgvector-pg16-alpine/build.sh, or set POSTGRES_IMAGE to the image Compose runs"
+fi
 # AUD9-02: backend and release-check share one tag, so this single export covers both
 # phases.  AUD11-02: the frontend tar uses the manifest's tag, never a hardcoded :latest.
 save_image() {
@@ -166,7 +227,8 @@ save_image() {
   echo "        Done ($(( $(wc -c < "$OUTPUT_DIR/$tar_name") / 1048576 )) MB)"
 }
 
-save_image "postgres-16-alpine.tar" "postgres:16-alpine"
+# Q140: the database tar is named after the pgvector image, not the stock postgres one.
+save_image "postgres-pgvector-16-alpine.tar" "$DATABASE_IMAGE"
 save_image "exam-backend.tar" "$BACKEND_IMAGE_REF"
 save_image "exam-frontend.tar" "$FRONTEND_IMAGE_REF"
 
@@ -221,7 +283,7 @@ else
   PRODUCTION_CANDIDATE=false
 fi
 
-ARTIFACTS=("postgres-16-alpine.tar" "exam-backend.tar" "exam-frontend.tar")
+ARTIFACTS=("postgres-pgvector-16-alpine.tar" "exam-backend.tar" "exam-frontend.tar")
 if [[ -f "$ARCHIVE_FILE" ]]; then
   ARTIFACTS=("exam-system-source.tar" "${ARTIFACTS[@]}")
 fi
@@ -232,7 +294,7 @@ MANIFEST_FILE="$OUTPUT_DIR/manifest.json"
 # Plain UTF-8, no BOM: the validator also reads a BOM, but a clean file has fewer surprises.
 {
   printf '{\n'
-  printf '  "schema_version": 1,\n'
+  printf '  "schema_version": 2,\n'
   printf '  "generated_at": "%s",\n' "$GENERATED_AT"
   printf '  "build_commit": "%s",\n' "$BUILD_COMMIT"
   printf '  "worktree_dirty": %s,\n' "$WORKTREE_DIRTY"
@@ -242,6 +304,8 @@ MANIFEST_FILE="$OUTPUT_DIR/manifest.json"
   printf '  "backend_image_id": "%s",\n' "$BACKEND_IMAGE_ID"
   printf '  "frontend_image": "%s",\n' "$FRONTEND_IMAGE_REF"
   printf '  "frontend_image_id": "%s",\n' "$FRONTEND_IMAGE_ID"
+  printf '  "database_image": "%s",\n' "$DATABASE_IMAGE"
+  printf '  "database_image_id": "%s",\n' "$DATABASE_IMAGE_ID"
   printf '  "frontend_build_commit": "%s",\n' "$BUILD_COMMIT"
   printf '  "artifacts": {\n'
   index=0
@@ -276,7 +340,7 @@ else
     # relative form is always available and is host-neutral.
     "$PYTHON_BIN" scripts/verify_release_manifest.py "${MANIFEST_FILE#"$PROJECT_ROOT"/}" >/dev/null \
       || fail "the generated manifest does not pass scripts/verify_release_manifest.py; fix the exporter before shipping the package"
-    echo "      Self-check passed: the shared validator accepts this manifest (schema v1)."
+    echo "      Self-check passed: the shared validator accepts this manifest (schema v2)."
   else
     echo "      NOTE: no Python 3 interpreter found; the manifest was NOT self-checked (run scripts/verify_release_manifest.py manually)."
   fi
@@ -285,6 +349,14 @@ fi
 # --- Summary ---
 echo ""
 echo "========================================"
+# Q153：出包后把升级卡 §0 同步为本次 manifest 身份，并逐项校验（fail-stop，防卡面漂移）。
+CARD="$PROJECT_ROOT/docs/runbooks/IntranetUpgradeCard_014to046.md"
+if [[ -f "$CARD" && -n "${PYTHON_BIN:-}" ]]; then
+  "$PYTHON_BIN" "$PROJECT_ROOT/scripts/update_upgrade_card_manifest.py" "$OUTPUT_DIR/manifest.json" "$CARD" || fail "更新升级卡 §0 失败"
+  "$PYTHON_BIN" "$PROJECT_ROOT/scripts/verify_upgrade_card_manifest.py" "$OUTPUT_DIR/manifest.json" "$CARD" || fail "升级卡 §0 与 manifest 不一致"
+  echo "[card] 升级卡 §0 已同步并校验一致（$(basename "$CARD")）"
+fi
+
 echo " Migration Package Generated"
 echo "   Location: $OUTPUT_DIR"
 echo "   Contents:"
@@ -315,7 +387,9 @@ cat <<EOF
    # 目标机先核验包完整性（判定与导出机共用同一校验器）：
    python3 "\$PROJECT_DIR/scripts/verify_release_manifest.py" "\$PACKAGE_DIR/manifest.json"
    # 旧版本无 .env 时：cp "\$PACKAGE_DIR/.env.example" "\$PROJECT_DIR/.env" && nano "\$PROJECT_DIR/.env"
-   docker load -i "\$PACKAGE_DIR/postgres-16-alpine.tar"
+   # Q140：数据库镜像随包交付（pgvector）。若 .env 覆盖了 POSTGRES_IMAGE，必须与
+   # manifest 的 database_image 一致，否则 Compose 会去找另一个镜像。
+   docker load -i "\$PACKAGE_DIR/postgres-pgvector-16-alpine.tar"
    docker load -i "\$PACKAGE_DIR/exam-backend.tar"
    docker load -i "\$PACKAGE_DIR/exam-frontend.tar"
    tar -xf "\$PACKAGE_DIR/exam-system-source.tar" -C "\$PROJECT_DIR"

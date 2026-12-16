@@ -15,5 +15,19 @@ from app.models.feedback import Feedback
 from app.models.feedback_comment import FeedbackComment
 from app.models.practice_session import PracticeSession
 from app.models.answer_fact import AnswerFact
+from app.models.ai_job import AiJob
+from app.models.bank_source_version import BankSourceVersion
+from app.models.embedding import ChunkEmbedding, EmbeddingProfile
+from app.models.source_chunk import SourceChunk
+from app.models.source_document import SourceDocument, SourceDocumentVersion
+from app.models.mcp_token import McpAccessToken, McpAuditEvent
+from app.models.ai_audit import (
+    AiAuditRun,
+    AiAuditRunQuestion,
+    AiProposalBatch,
+    AiProposalCitation,
+    AiProposalItem,
+)
+from app.models.question_citation import QuestionSourceCitation
 
-__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt", "PracticeSession", "ExamSession", "AnswerFact", "Notification", "Announcement", "AnnouncementRead", "Feedback", "FeedbackComment"]
+__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt", "PracticeSession", "ExamSession", "AnswerFact", "Notification", "Announcement", "AnnouncementRead", "Feedback", "FeedbackComment", "SourceDocument", "SourceDocumentVersion", "BankSourceVersion", "SourceChunk", "EmbeddingProfile", "ChunkEmbedding", "AiJob", "McpAccessToken", "McpAuditEvent", "AiAuditRun", "AiAuditRunQuestion", "AiProposalBatch", "AiProposalItem", "AiProposalCitation", "QuestionSourceCitation"]

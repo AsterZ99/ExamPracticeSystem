@@ -14,6 +14,12 @@
 # 校验器，Windows/Linux runner 不再各维护一份宽松的内联实现；manifest 的镜像引用
 # 还会被解析成 RELEASE_IMAGE_TAG 交给 compose，保证被验证的镜像就是实际运行的镜像。
 #
+# Q140（P1）：manifest Schema v2 增加数据库镜像引用/ID 与
+# postgres-pgvector-16-alpine.tar 制品，旧的 Schema v1 包会被共享校验器拒绝。
+# 本入口流程语义不变（manifest 校验 → 停机 → 备份 → database phase → 只读探针 →
+# 切流）；数据库镜像由目标机发布前 docker load 包内 tar 提供，Compose 的
+# POSTGRES_IMAGE 必须指向 manifest 记录的 database_image。
+#
 # AUD11-03（P1）：流量门禁。service 分支无条件先停 frontend；探针用的 backend 以
 # BACKEND_BIND_HOST=127.0.0.1 启动，宿主/LAN 的 API 端口在验收通过前不可达；
 # 验收通过后才用默认绑定重建 backend 并启动 frontend。
@@ -23,6 +29,7 @@
 #   ./scripts/release.sh --phase service              # 只重跑 service 阶段
 #   ./scripts/release.sh --package-dir /opt/pkg       # 外置迁移包目录（含 manifest.json）
 #   ./scripts/release.sh --build-commit <sha>         # 覆盖身份来源（仍须与 manifest 一致）
+#   ./scripts/release.sh --expect-revision 030         # 声明库的真实起点（默认 014；仍须精确匹配）
 
 set -euo pipefail
 
@@ -39,6 +46,10 @@ PHASE="all"
 BUILD_COMMIT="${RELEASE_BUILD_COMMIT:-}"
 MANIFEST="migration_package/manifest.json"
 REPORT_DIR="release-reports"
+# Q145：升级起点。默认 014（文档化的线上起点）；只有操作者显式给出
+# --expect-revision 才改变，且 release_check 会把它与库内实际版本精确比对，
+# 不一致照样拒绝。这个参数不能用来放宽校验，只用来声明真实的起点。
+EXPECT_REVISION="014"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -47,6 +58,12 @@ while [[ $# -gt 0 ]]; do
     --manifest) MANIFEST="$2"; shift 2 ;;
     --package-dir) MANIFEST="$2/manifest.json"; shift 2 ;;
     --report-dir) REPORT_DIR="$2"; shift 2 ;;
+    --expect-revision)
+      if [[ $# -lt 2 ]]; then
+        echo "FAIL-STOP: --expect-revision requires a value" >&2
+        exit 2
+      fi
+      EXPECT_REVISION="$2"; shift 2 ;;
     --skip-build)
       echo "FAIL-STOP: --skip-build was removed; the production lane never builds images, so every invocation behaves this way (AUD11-01)" >&2
       exit 2 ;;
@@ -54,6 +71,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 case "$PHASE" in all|database|service) ;; *) echo "invalid --phase: $PHASE" >&2; exit 2 ;; esac
+# Q145：起点只接受形如数字/点/下划线的 Alembic 版本号；空值或可疑字符直接拒绝，
+# 避免拼进 docker 命令。真正的比对在 release_check 的 precheck 里完成。
+if [[ ! "$EXPECT_REVISION" =~ ^[0-9A-Za-z_.]+$ ]]; then
+  echo "FAIL-STOP: invalid --expect-revision '$EXPECT_REVISION' (expected an Alembic revision id)" >&2
+  exit 2
+fi
 
 # 任何预先给出的身份（环境变量或 --build-commit）都只是"候选值"，
 # 必须与 manifest 精确一致（AUD11-02）；真正的身份来源是 manifest。
@@ -90,7 +113,7 @@ mkdir -p "$REPORT_DIR"
 export RELEASE_REPORTS_DIR="$REPORT_DIR"
 
 # --- 0. 包身份门禁（AUD11-02）：单一校验器强制 schema/required artifacts/
-#        production candidate/路径安全/SHA-256/backend+frontend 双身份；
+#        production candidate/路径安全/SHA-256/backend+frontend+database 三身份；
 #        先于任何停机、备份或写库。 ---
 if [[ ! -f "$MANIFEST" ]]; then
   echo "FAIL-STOP: manifest not found: $MANIFEST - the release lane refuses to guess the build identity (AUD11-02)" >&2
@@ -182,6 +205,51 @@ assert_image_identity() {
 assert_image_identity "backend" "$BACKEND_IMAGE" "$BACKEND_IMAGE_ID" "$BACKEND_COMMIT_FILE"
 assert_image_identity "frontend" "$FRONTEND_IMAGE" "$FRONTEND_IMAGE_ID" "$FRONTEND_COMMIT_FILE"
 
+# --- Q142：数据库镜像身份必须贯穿实际发布，而不只是包内 ---
+DATABASE_IMAGE_REF="$(read_manifest database_image)"
+DATABASE_IMAGE_ID="$(read_manifest database_image_id)"
+if [[ -z "$DATABASE_IMAGE_REF" || -z "$DATABASE_IMAGE_ID" ]]; then
+  echo "FAIL-STOP: manifest has no database_image/database_image_id (schema v2, Q142)" >&2
+  exit 3
+fi
+# Q142：直接读目标机**最终 Compose 渲染**的 services.db.image，不再手写解析
+# `.env`（空白、export 前缀、引号、空进程变量覆盖等语义都以 Compose 为准）。
+# Q143：先独立捕获渲染输出并**显式检查退出码**，再解析；不能把命令与解析放进
+# 同一条管道后用 `|| true` 吞掉失败码（Compose 可能先输出完整 JSON 再以非零退出）。
+COMPOSE_RENDER="$(docker compose config --format json 2>/dev/null)" || {
+  echo "FAIL-STOP: docker compose config failed; refusing to release without a verifiable database image (Q142/Q143)" >&2
+  exit 3
+}
+TARGET_DATABASE_IMAGE="$(printf '%s' "$COMPOSE_RENDER" | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["services"]["db"]["image"])' 2>/dev/null)" || TARGET_DATABASE_IMAGE=""
+if [[ -z "$TARGET_DATABASE_IMAGE" ]]; then
+  echo "FAIL-STOP: cannot render services.db.image from the target Compose config; refusing to release without a verifiable database image (Q142)" >&2
+  exit 3
+fi
+if [[ "$TARGET_DATABASE_IMAGE" != "$DATABASE_IMAGE_REF" ]]; then
+  echo "FAIL-STOP: target Compose would run database image '$TARGET_DATABASE_IMAGE' but the manifest names '$DATABASE_IMAGE_REF'; align POSTGRES_IMAGE/.env before releasing (Q142)" >&2
+  exit 3
+fi
+if ! docker image inspect "$DATABASE_IMAGE_REF" > /dev/null; then
+  echo "FAIL-STOP: database image $DATABASE_IMAGE_REF is not loaded; docker load the package database tar first (Q142)" >&2
+  exit 1
+fi
+loaded_database_id="$(docker image inspect --format '{{.Id}}' "$DATABASE_IMAGE_REF" | tr -d '\r\n')"
+if [[ "$loaded_database_id" != "$DATABASE_IMAGE_ID" ]]; then
+  echo "FAIL-STOP: loaded database image id $loaded_database_id != manifest database_image_id $DATABASE_IMAGE_ID; refusing to migrate a database image that is not the delivered one (Q142)" >&2
+  exit 1
+fi
+# 已运行的 db 容器若仍是旧镜像，迁移前必须显式重建（数据卷保留）——
+# 不能因为本地 tag 正确就默认容器也换成了新镜像。
+DB_CONTAINER_ID="$(docker compose ps -q db 2>/dev/null | head -n1 || true)"
+if [[ -n "$DB_CONTAINER_ID" ]]; then
+  RUNNING_DATABASE_ID="$(docker inspect --format '{{.Image}}' "$DB_CONTAINER_ID" | tr -d '\r\n')"
+  if [[ "$RUNNING_DATABASE_ID" != "$DATABASE_IMAGE_ID" ]]; then
+    echo "FAIL-STOP: running db container uses image $RUNNING_DATABASE_ID but the manifest names $DATABASE_IMAGE_ID; recreate it with the delivered image first: docker compose up -d --force-recreate db (the pgdata volume is kept), then re-run the release (Q142)" >&2
+    exit 3
+  fi
+fi
+echo "[release] database image identity verified: $DATABASE_IMAGE_REF @ $DATABASE_IMAGE_ID"
+
 if [[ "$PHASE" == "all" || "$PHASE" == "database" ]]; then
   # --- 1. 停业务写入 ---
   echo "[release] 1/5 stopping backend/frontend..."
@@ -198,8 +266,9 @@ if [[ "$PHASE" == "all" || "$PHASE" == "database" ]]; then
 
   # --- 4. database phase（失败绝不启动应用） ---
   echo "[release] 4/5 release-check --phase database..."
-  docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run python scripts/release_check.py \
+  docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run --no-sync python scripts/release_check.py \
     --phase database --expect-database "$DB_NAME" --confirm-backup-taken \
+    --expect-revision "$EXPECT_REVISION" \
     --build-commit "$BUILD_COMMIT" \
     --report-file "/reports/release-database-$STAMP.json"
 fi
@@ -217,7 +286,7 @@ if [[ "$PHASE" == "all" || "$PHASE" == "service" ]]; then
   # --- 5c. service phase（只读探针；失败立即下线 backend，LAN 入口从未打开） ---
   echo "[release] release-check --phase service..."
   set +e
-  docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run python scripts/release_check.py \
+  docker compose --profile release-tools run --rm --no-deps --pull never release-check uv run --no-sync python scripts/release_check.py \
     --phase service --expect-database "$DB_NAME" --build-commit "$BUILD_COMMIT" \
     --base-url http://backend:8000/api/v1 \
     --report-file "/reports/release-service-$STAMP.json"

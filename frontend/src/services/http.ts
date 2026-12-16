@@ -58,10 +58,13 @@ http.interceptors.response.use(
     const requestConfig = error.config as AuthRequestConfig | undefined
     const isAuthEndpoint = url?.includes('/users/login') || url?.includes('/users/refresh')
     const isExamSubmit = method === 'POST' && /\/exams\/\d+\/submit$/.test(url || '')
+    // 恢复后备份里的管理员账号/令牌版本可能与当前不同，轮询会 401；
+    // 这里不刷新令牌、也不跳登录，交给恢复页提示“请重新登录”。
+    const isRestorePoll = url?.includes('/admin/database/restore/')
 
     // Refresh an expired access token once. The refresh call uses bare axios
     // so it cannot recurse through this interceptor.
-    if (status === 401 && !isAuthEndpoint && !requestConfig?._authRetry) {
+    if (status === 401 && !isAuthEndpoint && !isRestorePoll && !requestConfig?._authRetry) {
       const newToken = await refreshAccessToken()
       if (newToken && requestConfig) {
         requestConfig._authRetry = true
@@ -103,7 +106,7 @@ http.interceptors.response.use(
     }
 
     // Don't redirect if already on login page (avoid swallowing error messages)
-    if (status === 401 && !isExamSubmit && window.location.pathname !== '/login') {
+    if (status === 401 && !isExamSubmit && !isRestorePoll && window.location.pathname !== '/login') {
       localStorage.removeItem('token')
       localStorage.removeItem('refresh_token')
       // 使用 SPA 导航避免全页刷新丢失状态；动态 import 避免循环依赖

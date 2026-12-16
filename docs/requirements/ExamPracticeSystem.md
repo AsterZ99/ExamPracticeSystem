@@ -453,6 +453,48 @@
 
 ## 8. 当前进度与变更记录
 
+### 2026-10-23 2de2705 整改独立复核
+
+独立复核 `2de2705`，本地与远端 feature 一致。AI 真库全量 **909 passed / 23 skipped / 266 subtests**，发布链 **70 passed / 8 skipped / 54 subtests**；Ruff、compileall、type-check、bash 语法与唯一 head 044 通过。八类真实 Compose 配置分别执行 exporter/runner，共 16 个正向场景通过；实际渲染与 manifest 不同会在停机前拒绝。**Q142 配置解析与数据库身份绑定 P1 按本轮范围关闭。**
+
+新增 **Q143 / P2**：`release.sh` 的渲染管道末尾 `|| true` 会吞掉非零退出码；故障注入“真实配置 JSON + 强制退出 17”时，exporter 正确拒绝，runner 却继续停机/数据库/开放前端命令序列并返回 0。未观测到真实 Compose 自然产生该组合，未实际切流；不提升为新 P1。建议先独立检查渲染退出码，再解析 JSON，并补拒绝用例。
+
+可继续独立预发布、准备候选；**真实数据上线测试与生产切流仍未放行，也未批准主线合并**。先补 Q143，再冻结/重出 v2 真包并完成无预装目标环境的 vector/迁移/用户保留与恢复，以及当前候选浏览器、容量、Q132 监控、灰度和签字。PowerShell 与真包未实跑；CI #51 全绿来自所有者。本轮未触碰生产或 Q131 旧库，未提交、推送、合并、部署。 Q142 原登记移至进度 §3.85；文件、命令/结果、AC 映射见 [报告](AiFoundationFixVerification2de2705_20261023.md)。仅文档更新。
+
+### 2026-10-23 1948006 整改独立复核
+
+独立复核 `1948006`，fetch 后本地/远端 feature 一致。AI 真库全量 **905 passed / 23 skipped / 266 subtests**，发布测试 **66 passed / 8 skipped / 54 subtests**，Ruff、compileall、type-check、bash 语法、唯一 head 044 通过。Q141 多选幂等和 9 个独立审批服务链场景通过（单选 3、多选 6），真实改答案无引用拒绝且零写入，按指定范围关闭。Q142 原四拒绝分支及普通 `.env` 出包路径通过。
+
+**Q142 仍有 P1 配置解析缺口，暂不整体关闭**：POSIX 脚本只匹配 `^POSTGRES_IMAGE=`，合法 `.env` 的等号空白、前导空白、export 前缀会被忽略；真实仓库 Compose 取 custom 镜像，exporter/runner 却按缺省导出并对账通过。空进程变量也会与 Compose 覆盖语义不同。真实 Compose 渲染 + 隔离命令序列已复现；不是实际生产上线故障。
+
+**可继续独立预发布测试，仍不放行合入主线作为真实数据上线测试候选。** 先从最终 Compose 渲染取 db.image 并保留身份拒绝保护，再冻结/重出 v2 真包，补目标机终验、真实副本升级恢复、核心浏览器、容量、Q132 监控、灰度与签字。PowerShell 与真实包未实跑；CI #50 全绿来自所有者，未独立读取全日志；未触碰生产或 Q131 旧库，未提交、推送、合并或部署。 Q141 原记录移入进度 §3.84；文件、命令/结果、AC 映射见 [报告](AiFoundationFixVerification1948006_20261023.md)。本轮仅文档更新。
+
+### 2026-10-23 上线测试准入独立检核
+
+独立复核 `f220685`（fetch 后本地/远端 feature 一致）。后端 AI 真库全量 **894 passed / 23 skipped / 266 subtests**，发布链 **62 passed / 8 skipped / 54 subtests**，Ruff、compileall、前端 type-check、bash 语法和唯一 head 044 检查通过。Q139 单选三审批路径均保留 A 且判对；Q140 Schema v2/三镜像导出加载指定路径已落实。
+
+新增 **Q141/Q142（P1）**：多选 JSON 答案仍按字母键解析，审批重复规范化，真库普通/批量接受写错选项，编辑后接受可零引用将正确 A/B 改为 B/C；数据库镜像只绑定包，出包不解析 `.env`、两平台 runner 不核数据库引用/ID，实际 Compose 可运行另一镜像。
+
+**暂不放行合入主线作为上线测试候选或真实数据切流；可继续独立预发布整改和验收。** 先修 Q141/Q142，再冻结候选、重出真实离线包并补副本升级/恢复、核心浏览器链、容量、监控、灰度和签字。CI #49 为所有者报告，未独立读取完整日志；PowerShell/真实包终验仍未完成。未触碰生产与 Q131 旧库，未提交、推送、合并或部署。 文件、命令/结果、AC 映射见 [报告](AiFoundationPreReleaseReview20261023.md)、台账 §3.82。本轮仅文档更新。
+
+### 2026-10-22 Q140 离线包 pgvector 镜像（脚本/测试/文档侧）
+
+修复 Q140：`verify_release_manifest.py` 升到 Schema v2，强制 `database_image` / `database_image_id` 与 `postgres-pgvector-16-alpine.tar`；`export-images.sh` / `.ps1` 按 `POSTGRES_IMAGE`（缺省 `epcs-postgres-pgvector:16-alpine-0.8.6`）导出数据库镜像并记录身份；`verify_release_package.sh` / `.ps1` 加载并核对三份镜像 tar；`release.sh` / `.ps1` 流程语义不变。同步更新 `backend/tests/test_release_runner.py` 的制品集合、v2 夹具与负向/动态用例。实测 `pytest -q tests/test_release_runner.py` **62 passed / 8 skipped / 54 subtests passed**（8 项为 Windows-only PowerShell 车道按设计跳过），`ruff check app tests ../scripts` 通过。**未重出真实包、未在 Windows 实跑 ps1、未部署**；终验仍需在无预装镜像的目标机上只靠包内制品验证 vector、迁移与用户保留。详见 [DEVELOPMENT.md](../DEVELOPMENT.md) 顶部 Q140 节。
+
+### 2026-10-22 AI 主线准入整改独立复核
+
+独立复核 `9651fe1` / `e180438`，fetch 后本地与远端 feature 均为 `e180438`。后端 AI 真库全量 **881 passed / 23 skipped / 255 subtests**，Ruff、compileall、前端 type-check 通过。Q135 的 Compose 接线及 Alpine/musl 镜像全关迁移通过（独立空库、030 + 1 夹具用户均到 044，vector 0.8.6）；Q136 上轮 list/字母与 dict 两个反例均修复（正式答案北京、学生判分 true、题目实际 GET 200）。**仍不放行合入 main 作为上线测试候选**：新 Q139（P1）规范化不幂等，选项正文为乱序字母时，无引用候选暂存/编辑答案 A，普通、编辑后、批量接受均写 C 并导致判错；新 Q140（P1）两平台出包仍固定导出原版 PostgreSQL，与新 Compose 依赖不一致，仅重出包仍会缺数据库镜像。Q137/Q138 常规工作流配置已整改；CI #48 全绿为所有者报告，本轮未独立读取远端完整日志。先修 Q139/Q140，再按最终不可变包补真实副本升级/恢复、核心浏览器链、容量、监控/告警与签字。Q132 仍未落地；旧包 `4b49a99` 不代表当前候选；未触碰生产或 Q131 旧库，未合并、提交、推送或部署。 完整命令/结果、AC 映射和文件见 [整改复核报告](AiFoundationMainlineFixReview20261022.md)、进度 §3.80。本轮仅文档变更。
+
+### 2026-10-22 AI 分支主线合并与上线测试准入审查
+
+复核候选 `feature/ai-foundation@4cc3f23`（与 origin 一致）。独立新 pgvector 库迁移到 044，后端全量 **876 passed / 23 skipped / 255 subtests**、主系统 PostgreSQL 集成 **15 tests OK**、前端 **129 passed** 与 type-check/build 通过、Chromium 既有 smoke **2 passed**。**暂不放行按现有生产 Compose 合入主线上线测试；可以继续独立预发布验证。** Q135（P1）：生产 Compose 仍为原版 Alpine PostgreSQL，AI 全关仍在迁移 032 缺 vector 失败；Q136（P1）：AI 正式写入未转换字母答案/dict 选项，独立复现正确答案判错与题目 GET 500；Q137/Q138（P2）：host CI 共享固定容器/端口，以及未显式启用 AI 真库车道。 原版 Alpine 全关升级反例与正式题目读取/判分反例均在本轮独立环境取证；Q131 旧库与生产未触碰。现有包/服务报告绑定 4b49a99，核心业务浏览器、真实副本恢复和签字需按新候选补证。建议先修底座与正式写入，再补 CI 和独立预发布验证后决定主线/切流。完整文件清单、命令、AC 映射与限度见 [主线合并与上线测试准入审查](AiFoundationMainlineReadinessReview20261022.md)，台账 §3.78。本轮仅文档变更。
+
+### 2026-10-13 AI 分支上游与本地未提交工作合并
+
+**环境范围确认（2026-10-13，所有者说明）**：上游隔离库用于实机测试 Agent 生成题目解析，相关 AI 改动尚未融入生产环境。本地 Q131 也仅记录隔离测试库迁移履历差异，不是生产故障，不阻断本次代码提交；后续测试前仍须处理该库履历或建立新隔离库。
+
+当前功能分支已快进至 `origin/feature/ai-foundation@57ac2b3`，合入上游 10 个提交并恢复本地未提交改动。三处文档冲突已合并，双方功能与审计记录均保留；合并后的代码与文档纳入本次提交。迁移单链为 `042 → 043`（解析来源）`→ 044`（本地引用算法身份），本地合并前引用算法迁移编号 `043` 已改为 `044`。 上游练习/背题、审核页和解析来源修复保留；该分支仍按独立 AI 施工边界推进。Ruff/compileall/type-check 与单迁移 head 044 通过，功能回归未在本轮执行。旧隔离库迁移履历冲突登记为 Q131；上游 Q118～Q124 映射为 Q124～Q130，原审计问题编号保留。文件清单、验收映射与交接见 [上游合并记录](AiFoundationUpstreamMerge20261013.md)，台账 §3.74。
+
 > 2026-09-13 OPT-06 已完成代码施工：自动组卷新增剪枝搜索与均衡分布筛选；新增 `POST /exams/compose-preview` 签名预览凭证，创建/编辑自动试卷校验用户、配置、有效期和实时库存，库存变化返回 409；前端组卷对话框支持预览、重新随机及分布明细。待浏览器端交互和边界 token 验收。
 
 > 2026-09-14 F4/F5 代码施工完成：练习会话默认创建只取题目 ID/题型，作答使用服务端幂等键并将历史记录、错题和会话答案放在同一事务；选择题创建、编辑、导入预览和最终导入统一校验答案非空、唯一及 options 归属，审计脚本区分阻断问题与旧客户端 warning。F3 统计兼容接口也已纳入统一缓存/并发保护。F3 的 AC-FIX-11～14、F4 的 AC-FIX-15～19 及 F5 的导入边界验收已通过；F5 的 47 条旧客户端逗号选项 warning 仍需管理员决定处置。
@@ -460,6 +502,9 @@
 > 2026-09-14 F3 运行验收补充：Docker Desktop 混合探针同时发起 30 个 `/pk/rankings` 请求和业务写入，统计与业务请求均返回 2xx。练习保存 P95 为 0.2821 秒（统计 P95 0.2399 秒），重复考试交卷 P95 为 0.2736 秒（统计 P95 0.2494 秒），均低于 500ms 门禁。压力脚本新增 `--business-body-file`，规避 PowerShell JSON 引号转义；探针会话已定向删除。并发超限 429/Retry-After 与写入失效可见性已补验，F3 AC-FIX-11～14 全部通过。
 
 ### 当前进度
+
+> 2026-12-12 统计面板复核：已登记学情分析空筛选、组卷排行直达路径、榜单题库范围、纯白卷考试次数和个人看板跨库成绩归属五项发现，见[待解决问题 Q154～Q158](FutureImprovements.md#新增待解决问题)。本机运行库停在 `030`，答题历史为空。代表性数据下的冷缓存、热缓存及交卷混合容量仍待测量。
+
 | 模块 | 状态 | 说明 |
 |------|------|------|
 | 优化专项施工计划 | 第十一轮 R11-S0～S2 施工完成，仍不可发布 | 最新基线为 `Review11AuditReport.md`（含 §9 施工关闭记录）。Q45～Q48 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 升级为版本化 Schema v1（固定 required artifacts + backend/frontend 双身份）、service 探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本升级/恢复演练、Chromium/Edge/Chrome、混合容量、灰度/回滚与具名签字）。完整 CI 和 Firefox/WebKit 继续后移 |
@@ -615,6 +660,8 @@
 | 2026-08-06 | 导出接口 500 修复 + 导出按钮移入成绩弹窗：`export_exam_results` 误用 `a.answers not in accuracy_by_user`（dict 不可哈希触发 TypeError），改为 `a.user_id not in accuracy_by_user`；官方试卷操作列移除「导出成绩」按钮，移至「成绩」弹窗 footer | L2 | backend/app/api/v1/exams.py、frontend/src/pages/ExamList.vue、docs/* | 后端 compileall：通过；前端 type-check：通过；API 实测 GET /exams/10/export 返回 200 且 CSV 内容正确 | 手工验证：成绩弹窗内导出 CSV 下载正常；操作列按钮布局正常 | 无 |
 
 ### 变更记录
+
+- **2026-12-12** 复核统计面板的前端请求、旧版及事实表聚合、缓存和索引。只读核验本机数据库版本及统计开关，登记 [Q154～Q158](FutureImprovements.md#新增待解决问题)。本次为分析与文档记录，性能验收待代表性数据压测。
 
 | 2026-09-13 | OPT-06 自动组卷均衡随机与预览 | L3 | `backend/app/api/v1/exams.py`、`backend/app/schemas/exam.py`、`frontend/src/pages/ExamList.vue`、`backend/tests/test_exam_composition.py`、`scripts/smoke-api.py` | 后端剪枝搜索、100 分/库存校验、`composition_token` 预览确认；前端预览表格与重新随机 | AC-OPT06-1/2/3/4 已由单元测试、构建和 smoke 覆盖；AC-OPT06-5/6 待补 token 边界与库存并发验收 | 大库存极端分值组合仍需性能基线；浏览器人工验收待执行 |
 | 2026-09-14 | OPT-01/F5 选择题答案完整性校验 | L3 | `backend/app/services/answers.py`、`backend/app/api/v1/questions.py`、`scripts/audit_question_integrity.py`、`backend/tests/test_answers.py`、docs/* | `compileall`：通过；后端 unittest 41 项：通过；Docker backend 重建与 API smoke：通过；创建/编辑非法答案实测 400 结构化错误；审计运行库阻断问题 0、warning 47 | AC-FIX-20/21 已由共享函数、单元测试和 CRUD 实测覆盖；AC-FIX-22 已输出只读审计报告，需管理员确认 warning 处置后归档 | 审计发现 47 条旧客户端逗号选项 warning，未自动修改存量题；导入 multipart 预览/最终导入浏览器验收待补 |
@@ -1118,4 +1165,61 @@ compileall/unittest、PostgreSQL Alembic 升级、前端 type-check/build/audit�
 - **验收纠偏**：AC12、13、21 调整为部分通过；AC14、15、17、18、23～28 未通过；AC19、20、22 保留既有证据。完整依据与下一轮顺序见 `docs/requirements/Review5AuditReport.md`。
 - **本次改动范围**：仅新增和同步审计文档，没有修改业务代码、配置、数据库或运行实例。
 
-最后更新：2026-09-15
+### 2026-10-12 管理端题目列表显示答案与解析（Q130）
+
+- **问题**：管理端题目列表只有「编号/题干/题型/操作」四列，**既无答案列也无解析列**——想确认某题有没有解析必须点「编辑」进表单，容易被误判成「题目没有解析」（本次实测已出现该误判：审批修正答案后查看原题，以为解析丢了）。
+- **修复**：列表新增「答案」列（多选逐行显示 `A. 鲸鱼`，与练习页同用 `formatAnswerLines` 口径）与「解析」列（超出省略、hover 显示全文；无解析显示「无解析」标签）；新增「查看」只读弹窗（题型/标签/题干/选项并标注当前正确答案/答案/解析），弹窗内可直接转「编辑此题」。
+- **门禁**：`pnpm run type-check` 通过；`pnpm test -- --run` **114 passed / 8 files**（新增 4 项 `Questions` 组件用例）。无后端改动、无迁移。
+- **施工位置**：AI 基础建设分支 `feature/ai-foundation`；不涉 AI 功能开关（三个开关保持 `false`），Alembic head 当时为 `042`。
+
+### 2026-10-13 解析来源标记 [AI生成]（迁移 043）
+
+- **新增字段**：`questions.explanation_origin`（`'ai'` / `'human'` / NULL）与只读响应字段 `QuestionOut.explanation_origin`。
+- **写入语义**：AI 候选经审批写入解析记 `'ai'`；人工路径（新建/编辑/导入/知识补充采纳）记 `'human'`；解析清空记 NULL；更新题目时按解析正文是否真的变化判定（全量提交不会误刷来源）。
+- **展示**：练习、考试、背题、练习记录、错题重做、复习弹窗、管理端题目列表与查看弹窗、知识补充页在解析旁显示 `[AI生成]`；人工解析与历史数据不显示标记。
+- **历史数据回填**：已接受且文本与候选逐字一致的 AI 解析候选回填 `'ai'`（有证据才回填）。
+- **迁移**：`042 → 043`（降级为删除该列）。
+- **门禁**：后端 **823 passed / 23 skipped / 266 subtests**；前端 **119 passed / 9 files**。
+
+### 2026-10-13 修复练习/背题会话泄漏（活跃练习会话配额）
+
+- **问题**：活跃练习会话上限（默认 3）按用户**跨模式**计数，而前端各入口每次都新建会话、从不释放（`DELETE /practice-sessions/{id}` 端点存在但无人调用）→ 进 3 次背题/练习后所有模式都返回 409 `Too many active practice sessions`，且没有回收入口，只能等 2 小时 TTL。
+- **修复**：`BrowseSession.vue` / `PracticeSession.vue` 卸载时释放会话；会话加载失败（已被释放或过期）改为退回新建，保证后退与刷新可用。
+- **残余**：关闭标签页/浏览器不触发卸载钩子，该会话仍占用配额至 TTL；仍无回收入口（彻底解法见 DEVELOPMENT.md）。
+- **门禁**：前端 `pnpm test -- --run` 122 passed / 10 files、`type-check` 通过；无后端与迁移改动。
+
+### 2026-10-13 修复练习/背题会话页（[AI生成] 标记缺失、侧栏布局过于紧凑）
+
+- **标记缺失**：`GET /practice-sessions/{id}/items` 未返回 `explanation_origin`，且前端逐字段重建题目对象 → 背题/练习会话页的解析旁永远没有 `[AI生成]`。已让接口按「与解析同进同出」返回来源，并在两个页面的映射中带出。
+- **布局过紧**：背题/练习的题目列表侧栏是裸 div + `overflow: hidden` + 无内边距，内容贴边且超出被裁剪；考试页用的是 `el-card` + `overflow-y: auto`。已统一为考试页口径（宽度 `clamp(220px,28vw,420px)`、`max-height: calc(100vh - 160px)`、内部滚动、`gap: 12px`）。浏览器实测侧栏由 402×274（hidden）变为 422×334（auto），与考试页一致。
+- **门禁**：后端 `ruff` + 新增 4 项测试通过；前端 `type-check` 通过、129 passed / 13 files。
+
+最后更新：2026-10-13
+
+### 2026-10-13 修复 CORS 未暴露分页总数头（题目数量永远 1 题）
+
+- **问题**：`CORSMiddleware` 未配置 `expose_headers`，浏览器读不到 `x-total-count` → 前端总数恒为 0 → 练习/背题配置页「题目数量」永远显示 1 题，练习一次只能练 1 道题。
+- **修复**：后端暴露 `x-total-count` / `x-total`；实测浏览器端恢复显示真实题数（题库 5 题）。
+- **说明**：属主系统缺陷（生产同样受影响），本次在 AI 分支一并修复。
+- **门禁**：后端 `ruff` + 新增 CORS 测试通过；前端 128 passed / 13 files。
+
+最后更新：2026-10-13
+
+### 2026-10-13 修复练习/背题配置页滑块崩溃（页面白屏真因）
+
+- **问题**：`PracticeConfig.vue` 的题目数量滑块 `:max="maxCount"` 而 `maxCount` 初值为 `0`，首帧即 `min(1) > max(0)`，Element Plus 抛 `[Slider] min should not be greater than max.` 并让**整个应用失去响应** → 此后点击任何页面都白屏、只有刷新恢复，而练习模式刷新后仍白屏（再次崩溃）。
+- **修复**：滑块 `:max` 兜底 `Math.max(1, maxCount)`、无题时禁用并提示；`maxCount` 记录真实题量；无题时不允许开始（避免空会话）；`main.ts` 增加全局渲染错误兜底，单个页面出错不再拖垮全站导航。
+- **验证**：Windows 侧 Edge 实测 —— 练习配置页由白屏恢复（可见文本 117→291），且该页之后导航首页/考试模式均正常（117→873 / 117→245），控制台错误清空。
+- **门禁**：前端 `pnpm test -- --run` 128 passed / 13 files、`type-check` 通过；无后端与迁移改动。
+
+最后更新：2026-10-13
+
+### 2026-10-13 修复路由切换不重置滚动位置（页面"白屏"）
+
+> ⚠️ **归因更正**：经 Windows 侧真实浏览器实测，本条所述滚动位置并非所有者所见白屏的成因（相关页面自身没有滚动条），真因为上一条的滑块渲染崩溃。`scrollBehavior` 仍是正确的 SPA 行为，故保留。
+
+- **问题**：路由未配置 `scrollBehavior`，切换页面后保留原滚动位置 → 从长页面切到短页面时视口停在空白区，表现为「点击后白屏、刷新才可见」。
+- **修复**：普通导航回到顶部；浏览器前进/后退恢复原位置。
+- **门禁**：前端 `pnpm test -- --run` 124 passed / 11 files、`type-check` 通过；无后端与迁移改动。
+
+最后更新：2026-10-13

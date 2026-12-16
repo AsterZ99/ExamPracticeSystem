@@ -56,7 +56,7 @@ class RankingsCacheContractTests(unittest.TestCase):
             # either CI matrix lane.
             with patch.object(rankings, "_build_rankings", side_effect=compute), patch.object(
                 rankings, "_build_rankings_from_facts_v2", side_effect=compute
-            ):
+            ), patch.object(rankings, "answer_facts_ready", return_value=True):
                 threads = [threading.Thread(target=worker, args=(index,)) for index in range(30)]
                 for thread in threads:
                     thread.start()

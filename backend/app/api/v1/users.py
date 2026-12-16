@@ -22,12 +22,14 @@ from app.models.user import User
 from app.models.attempt import Attempt
 from app.models.exam import Exam
 from app.models.practice_attempt import PracticeAttempt
+from app.models.wrong import Wrong
 from app.models.question_bank import QuestionBank
 from app.models.question import Question
 from app.models.answer_fact import AnswerFact
 from app.models.password_reset_request import PasswordResetRequest
 from app.schemas.user import UserCreate, AdminUserCreate, UserRoleUpdate, UserLogin, RefreshTokenRequest, UserOut, ChangePassword, ForgotPassword, ResetPassword
 from app.services.notifications import create_notification
+from app.services.statistics_facts import answer_facts_ready
 from app.services.history import historical_answered_items, item_correct, record_bank_id, record_bank_name
 from app.services.display_names import BankNames
 from app.services.statistical_identity import HistoricalName, resolve_display_name
@@ -250,17 +252,46 @@ def change_password(
     return _token_response(user)
 
 
+def _pending_wrong_counts(db: Session, user_id: int) -> tuple[int, dict[int | None, int]]:
+    """A4（甲）：当前"待复习错题数" = Wrong 表 mastered=false 且题目仍存在的去重题数。
+
+    与错题本（`/wrongs`）和可重练（`/wrongs/retry`）保持同一口径：掌握后下降、
+    经"记录错题/错题重练"产生但无答题事件的错题也计入；题目已删除的错题不计
+    （与错题本只显示现存题一致）。返回 (全局数, {bank_id: 该库待复习错题数})。
+    """
+
+    rows = (
+        db.query(Wrong.question_id, Question.bank_id)
+        .join(Question, Question.id == Wrong.question_id)
+        .filter(Wrong.user_id == user_id, Wrong.mastered.is_(False))
+        .distinct()
+        .all()
+    )
+    by_bank: dict[int | None, int] = {}
+    seen: set[int] = set()
+    for question_id, bank_id in rows:
+        qid = int(question_id)
+        if qid in seen:
+            continue
+        seen.add(qid)
+        key = int(bank_id) if bank_id is not None else None
+        by_bank[key] = by_bank.get(key, 0) + 1
+    return len(seen), by_bank
+
+
 def _compute_user_dashboard(user_id: int, db: Session):
     from app.models.attempt import Attempt
     from app.models.practice_attempt import PracticeAttempt
     from app.models.question_bank import QuestionBank
     if settings.STATISTICS_FACT_READS:
-        return _compute_user_dashboard_from_facts(user_id, db)
+        if answer_facts_ready(db):
+            return _compute_user_dashboard_from_facts(user_id, db)
+        logger.error("STATISTICS_FACT_READS=true 但 answer_facts 为空：个人看板回退 legacy")
     practice_attempts = db.query(PracticeAttempt).filter(
-        or_(PracticeAttempt.user_id == user_id, PracticeAttempt.user_id_snapshot == user_id)
+        PracticeAttempt.user_id_snapshot == user_id
     ).all()
     all_exam_attempts = db.query(Attempt).filter(
-        or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id)
+        Attempt.user_id_snapshot == user_id
     ).order_by(Attempt.timestamp.desc()).all()
     record_items: list[tuple[Attempt | PracticeAttempt, list]] = [
         (record, list(historical_answered_items(record)))
@@ -339,7 +370,10 @@ def _compute_user_dashboard(user_id: int, db: Session):
     global_total_correct = sum(s["correct"] for s in global_type_stats.values())
     global_total_questions = sum(s["total"] for s in global_type_stats.values())
     global_accuracy = round(global_total_correct / global_total_questions * 100, 1) if global_total_questions else 0.0
-    global_wrong_count = len(set().union(*wrong_by_bank.values())) if wrong_by_bank else 0
+    # A4（甲）：错题数改为“待复习错题”（Wrong.mastered=false 且题目存在），
+    # 与错题本/可重练一致；下面的 wrong_by_bank 仅保留给类型统计循环，不再用于计数。
+    pending_global_wrong, pending_wrong_by_bank = _pending_wrong_counts(db, user_id)
+    global_wrong_count = pending_global_wrong
 
     bank_map: dict[int | None, dict] = {
         bank.id: {"bank_id": bank.id, "bank_name": "", "sort_order": bank.sort_order}
@@ -423,14 +457,14 @@ def _compute_user_dashboard(user_id: int, db: Session):
             "bank_name": bank_names.name(bank_id),
             "practice_questions": sum(len(items) for record, items in bank_records if isinstance(record, PracticeAttempt)),
             "total_attempts": len(exam_records),
-            "wrong_count": len(wrong_questions),
+            "wrong_count": int(pending_wrong_by_bank.get(bank_id, 0)),
             "accuracy": round(total_correct / total_questions * 100, 1) if total_questions else 0.0,
             "avg_score": round(sum(scores) / len(scores), 1) if scores else 0.0,
             "highest_score": max(scores) if scores else 0,
             "total_score": sum(scores),
             "type_stats": type_stats,
             "score_history": [
-                {"attempt_id": record.id, "exam_id": record.exam_id, "score": record.score, "time": record.timestamp.isoformat()}
+                {"attempt_id": record.id, "exam_id": record.exam_id, "score": record.score, "time": record.timestamp.isoformat() if record.timestamp else None}
                 for record in sorted(exam_records, key=lambda item: item.timestamp or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:20]
             ],
         })
@@ -446,7 +480,7 @@ def _compute_user_dashboard(user_id: int, db: Session):
             "highest_score": global_highest_score,
             "total_score": global_total_score,
             "type_stats": global_type_stats,
-            "score_history": [{"attempt_id": a.id, "exam_id": a.exam_id, "score": a.score, "time": a.timestamp.isoformat()} for a in all_exam_attempts[:20]],
+            "score_history": [{"attempt_id": a.id, "exam_id": a.exam_id, "score": a.score, "time": a.timestamp.isoformat() if a.timestamp else None} for a in all_exam_attempts[:20]],
         },
         "banks": bank_stats,
     }
@@ -544,7 +578,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         .select_from(PracticeAttempt)
         .outerjoin(unknown_fact_counts, unknown_fact_counts.c.source_id == PracticeAttempt.id)
         .filter(
-            or_(PracticeAttempt.user_id == user_id, PracticeAttempt.user_id_snapshot == user_id),
+            PracticeAttempt.user_id_snapshot == user_id,
             PracticeAttempt.bank_id_snapshot.is_(None),
             PracticeAttempt.bank_id.is_(None),
         )
@@ -552,9 +586,10 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         or 0
     )
     practice_total += unknown_practice_total
-    wrong_questions = int(scoped.filter(AnswerFact.is_correct.is_(False)).with_entities(
-        func.count(func.distinct(AnswerFact.question_id_snapshot))
-    ).scalar() or 0)
+    # A4（甲）：错题数改用“待复习错题”（Wrong.mastered=false 且题目存在），
+    # 与错题本/可重练及 legacy 版同源。
+    pending_global_wrong, pending_wrong_by_bank = _pending_wrong_counts(db, user_id)
+    wrong_questions = pending_global_wrong
 
     # Per-bank/type aggregates.  Only grouped scalar rows are loaded.  The
     # ``last_at``/``last_id`` projections exist so a *deleted* bank's display
@@ -710,7 +745,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         .select_from(Attempt)
         .outerjoin(Exam, Attempt.exam_id == Exam.id)
         .outerjoin(fact_exam_banks, fact_exam_banks.c.source_id == Attempt.id)
-        .filter(or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id))
+        .filter(Attempt.user_id_snapshot == user_id)
         .group_by(resolved_bank, Attempt.bank_name_snapshot)
         .all()
     )
@@ -741,7 +776,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         .select_from(Attempt)
         .outerjoin(Exam, Attempt.exam_id == Exam.id)
         .outerjoin(fact_exam_banks, fact_exam_banks.c.source_id == Attempt.id)
-        .filter(or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id))
+        .filter(Attempt.user_id_snapshot == user_id)
         .group_by(resolved_bank)
         .order_by(
             func.max(Attempt.timestamp).is_(None).asc(),
@@ -772,7 +807,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         .select_from(Attempt)
         .outerjoin(Exam, Attempt.exam_id == Exam.id)
         .outerjoin(fact_exam_banks, fact_exam_banks.c.source_id == Attempt.id)
-        .filter(or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id))
+        .filter(Attempt.user_id_snapshot == user_id)
         .filter(history_bank_filter)
         .subquery()
     )
@@ -795,7 +830,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
     # bounded too.  NULL timestamps sort last, matching the old string sort.
     global_history_rows = (
         db.query(Attempt.id, Attempt.exam_id, Attempt.score, Attempt.timestamp)
-        .filter(or_(Attempt.user_id == user_id, Attempt.user_id_snapshot == user_id))
+        .filter(Attempt.user_id_snapshot == user_id)
         .order_by(Attempt.timestamp.is_(None).asc(), Attempt.timestamp.desc(), Attempt.id.desc())
         .limit(20)
         .all()
@@ -809,25 +844,11 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         }
         for attempt_id, exam_id, score, answered_at in global_history_rows
     ]
-    # One SQL aggregate per bank identity replaces the old per-question
-    # ``DISTINCT`` dump into Python (AUD8-03): the wrong count is exactly the
-    # number of distinct wrongly-answered questions per bank, so counting
-    # them in SQL keeps the returned rows at one per bank regardless of how
-    # many questions the user got wrong.
-    wrong_count_by_bank = dict(
-        scoped.filter(AnswerFact.is_correct.is_(False))
-        .with_entities(
-            AnswerFact.bank_id_snapshot,
-            func.count(func.distinct(AnswerFact.question_id_snapshot)),
-        )
-        .group_by(AnswerFact.bank_id_snapshot)
-        .all()
-    )
-
+    # A4（甲）：按库错题数与 legacy 同源（见 _pending_wrong_counts）。
     for bank in banks.values():
         metrics = bank_metrics.get(bank["bank_id"], {"count": 0, "sum": 0, "max": 0})
         bank["total_attempts"] = metrics["count"]
-        bank["wrong_count"] = int(wrong_count_by_bank.get(bank["bank_id"], 0))
+        bank["wrong_count"] = int(pending_wrong_by_bank.get(bank["bank_id"], 0))
         bank["accuracy"] = round(bank["_correct"] / bank["_total"] * 100, 1) if bank["_total"] else 0.0
         # Per-bank score metrics use the same Attempt scalar as global exam
         # metrics, once per submission (including exams that emitted facts).
@@ -846,6 +867,20 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
         for key in ("_correct", "_total", "_raw_bank_name"):
             bank.pop(key, None)
 
+    # B5：与 legacy 一致按 (sort_order, bank_id or 0) 排序，避免切换到 facts 读后
+    # 个人看板题库下拉/卡片顺序随数据库分组返回顺序漂移。
+    bank_sort_order = {
+        int(row.id): int(row.sort_order or 0)
+        for row in db.query(QuestionBank.id, QuestionBank.sort_order).all()
+    }
+    banks_sorted = sorted(
+        banks.values(),
+        key=lambda b: (
+            bank_sort_order.get(int(b["bank_id"]), 10**9) if b["bank_id"] is not None else 10**9,
+            b["bank_id"] if b["bank_id"] is not None else 0,
+        ),
+    )
+
     return {
         "practice_questions": practice_total,
         "global": {
@@ -859,7 +894,7 @@ def _compute_user_dashboard_from_facts(user_id: int, db: Session) -> dict:
             "type_stats": global_type_stats,
             "score_history": score_history,
         },
-        "banks": list(banks.values()),
+        "banks": banks_sorted,
     }
 
 

@@ -449,6 +449,8 @@ def _snapshot_question(question: Question, score: int, shuffle_options: bool) ->
         "options": options,
         "answer": question.answer,
         "explanation": question.explanation,
+        # 结果详情读的是快照：来源标记必须与快照里的解析文本同源。
+        "explanation_origin": question.explanation_origin,
         "score": score,
         "tags": list(question.tags or []),
         "bank_id": question.bank_id,
@@ -499,12 +501,13 @@ def _attempt_result_from_record(attempt: Attempt) -> AttemptResult:
                 score=max_score if correct else 0,
                 max_score=max_score,
                 explanation=item.get("explanation"),
+                explanation_origin=item.get("explanation_origin"),
             )
         )
     return AttemptResult(
         attempt_id=attempt.id,
         score=int(attempt.score or 0),
-        total=int(attempt.total_score or sum(item.max_score for item in details)),
+        total=int(attempt.total_score if attempt.total_score is not None else sum(item.max_score for item in details)),
         details=details,
     )
 
@@ -710,7 +713,7 @@ def start_exam(
                 now=now,
             )
             db.commit()
-            invalidate_statistics_cache()
+            invalidate_statistics_cache(user_id=current_user.id)
         except ExamSessionFinalizationError:
             db.rollback()
             stale = db.query(ExamSession).filter(ExamSession.id == active.id).with_for_update().first()
@@ -812,7 +815,7 @@ def save_exam_draft(
                 now=now,
             )
             db.commit()
-            invalidate_statistics_cache()
+            invalidate_statistics_cache(user_id=user.id)
         except ExamSessionFinalizationError:
             db.rollback()
             stale = db.query(ExamSession).filter(ExamSession.id == session.id).with_for_update().first()
@@ -965,7 +968,7 @@ def submit_exam(
 
     db.commit()
     db.refresh(attempt)
-    invalidate_statistics_cache()
+    invalidate_statistics_cache(user_id=current_user.id)
     return _attempt_result_from_record(attempt)
 
 

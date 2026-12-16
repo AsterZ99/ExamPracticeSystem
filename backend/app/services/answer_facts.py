@@ -8,6 +8,7 @@ from typing import Any, Iterable, Literal
 from sqlalchemy.orm import Session
 
 from app.models.answer_fact import AnswerFact
+from app.services.history import item_correct
 
 
 def _has_answer(value: Any) -> bool:
@@ -22,6 +23,26 @@ def _as_bool(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in {"true", "1", "yes", "y"}
     return bool(value)
+
+
+def _resolve_is_correct(item: dict[str, Any]) -> bool:
+    """B4：与 legacy / backfill 的 ``item_correct`` 一致地判定正确性。
+
+    快照里带布尔 ``correct`` 时直接用；否则（旧快照缺字段，或字符串 true/false）
+    按答案重判，绝不把“缺字段”当成错误——否则在线双写会把答对的旧题记成错误，
+    与离线 backfill 产生不一致的 facts。
+    """
+
+    value = item.get("correct")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {"true", "1", "yes", "y"}:
+            return True
+        if text in {"false", "0", "no", "n"}:
+            return False
+    return item_correct(item, item.get("user_answer"))
 
 
 def build_answer_facts(
@@ -53,7 +74,7 @@ def build_answer_facts(
         if question_id in seen or not _has_answer(item.get("user_answer")):
             continue
         question_type = str(item.get("type") or "unknown")
-        is_correct = _as_bool(item.get("correct"))
+        is_correct = _resolve_is_correct(item)
         raw_max = item.get("score") or item.get("max_score")
         try:
             max_score = (
@@ -76,8 +97,14 @@ def build_answer_facts(
                 username_snapshot=username,
                 exam_id_snapshot=exam_id,
                 exam_name_snapshot=exam_name,
-                bank_id_snapshot=item.get("bank_id", bank_id),
-                bank_name_snapshot=item.get("bank_name", bank_name),
+                # B1：item 显式带 bank_id=None（迁移 014 对“快照生成前题目已删除”的项）
+                # 时必须回退到事件级 bank，而不是 dict.get 的默认值被 None 覆盖。
+                bank_id_snapshot=(
+                    item.get("bank_id") if item.get("bank_id") is not None else bank_id
+                ),
+                bank_name_snapshot=(
+                    item.get("bank_name") if item.get("bank_name") is not None else bank_name
+                ),
                 question_id_snapshot=question_id,
                 content_snapshot=item.get("content"),
                 question_type=question_type,

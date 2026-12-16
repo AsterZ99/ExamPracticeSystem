@@ -1,9 +1,1788 @@
 # DEVELOPMENT.md  
 开发文档 – 局域网考试练习系统
 
-> **当前状态（2026-09-16，唯一入口）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 升级为版本化 Schema v1 并强制 backend+frontend 双身份、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
+> **当前状态（2026-12-16，放行）**：最新迁移包 `build_commit=5a5e7d2`（迁移 head `046`）已上线真实环境；
+**真实环境测试通过**（负责人 2026-12-16 确认：升级与核心业务链运行正常）。据此 **R11-S3 验收闭环**（S3-1 真实实例升级/运行通过；S3-2 浏览器、S3-3 容量以真实环境测试覆盖；S3-5 由负责人批准），**批准 `feature/ai-foundation` 合入 `main`**。以下历史“未放行/不可发布”结论为当时状态，以此块为准。`STATISTICS_FACT_READS` 代码/包默认仍 `false`；**线上实例已于 2026-12-16 成功开启 `true`（v2 facts 路径运行，
+backfill/parity 已通过，负责人确认）**。新部署仍按升级卡 §3.1 判定后开启。
+
+> **当前状态补充（2026-10-23，2de2705 复核）**：Q142 配置/身份 P1 按本轮范围关闭；新增 Q143 / P2（Bash 渲染非零退出码被吞）。可继续独立预发布，真实包及发布验收未完成，未放行真实数据上线测试。见 [最新复核](requirements/AiFoundationFixVerification2de2705_20261023.md)；R11-S3 与生产 AI 开关边界维持。
+
+> **历史发布状态（2026-09-16；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
 
 ---
+
+## 2026-10-23 2de2705 整改独立复核（最新）
+
+独立复核 `2de2705`，本地与远端 feature 一致。AI 真库全量 **909 passed / 23 skipped / 266 subtests**，发布链 **70 passed / 8 skipped / 54 subtests**；Ruff、compileall、type-check、bash 语法与唯一 head 044 通过。八类真实 Compose 配置分别执行 exporter/runner，共 16 个正向场景通过；实际渲染与 manifest 不同会在停机前拒绝。**Q142 配置解析与数据库身份绑定 P1 按本轮范围关闭。**
+
+新增 **Q143 / P2**：`release.sh` 的渲染管道末尾 `|| true` 会吞掉非零退出码；故障注入“真实配置 JSON + 强制退出 17”时，exporter 正确拒绝，runner 却继续停机/数据库/开放前端命令序列并返回 0。未观测到真实 Compose 自然产生该组合，未实际切流；不提升为新 P1。建议先独立检查渲染退出码，再解析 JSON，并补拒绝用例。
+
+可继续独立预发布、准备候选；**真实数据上线测试与生产切流仍未放行，也未批准主线合并**。先补 Q143，再冻结/重出 v2 真包并完成无预装目标环境的 vector/迁移/用户保留与恢复，以及当前候选浏览器、容量、Q132 监控、灰度和签字。PowerShell 与真包未实跑；CI #51 全绿来自所有者。本轮未触碰生产或 Q131 旧库，未提交、推送、合并、部署。 详见 [报告](requirements/AiFoundationFixVerification2de2705_20261023.md)、进度 §3.85。本轮仅文档更新。
+
+## 2026-10-23 1948006 整改独立复核（历史）
+
+独立复核 `1948006`，fetch 后本地/远端 feature 一致。AI 真库全量 **905 passed / 23 skipped / 266 subtests**，发布测试 **66 passed / 8 skipped / 54 subtests**，Ruff、compileall、type-check、bash 语法、唯一 head 044 通过。Q141 多选幂等和 9 个独立审批服务链场景通过（单选 3、多选 6），真实改答案无引用拒绝且零写入，按指定范围关闭。Q142 原四拒绝分支及普通 `.env` 出包路径通过。
+
+**Q142 仍有 P1 配置解析缺口，暂不整体关闭**：POSIX 脚本只匹配 `^POSTGRES_IMAGE=`，合法 `.env` 的等号空白、前导空白、export 前缀会被忽略；真实仓库 Compose 取 custom 镜像，exporter/runner 却按缺省导出并对账通过。空进程变量也会与 Compose 覆盖语义不同。真实 Compose 渲染 + 隔离命令序列已复现；不是实际生产上线故障。
+
+**可继续独立预发布测试，仍不放行合入主线作为真实数据上线测试候选。** 先从最终 Compose 渲染取 db.image 并保留身份拒绝保护，再冻结/重出 v2 真包，补目标机终验、真实副本升级恢复、核心浏览器、容量、Q132 监控、灰度与签字。PowerShell 与真实包未实跑；CI #50 全绿来自所有者，未独立读取全日志；未触碰生产或 Q131 旧库，未提交、推送、合并或部署。 详见 [报告](requirements/AiFoundationFixVerification1948006_20261023.md)、进度 §3.84。本轮仅文档更新。
+
+## 2026-10-23 上线测试准入检核（f220685 历史）
+
+独立复核 `f220685`（fetch 后本地/远端 feature 一致）。后端 AI 真库全量 **894 passed / 23 skipped / 266 subtests**，发布链 **62 passed / 8 skipped / 54 subtests**，Ruff、compileall、前端 type-check、bash 语法和唯一 head 044 检查通过。Q139 单选三审批路径均保留 A 且判对；Q140 Schema v2/三镜像导出加载指定路径已落实。
+
+新增 **Q141/Q142（P1）**：多选 JSON 答案仍按字母键解析，审批重复规范化，真库普通/批量接受写错选项，编辑后接受可零引用将正确 A/B 改为 B/C；数据库镜像只绑定包，出包不解析 `.env`、两平台 runner 不核数据库引用/ID，实际 Compose 可运行另一镜像。
+
+**暂不放行合入主线作为上线测试候选或真实数据切流；可继续独立预发布整改和验收。** 先修 Q141/Q142，再冻结候选、重出真实离线包并补副本升级/恢复、核心浏览器链、容量、监控、灰度和签字。CI #49 为所有者报告，未独立读取完整日志；PowerShell/真实包终验仍未完成。未触碰生产与 Q131 旧库，未提交、推送、合并或部署。 详见 [本轮检核报告](./requirements/AiFoundationPreReleaseReview20261023.md)、进度 §3.82。本轮仅文档更新。
+
+## 2026-10-22 Q139 正式答案规范化幂等（审批不再改错答案）
+
+> 来源：主线准入整改复核（[报告](requirements/AiFoundationMainlineFixReview20261022.md)）。分支
+> `feature/ai-foundation`，无新迁移（head 保持 `044`）。
+
+- **原文优先且幂等**：`ai_audit._formal_answer()` 先按选项原文匹配（忽略大小写/空白），匹配失败才按
+  字母键解析 —— 选项正文本身是 `A`/`B`/`C` 时不会被再当成位置键。规范化结果再喂回自身保持不变。
+- **保留 dict 原键**：新增 `_option_items()`，dict 选项转 list 时保留原始键（非 A 起始、不连续键也按
+  原键映射答案），不再先拍平再按新下标解释。
+- **只转换一次**：`formal_choice_payload()` 不再 `formalize_after` + `_formal_answer` 连转两次；
+  `decide_proposal()` 在证据差异、引用主题、规则复核和实际写入**之前**先算出唯一最终载荷，后续全部
+  使用它；批量模式下规范化失败折算为单项失败。预览、暂存、审批写入由此一致。
+- **用例**：新增 6 项（乱序字母正文幂等、无引用 no-op 普通接受、accept_edited、批量接受、真正改答案
+  无引用必须拒绝、dict 非连续键映射）；真库 11 项复核（普通/编辑后/批量 + `is_correct_answer` +
+  零写入）全 PASS。
+- **门禁（实测）**：默认 `pytest -q` **782 passed / 135 skipped / 221 subtests**（含 Q140 新增 7 项）；
+  AI 真库车道见 §3.81；`ruff` / `compileall` 通过；`alembic heads` 唯一 `044 (head)`。
+
+## 2026-11-26 出包构建：frontend 镜像改用 npm 安装固定版本 pnpm
+
+- **现象**：重新出包时 `docker compose build` 在 frontend 的
+  `RUN corepack enable && corepack prepare pnpm@10.15.1 --activate` 失败：
+  `Internal Error: Error when performing the request to https://registry.npmjs.org/pnpm/-/pnpm-10.15.1.tgz`。
+  同一网络下容器内 `wget` 该 URL 正常、`npm install -g pnpm@10.15.1` 正常——只是 corepack 的
+  fetch 网络栈在受限环境不可用。
+- **修复**：`frontend/Dockerfile` 改为 `npm install -g pnpm@10.15.1 --registry="${NPM_REGISTRY}"`，
+  `ARG NPM_REGISTRY` 默认 `https://registry.npmmirror.com`（可用 `--build-arg` 覆盖）。版本仍钉死
+  为 `10.15.1`，可复现性不变；后续 `pnpm install --frozen-lockfile` 仍按 `.npmrc` 镜像与锁文件执行。
+- 不影响 CI（CI 的 frontend job 用宿主 pnpm，不构建 Docker 镜像）；仅影响出包构建。
+
+## 2026-11-26 依赖升级（CVE 修复）
+
+- 后端（`53cd5fd`）：`pypdf 6.21.1 → 6.21.4`、`filelock 3.32.6 → 4.3.1`（仅开发依赖）、
+  `msgpack 1.2.2 → 1.2.4`；`pip-audit --strict` 恢复干净。
+- 前端（`7a309e8`）：`follow-redirects 1.16.1 → 1.16.3`（修复 high CVE）。
+- 说明：lock 文件变更仅包含上述包及其传递依赖，无夹带。
+
+**容器名说明**：下文故障排查记录里的 `exampracticesystem-backend-1` 等以默认 Compose 项目名为例；
+实际名称请用 `docker compose ps -q` 获取，避免项目名不同导致命令失效。
+
+## 2026-12-10 uv 离线补齐（应用/worker/release-check）+ 卡面校验接入出包
+
+- `backend/Dockerfile` 增加 `ENV UV_NO_SYNC=1`：同一镜像的 backend CMD / worker / release-check
+  默认 `uv run` 不 sync，离线目标机不再尝试联网解析 dev 依赖（此前只改了 release.sh 等发布脚本）。
+- compose backend/worker 亦显式 `UV_NO_SYNC: "1"`（保险，release-check 继承镜像 ENV）。
+- 新增 `scripts/update_upgrade_card_manifest.py`：出包生成 manifest 后把升级卡 §0 同步为实际身份；
+  `export-images.sh` 末尾调用 update + `verify_upgrade_card_manifest.py`（fail-stop），杜绝卡面漂移。
+- `verify_upgrade_card_manifest.py` 选卡改为按 mtime 最新（避免字典序在 014to100/014to99 时选错）。
+
+## 2026-12-14 统计优化复核修复（Q159 P1/P2）
+
+- facts 判据抽 `statistics_facts.answer_facts_ready`，四处读路径统一回退 legacy。
+- `list_questions` 分页补 `order_by(Question.id)`；`.env.example` 同步 TTL/wait/enqueue 新默认。
+- 删题/去重失效前缀补 `users/dashboard`；`user_ids=[]` 改为 no-op。
+- 升级卡注明：全局面板（学情/排行榜/管理员）改善依赖开 READS。
+
+## 2026-12-14 单选答案含分隔符的前端显示修复
+
+- `utils/answers.ts`：`answerValues(answer, options?)` 整串原文优先（整串等于某选项文本时不按
+  `，/、/,` 拆分）；`formatAnswerLines` 及 `QuestionReviewDialog`、`Questions.vue` 调用处传 `options`。
+- 修复背题/详情页「正确答案」被截断、正确选项匹配失效；多选分隔解析不变；补 4 条 vitest。
+
+## 2026-12-14 统计面板性能优化（Q159，046 基线）
+
+- 缓存失效收窄（WP-1）：考试过期清扫按被结算 `user_ids`、交卷/错题按 `user_id`、题目/题库按
+  `prefixes`；TTL 15→60s、wait 5→15s、enqueue 0.2→2s；Home 轮询 5s→30s。
+- 列表真分页（WP-3）：`/questions` 无答案过滤时 `count()+offset/limit`；`/questions/practice`
+  顺序/随机改 SQL 排序+limit。
+- facts 运行时保护（WP-5）：`READS=true` 但 `answer_facts` 为空时回退 legacy 并记 error。
+- 未做：`load_only`（收益有限）、考试按 attempt bank 下推（破坏 item-bank parity）、047 迁移（不需要）。
+- 口径澄清：代码/compose 默认 `STATISTICS_FACT_WRITES=false`；文档旧句「生产保持 writes=true」
+  为历史口径，线上实际值以运维 `.env` 为准。
+
+## 2026-12-10 发布链 uv 离线修复
+
+- 目标机/容器内发布链（`release.sh`/`release.ps1`、`release_check.py`、`onsite_014_copy_drill.sh`、
+  `verify_probe_zero_change.sh`、`verify_release_image.py` 文档）的 `uv run` 改为 **`uv run --no-sync`**：
+  镜像 `.venv` 已由 `uv sync --frozen --no-dev` 构建，离线无需再解析/同步（尤其 dev 依赖）。
+- CI 的 `uv run --directory backend` 改为 **`uv run --frozen --directory backend`**（用锁定版本、不更新锁）。
+- 真实验证：`docker run --network none <backend> uv run --no-sync python -c 'import fastapi,alembic,sqlalchemy'` → ok。
+- `database_image_id` 由 `export-images.sh` 用 `docker image inspect` 生成（非硬编码），当前 manifest 与实际镜像一致。
+
+## 2026-12-10 审核编辑 P1/P2 修复（Q153 复核）
+
+- 前端编辑预填：容器字段 null→`[]`，只提交**实际改动**字段（避免 NULL→'' 的 JSON 解析失败与假证据变更）。
+- `_apply_to_question`：judge 用 `normalize_judge` 归一化；`explanation_origin` 仅在解析实际改变时标 `ai`。
+- 迁移 `046`：`ai_proposal_items.applied_payload` 记录最终应用载荷（含人工编辑）；`decide_proposal` 写入。
+- 审核详情「rule_issues」标题澄清为「当前题目已有的规则问题（与本候选无关）」。
+
+## 2026-12-10 审核页问题分类与直接编辑题目（Q153）
+
+- `get_proposal` 详情新增 `rule_issues`（当前题目的自动校验问题 code/field/message）。
+- 审核页详情新增「自动校验发现的问题」表格；「编辑后接受」列出全部可编辑字段
+  （content/options/answer/explanation/tags），候选无建议字段时以当前题目值为初值，可直接改题保存。
+- 证据字段改动仍按 `_changed_evidence_fields` 要求 citation（不绕过）。
+
+## 2026-12-10 规则校验器单选误报与判断题口径修复（Q152）
+
+- `ai_audit` 单选分支先整串原文匹配选项文本，再回退字母键/拆分；`ANSWER_NOT_IN_OPTIONS` 的 message
+  不再嵌 `keys`（避免改 options 被误判为新问题而阻断提交）。
+- `_changed_evidence_fields` 对 `judge` 用 `normalize_judge` 同义比较（`对`≈`正确`，不算证据变更）。
+- MCP 工具描述：判断题填 `正确`/`错误`（也接受 `对`/`错`）；多选分隔符补 `,`/`，`/`、`。
+
+## 2026-12-07 仓库历史重写通告（团队必读）
+
+2026-12-07 因误提交 245 MB 离线包（`exam-upgrade-7ef5cc1.tar.gz`），已用 `git filter-branch`
+重写历史并清理对象（本地 2.87 MiB；随后仓库被删除重建，Gitea `size` 247 MB → 3.5 MB）。
+
+**所有协作者必须**：
+
+```bash
+git fetch --force --prune
+git reset --hard origin/feature/ai-foundation   # 或直接重新 clone
+```
+
+**旧 clone 不得直接 push**：旧历史仍含该 blob，一旦推送会把它带回远端并造成分叉。
+CI runner / Windows 旧快照 / 构建机缓存同样需要重新同步。
+
+## 2026-12-07 上线测试（044）问题修复
+
+- **MCP 接入**：`nginx.conf` 增加 `location = /mcp` 转发；管理页「连接方式」卡片；新增
+  `docs/McpClientGuide.md`。令牌复制改为 `utils/clipboard.ts` 降级（HTTP 内网可用），明文用只读输入框。
+- **令牌删除**：新增 `DELETE /mcp-tokens/{id}/purge`（仅已撤销/已过期，仍可用 409）。
+- **scope**：UI 放开 `questions:read`/`proposals:write`；审核运行类工具（start/status/finish）提到 level 2。
+- **统计性能**：迁移 `045` 加 6 组索引（PG CONCURRENTLY）；`user_id_snapshot` 单列查询替代 OR；
+  统计缓存按用户细粒度失效（练习提交不清空他人看板）；`max_entries=1024`、`max_concurrent=8`。
+- 待办（P2，登记 Q151）：legacy 作用域下推、load_only、错题本下推、题目列表分页、/about 降频。
+
+## 2026-11-30 审计补充修复（恢复轮询/备份复用/认证 503）
+
+- **恢复后轮询 401**：恢复的备份可能来自旧版本，其中管理员账号/令牌版本与当前不一致，轮询会 401。
+  前端 `http.ts` 对 `/admin/database/restore/` 的 401 **不刷新令牌、不跳登录**，恢复页提示
+  「恢复可能已完成，但登录状态已失效，请重新登录后刷新」；恢复本身不受影响。
+- **迁移前备份复用取舍**：`AUTO_BACKUP_REUSE`（默认 true）在同一 from→to 已有完整 pre-migration
+  备份时复用，避免迁移失败重启循环反复全量 dump。代价：若上次失败后有人手工改过数据，回退点不含
+  这些改动；需要每次取新快照时置 false（启动日志会 warning 提示）。
+- **认证查库错误的 503 区分**：仅**维护模式**下返回 503（让恢复轮询继续）；非维护模式的数据库错误
+  记录完整堆栈并按 500 抛出，不再伪装成“暂不可用”。
+
+## 2026-11-29 运维：可用性探针与宿主重启恢复（Q132）
+
+- 新增 `scripts/health_watch.sh`：cron 定时探测**未鉴权的**后端 `/health`（进程级存活）与前端首页，
+  连续 `HEALTH_FAIL_THRESHOLD`（正整数，默认 3）次失败写 `ALERT` 日志并以退出码 2 结束；恢复时写
+  `RECOVERED`。ALERT 去重（长时间故障只写一次），日志超 5MiB 轮转为 `.1`；状态目录不可写或阈值非法
+  时直接报错（64/65），不静默降级。**仅本地日志，无 webhook**；外部工具（Uptime Kuma 等）可读日志或独立探测。
+  cron 示例：`*/2 * * * * HEALTH_STATE_DIR=/var/log/exam-health /opt/exam-practice-system/scripts/health_watch.sh`
+  注意：**不要**用 `/api/v1/about/health`（挂 require_admin，未带令牌恒 401）；`/health` 只证明进程存活，
+  不覆盖数据库/业务可用性；维护模式（数据库恢复）期间业务接口按设计返回 503，探针会判失败，属预期。
+- 探针必须从容器或**外部节点**发起；宿主 `curl` 局域网 IP 在 WSL mirrored 网络下会收到伪 RST（Q132），
+  不可作为可达性判据。
+- **宿主重启后标准恢复**：`docker compose ps` 检查三容器是否 `Up`；若出现 `Restarting` 或容器未挂网络，
+  执行 `docker compose up -d --force-recreate backend frontend`（db 与卷不动），必要时
+  `docker network connect --alias backend|frontend <project>_default <container>`。
+- Dockerfile 基础镜像钉为 `python:3.13-slim-trixie`，与 PGDG `trixie` 源一致（此前 `python:3.13-slim`
+  会随上游漂移到别的发行版导致 apt 源 404）。
+
+## 2026-11-27 审计复审修复（Q148 P1 + 后台清扫 + A2 契约）
+
+- **pre-restore 备份失败不再锁死系统**：数据库在 `restore_backup` 之前未被改动时，任何失败都退出维护模式、
+  清除恢复标记，并提示「恢复未开始：未改动数据库」。
+- **后台考试过期清扫在恢复期间暂停**：`expire_loop` 每轮先检查维护模式，避免与 `psql` 的 DDL 争锁。
+- **AI worker 任务之间也检查恢复标记**：`ai_jobs.run_worker` 新增 `should_stop` 回调，长任务跑完后不再领取新任务。
+- **A2 契约化**：缺 `event_id` 的练习记录返回 400（`EVENT_ID_REQUIRED`），不再用派生键猜测幂等。
+- **其它**：恢复标记写入后 `fsync`；`protect_ids` 先 `strip`；SQL 侧判断题答案先去掉 `\r\n` 再 `trim`（与 Python `strip()` 对称）；
+  `ExamDetail.vue` 导航器未作答不再算 `wrong`；删除无用的 `_timestamp()`。
+
+## 2026-11-27 数据库升级与页面化恢复（Q147）
+
+- **启动前自动备份**：`app/main.py` 的 lifespan 改为 `_prepare_database_on_startup()`。空库直接迁移；
+  已是 head 跳过；**落后于 head 时先用 `pg_dump` 备份**（plain SQL，校验非空+完成标记+磁盘空间），
+  成功后才 `alembic upgrade head`；备份失败 `fail-stop`（不迁移、启动失败）。
+  开关 `AUTO_BACKUP_BEFORE_MIGRATION`、保留 `DB_BACKUP_KEEP`（默认 5）。sqlite 环境跳过。
+- **备份卷与镜像**：compose 新增 `db_backups` 卷并挂到 backend（`DB_BACKUP_DIR` 默认
+  `/data/db_backups`）；`backend/Dockerfile` 安装 `postgresql-client`（17.12，可 dump/restore PG16）。
+- **管理页面** `/admin/database`：状态（当前/目标版本、是否需升级、维护模式）、备份列表（来源/版本/
+  完整性）、一键恢复（确认词「恢复」+ 真实阶段进度轮询）。
+- **恢复编排**：pre-restore 备份 → 维护模式（白名单外 503）→ dispose 连接池 → psql 回放 →
+  自动 `alembic upgrade head` → 校验 → 退出维护；失败自动回退 pre-restore，双失败保持维护模式。
+- **API**：`/api/v1/admin/database/{status,backups,restore,restore/{task_id}}`，均需管理员。
+- **边界**：换 pgvector db 镜像仍需命令行一次（032 依赖）；恢复=数据回退+自动重迁，不用于降级程序版本。
+- **实测踩坑（已修）**：① `pg_dump` 必须为 **16**（17 的 dump 含 PG17 专属 `SET transaction_timeout`，
+  回放 16 服务端报 `unrecognized configuration parameter`），Dockerfile 从 PGDG 装 `postgresql-client-16`；
+  ② 恢复前必须 `DROP SCHEMA public CASCADE; CREATE SCHEMA public` —— `--clean` 只删旧 dump 内对象，
+  新版本新增表的 FK 会阻塞旧版 DROP。
+- 测试：`tests/test_admin_database.py` 21 项；后端 841 passed；前端 type-check/build/vitest 通过。
+
+## 2026-11-26 统计/数据口径审计修复（A1-A3/A5-A8）
+
+- 审计方式：静态阅读 + 用 `scripts/verify_answer_facts.py` 在临时隔离库跑 parity 矩阵，主路径两套实现 0 差异；问题集中在边界与写入路径。
+- **A1** 统一判断题归一化 `answers.normalize_judge()`（正确/对/√/✓/✔/T/TRUE/是/Y/YES/1 …），判分/导入/题目筛选/练习筛选四处复用。
+- **A2** 练习提交缺 `event_id` 时派生确定性幂等键（`auto-<sha256>`），消除重复写入 / 重复 `wrong_count` / 重复分母。
+- **A3** 管理看板活跃榜跳过无已答项记录（白卷不进 activity）。
+- **A5** `attempts.py` 详情 `total` 兜底改用 `sum(max_score)`（与 `exams.py` 一致）。
+- **A6** `users.py` `score_history` 对 NULL 时间戳加保护，避免 500。
+- **A7** 练习 `total_count` 只计有答案项（与 `answer_present` 一致）。
+- **A8** `AttemptDetail.vue` 未作答显示中性「未作答」，不再标红为「错误」。
+- 回归：`tests/test_answers.py::JudgeAnswerNormalizationTests`、`tests/test_statistics_regressions.py`。
+- **A4** 个人看板"错题数"改为"当前待复习错题"= `Wrong` 表 `mastered=false` 且题目存在的 distinct 题数，
+  与错题本 / 可重练同源；legacy 与 facts 两版统一走新增 `users._pending_wrong_counts()`，parity 0 差异。
+- B1/B2/B4 已修、B5 排序已修、B3 以门禁约束，见 `FutureImprovements.md` Q146。
+- 门禁：后端 **813 passed / 135 skipped / 433 subtests**、`ruff`/`compileall` 通过；前端 `type-check` 通过、`vitest 129 passed`。
+
+## 2026-11-26 统计口径 B 类（切 facts 读前 parity）修复
+
+- **B1** `build_answer_facts`：item 的 `bank_id`/`bank_name` 显式为 `None` 时回退事件级 bank；backfill
+  `_attempt_facts` 传 `bank_id_snapshot`，`_practice_facts` 按 legacy 顺序（live `bank_id` 优先）。
+- **B2** `statistics_facts`：考试数只在「无 Attempt 行的孤儿 fact」时按题目 bank 兜底（`NOT EXISTS Attempt`），
+  有 Attempt 行按 attempt 级归属，消除跨库组卷误算。
+- **B4** `build_answer_facts` 缺 `correct` 时用 `history.item_correct` 重判（与 backfill 一致）。
+- **B5** facts 版 `banks` 按 `(sort_order, bank_id)` 排序与 legacy 对齐；其余边界（无题库白卷卡/缺 type/20 题库上限）文档化。
+- **B3** 以发布门禁处理：开启 facts 读前须 100% 回填 + `verify_answer_facts` 0 差异。
+- 回归：`test_answer_facts` B1/B4、`test_statistics_regressions` B2；parity match 0 差异。
+
+## 2026-11-26 CI 前端 e2e 端口稳定性修复
+
+- **现象**：Gitea run #59/#60 的 `frontend → Browser regression tests` 连续失败，
+  报 `Timed out waiting 120000ms from config.webServer`。
+- **根因**：`playwright.config.ts` 的 webServer 用 `vite preview --port ${port}`，**未加 `--strictPort`**。
+  端口被占用时 vite 会静默改用下一个端口（如 4174→4175），而 Playwright 仍探测原端口 → 必然 120s 超时；
+  超时后残留的 preview 进程还会占用端口，导致后续 run 连锁失败。
+- **修复**：webServer command 增加 `--strictPort`（端口冲突立即失败而非静默漂移）；
+  CI 的 `E2E_PORT` 从 `4174` 改为冷门端口 `5317`（宿主大量 4xxxx 临时端口易碰撞）。
+  本地验证：`vite preview --port 5317 --strictPort` 启动后 2 秒内 HTTP 200 可探测。
+- 说明：本地 Playwright 浏览器缺系统库时会出现 `exitCode=127`，那是本机依赖问题；
+  CI 有独立的 “Install Playwright browsers” 步骤，不受影响。
+
+## 2026-11-26 Q145：发布入口支持 `--expect-revision`（默认 014）
+
+- `release.sh` / `release.ps1` 新增 `--expect-revision` / `-ExpectRevision`，默认 `014`，
+  透传给 `release_check --phase database`；与库内实际版本不一致时仍由 precheck 拒绝
+  （未放宽校验，只是允许显式声明真实起点）。
+- `release.sh` 对起点做字符白名单校验（`^[0-9A-Za-z_.]+$`），可疑输入启动前 `exit 2`。
+- 用例：两平台静态 pin + 动态透传（`030` / 默认 `014` / 可疑输入停机前拒绝）共 4 项。
+- 门禁：`test_release_runner.py` **76 passed / 8 skipped / 56 subtests**；默认 `pytest -q`
+  **803 passed / 135 skipped / 223 subtests**；`ruff` / `compileall` 通过。
+- 线路图 §9.2「已知边界 1」解除：本机 `030` 实例可用 `--expect-revision 030` 走同一车道。
+
+## 2026-11-26 运维事故处置：Docker daemon 重启后容器脱离 Compose 网络
+
+**症状**：`docker ps` 显示 backend/frontend 长期 `Restarting`，日志分别是
+`could not translate host name "db"`（backend）与 `host not found in upstream "backend"`（frontend）；
+db 容器正常。`docker inspect ... .NetworkSettings.Networks` 为空，说明容器**没有加入**
+`<project>_default` 网络。
+
+**根因**：宿主机 Docker daemon 重启（本例 11-24 23:46）后，部分容器未重新挂到 Compose 网络。
+仅 `docker network connect <net> <容器>` **还不够** —— Compose 内互相解析靠 **service 别名**
+（`db` / `backend` / `frontend`），手动 connect 不会带别名，必须 `--alias`。
+
+**处置（最小侵入：不重建容器、不换镜像、不动数据卷）**：
+
+```bash
+cd <项目目录>
+for c in exampracticesystem-backend-1 exampracticesystem-frontend-1; do
+  docker stop "$c" || true
+  docker network disconnect exampracticesystem_default "$c" 2>/dev/null || true
+done
+docker network connect --alias backend  exampracticesystem_default exampracticesystem-backend-1
+docker network connect --alias frontend exampracticesystem_default exampracticesystem-frontend-1
+docker start exampracticesystem-backend-1 exampracticesystem-frontend-1
+```
+
+**验证**：`docker exec exampracticesystem-frontend-1 getent hosts backend` 能解析到 IP；
+`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:<前端端口>/` 为 `200`；
+`.../api/v1/about/health` 为 `401`（未认证，属正常）。
+
+**注意**：不要用 `docker compose up -d --force-recreate backend frontend` 应急——当前
+`latest` tag 可能已指向更新的镜像，重建会把实例换到新代码并要求更高 Alembic 版本。
+确需重建时先确认 `docker image inspect` 的 ID 与库版本匹配。也**禁止** `down -v` / 删卷。
+
+**预防**：daemon 重启后先 `docker compose ps` 检查状态；或重启后执行一次
+`docker compose up -d --no-build --no-deps --force-recreate backend frontend`（镜像 tag 与库版本一致时；必须带 `--force-recreate`，否则脱离网络的容器可能被当作 up-to-date 而不重建）。
+
+## 2026-10-23 内网升级实操线路图（014 → 044）
+
+- 新增 [docs/runbooks/IntranetUpgradeRunbook20261023.md](runbooks/IntranetUpgradeRunbook20261023.md)：面向已有内网实例的
+  完整升级线路图（包校验 → 旧镜像保全 → load → 手工备份与恢复演练 → db 容器换 pgvector 镜像并保留 pgdata 卷
+  → `release.sh` 全流程 → 验收 → 回滚预案），含八条数据库安全铁律、失败处置矩阵与可直接复制的命令序列。
+- 线路图明确记录两条硬约束：① `release_check` 起点预检默认只接受 `014`，而 `release.sh` 目前不转发
+  `--expect-revision`（非 014 实例不能直接套用，已登记 Q145）；② 真实线上 014 副本升级/恢复演练仍待执行。
+- 目标机只 `docker load` 包内 tar，**禁止 build/pull**；`release.sh` 会核对 backend/frontend/database
+  三个镜像身份，并在迁移失败时拒绝启动应用。
+- 新增 [scripts/onsite_014_copy_drill.sh](../scripts/onsite_014_copy_drill.sh) 对应的**线上原地副本演练**（线路图 §3.5）：
+  只读 `pg_dump` 到本机临时目录 → 灌进独立临时容器 → 跑 `release_check --phase database`（起点→head 全套
+  预检/回填/对账）→ 行数与版本核对 → 同一副本恢复到起点（回滚可行性）→ 清理临时容器/网络/副本。
+  **生产数据不出机**，报告只含版本/计数/镜像 ID，可外发评审；已在本机 `030` 实例实跑通过。
+
+## 2026-10-23 Q143 发布渲染失败码不再被吞掉
+
+> 来源：[2de2705 整改独立复核](requirements/AiFoundationFixVerification2de2705_20261023.md) §3。
+> 分支 `feature/ai-foundation`，无新迁移（head 保持 `044`）。
+
+- `release.sh` 原先把 `docker compose config` 与 Python 解析放在同一条管道后 `|| true`，
+  Compose 先输出完整 JSON 再以非零退出时会被当成成功。现改为：先独立捕获渲染输出并显式检查
+  退出码（失败 `exit 3`），成功后单独解析 `services.db.image`，解析失败/为空同样拒绝。
+- `export-images.sh` 原本已是「先捕获、再解析」结构，本次只补回归用例确认行为一致。
+- 用例新增 2 条（runner + exporter 各一条「完整 JSON + 渲染 rc 17」），断言未停机/备份、
+  未进入数据库阶段、未执行 `docker save`。
+- 门禁（实测）：发布链 **72 passed / 8 skipped / 54 subtests**；默认 `pytest -q` **799 passed /
+  135 skipped / 221 subtests**；AI 真库 **911 passed / 23 skipped / 266 subtests**；`ruff` /
+  `compileall` 通过；`alembic heads` 唯一 `044 (head)`。
+
+## 2026-10-23 上线测试准入复核整改：Q141 多选答案幂等 + Q142 数据库镜像贯穿发布
+
+> 来源：[上线测试准入检核](requirements/AiFoundationPreReleaseReview20261023.md)。分支 `feature/ai-foundation`，
+> 无新迁移（head 保持 `044`）。
+
+- **Q141 多选规范化**：新增 `_multiple_tokens()`，多选答案按 JSON 数组 / 逗号顿号 / 整串正文拆条，
+  逐项**原文优先**（忽略大小写与空白），只有整条既不是正文也不是分隔文本时才把纯字母串展开成键
+  序列；去重后按正式 JSON 输出。`["A","B"]` 在 `options=["B","C","D","A"]` 下连续规范化保持
+  不变；`AC` 字母输入、`F=ma，W=Fs` 分隔文本、dict 非连续键 `BD` 均按预期映射。审批仍在
+  `decide_proposal` 先算唯一载荷，写入阶段只做幂等复核。
+- **Q142-A 出包配置源**：`export-images.sh` / `.ps1` 不再手写解析 `.env`，直接读取最终 Compose
+  渲染的 `services.db.image`（`docker compose config --format json`）；空白、`export` 前缀、引号、
+  插值、空进程覆盖与 override 文件全部交给 Compose，渲染失败即拒绝出包。
+- **Q142-B 发布入口**：`release.sh` / `.ps1` 读取 `database_image` / `database_image_id`，在停机
+  备份之前核对**目标机最终 Compose 渲染**的 `services.db.image`、镜像已加载、已加载 ID、运行中
+  db 容器真实 ID；任一不符即拒绝，并给出 `docker compose up -d --force-recreate db`（保留 pgdata 卷）
+  的显式升级指令。
+- **用例**：新增 7 项多选契约用例 + 6 条发布/出包动态用例（缺镜像、ID 不符、Compose 漂移、运行容器
+  仍旧镜像均在停机前失败；带空白 `.env` 与空进程覆盖均跟随 Compose 渲染），静态 pin 改为断言两平台
+  必须调用 `docker compose config`。
+- **门禁（实测）**：默认 `pytest -q` **797 passed / 135 skipped / 221 subtests**；AI 真库
+  **909 passed / 23 skipped / 266 subtests**；`test_release_runner.py` **70 passed / 8 skipped /
+  54 subtests**；真库多选复核 9/9；`ruff` / `compileall` 通过；
+  `alembic heads` 唯一 `044 (head)`；`bash -n` 通过。PowerShell 未在 Windows 实跑。
+
+## 2026-10-22 Q140 离线包携带 pgvector 镜像
+
+> 分支 `feature/ai-foundation`。只改发布/出包链、测试与文档；未改业务代码、`docker-compose.yml`、`migrations`，未提交/推送/部署。
+
+- **Schema v2**：`scripts/verify_release_manifest.py` 的 `SCHEMA_VERSION = 2`。新增必填
+  `database_image`（非空引用）与 `database_image_id`（`sha256:<64hex>`）；固定制品集合改为
+  `exam-backend.tar` / `exam-frontend.tar` / `postgres-pgvector-16-alpine.tar` /
+  `exam-system-source.tar`（缺一个、多一个、旧 `postgres-16-alpine.tar` 都拒绝）；stdout 身份 JSON
+  增加 `database_image` / `database_image_id`（包级演练直接消费）。Schema v1 包被明确拒绝并提示重出包。
+- **两平台出包**：`export-images.sh` / `.ps1` 的数据库镜像取 `POSTGRES_IMAGE`，缺省
+  `epcs-postgres-pgvector:16-alpine-0.8.6`；先 `docker image inspect` 证明镜像存在，缺失时报错并提示
+  `bash docker/pgvector-pg16-alpine/build.sh`（或设置 `POSTGRES_IMAGE`）；`docker save` 到
+  `postgres-pgvector-16-alpine.tar`；manifest 写 `database_image` / `database_image_id`，并把新 tar
+  放入 artifacts。原固定 `docker save postgres:16-alpine` 路径删除。
+- **包级演练**：`verify_release_package.sh` / `.ps1` 从 manifest 读 `database_image` /
+  `database_image_id`，连同 backend/frontend 一起 untag → `docker load` 三个 tar → 逐一核对 image ID
+  （应用镜像另核 baked commit），任一不一致即失败；日志明确 `database id=...`。数据库 tar 缺失或 ID
+  不符不会再“加载两个应用镜像就通过”。
+- **release 入口**：`release.sh` / `.ps1` 原本没有数据库镜像/制品假设，流程语义不变；只同步注释中的
+  Schema v1→v2 与三镜像身份说明。目标机仍需先按 README 加载包内数据库 tar；若 `.env` 覆盖
+  `POSTGRES_IMAGE`，必须与 manifest 的 `database_image` 一致。
+- **测试**（`backend/tests/test_release_runner.py`）：固定制品集合、schema 默认值和 PowerShell 失效
+  夹具同步到 v2；新增 Schema 负向用例（缺 `database_image` / 非法 `database_image_id`、缺
+  `postgres-pgvector-16-alpine.tar`、旧 `postgres-16-alpine.tar` 被拒）与 bash 出包动态用例（记录
+  `database_image`/ID、缺镜像时在 save 前失败并提示 build.sh、`POSTGRES_IMAGE` 覆盖生效）。既有断言
+  未删除，只按新契约更新。
+- **实测**：`env DATABASE_URL=... .venv/bin/python -m pytest -q tests/test_release_runner.py` →
+  **62 passed / 8 skipped / 54 subtests passed**（8 项为 Windows-only PowerShell 动态车道，本机非
+  Windows 按设计跳过）；`ruff check app tests ../scripts` → All checks passed；`bash -n` 三个 `.sh`
+  与校验器 `py_compile` 通过。
+- **未覆盖风险**：未在 Windows 上实跑 `export-images.ps1` / `verify_release_package.ps1`；未在本机重出
+  真实迁移包或跑完整包级演练（工作树有未提交改动，且演练会 untag 本机镜像、可能影响开发栈）。真实离线
+  验证仍需按 Q140 建议在无预装镜像的目标机只靠包内制品完成 vector、迁移与用户保留验收。
+
+## 2026-10-22 主线准入整改独立复核
+
+独立复核 `9651fe1` / `e180438`，fetch 后本地与远端 feature 均为 `e180438`。后端 AI 真库全量 **881 passed / 23 skipped / 255 subtests**，Ruff、compileall、前端 type-check 通过。Q135 的 Compose 接线及 Alpine/musl 镜像全关迁移通过（独立空库、030 + 1 夹具用户均到 044，vector 0.8.6）；Q136 上轮 list/字母与 dict 两个反例均修复（正式答案北京、学生判分 true、题目实际 GET 200）。**仍不放行合入 main 作为上线测试候选**：新 Q139（P1）规范化不幂等，选项正文为乱序字母时，无引用候选暂存/编辑答案 A，普通、编辑后、批量接受均写 C 并导致判错；新 Q140（P1）两平台出包仍固定导出原版 PostgreSQL，与新 Compose 依赖不一致，仅重出包仍会缺数据库镜像。Q137/Q138 常规工作流配置已整改；CI #48 全绿为所有者报告，本轮未独立读取远端完整日志。先修 Q139/Q140，再按最终不可变包补真实副本升级/恢复、核心浏览器链、容量、监控/告警与签字。Q132 仍未落地；旧包 `4b49a99` 不代表当前候选；未触碰生产或 Q131 旧库，未合并、提交、推送或部署。 详见 [整改复核报告](./requirements/AiFoundationMainlineFixReview20261022.md)、进度 §3.80。本轮仅文档变更。
+
+## 2026-10-22 主线合并与上线测试准入独立审查
+
+复核候选 `feature/ai-foundation@4cc3f23`（与 origin 一致）。独立新 pgvector 库迁移到 044，后端全量 **876 passed / 23 skipped / 255 subtests**、主系统 PostgreSQL 集成 **15 tests OK**、前端 **129 passed** 与 type-check/build 通过、Chromium 既有 smoke **2 passed**。**暂不放行按现有生产 Compose 合入主线上线测试；可以继续独立预发布验证。** Q135（P1）：生产 Compose 仍为原版 Alpine PostgreSQL，AI 全关仍在迁移 032 缺 vector 失败；Q136（P1）：AI 正式写入未转换字母答案/dict 选项，独立复现正确答案判错与题目 GET 500；Q137/Q138（P2）：host CI 共享固定容器/端口，以及未显式启用 AI 真库车道。 详见 [准入审查报告](./requirements/AiFoundationMainlineReadinessReview20261022.md)、台账 §3.78。生产底座缺口是既有发布前置尚未接线，并非已对生产执行 AI 迁移；Q131 旧隔离库与现有生产库均未触碰。现有 manifest/service 报告绑定 `4b49a99`，不能用于当前候选；须修复后重新出包、补真实副本升级/恢复、核心浏览器链、容量、灰度和签字。CI 的 2 条浏览器 smoke 不覆盖登录组卷交卷链。Q123 指定真库回归通过，整体 AI 正式写入仍被 Q136 阻断；生产开关与 R11-S3 边界不变。本轮只更新审查文档。
+
+## 2026-10-21 第二十六轮整改：Q124～Q126（options 双形态、引用相关性判据、MCP 契约自描述）
+
+> 分支 `feature/ai-foundation`。生产 AI 开关保持关闭；无新迁移（head 保持 `044`）。判定权在审计方。详细施工记录见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.75，问题登记见 [`requirements/FutureImprovements.md`](./requirements/FutureImprovements.md) Q124～Q126 的「整改记录（2026-10-21）」。
+
+- **Q124（P2）`OPTIONS_EMPTY` 恒定误报**：AI 审计规则层 `_options_view()` 统一 options 读写视图——dict
+  （AI 内部契约）键值原样，list（`questions.options` 现网存储/读取形态）按下标映射为字母键
+  0→A、1→B…（26 之后 AA/AB…），两种形态跑同一套空键/空值/重复/答案检查；list 形态答案按现网写入口径
+  解析（字母键串 / JSON 数组选项文本 / 逗号顿号分隔文本，文本忽略首尾空白与大小写）。空键检查只对 dict
+  形态生效；`TYPE_STRUCTURE_MISMATCH` 维持仅 dict 形态报告（不扩大报告面）。「100 ℃」数值与单位间空格
+  经评估**有意不收编**为规则（中文排版合法形态，机械化规则无法与「第 1 题」区分，避免重新扩大误报面），
+  补钉住现状的用例。
+- **Q125（P1）引用相关性最低判据（新错误码）**：新增共享判定 `citation_relevance_issue()`，提交侧
+  `_validate_item` 与审批侧 `_ensure_citations_current` 两层同源（与 `_excerpt_issue` 同一共享模式）。
+  主题文本 = 应用 after 之后的题目全文（题干+答案+解析+选项文本+标签）；证据文本 = **摘录 ∪ chunk 正文**
+  并集。NFKC+casefold 后 CJK 连续段取字符 bigram、ASCII 字母数字段（长度 ≥2）作内容片段；**两侧片段
+  完全零重叠**才判无关，错误码 **`CITATION_IRRELEVANT`**（结构化 `{code,message}`，REST 映射沿用
+  `ToolInputError` 通道）；任一侧片段少于 3 个不判定（保守放行）。检查点在改题/写引用之前 ⇒ 零部分写入。
+  工具描述补「引用只证明原文存在，不证明支持结论」。判据只拦「明显无关」的跨域引用，不判定语义支撑
+  关系；逐字正确且同域弱相关的引用仍由人工审核把关。复验补充**脚本一致性门控**：主题与全部证据分属
+  不同书写系统（一方含 CJK、另一方完全不含）时跳过判定（跨脚本词面不可比），同脚本（中×中、英×英）
+  照常判定；同脚本英文另滤 `_RELEVANCE_EN_STOPWORDS` 虚词（the/is/of 等 33 个功能词不计入内容片段），
+  避免共享 `the` 的伪重叠，中文侧不加停用词（双字 bigram 已天然缓解）。
+- **Q126（P2）MCP 契约自描述与文案修正**：`submit_audit_proposals` 的 `inputSchema` 补齐元素级契约
+  （items 必填 `question_id/kind/idempotency_key`；citations 必填 `chunk_id`、`excerpt` 必填并列出
+  `CITATION_EXCERPT_EMPTY`/`CITATION_EXCERPT_MISMATCH`/`CITATION_OUT_OF_SNAPSHOT`/`CITATION_IRRELEVANT`；
+  candidate 必填 `base_question_hash+after` 且写明必须嵌在 candidate 内部；after 白名单五字段 +
+  `additionalProperties:false`）。`options` 写入侧同时接受 dict 与 list：list 按下标映射为字母键参与
+  校验，**落库保持提交形态**，读取侧（`get_audit_page`）恒返回题库存储形态（现网 list）。`after.options`
+  类型错误消息随类型元组可读化（`dict 或 list`）。批次级顶层 error 对象与条目级
+  `results[].status="rejected"` 的分工写入工具描述（行为未变）；`CITATION_REQUIRED_FOR_EVIDENCE`
+  两处文案补「无原文题库的 explanation 一律不可修改，纯空白修正同样被拒」。
+- **用例**：新增 19 项——Q124 规则双形态 4 项（含「100 ℃」钉住）、Q125 两层拦截、零误伤与脚本门控
+  7 项、Q126 schema 自描述 6 项 + options list 写入端到端 2 项；既有引用夹具因原值本身是张冠李戴形状
+  而同步改为同域原文（逐项说明见 §3.75 夹具调整说明；真库车道为静态修改、本环境未执行）。
+- **门禁（实测）**：后端 `pytest -q` **750 passed / 135 skipped / 210 subtests**（整改前基线 731 passed，
+  新增 19 项后零失败）；`ruff check app tests ../scripts` 通过；`compileall -q app tests` rc 0；
+  `alembic heads` 唯一 `044 (head)`。前端无改动。完整判定待审计方复核。
+
+## 2026-10-21 第二十七轮整改：Q133 契约收口（schema 共用、检索信封统一、summary 回显）
+
+> 分支 `feature/ai-foundation`。无新迁移（head 保持 `044`）。来源为两轮仿真实测（[报告](requirements/AiFoundationMcpSimulation20261021.md)）。
+
+- **候选契约共用**：`app/api/mcp.py` 新增 `_KIND_SCHEMA` / `_AFTER_SCHEMA` / `_CANDIDATE_SCHEMA` /
+  `_CITATION_ITEM_SCHEMA` / `_CITATIONS_SCHEMA`，`validate_question_candidate` 与
+  `submit_audit_proposals` 引用**同一份**对象（测试用 `assertIs` 钉住），validate 不再是
+  `{"type":"object"}` 空壳。`citations.items.required` 补 `excerpt`（与描述一致）；省略号规则明确为
+  单个 `…`（U+2026）仅可出现在首/尾、不支持 `...`、中间不得出现。
+- **语义澄清**：`answer` 形态（判断题 `对`/`错`、选择题填选项原文、也接受字母、多选 JSON 数组或逗号
+  分隔）；`kind` 的 `answer_fix` / `factual_fix` / 三种修复类 / `generate_explanation` /
+  `revise_explanation` / `suspected_issue` 边界；`suspected_issue` 不传 candidate（required 不生效）；
+  `after` 加 `minProperties: 1` 并说明可只传部分字段；`rule_issues` 同名不同域；`can_batch_accept`
+  只是提示、submit 不接受；`limit` 不得超过 `page_size`（超出 `INVALID_PAGE_SIZE`）。
+- **`summary` 回显**：`ai_audit._run_view()` 增加 `summary`，start/status/finish 响应原样回显 finish
+  传入的摘要（此前只落库不回显）。
+- **检索信封统一**：`ai_mcp_tools.search_bank_sources_tool` 的三个 `unavailable` 分支改为与成功同一套
+  字段（`bank_id`/`mode`/`requested_mode`/`degraded`/`degraded_reason`/`source_status`/三段耗时/
+  `results`），`unavailable` 只作附加字段；未知 `mode` 改报结构化 `INVALID_INPUT`（此前落到
+  `ValueError`）。工具描述补「keyword 是字面匹配、英文原文请用英文关键词」（Q134 提示层缓解）。
+- **幂等键作用域**：批次键描述补「同键重放原样返回首次结果、不处理新增条目；批次键与条目键独立命名空间」。
+- **用例**：新增 14 项（schema 自描述 11 + 检索信封/未知 mode 3），既有 finish 用例补 summary 回显断言。
+- **门禁（实测）**：后端 `pytest -q` **764 passed / 135 skipped / 210 subtests**（基线 750 + 14）；
+  `ruff check app tests ../scripts` 通过；`compileall -q app tests` rc 0；`alembic heads` 唯一
+  `044 (head)`；前端无改动（Vitest 129 passed 复核）。完整判定待审计方复核。
+
+## 2026-10-22 主线准入 P1 整改：Q135 生产底座 + Q136 正式选择题契约
+
+> 来源：主线准入审查（[报告](requirements/AiFoundationMainlineReadinessReview20261022.md)）。分支 `feature/ai-foundation`，
+> 无新迁移（head 保持 `044`）。**未部署**：生产运行库与容器未动。
+
+- **Q135 生产底座**：`docker-compose.yml` 的 `db.image` 改为
+  `${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}`（与生产同底座 postgres:16-alpine 的
+  pgvector 0.8.6 等效镜像，构建见 `docker/pgvector-pg16-alpine/build.sh`）。验证：生产库逻辑副本
+  （`pg_dump`/restore，030、1 用户、0 题）在新镜像上升级到 `044`、`vector 0.8.6`、用户数据保留；
+  空库 + AI 三开关全关升级同样到 `044`。CI 在 repository job 加静态断言（`docker-compose.yml` 必须引用
+  `epcs-postgres-pgvector`、不得回退 `postgres:16-alpine`）；镜像构建 + 空库全关迁移验证
+  放在发布期执行（self-hosted runner 下载 Alpine 包过慢，不适合每次 CI 跑）。
+- **Q136 正式选择题契约**：`ai_audit` 新增 `formalize_after()` / `formal_choice_payload()`，复用
+  `answers.validate_choice_options` / `validate_choice_answer`。提交侧在暂存前把选项字母转成选项原文、
+  多选转成 JSON 文本数组、dict 选项按键序转文本数组，`validate` 回显规范化后的 `after`；不可表示时
+  报 `AFTER_FORMAL_CONTRACT_VIOLATION`（同时保留规则层定位）且零写入。审批侧对 `accept` /
+  `accept_edited` 再规范化一次（覆盖历史暂存行）；`_changed_evidence_fields` 按正式形态比较 options，
+  dict/list 形态差异不再凭空要求 citation。
+- **CI 资源隔离（Q137）**：backend（含双矩阵）、postgres-integration、ai-postgres 的数据库容器名按 job 唯一（`ci-pg-*-<时间戳>-<pid>-<随机>`）、端口 `-p 127.0.0.1::5432` 动态分配、
+  `DATABASE_URL` 由启动步骤写入 `$GITHUB_ENV`，清理只删本 job 的 `$CI_PG_NAME`。
+- **CI AI 真库车道（Q138）**：新增 `ai-postgres` job，独立实例、精确 `exam_system_ai_test` 库名、
+  先迁移主库与 AI 库再注入 `AI_TEST_DATABASE_URL` 跑 `pytest -q`。
+- **用例**：新增 5 项端到端回归（单选字母、dict 选项、多选字母、accept_edited、不可表示零写入），
+  断言落库 options/answer、`is_correct_answer` 判分与 `QuestionOut` 读取。
+- **门禁（实测）**：默认 `pytest -q` **769 passed / 135 skipped / 210 subtests**；AI 真库车道
+  **881 passed / 23 skipped / 255 subtests**；`unittest discover -s tests` **900 项 OK**；`ruff` /
+  `compileall` 通过；`alembic heads` 唯一 `044 (head)`。前端无改动。
+
+## 2026-10-22 CI 首次实跑与适配（Gitea Actions，自托管 host-mode runner）
+
+> 仓库的 `.github/workflows/quality-gates.yml` 此前从未真正跑通（历史 run 全部 `cancelled`，runner 于 10-16 才注册）。本轮推送触发首跑（run 125）后逐个修掉失败点；**无新迁移（head 保持 `044`）**。
+
+- **测试自身的两处缺陷**：
+  - `backend/tests/test_explanation_origin.py` 用相对导入 `from .ai.fixtures import ...`；CI 的
+    `python -m unittest discover -s tests` 把顶层模块当无包模块加载，`ImportError`。改为
+    `from tests.ai.fixtures import ...`（pytest 与 discover 两条路径都成立）。
+  - `test_dns_failure_is_unreachable_not_timeout` 依赖 DNS 失败，但宿主/CI 的 `HTTP_PROXY` 会把
+    `.invalid` 交给代理、拿回 HTTP 错误；更隐蔽的是 `urllib.request.urlopen` **缓存**首次调用时
+    构建的全局 opener，事后清环境变量无效。修复放在客户端：`ai_embedding` 用私有
+    `build_opener(ProxyHandler({}))`，Embedding 请求**显式不走环境代理**（内网服务本就不该走）。
+- **依赖升级（`pip-audit --strict` 与 `pnpm audit` 归零）**：后端 `PyJWT 2.14.0→2.15.0`、
+  `pypdf 6.19.0→6.21.1`、`certifi 2026.7.22→2026.10.19`、`urllib3 2.7.0→2.8.0`（pyproject + uv.lock）；
+  前端 `vue 3.5.34→3.5.44`、`md-editor-v3 6.5.1→6.5.6`，并用 `pnpm.overrides` 固定
+  `markdown-it 14.3.3`、`follow-redirects 1.16.1`、`source-map-js 1.2.2`。
+- **workflow 适配自托管 runner**：
+  - `services:` 在 host-mode runner 下**不启动**（日志无 service 初始化，5432/5433 无监听）
+    → 改为 `docker run` 起 Postgres，`pg_isready` 轮询就绪，`if: always()` 清理；镜像用项目同款
+    `pgvector/pgvector:pg16`（`postgres:16-alpine` 不含 `vector` 扩展，`alembic upgrade` 会失败）。
+  - `playwright install --with-deps` 需要 sudo，host runner 无免密 sudo → 无 sudo 时用
+    `apt-get download libnss3 libnspr4` 解包到工作区本地前缀并写入 `LD_LIBRARY_PATH`，再
+    `playwright install chromium`（Firefox/WebKit 另需 GTK/GStreamer 等库，装齐后再放开矩阵）。
+  - e2e 预览端口参数化（`E2E_PORT`，CI 用 5317）：避开宿主 4xxxx 临时端口段。
+  - `pnpm audit` 在 `.npmrc` 指向的 npmmirror 上没有 audit 端点 → 审计步骤显式
+    `--registry=https://registry.npmjs.org`。
+  - repository job 的 `git diff --check A...B` 在浅克隆下报 `Invalid symmetric difference
+    expression` → checkout `fetch-depth: 0`，并在 base 不可用时回退整树检查。
+- **门禁（本地按 CI 命令实测）**：后端 `pytest -q` **764 passed / 135 skipped / 210 subtests**；
+  `unittest discover -s tests` **895 tests OK**；`ruff` 通过；`pip-audit --strict` 无漏洞；
+  迁移 `044 (head)`；parity 夹具 + 回填 + `verify_answer_facts` exit 0；postgres 集成 15 tests OK。
+  前端 `type-check` / `build` 通过、Vitest 129 passed、e2e（chromium）2 passed、`pnpm audit` 0 漏洞。
+- **环境前置（需一次性 sudo，未自动执行）**：若要把 e2e 扩到 Firefox/WebKit，需在 runner 上执行
+  `pnpm exec playwright install-deps`（或 `sudo apt-get install -y libnss3 libnspr4 libdbus-glib-1-2
+  libwoff1 libavif16 libgstreamer-plugins-bad1.0-0 libmanette-0.2-0 libflite1`）。
+
+## 2026-10-13 上游与本地未提交工作合并
+
+**环境范围确认（2026-10-13，所有者说明）**：上游隔离库用于实机测试 Agent 生成题目解析，相关 AI 改动尚未融入生产环境。本地 Q131 也仅记录隔离测试库迁移履历差异，不是生产故障，不阻断本次代码提交；后续测试前仍须处理该库履历或建立新隔离库。
+
+当前功能分支已快进至 `origin/feature/ai-foundation@57ac2b3`，合入上游 10 个提交并恢复本地未提交改动。三处文档冲突已合并，双方功能与审计记录均保留；合并后的代码与文档纳入本次提交。迁移单链为 `042 → 043`（解析来源）`→ 044`（本地引用算法身份），本地合并前引用算法迁移编号 `043` 已改为 `044`。 详见 [上游合并记录](./requirements/AiFoundationUpstreamMerge20261013.md)。上游原 Q118～Q124 映射为 Q124～Q130，进度章节 §3.58～§3.61 映射为 §3.70～§3.73；本次记录为 §3.74。Ruff、compileall、前端 type-check、迁移单 head 与差异检查通过，本轮未执行功能回归或迁移升降级。**Q131**：现有隔离测试库的 `alembic_version=043` 是本地合并前的引用算法版本，缺少 `questions.explanation_origin`，不能直接当作上游 043 升级；需新隔离库验证或审定履历修复。数据库仅只读检查。Q123 整改及整体发布仍待对应验收，生产 AI 开关与 R11-S3 边界不变。历史施工门禁中的 043 保留当时口径，当前合并代码以唯一 head 044 为准。
+
+## 2026-10-13（续）修复练习/背题会话页：[AI生成] 标记缺失 + 侧栏布局过于紧凑
+
+纯前后端小修，无迁移（head 保持 `043`）。来源：所有者实测「背题模式解析没有 `[AI生成]` 标记」与「练习/背题模式布局过于紧凑，考试模式正常」。
+
+**一、会话题目接口漏传解析来源（标记不显示）**
+
+- **根因**：`GET /practice-sessions/{id}/items` 由 `_item()` 逐字段拼装，没有返回 `explanation_origin`；前端两个页面又都是**逐字段重建**题目对象，于是标记永远不显示（练习页只有在「提交答案」的响应里见过该字段，所以刷新或背题时就没有了）。
+- **修复**：`PracticeSessionItem` 增加 `explanation_origin`；`_item()` 按「与解析同进同出」返回（练习模式未作答时不返回解析，也就不返回来源）；两个页面的映射带出该字段。
+- **测试**：新增后端 `tests/test_practice_item_origin.py` 4 项（背题揭示来源、练习作答前隐藏、作答后揭示、`human` 透传）；前端背题页新增断言（`AiOriginTag` 参与真实渲染）。
+- **浏览器实测**：背题模式解析旁出现 `[AI生成]`；练习模式初始态不显示（作答后才显示），符合设计。
+
+**二、题目列表侧栏布局过于紧凑**
+
+- **根因**：考试页 `.nav-panel` 是 `el-card`（自带内边距）+ `overflow-y: auto`，而背题/练习是裸 div + `overflow: hidden` + 无内边距 —— 内容贴边、超出即被压缩裁剪。实测（视口 2536×602）：侧栏 402 宽 / 274 高 / `hidden` / gap 20px，考试为 422 宽 / 364 高 / `auto` / gap 12px。
+- **修复**：两个页面的侧栏改用 `el-card` + `<template #header>`；宽度 `clamp(220px, 28vw, 420px)`、`max-height: calc(100vh - 160px)`、`overflow-y: auto`、布局 `gap: 12px`，与考试页同口径；移除废弃的 `.sidebar-header` 样式。
+- **浏览器实测（修复后）**：侧栏 422 宽 / 334 高 / `auto` / gap 12px，与考试页一致（高度差来自考试页多一行「下一道标记题」）。
+- **门禁**：前端 `type-check` 通过、`pnpm test -- --run` **129 passed / 13 files**；后端 `ruff` 通过、新增 4 项测试通过。
+
+## 2026-10-13（续）修复 CORS 未暴露分页总数头（题目数量永远是 1 题）
+
+后端一行修复（`backend/app/main.py`），无迁移。来源：排查配置页白屏时，实测练习配置页显示「题库共 1 题」，而该题库实际有 5 题。
+
+- **根因**：分页总数走响应头 `x-total-count`，而 `CORSMiddleware` 未配置 `expose_headers` —— 浏览器的 CORS **默认不暴露**非安全列表里的响应头，前端 `res.headers['x-total-count']` 永远是 `undefined`，`total` 因此恒为 0；配置页再用 `Math.max(total, 1)` 兜底，于是「题目数量」永远显示 1 题，**练习一次只能练 1 道题**。
+- **修复**：`CORSMiddleware(..., expose_headers=["x-total-count", "x-total"])`。实测响应头由无 → `access-control-expose-headers: x-total-count, x-total`，浏览器端配置页显示「题库共 5 题」。
+- **注意**：这是**主系统**缺陷（生产同样受影响，`main.py` 为共用文件），不是 AI 分支引入；本次在 `feature/ai-foundation` 上修复，合入主干后即生效。
+- **测试**：新增 `tests/test_cors_expose_headers.py`（断言应用注册的 CORS 中间件暴露了该头）。
+- **门禁**：后端 `ruff` 通过、新测试通过；前端 `type-check` 通过、`pnpm test -- --run` **128 passed / 13 files**；head 保持 `043`。
+
+## 2026-10-13（续）修复练习/背题配置页 el-slider 崩溃（页面白屏真因，已浏览器实测）
+
+纯前端修复。**这是所有者所见「页面白屏」的真正原因**（前一轮按"滚动位置"处理的那次判断有误，已在下方对应记录中更正）。
+
+- **根因**：`PracticeConfig.vue` 的 `maxCount` 初值为 `0`，而滑块写死 `:min="1"` —— **首帧**即 `min(1) > max(0)`，Element Plus 抛 `[Slider] min should not be greater than max.`，该组件渲染失败并进一步**让整个应用失去响应**：此后点击任何导航都白屏，只有刷新能恢复；而练习页刷新后仍然白屏（再次崩溃）。该初值可追溯到自由练习模式的引入提交 `1c61858`（历史遗留，非本轮改动引入）。
+- **浏览器实测证据**（Windows 侧 Edge；修复前 → 修复后）：练习配置页可见文本 `117 → 291` 且出现「自由练习」；在练习页之后再点「首页」`117 → 873`、点「考试模式」`117 → 245`；控制台错误由 `[Slider] min should not be greater than max.` + `Cannot read properties of null (reading 'parentNode')` → **清空**。
+- **修复**：两个配置页的滑块 `:max` 兜底为 `Math.max(1, maxCount)`，无题时 `:disabled`；`maxCount` 改为记录**真实题量**（可为 0），无题时提示「该题库暂无符合条件的题目」；`canStart` / 开始按钮 / `start()` 增加题量判断，避免创建没有题目的空会话。
+- **加固**：`main.ts` 增加 `app.config.errorHandler` —— 单个页面渲染出错不再让整个应用失去响应（记录日志 + 提示用户），即使将来再出现同类渲染错误，用户仍可继续导航而不必刷新。
+- **测试**：新增 `PracticeConfig.test.ts` / `BrowseConfig.test.ts` 共 4 项。**先在未修复代码上运行这 4 项会失败 3 项**（报错即 `[Slider] min should not be greater than max.`），证明用例确实钉住了该缺陷。
+- **门禁**：前端 `pnpm run type-check` 通过，`pnpm test -- --run` **128 passed / 13 files**。无后端与迁移改动（head 保持 `043`）。
+
+## 2026-10-13（续）修复路由切换不重置滚动位置（点击白屏、刷新才可见）
+
+纯前端修复，无后端改动、无迁移（head 保持 `043`）。来源：所有者实测「首页/考试模式点击后白屏，刷新才可见；练习模式刷新仍不可见」。
+
+- **根因**：`router/index.ts` 未配置 `scrollBehavior` —— vue-router 默认**不改变滚动位置**。从长页面（首页、管理页等）切到较短页面时，视口停在下方空白区，看起来就是白屏；重新加载会回到顶部，所以表现为「刷新才可见」。截图证据：页面右侧滚动条滑块停在页面中部。
+- **修复**：`scrollBehavior` 返回 `savedPosition ?? { top: 0 }` —— 普通导航回到顶部，浏览器前进/后退恢复原位置。
+- **门禁**：前端 `pnpm run type-check` 通过，`pnpm test -- --run` **124 passed / 11 files**（新增 2 项路由滚动行为用例）。无后端与迁移改动。
+- **环境说明**：已下载 Playwright Chromium 到 `~/.cache/ms-playwright`（供 e2e 使用），但本机缺少运行库（`libnspr4` 等）且 `sudo` 需要密码，故本次未做浏览器实测。
+- **⚠️ 归因更正（2026-10-13 续，经 Windows 侧真实浏览器实测）**：本文所述的滚动位置**并非**所有者所见白屏的成因 —— 那些页面自身并没有滚动条（实测 `window.scrollY` 恒为 0），**真因是下一节的 `el-slider` 渲染抛错**。`scrollBehavior` 作为正确的 SPA 行为予以保留，但它不是该缺陷的修复。
+
+## 2026-10-13（续）修复练习/背题会话泄漏（活跃会话配额被占满）
+
+纯前端修复，无后端改动、无迁移（head 保持 `043`）。来源：所有者在本机隔离环境实测时，背题模式持续报 409 `Too many active practice sessions`。
+
+- **缺陷**：`PRACTICE_SESSION_MAX_ACTIVE`（默认 3）按用户统计所有 `active` 会话且**不分模式**（`practice_sessions.py` 创建入口），而前端四个入口（`BrowseConfig` / `BrowseSession` / `PracticeConfig` / `PracticeSession`）每次都新建会话、**从不调用已存在的 `DELETE /practice-sessions/{id}`**（离开页面只摘掉键盘监听）。后果：进 3 次背题/练习后，**练习模式与背题模式一起 409**，且没有任何回收入口，只能等 2 小时 TTL。隔离库实测到连续 3 条 browse 活跃会话（09:24:34 / 09:24:40 / 09:50:26）为直接证据。
+- **安全性依据**：`practice_attempts` 与 `practice_sessions` 之间**没有外键**，删除会话不影响练习记录（统计、错题）；前端也没有任何「续做旧会话」的入口（配置页创建后带 `session_id` 跳转，离开即无法返回）。因此「离开即释放」不损失任何可用状态。
+- **修复**：`BrowseSession.vue` / `PracticeSession.vue` 在 `onUnmounted` 调用 `DELETE /practice-sessions/{id}`（best-effort，失败由 TTL 兜底）；会话加载失败（已被释放或 TTL 到期）改为**退回新建**而不是显示「题目加载失败」，因此浏览器后退/刷新仍然可用。
+- **残余风险（未修，待定）**：直接关闭标签页/浏览器不触发 `onUnmounted`，该会话仍占用配额直到 TTL；且仍**没有回收活跃会话的入口**。彻底解法是后端把 `browse` 排除在配额之外，或同一用户同模式复用活跃会话。
+- **门禁**：前端 `pnpm run type-check` 通过，`pnpm test -- --run` **122 passed / 10 files**（新增 3 项 `BrowseSession` 会话生命周期用例）。
+
+## 2026-10-13 解析来源标记 [AI生成]（迁移 043）
+
+分支 `feature/ai-foundation`，三个 AI 开关继续 `false`，判定权在审计方。
+
+**新增迁移 `043`（head `042` → `043`）**。需求来源：所有者要求「AI 生成的解析要有 `[AI生成]` 标识」，并明确**所有页面（含学生端）**都要显示。
+
+- **数据模型**：新增 `questions.explanation_origin`（`'ai'` / `'human'` / NULL）与只读输出字段 `QuestionOut.explanation_origin`（加在 `QuestionOut` 而非 `QuestionCreate`，客户端不能自行声明来源）。
+- **写入语义**：
+  - AI 候选经审批写入解析 → `'ai'`（`ai_review._apply_to_question`，**仅当 `explanation` 出现在候选 after 里**时才打标）；
+  - 管理员新建 / 编辑 / 导入题目、知识补充被采纳 → `'human'`；解析被清空 → NULL。
+  - `PUT /questions/{id}` 是**全量提交**，因此更新时按「解析正文是否真的变化」判定——解析原样回传不会把 `ai` 误刷成 `human`。
+- **历史数据（证据回填）**：043 带一次回填——已接受且 `after_payload.explanation` 与当前题目解析**逐字一致**的 `generate_explanation` / `revise_explanation` 候选，回填 `'ai'`；没有这条证据的历史数据保持 NULL（不猜来源）。
+- **快照一致性**：考试提交详情、练习记录详情读的是**不可变快照**，因此 `_snapshot_question`、练习快照（`analysis` 落库处）、`QuestionResult` / `QuestionDetail` / `PracticeAnswerResult` 三个响应模型都带上 `explanation_origin` —— 标记与快照里的解析文本同源，**不回查实时题目**（历史快照未改写，只是新写入的带该字段）。生成题库时克隆题目也保留该字段。
+- **前端**：新增共用组件 `AiOriginTag.vue`（仅 `origin === 'ai'` 时渲染 `[AI生成]`，人工与历史数据不占位），接入 **9 处**解析展示：练习、考试、背题、练习记录、错题重做、复习弹窗、管理端题目列表、管理端查看弹窗、知识补充页。
+- **门禁**：后端 `ruff` / `compileall` 通过，`pytest`（隔离库）**823 passed / 23 skipped / 266 subtests**；前端 `pnpm run type-check` 通过、`pnpm test -- --run` **119 passed / 9 files**（+3 标签组件用例、+2 管理端用例、+9 后端来源语义用例）。迁移 `042 → 043` 升级与 `043 → 042` 降级均通过，**head 现为 `043`**。
+
+## 2026-10-12（续）管理端题目列表显示答案与解析（Q130）
+
+分支 `feature/ai-foundation`。前端改动，无后端与迁移变更（head 保持 `042`），三个 AI 开关继续 `false`。来源：实测审批流程后「查看原题看不到解析」的反馈。
+
+- **Q130 列表看不到答案与解析**：管理端题目列表只有「编号/题干/题型/操作」四列，无答案列、无解析列，确认某题有没有解析必须点「编辑」进表单——实测中已被误判成「解析丢了」。现列表新增「答案」列（多选逐行 `A. 鲸鱼`，与练习页同用 `formatAnswerLines`）与「解析」列（省略 + hover 全文，空解析显示「无解析」标签），并新增「查看」只读弹窗（题型/标签/题干/选项含正确答案标记/答案/解析，可转编辑）。
+- **排查结论（非缺陷）**：审批接受链路本身正常——被接受候选的字段均已落库（Q1/Q2/Q4 题干、Q6/Q8 答案），正式引用也已写入（Q6→chunk2、Q8→chunk5）；`_apply_to_question()` 对 `after` 每个键 `setattr`，带 `explanation` 的候选同样会写入。题目没有解析的原因是**此前没有任何候选包含 `explanation` 字段**（10 条候选只有 `format_fix` / `answer_fix`），解析不会在接受时自动生成，须由 Agent 显式提交 `generate_explanation` 候选。
+- **门禁**：前端 `pnpm run type-check` 通过，`pnpm test -- --run` **114 passed / 8 files**（+4 项 `Questions` 组件用例）。未改后端，故未跑 `pytest` 车道。
+
+## 2026-10-12（续）AI 审核页原文定位可读化 + 预览围绕摘录（Q129）
+
+分支 `feature/ai-foundation`。无新迁移（head 保持 `042`），三个 AI 开关继续 `false`，判定权在审计方。来源：项目所有者实测反馈「原文定位显示不完全、存在被折叠部位」。
+
+- **Q129 原文定位显示不完全**：引用表的「定位」列原样输出 locator JSON（docx 多 span 撑出十几行，整列被折叠成 JSON 墙），「原文预览」固定 `content[:200]` 头部截断 + `show-overflow-tooltip` 单行省略号——摘录在 chunk 后段时预览中没有被引用的那句话。现：后端 `ai_review._chunk_preview()` 以摘录为中心取窗口（前 60 / 后 140 字符，裁剪补 `…`；找不到摘录退回头部、不猜），候选暂存引用与题目正式引用两处同时切换；前端新增 `locatorText()` 输出可读定位（PDF 页码 / DOCX 块区间，按 `source_extract` 口径换算 0 基索引），预览多行展示并 `<mark>` 高亮摘录，预览不含摘录时显式提示，弹窗加宽至 960px。
+- **门禁**：后端 `ruff`/`compileall` 通过，`pytest`（注入隔离库）**814 passed / 23 skipped / 266 subtests**；前端 `pnpm run type-check` 通过，`pnpm test -- --run` **110 passed / 7 files**。无新迁移（head `042`）。详见台账 §3.71。
+
+## 2026-10-12 AI 审核页可用性修复：完整题目上下文 + 决策文案（Q127/Q128）
+
+分支 `feature/ai-foundation`。**不涉后端与迁移**（Alembic head 保持 `042`），三个 AI 开关继续 `false`，判定权在审计方。来源：项目所有者在本机隔离环境实测审核页的反馈。
+
+- **Q127 题目详情显示不完全**：`AdminAiReview.vue` 的详情弹窗原按 `after_payload` 的键生成 diff 行，`question_current` 只用于填「当前值」，候选只改一个字段时（如仅 `answer`）审阅者看不到题干、选项、解析与标签。现新增「题目当前内容」区块固定渲染 `question_current` 全量字段（题型、标签、题干、选项含当前正确答案标记、当前答案、当前解析），字段 diff 退为「本次候选的字段 diff」附在其后；题目已删除时显式提示；多选答案的 JSON 数组字符串与逗号分隔文本统一归一化。
+- **Q128 审批表述不明确**：`按载荷接受` 属开发术语，且「接受」模式渲染可编辑输入框却没有提交编辑的按钮（与「编辑后接受」行为不一致）。现改为「接受候选内容」/「保存编辑并接受」，「接受」模式字段只读（`canEditField`）；弹窗内写明后果（接受 = 写入正式题库 + 落正式引用 + 失效统计缓存；驳回 = 仅关闭候选），并说明候选尚未写入题库；批量按钮加 `title` 标注逐项独立处理。
+- **门禁（前端）**：`pnpm run type-check` 通过；`pnpm test -- --run` **107 passed / 7 files**（新增 5 项组件用例）。未改后端，故未跑 `pytest` 车道，迁移 head 保持 `042`。详见台账 §3.70。
+## 2026-10-05 第二十六轮独立审计
+
+Q122 正文刷新、chunk ID 保持、向量重算及新口径引用失效的指定路径通过；新增 Q123（P1）：旧规范化哈希与新正文逐字哈希可确定性同值，普通/编辑后/批量审批均漏判 `CITATION_STALE`。隔离 PostgreSQL 全量 **818 passed / 23 skipped / 255 subtests**、前端 **102 passed**，Ruff/compileall/type-check 通过，Alembic `042`。 详见 [第二十六轮审计报告](./requirements/AiFoundationTwentySixthAuditReport.md)。独立真库使用真实旧算法摘要：正文全角“Ａ”刷新为半角“A”已写入且返回 `(1, 0)`，但提交快照与刷新后的逐字哈希相同，三条审批路径接受并把题目答案写为旧全角依据的 A；逐字口径初始化的对照正确拒绝且零部分写入。新提交候选也会复制未升级分块的旧摘要，问题不限于历史候选。需明确哈希算法身份/正文版本和旧候选处理策略，当前完整性值与历史候选快照分开，不能回填提交时快照。**AC-AI-32 完整引用时效不通过**，生产 AI 开关与 R11-S3 发布边界不变。本轮只更新审计文档。
+
+## 2026-10-05 第二十六轮审计整改：Q123
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第二十六轮审计报告](./requirements/AiFoundationTwentySixthAuditReport.md)（Q123（P1）：旧 `SHA256(宽度折叠 U+FF01–FF5E + 空白折叠)` 必然等于"规范化后新正文"的逐字 `SHA256`（非同值碰撞），`store_chunks()` 同文不回填旧哈希 → `submit_proposals()` 直接复制 `chunk_row.content_hash` → `_ensure_citations_current()` 只比裸摘要，三者相连使普通/编辑后/批量三路径都误判新鲜。§2.3 验收：①快照须有可区分算法身份/正文版本；②新提交须基于实际正文取可信逐字快照，不得复制未升级摘要；③既有不可证旧快照显式拒绝重提、**不得改写快照**；④仅重算当前块哈希、保留旧候选裸哈希不够；⑤回归须用真实旧算法摘要，覆盖跨口径同值、普通/编辑后/批量拒绝+零部分写入、新提交不继承弱快照、新口径正常接受）。
+
+- **Q123（P1）引用快照补算法身份、提交取现场逐字快照、审批拒绝旧口径快照**——`source_extract.LITERAL_HASH_ALGO = "literal-sha256-v1"` 作为逐字哈希的算法身份（未来再改口径递增版本号，旧快照自然失效）；`AiProposalCitation` 新增 `chunk_content_hash_algo`（迁移 `043`，nullable，旧行 NULL = 口径不可证明）。提交侧 `ai_audit.submit_proposals` 不再复制 `chunk_row.content_hash`，改为对 `chunk_row.content` 现场 `content_hash_of()` 取逐字哈希并连同算法身份落库（chunk 行仍是历史口径时也不继承）。审批侧 `ai_review._ensure_citations_current` 改三段判定：NULL → `CITATION_HASH_MISSING`；算法身份 ≠ 逐字 → **`CITATION_HASH_LEGACY`**（显式拒绝不可证旧快照，走驳回重提，不落终态、**不改写快照**）；再以 `content_hash_of(chunk.content)` 在锁内重算比对 → `CITATION_STALE`。审批**不读** chunk 行可能仍是历史口径的 `content_hash`（否则反向误杀），也不回填旧行。
+- **测试**：`fixtures.legacy_folded_hash()` 复刻真实旧算法（U+FF01–FF5E 宽度折叠 + 空白折叠）供构造历史候选快照。SQLite：`test_citation_records_submit_time_literal_snapshot`（提交现场取逐字哈希 + 算法身份）、`test_legacy_folded_snapshot_refused_even_on_cross_algo_collision`（旧摘要与新逐字摘要同值时仍拒、零部分写入）、`test_legacy_folded_snapshot_refused_on_edited_and_batch`（编辑后/批量同拒）、`test_fresh_submit_takes_literal_snapshot_from_legacy_chunk`（未刷新旧行不继承弱快照、正文未变正常接受）。真库：`test_q123_legacy_folded_snapshot_refused_on_all_paths_on_postgres`（`store_chunks()` 真实刷新后旧快照与新逐字摘要同值，普通/编辑后/批量三路径 `CITATION_HASH_LEGACY`、候选 pending、零正式引用）、`test_q123_fresh_submit_literal_snapshot_from_legacy_row_on_postgres`（旧行新提交正常接受）；`test_source_documents_live.py` 的旧摘要占位改为真实旧摘要并断言跨口径同值。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：后端全量 **823 passed / 23 skipped / 255 subtests**（较上轮 +5 项用例）；`ruff check app tests ../scripts`、`compileall -q app tests` 通过；前端 `vue-tsc -b --noEmit` rc 0、Vitest **102 passed**（无前端改动）。新增迁移 `043`（head 前进到 `043`）。
+
+完整判定待审计复核（「快照带算法身份、旧口径快照一律驳回重提、不回填」的口径按审计 §2.3 首选方向落地，供审计方复核）。
+
+## 2026-10-04 第二十五轮独立审计
+
+Q121 排版豁免移除通过独立复核并关闭；新增 Q122（P2）：原文哈希仍折叠全角字面量，同版本刷新“Ａ”→“A”时哈希相同，`store_chunks()` 返回 `(0, 0)` 并保留旧正文。本轮无新 P1。隔离 PostgreSQL 全量 **815 passed / 23 skipped / 255 subtests**、前端 **102 passed**，Ruff/compileall/type-check 通过，Alembic `042`。 详见 [第二十五轮审计报告](./requirements/AiFoundationTwentyFifthAuditReport.md)。原始句号反例在提交、旧候选接受、编辑后接受、批量路径均被 `CITATION_REQUIRED_FOR_EVIDENCE` 拒绝，题目与正式引用零部分写入；tags 正例及匹配新原文的题干/答案修改与引用替换另行取证通过。Q122 限于同版本重抽取输出变化的保存路径，不将普通新版本上传判为失败；建议落库正文完整性哈希与检索规范化分开。AC-AI-32 的 Q121 指定子项通过，原文刷新完整性仍待 Q122 收口；真实浏览器、模型/Agent 与 R11-S3 外部验收维持既有边界。业务代码与既有测试未修改。
+
+## 2026-10-04 第二十五轮审计整改：Q122
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第二十五轮审计报告](./requirements/AiFoundationTwentyFifthAuditReport.md)（Q122（P2）：`content_hash` 旧口径折叠全角 ASCII（U+FF01～U+FF5E）与空白 ⇒ `store_chunks()` 只看哈希 ⇒ 同版本重抽取正文仅宽度不同时保留旧正文、引用时效误判新鲜、向量不刷新。审计首选方向：以落库正文的**逐字哈希**判断更新与引用时效，检索需要的规范化独立处理；旧候选提交时哈希不能回填成当前证据；报告 §3 要求把「引用匹配目标字面量、审批后题干/答案/正式摘录一致更新」的审批正例补强）。
+
+- **Q122（P2）内容哈希改逐字 SHA-256，刷新以正文逐字比较为准**——`source_extract.content_hash_of()` 删除 `_WIDTH_FOLD`/`_WHITESPACE_RUN`/`normalize_for_hash`，直接对落库正文取 `sha256`（docstring 写明：检索若需宽度/空白规范化必须独立实现、用独立哈希）；`source_documents.store_chunks()` 更新判定改为 `row.content != chunk.content` 逐字比较——正文变了（哪怕只差一个全/半角）整行换新（正文+哈希+locator+char_count，**chunk ID 保持不动**，引用挂在 ID 上），正文相同零写（**哈希口径升级的行也不回填**——"旧候选提交时快照"不得被改写成当前证据，旧候选引用新正文走驳回重提流程），正文不变仅 locator 变化仍只补定位。引用时效（提交时快照 → 审批锁内比对）随逐字哈希自然拦截宽度刷新。
+- **测试**：SQLite `test_source_extract.py::test_hash_is_literal_any_whitespace_or_width_change_counts`（原「宽度/空白等价」契约翻转为「任何差异都换哈希」，含 sha256 直接背书与空串）；真库新增 `ChunkRefreshLiteralHashLiveTests` 两用例——①全角首存 → 相同正文幂等零写 → 半角重存 `(1,0)` 且 chunk ID 稳定、哈希换新 → 重跑索引向量重算；②旧口径哈希行正文不变时零写不回填（历史哈希原样保留）、正文一变整行换新。真库引用时效新增 `test_citation_stale_after_width_only_refresh_on_postgres`（提交后原文仅宽度刷新并按逐字哈希重算 → 普通 accept `CITATION_STALE`、候选保持 pending、题干不变、零正式引用）；按审计 §3 补强 `test_no_citation_literal_stem_rewrite_rejected_on_postgres` e) 正例：引用匹配新字面量的 93158 原文（`字符串“好”只有一个字符。`）、题干与答案同改，审批通过后题干/答案/正式摘录一致更新（旧版仅断言 `staged_count=1`，证明不了引用支撑新内容）。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：后端全量 **818 passed / 23 skipped / 255 subtests**（较上轮 +3 项用例）；`ruff check app tests ../scripts` 与 `compileall -q app` 通过；前端 `vue-tsc -b --noEmit` rc 0、Vitest **102 passed**。无新迁移（head 保持 `042`）。
+
+完整判定待审计复核（「正文完整性哈希逐字、检索规范化独立、同文零写不回填」的口径按审计首选方向落地，供审计方复核）。
+
+## 2026-10-04 第二十四轮审计整改：Q121
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第二十四轮审计报告](./requirements/AiFoundationTwentyFourthAuditReport.md)（Q121：`_typography_shape()` 的句读/空白忽略与全角宽度折叠不区分排版与题干中的**被考察字面量**——引号内 `“好。”→“好”`、`“好？”→“好”`、`“a b”→“ab”`、全角 `“Ａ”→“A”` 均被 `_is_typography_only()` 误判为纯排版；真库复现句号路径：无引用提交与审批成功后仍继承答案 2 与支持 `好。` 的正式来源。审计首选方向：对 `content` 的任何无引用改写默认要求有效 citation；无原文场景由管理员在题目编辑页人工处理）。
+
+- **Q121（P1）排版豁免机制整体移除**——`ai_audit._typography_shape()`/`_is_typography_only()`/`_expression_context()`/`_nearest_non_space()`/`_fold_width()`/`_is_cjk()`/`_ascii_alnum()` 及全部白名单常量（`_CJK_RANGES`/`_WIDTH_FOLD`/`_IGNORABLE_ALWAYS`/`_IGNORABLE_IF_SENTENCE`/`_EXPRESSION_NEIGHBORS`）删除；`_changed_evidence_fields()` 简化为「`content` 任何改变即证据变更」——引号内的句读/空白/宽度差异证明不了字符不属于字符串、正则、代码或公式字面量，`content` 与 `answer`/`explanation`/`options` 同等要求 citation；无引用候选可修改的只剩 `tags`（Q113 非事实字段语义保留）。无原文题库的纯排版需求由管理员在题目编辑页（`Questions.vue`「编辑题目」）人工处理。两层同源不变：提交侧 `_validate_item` 与审批侧 `decide_proposal`（含 `accept_edited` 终稿、旧候选、批量 SAVEPOINT）共用 `_changed_evidence_fields`，检查点保持改题/写引用之前 ⇒ 拒绝零部分写入。
+- **测试**：SQLite 删除白名单表用例（判定通道整体移除后无纯函数可测，审计要求的「纯函数反例」**适配为端到端用例**）；`test_ai_review.py` 新增 `test_literal_stem_rewrites_require_citations_zero_write`（四字面量对：`“好。”`/`“好？”`/`“a b”`/`“Ａ”`；validate/submit 拒且 `staged_count=0`、旧候选 accept 与 `accept_edited` 双拒且候选保持 pending、批量 SAVEPOINT 逐项隔离、题干/答案/引用零写入、带 citation 正例可提交）；minus/factorial/regex/CJK 四个既有用例的放行正例全部翻转为拒绝；`test_ai_mcp_audit.py` 无引用候选取材改为 `tags` 载荷。真库新增 `test_no_citation_literal_stem_rewrite_rejected_on_postgres`（专用 chunk 93157，先经带引用候选把答案改为 A 并建立支持 `好。` 的正式来源）五形态：a) 提交拒（`staged_count=0`）；b) 旧候选 accept 拒零写入且引用保持 93157；c) `tags` 候选 + `accept_edited` 改 content 拒；d) 批量 accept 拒（`accepted_count=0`）；e) 携带 93157 引用的同一改写 `staged_count=1`（正例对照）。Q113/Q115/stem/minus/factorial/regex/CJK 七个既有真库用例的放行步骤翻转为提交拒绝或改 `tags` 载荷；`test_ai_mcp_audit_live.py` 两处候选改 `tags`。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：真库双车道 **38 passed / 8 subtests**；`tests/ai` **570 passed / 158 subtests**（1 条 embedding DNS 用例红）；后端全量 **814 passed / 23 skipped / 255 subtests**（1 failed 为同一环境项——WSL DNS 将 `.invalid` 解析为可连接地址导致 `EMBEDDING_HTTP_ERROR != EMBEDDING_UNREACHABLE`，与 Q121 无关）；`ruff check app tests ../scripts` 与 `compileall -q app` 通过；前端 `vue-tsc -b --noEmit` rc 0、Vitest **102 passed**。无新迁移（head 保持 `042`）。
+
+完整判定待审计复核（「`content` 任何无引用改写一律要求 citation、无引用候选只剩 `tags`」的口径按审计首选方向划定，供审计方复核）。
+
+## 2026-10-04 第二十四轮独立审计
+
+复核工作树中的 Q120 整改，详见 [第二十四轮审计报告](./requirements/AiFoundationTwentyFourthAuditReport.md)。专用隔离 PostgreSQL 全量 814 passed / 23 skipped / 286 subtests，前端 102 passed，Ruff/compileall/vue-tsc 通过，Alembic `042`。Q120 指定 `汉?`→`汉` 路径已正确拒绝；新增 Q121（P1）：引号内句读、空白与宽度变化可无引用改变被考察的字面量；真库复现“好。”→“好”后仍继承答案 2 与旧正式来源。**AC-AI-32 与 P5 整体仍不签收**；生产 AI 开关保持关闭。本轮仅更新审计文档，业务代码与既有测试不变。
+
+## 2026-10-04 第二十三轮审计整改：Q120
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第二十三轮审计报告](./requirements/AiFoundationTwentyThirdAuditReport.md)（Q120：`_expression_context()` 的「左邻 CJK 汉字即断句」例外仍把正则 `汉?`→`汉` 判为纯排版；要求默认保留 ASCII `?`/`!`，中文句读放行限定到明确的全角标点与可验证位置；补 `汉?`→`汉` 纯函数与真库提交、旧候选普通接受、编辑后接受、批量接受拒绝及零部分写入回归，同时保留中文句末标点正例。审计裁决：`？`→`?` 换算正例与「全角句读可忽略」逻辑不可共存 ⇒ 弃换算正例、保全角句读正例）。
+
+- **Q120（P1）ASCII `?`/`!` 在汉字后翻转为默认保留**——`ai_audit._expression_context()` 的 CJK 分支改为 `return char in "?!"`：汉字在正则/代码里也是普通字符（`汉?` 量词、`值!` 逻辑非的书写变体），ASCII `?`/`!` 不再当断句丢弃，中文断句只由**全角**标点承担（`什么？`/`对的！`）。可忽略句读只剩两条：①左邻 CJK 汉字的**全角** `！？`；②全角 `？` 且左邻全角 `）`（`（已修正）？`）。两层同源不变：提交侧 `_validate_item` 与审批侧 `decide_proposal`（含 `accept_edited` 终稿、旧候选、批量）共用 `_changed_evidence_fields`，错误码 `CITATION_REQUIRED_FOR_EVIDENCE`；检查点保持改题/写引用之前 ⇒ 拒绝零部分写入。
+- **测试**：SQLite 白名单表负例补 3 条（`汉?`→`汉`、整句删量词、`？`→`?` 换算）并翻转 1 条（`求 (5)! 的值。`→`求 (5)! 的值?`），正例收窄替换为删全角 `？`；新增 `test_cjk_char_regex_quantifier_stem_rewrite_rejected`（validate/submit 拒且 `staged_count=0`、旧候选 accept 与 `accept_edited` 双拒且候选保持 pending、题干/答案/引用零写入；删全角 `？` 无引用可提交），三处既有用例放行样本同步收窄（含 Q116 用例的换算样本改为删除）。真库新增 `test_no_citation_cjk_quantifier_rewrite_rejected_on_postgres`（专用 chunk 93156 先行建立 `汉?` 来源）五形态：提交拒、旧候选 accept 拒零写入、`accept_edited` 按终稿拒、批量拒（`accepted_count=0`）、删全角 `？` 候选无引用 accept 成功且 93156 保留（`citations_copied=0`、`removed=0`）；Q117/Q118/Q119 真库正例 c 同步收窄。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：pytest **814 passed / 23 skipped / 286 subtests**；`ruff check app tests ../scripts` 与 `compileall -q app` 通过；前端 `vue-tsc -b --noEmit` rc 0、Vitest **102 passed**。无新迁移（head 保持 `042`）。
+
+完整判定待审计复核（「ASCII `?`/`!` 一律保留、可忽略句读只剩全角两条例外」的口径按审计方向划定，供审计方复核）。
+
+## 2026-10-04 第二十三轮独立审计
+
+复核工作树中的 Q119 整改，详见 [第二十三轮审计报告](./requirements/AiFoundationTwentyThirdAuditReport.md)。专用隔离 PostgreSQL 全量 812 passed / 23 skipped / 281 subtests，前端 102 passed，Ruff/compileall/vue-tsc 通过，Alembic `042`。Q119 指定正则 `(a)?` 与前置否定 `!(x)` 路径已正确拒绝；新增 Q120（P1）：白名单仍将汉字后的 ASCII 正则量词 `汉?`→`汉` 判为纯排版。真库复现无引用候选删除 `?` 后获接受，答案与支持 `汉?` 的正式来源不变。**AC-AI-32 与 P5 整体仍不签收**；生产 AI 开关保持关闭。本轮仅更新审计文档，业务代码与既有测试不变。
+
+## 2026-10-04 第二十二轮审计整改：Q119
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第二十二轮审计报告](./requirements/AiFoundationTwentySecondAuditReport.md)（Q119：`_expression_context()` 让正则可选量词 `(a)?`→`(a)`、前置否定 `!(x)`→`(x)` 仍被无引用排版白名单误放行；要求 ASCII `?`/`!` 默认按表达式语义保留、中文句读只留可机械确认的全角句末例外，并注意宽度折叠会先抹掉 ASCII/全角区别；补正反样本与真库拒绝/零部分写入回归）。
+
+- **Q119（P1）`！？!?` 翻转为默认保留**——`ai_audit._expression_context()` 的兜底分支改为**默认保留**（未命中不再当句读丢弃），可忽略例外只剩两条：①左邻 CJK 汉字（`什么？`/`对的！`）；②全角 `？` 且左邻全角 `）`（`（已修正）？`）。配套：`!`/`！` 的表达式符号邻接集合补**开括号**（`_EXPRESSION_NEIGHBORS` = `()[]{}<>+-*/^%="`，`!(x)` 右邻 `(` 命中）；`_typography_shape()` 改为逐字符迭代**原文本**（邻居取自原文本，保留字符输出时才 `_fold_width`）——判定不再建立在先折叠的字符上，ASCII `)` 与全角 `）` 的区别得以保留（`(a)?` 的正则量词与 `（已修正）？` 的断句装饰分流）。两层同源不变：提交侧 `_validate_item` 与审批侧 `decide_proposal`（含 `accept_edited` 终稿、旧候选、批量）共用 `_changed_evidence_fields`，错误码 `CITATION_REQUIRED_FOR_EVIDENCE`；检查点保持改题/写引用之前 ⇒ 拒绝零部分写入。既有正反样本全部保持（`…零度？`→`…零度?` 放行、`（已修正）？` 放行、`（已修正）！` 拒绝）。
+- **测试**：SQLite 白名单表补 3 反例（`(a)?`/`!(x)`/`a?b:c`）与 3 正例，新增 `test_regex_quantifier_and_negation_stem_rewrites_rejected`（validate/submit 拒且 `staged_count=0`、旧候选 accept 拒且题干/答案/引用零写入、放行样本无引用通过）。真库新增 `test_no_citation_regex_quantifier_rewrite_rejected_on_postgres`（专用 chunk 93155，先经带引用候选把答案 B→A 建立与题干匹配的来源）六形态：提交拒、旧候选拒零写入、`accept_edited` 按终稿拒、批量拒（`accepted_count=0`）、`!(x)` 双拒、白名单变换接受成功且 93155 保留（`citations_removed=0`）。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：pytest **812 passed / 23 skipped / 281 subtests**；`ruff check app tests ../scripts` 与 `compileall -q app` 通过；前端 `vue-tsc -b --noEmit` rc 0、Vitest **102 passed**。无新迁移（head 保持 `042`）。
+
+完整判定待审计复核（「全角 `？` 紧跟全角 `）`」例外口径按审计方向划定，供审计方复核）。
+
+## 2026-10-04 第二十二轮独立审计
+
+复核工作树中的 Q118 整改，详见 [第二十二轮审计报告](./requirements/AiFoundationTwentySecondAuditReport.md)。专用隔离 PostgreSQL 全量 810 passed / 23 skipped / 275 subtests，前端 102 passed，Ruff/compileall/vue-tsc 通过，Alembic `042`。Q118 指定阶乘反例 `(5)!`→`(5)` 已正确拒绝，Q117 真库夹具初始来源与题干对齐；新增 Q119（P1）：排版白名单仍将正则可选量词 `(a)?`→`(a)` 与前置否定 `!(x)`→`(x)` 判为纯排版。真库复现无引用候选删除 `?` 后获接受，答案与支持旧正则的正式来源不变。**AC-AI-32 与 P5 整体仍不签收**；生产 AI 开关保持关闭。本轮仅更新审计文档，业务代码与既有测试不变。首次全量测试的保留域名用例受环境代理影响失败，清除代理后全量通过。
+
+## 2026-10-04 第二十一轮审计整改：Q118
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第二十一轮审计报告](./requirements/AiFoundationTwentyFirstAuditReport.md)（Q118：`_IGNORABLE_IF_SENTENCE` 含 `!`，`_typography_shape()` 仅在最近非空白邻居是 ASCII 字母/数字时保留它——括号后阶乘 `(5)!`→`(5)`、非 ASCII 数字 `٥!`→`٥` 被当句读删除；要求默认保留 ASCII `!` 或把忽略限制在可确认的句末用法，补数学式正反边界与初始来源匹配的真库回归）。
+
+- **Q118（P1）句读保留条件补表达式符号语境**——`ai_audit._typography_shape()` 的 `！？!?` 分支改调
+  `_expression_context(char, left, right)`（邻居取最近非空白字符）：①任一邻居为 ASCII 字母/数字
+  （`n!`）、**任意**数字（含非 ASCII 数字 `٥` 与上标/下标 `²`/`₂`）、或非 CJK 字母（`α`）即保留
+  （`٥!`、`α!` 不再被误删）；②**仅 `!`** 追加表达式符号规则——邻居命中 `)]}=<>+-*/^%`
+  （`_EXPRESSION_NEIGHBORS`，frozenset）即保守保留：阶乘 `(5)!`、不等号 `(5)!=120`、句中括注后 `！`。
+  **非对称设计**：`?` 不套用表达式符号规则（中文括注后的 `（已修正）？` 是断句装饰，`?` 的运算符
+  用法右侧本就是操作数）。CJK 邻接（`什么？`/`对的！`）与句末/空白照旧忽略；既有正样本保持放行。
+  两层同源不变：提交侧 `_validate_item` 与审批侧 `decide_proposal`（含 `accept_edited` 终稿、旧候选）
+  共用 `_changed_evidence_fields`，错误码 `CITATION_REQUIRED_FOR_EVIDENCE`；检查点保持改题/写引用
+  之前 ⇒ 拒绝零部分写入。
+- **测试**：SQLite `test_ai_review.py` 白名单表补 6 反例（`(5)!`/`（5）！`/`٥!`/`α!`/`(5)!=120`/
+  `（已修正）！`）与 3 正例，新增 `test_factorial_stem_rewrite_without_citations_rejected`
+  （validate/submit 拒且 `staged_count=0`、legacy 候选 accept 拒且题干/答案/引用零写入、白名单变换
+  放行）。真库新增 `test_no_citation_factorial_stem_rewrite_rejected_on_postgres` 三形态（提交侧拒、
+  旧候选 accept 拒零写入、白名单变换接受且 `citations_removed=0`）；Q117 真库夹具按要求调整——
+  初始来源改用专用温度 chunk 93153 且先设题干再建引用，初始原文与题干一致。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：pytest **810 passed / 23 skipped / 275 subtests**；
+  `ruff check app tests ../scripts` 与 `compileall -q app` 通过；前端 `vue-tsc -b --noEmit` rc 0、
+  Vitest **102 passed**。无新迁移（head 保持 `042`）。
+
+完整判定待审计复核（`!`/`?` 非对称保留为施工方语义决策，供审计方复核）。
+
+## 2026-10-04 第二十一轮独立审计
+
+复核 `eece863` 的 Q117 整改和 `d337ad7` 的哈希归一化加固，见 [第二十一轮审计报告](./requirements/AiFoundationTwentyFirstAuditReport.md)。独立门禁：专用真库全量 808 passed / 23 skipped / 266 subtests，前端 102 passed，Ruff/compileall/vue-tsc 通过，隔离库 Alembic `042`。Q117 的负号、上标指定路径通过，哈希收窄方向合理；新增 Q118（P1）：括号后的阶乘符号被排版白名单忽略，真库复现无引用候选把 `(5)!` 改成 `(5)` 后获接受并继承旧正式来源。AC-AI-32 与 P5 整体不签收；生产 AI 开关保持关闭。本轮仅更新审计文档，业务代码与既有测试不变。
+
+## 2026-10-04 复核前自查加固：同类 NFKC 扫雷 + 边界用例
+
+非审计要求，属复核前主动加固（判定权在审计方）。同类扫雷发现哈希归一化 `source_extract.normalize_for_hash` 仍在做广义 NFKC（`2²`≡`22`、`℃`≡`°C`），已收窄为与 Q117 同一条白名单（全角 ASCII 宽度折叠 U+FF01–FF5E + 空白折叠）；`_excerpt_issue`/`_changed_evidence_fields`/`_typography_shape` 核对无同类漏拦。Q117 白名单边界用例 13→19 例（U+2212 减号、U+2010/U+2011 连字符、NBSP 数值分隔、U+00D7 乘号、U+FF0D/U+FF05 宽度折叠），哈希补 3 例兼容折叠反例与表意空格容差。门禁：pytest **808 passed / 23 skipped / 266 subtests**、`ruff`/`compileall` 通过；无新迁移（head 保持 `042`）。详见台账 §3.57。
+
+## 2026-10-03 第二十轮审计整改：Q117
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第二十轮审计报告](./requirements/AiFoundationTwentiethAuditReport.md)（Q117：`_typography_shape()`/`_is_typography_only()` 先广义 NFKC 再删全部 `P*` 标点——ASCII 负号（`Pd`）被删（`-5°C`≡`5°C`）、上标 `²` 经 NFKC→`2`（`2²=4`≡`22=4`）；要求改用明确的安全变换白名单）。
+
+- **Q117（P1）纯排版判据改为安全变换白名单**——`ai_audit._typography_shape(text)` 重写为单遍
+  扫描（返回值由 tuple 简化为 `str`），仅保留三类可机械判定且不丢语义的变换：
+  1. **宽度折叠**仅覆盖全角 ASCII 变体（U+FF01–U+FF5E → 对应 ASCII）；其余字符原样保留，
+     不再做广义 NFKC；
+  2. **空白**按 run 折叠删除，唯一例外：左右最近非空白邻居均为数字时按**数值分隔符**保留
+     标记 `" "`（`1 000`≠`1000`）；
+  3. **句读装饰**：`。` 仅两侧均为数字时保留（`0。5`≠`05`），其余忽略；`！？!?` 仅当两侧均
+     非 ASCII 字母/数字时忽略（`n!`、`a?b:c` 保留符号语义）。
+  负号、小数点、斜杠、百分号、乘号、逗号、℃、上下标（`²`/`₂`）等一律**保留语义**：
+  `-5°C`≠`5°C`、`2²=4`≠`22=4`、`H₂O`≠`H2O`、`0.5`≠`05`、`1,000`≠`1000`、`20℃`≠`20°C`；
+  既有正样本（追加 `。`、`？`→`?`、`1`→`１`、空白删除、宽度折叠）保持放行。
+  两层同源不变：提交侧 `_validate_item`（validate/submit 共用）与审批侧 `decide_proposal`
+  （accept 取载荷、`accept_edited` 取 `edited_after` 终稿）共用 `_changed_evidence_fields`，
+  错误码 `CITATION_REQUIRED_FOR_EVIDENCE`；检查点保持改题/写引用之前 ⇒ 拒绝零部分写入。
+- **测试**：SQLite `test_ai_review.py` 新增两项——
+  `test_typography_whitelist_keeps_semantic_characters`（13 例正反白名单表：负号/平方上标/下标/
+  小数点/千分位/数值空格/阶乘/℃ 均不等价，宽度折叠/空白/句读装饰等价）与
+  `test_minus_sign_stem_rewrite_without_citations_rejected`（审计复现路径：改题干为 `-5°C` 后
+  validate/submit 拒、legacy 候选普通 accept 拒且题干/答案/引用零写入、`？`→`?` 排版变换无引用
+  放行）。真库新增 `test_no_citation_minus_sign_stem_rewrite_rejected_on_postgres` 三形态——
+  先建 93151 正式引用 → 无引用删负号提交侧拒（`staged_count=0`）→ 旧候选普通 accept 被拒且
+  题干/答案/引用零部分写入 → 白名单排版变换（`？`→`?`）无引用接受成功且 `citations_removed=0`、
+  93151 保留。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：pytest **807 passed / 23 skipped /
+  260 subtests**（较上轮 +3 项、子测试 +13）；`ruff check app tests ../scripts` 与
+  `compileall -q app` 通过；`vue-tsc -b --noEmit` rc 0；Vitest **102 passed**（7 文件）。
+- 无新迁移（head 保持 `042`）。
+
+## 2026-10-03 第二十轮独立审计
+
+复核 `e0bb132` 的 Q116 整改，见 [第二十轮审计报告](./requirements/AiFoundationTwentiethAuditReport.md)。独立门禁：专用真库全量 804 passed / 23 skipped / 247 subtests，前端 102 passed，Ruff/compileall/vue-tsc 通过，隔离库 Alembic `042`。Q116 普通改字/改考点指定路径通过；新增 Q117（P1）：纯排版判据删除负号、折叠平方上标，真库复现无引用候选把 `-5°C` 改为 `5°C` 后获接受并继承旧正式来源。AC-AI-32 与 P5 整体不签收，生产 AI 开关保持关闭。本轮仅更新审计文档，业务代码与既有测试不变。
+
+## 2026-10-01 第十九轮审计整改：Q116
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第十九轮审计报告](./requirements/AiFoundationNineteenthAuditReport.md)（把 `content` 视为潜在事实字段：无引用时仅允许服务端可确定的纯排版变换，其余题干变化要求有效引用；提交与审批同一规则，覆盖普通接受、编辑后接受、批量接受和旧候选）。
+
+- **Q116（P1）题干纳入同源证据判定**——`ai_audit._changed_evidence_fields(question, after)`
+  把 `content` 按**潜在事实字段**处理：无引用候选仅当题干变化是服务端可机械判定的**纯排版
+  变换** `_is_typography_only(before, after)` 时才放行，否则与 `answer`/`explanation`/`options`
+  同等要求 citation。判据：两侧先 `NFKC` 宽度折叠 → 去掉全部空白 → 去掉标点（Unicode 类别
+  `P*`，数学/单位符号 `S*` **保留**以拦截 `=`→`*` 之类的运算符改写），再比较**信息字符序列**
+  与**数字串切分**（`re.findall(r"\d+", core)`）是否完全一致——标点搬运改数值（`0.5`→`05`、
+  `1/2`→`12`）因数字串不同被拒。两层同源：提交侧 `_validate_item`（validate 与 submit 共用）
+  与审批侧 `decide_proposal`（accept 取候选载荷、`accept_edited` 取 `edited_after` 终稿）共用
+  判定，错误码复用 `CITATION_REQUIRED_FOR_EVIDENCE`；检查点位于 after 白名单校验之后、
+  `_ensure_citations_current`/`_apply_to_question`/`_copy_citations` 之前 ⇒ 拒绝时题目、正式
+  引用、候选终态**零部分写入**，批量由 SAVEPOINT 逐项隔离。**能力收窄（已文档化）**：无原文
+  运行下题干字符级改写（错别字、语言改写等）不再能经 AI 流程自动接受，需管理员在题目编辑页
+  人工完成。
+- **测试**：SQLite `test_ai_review.py::EvidenceRequirementTests` —— 提交侧题干改考点、单字
+  改写、数字串切分三类无引用拒绝样本 + 整项拒绝（`staged_count=0`），放行样本收敛为值未变
+  `answer`、纯展示 `tags`、题干纯排版（追加句末标点、`？`→`?`、宽度折叠）；审批侧
+  `accept_edited` 题干改写被拒、旧候选（直接插入、无引用、改题干）在 accept 与 `accept_edited`
+  两路径均被拒且题干零写入；批量用例增无引用改题干非法项，断言 `failed_count=2`、
+  `CITATION_REQUIRED_FOR_EVIDENCE`、题干与答案零写入。既有用例同步改为纯排版载荷
+  （`fix_candidate`、`test_before_snapshot_is_server_built`、真库 Q113/Q115 后缀）。真库新增
+  `test_ai_review_live.py::test_no_citation_cannot_rewrite_stem_on_postgres` 三形态——先建
+  93151 正式引用 → 无引用改题干提交侧拒（`staged_count=0`）→ 直接插入的旧候选普通 accept 被拒
+  且题干/引用零写入 → 无引用纯排版改题干接受成功且 93151 保留（`removed=0`）。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：pytest **804 passed / 23 skipped /
+  247 subtests**（注入 `AI_TEST_DATABASE_URL`，较上轮 +1 项真库用例、子测试 +8）；
+  `ruff check app tests ../scripts` 与 `compileall -q app` 通过；`vue-tsc -b --noEmit`
+  rc 0；Vitest **102 passed**（7 文件）；`git diff --check` 通过。
+- 无新迁移（head 保持 `042`）。
+
+## 2026-10-01 第十九轮独立审计
+
+复核尚未提交的第十八轮工作树整改，见 [第十九轮审计报告](./requirements/AiFoundationNineteenthAuditReport.md)。独立门禁：专用真库全量 803 passed / 23 skipped / 239 subtests，前端 102 passed，Ruff/compileall/vue-tsc 通过，隔离库 Alembic `042`。Q115 对答案、解析、选项的指定路径通过；新增 Q116（P1）：无引用 `format_fix` 可将题干考点从牛顿定律改成质能方程，仍继承牛顿定律正式来源。AC-AI-32 与 P5 整体不签收，生产 AI 开关保持关闭。本轮仅更新审计文档，业务代码与既有测试不变。
+
+## 2026-10-01 第十八轮审计整改：Q115
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第十八轮审计报告](./requirements/AiFoundationEighteenthAuditReport.md)（提交与审批两处按实际变更字段与变更后内容执行同源证据策略；补普通接受、编辑后接受与批量路径的零部分写入回归）。
+
+- **Q115（P1）两层同源证据规则**——`ai_audit` 新增 `EVIDENCE_REQUIRED_FIELDS = ("answer",
+  "explanation", "options")` 与共享判定 `_changed_evidence_fields(question, after)`
+  （after 值与当前题值**实际不等**才算变更，值相等视为未变）。提交侧 `_validate_item`：非
+  `suspected_issue` 候选无 citation 且改动证据字段 → `CITATION_REQUIRED_FOR_EVIDENCE`；
+  审批侧 `decide_proposal` 在 after 白名单校验后、引用有效性复核与改题前用同一判定复拦
+  （accept 取候选载荷、accept_edited 取 `edited_after` 终稿）。拒绝时题目、正式引用、候选
+  终态**零部分写入**：单项抛 `ToolInputError` 不改态、批量折算逐项失败由 SAVEPOINT 隔离。
+  `content`/`tags` 无引用仍可修改（Q113 保留语义，管理员 diff 复核）。前端
+  `handleApiError` 增该错误码分支（提示 + 刷新列表）。
+- **测试**：SQLite `test_ai_review.py::EvidenceRequirementTests` 4 项（提交侧三类证据字段拒绝 +
+  值未变 answer 与 content/tags 放行；审批侧 `accept_edited` 改答案被拒且零写入、绕过提交
+  校验直接插入的候选普通 accept 同样被拦；带引用改答案接受后引用整组替换；批量合法项成功 +
+  非法项 SAVEPOINT 隔离）；真库
+  `test_ai_review_live.py::test_no_citation_format_fix_cannot_change_answer_on_postgres`
+  四步（先建 93151 支撑 A → 无引用改 B 提交侧拒 → content-only 候选编辑后接受改 B 被拒且
+  零写入、原载荷 accept 通过 → 带 93152 引用的 answer_fix 接受、`copied=1 / removed=1`）。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：pytest **803 passed / 23 skipped /
+  239 subtests**（注入 `AI_TEST_DATABASE_URL`，较上轮 +5 = 4 项 SQLite + 1 项真库用例）；
+  `ruff check app tests ../scripts` 与 `compileall -q app` 通过；`vue-tsc -b --noEmit`
+  rc 0；Vitest **102 passed**（7 文件）；`git diff --check` 通过。
+- 无新迁移（head 保持 `042`）。
+
+## 2026-09-30 第十八轮独立审计
+
+复核尚未提交的第十七轮工作树整改，见 [第十八轮审计报告](./requirements/AiFoundationEighteenthAuditReport.md)。专用真库全量 798 passed / 23 skipped / 234 subtests，前端 102 passed，Ruff/compileall/vue-tsc 通过，隔离库 Alembic `042`。Q113/Q114 指定复现场景通过；新增 Q115（P1）：无引用 `format_fix` 可在普通接受或编辑后接受时改答案，却继承支持旧答案的正式引用。AC-AI-32 与 P5 整体不签收；生产 AI 开关保持关闭。本轮只更新审计文档，业务代码与既有测试不变。
+
+## 2026-09-30 第十七轮审计整改：Q113 + Q114
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第十七轮审计报告](./requirements/AiFoundationSeventeenthAuditReport.md)（顺序：先明确无引用非事实性修改的引用继承规则并修 Q113，再让批次加载遵守当前 run 的响应序号以关闭 Q114）。
+
+- **Q113（P1）引用继承规则**——`_copy_citations` 对**空引用候选早退**（`return 0, 0, 0`）：
+  非事实类候选允许不带 citation，此时视为「本次不主张新依据」，原引用集合零写入、
+  原样保留；事实/答案/解析类候选提交时强制携带 citation（`CITATION_REQUIRED_KINDS`），
+  仍走 Q111 整组替换。SQLite `test_accept_without_citations_keeps_existing_citation_set`
+  （accept/accept_edited × format/structural/language 四形态：`removed=0`、库内原行保留、
+  读取接口一致）；真库 `test_accept_format_fix_without_citations_keeps_citation_set_on_postgres`
+  （事实候选先建 1 行 → 无引用格式修正接受 → `removed=0`、93151 仍在、`GET /ai-review/citations` 一致）。
+- **Q114（P2）批次/运行列表乱序守卫**：`loadBatches()` 增递增请求序号（`batchesRequestSeq`）——
+  响应仅在序号匹配时写 `batches` 与 `loading`；`selectRun(null)` 清空路径推进序号使在途批次请求
+  失效。按审计建议核对运行列表：`loadRuns()` 加同款 `runsRequestSeq` 守卫（刷新/翻页交错时
+  旧响应不改写当前分页）。组件用例 `AdminAiReview.test.ts` 增 3 项（A/B 批次乱序复现场景、
+  清空运行失效、运行列表刷新交错），该文件共 8 项。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：pytest **798 passed / 23 skipped /
+  234 subtests**（注入 `AI_TEST_DATABASE_URL`，较上轮 +2 = 新增两项 Q113 用例）；
+  `ruff check app tests ../scripts` 与 `compileall -q app` 通过；`vue-tsc -b --noEmit`
+  rc 0；Vitest **102 passed**（7 文件，较上轮 +3 = 新增三项 Q114 用例）；定向真库
+  `test_ai_review_live.py` 13 passed / 8 subtests。
+- 无新迁移（head 保持 `042`）。
+
+## 2026-09-30 第十七轮独立审计
+
+复核尚未提交的第十六轮工作树整改，见 [第十七轮审计报告](./requirements/AiFoundationSeventeenthAuditReport.md)。独立门禁：专用真库全量 796 passed / 23 skipped / 230 subtests，前端 99 passed，Ruff/compileall/vue-tsc 通过。Q111 换 chunk 与 Q112 候选列表乱序指定路径通过；新增 Q113（无引用格式修正清空既有正式来源）和 Q114（旧运行批次响应晚返回覆盖当前批次）。P5 整体不签收；本轮仅更新审计文档，生产 AI 开关保持关闭。
+
+## 2026-09-30 第十六轮审计整改：Q111 + Q112
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第十六轮审计报告](./requirements/AiFoundationSixteenthAuditReport.md)（顺序：先定 Q111 正式引用集合语义并补事务与读取契约，再修 Q112 请求响应守卫）。
+
+- **Q111（P2）正式引用集合语义定案：当前依据集合**——`question_source_citations`
+  整表即题目的**当前依据集合**；接受候选在同一审批事务内**替换整题引用集合**：
+  本次未使用的旧行删除（不同 `(question_id, chunk_id)` 组合）、同
+  `(question_id, chunk_id, ordinal)` 行替换版本/摘录（Q109 语义）、新键插入；
+  历次接受的来源溯源走审计记录，不保留行级历史。`ReviewOutcome`、单项与批量
+  REST 响应新增 `citations_removed`；模型与服务 docstring 同步契约。真库回归
+  `test_switch_to_another_chunk_replaces_citation_set_on_postgres`：先接受
+  chunk 93151（copied=1）→ 第二候选改用 93152 并接受 → `copied=1 / updated=0 /
+  removed=1`、库内仅 1 行为 93152、`GET /ai-review/citations` 同步；SQLite 侧
+  `test_switch_to_another_chunk_replaces_whole_citation_set` 同场景钉形状。
+- **Q112（P2）乱序响应守卫**：`AdminAiReview.vue::loadProposals()` 增递增请求
+  序号（`proposalsRequestSeq`）——发请求与清空视图都推进序号；响应仅在序号匹配时
+  写列表/总数并清空选中，`loading` 归最新请求管控；`selectRun(null)` 清空路径同样
+  推进序号使在途旧请求失效。组件用例 `AdminAiReview.test.ts` 增 2 项（审计复现：
+  旧题库响应晚返回不覆盖运行视图；清空视图后晚返回不写列表），该文件共 5 项。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：pytest **796 passed / 23 skipped /
+  230 subtests**（注入 `AI_TEST_DATABASE_URL`，较上轮 +2 = 新增两项 Q111 用例）；
+  `ruff check app tests ../scripts` 与 `compileall -q app` 通过；`vue-tsc -b --noEmit`
+  rc 0；Vitest **99 passed**（7 文件，较上轮 +2 = 新增两项 Q112 用例）；定向真库
+  `test_ai_review_live.py` 12 passed / 8 subtests。
+- 无新迁移（head 保持 `042`）。
+
+## 2026-09-30 第十六轮独立审计
+
+复核尚未提交的第十五轮工作树整改，见 [第十六轮审计报告](./requirements/AiFoundationSixteenthAuditReport.md)。独立门禁：专用真库全量 794 passed / 23 skipped / 230 subtests，前端 97 passed，Ruff/compileall/vue-tsc 通过。Q107～Q110 指定场景与 Q105 锁等待证据通过。新增 Q111（换用不同 chunk 后旧、新正式引用仍并列显示为当前）和 Q112（旧筛选请求晚返回覆盖新视图），P5 整体不签收。本轮只更新审计文档，生产 AI 开关保持关闭。
+
+## 2026-09-30 第十五轮审计整改：Q107～Q110 + Q105 证据补强
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[第十五轮审计报告](./requirements/AiFoundationFifteenthAuditReport.md)、
+> [第十四轮审计报告](./requirements/AiFoundationFourteenthAuditReport.md)（整改顺序 Q107→Q110→Q109→Q108→Q105）。
+
+- **Q107（P1）旧候选 NULL 哈希放行**：审批对 `chunk_content_hash IS NULL` 的引用不再跳过正文比对，
+  直接抛 `CITATION_HASH_MISSING`（409）——候选保持 pending、零部分写入；受控流程是「驳回后重新
+  提交候选」（新候选带提交时哈希）。不采用升级时回填当前哈希（会把已变更内容伪装成旧证据）。
+  真库：改写 chunk → 引用哈希置 NULL → 拒绝；驳回 + 重提交 → 接受成功、正式引用为新摘录。
+- **Q110（P1）伪造摘录进正式引用**：新增共享核实 `_excerpt_issue`（剥首尾省略号后必须是 chunk
+  正文逐字连续子串；空 → `CITATION_EXCERPT_EMPTY`，内部省略号或非子串 →
+  `CITATION_EXCERPT_MISMATCH`），提交侧 `_validate_item` 与审批侧 `_ensure_citations_current`
+  同源双防线；REST 映射 409。审核页两个引用表新增「原文预览」列（接口既有 `chunk_preview`）。
+- **Q109（P1）二次接受保留旧摘录**：`_copy_citations` 对已存在的
+  `(question_id, chunk_id, ordinal)` 行**替换** `excerpt` 与 `source_version_id`（不新增、
+  不静默保留旧摘录）；`ReviewOutcome` 与单项/批量 REST 响应增加 `citations_updated`
+  （新插入计 `citations_copied`，替换计 `citations_updated`）。真库：copied=1 → 改写正文/哈希
+  → 二次接受 copied=0/updated=1、正式引用为最新摘录。
+- **Q108（P2）审核页题库筛选依赖 run**：题库输入移到运行列表卡片头部（始终可见）；题库视图
+  （`bankFilter`）与运行视图互斥——批次下拉隐藏、请求不带 `run_id`/`batch_id`、批量按钮禁用；
+  选中运行行清空题库筛选；无 run 且无题库时清空列表。新增 3 项组件交互测试
+  （`AdminAiReview.test.ts`：未选 run 跨运行查询、先选批次再切题库、选运行清题库）。
+- **Q105 证据补强**：真库并发用例不再用睡眠猜时序——审批线程持锁后暂停 / 变更线程持锁后用
+  `pg_blocking_pids`（AUTOCOMMIT 探测连接轮询；被探测 pid 在线程就绪前被一次性取值会误判
+  "未阻塞"，改为循环内实时解析）钉住等待方向，两顺序 × 两变体共 4 个子用例；线程异常
+  `BaseException` 统一收集并断言为空。
+- **门禁（WSL，专用 `epcs-ai-test` PostgreSQL）**：pytest **794 passed / 23 skipped / 230
+  subtests**（注入 `AI_TEST_DATABASE_URL`，含全部真库车道）；`ruff check app tests ../scripts`
+  与 `compileall -q app` 通过；`vue-tsc -b --noEmit` rc 0；Vitest **97 passed**（7 文件，含新增 3）。
+  定向真库 `test_ai_review_live.py` 11 passed / 8 subtests。
+- ⚠️ **代理变量大小写坑**：本机 WSL 有小写 `no_proxy` 与 http(s)_proxy，只设大写 `NO_PROXY=*`
+  会被小写变量覆盖，`.invalid` DNS 用例被代理接住误报 `EMBEDDING_HTTP_ERROR`；真库/全量跑法改为
+  `env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u no_proxy -u NO_PROXY ...`。
+
+## 2026-09-29 第十五轮独立审计：正式引用真实性
+
+代码仍为 `807765f`，无新业务提交。定向真库审批 36 passed / 8 subtests；独立复现 Q109（同题同 chunk 二次接受后保留旧正式摘录）与 Q110（伪造摘录可被接受并写入正式引用）。Q107/Q108 未整改，Q105 锁等待证据待补；P5 整体不签收。详见 [第十五轮审计报告](./requirements/AiFoundationFifteenthAuditReport.md)。上轮对同一 HEAD 的全量结果为 793 passed / 23 skipped、前端 94 passed，本轮未重跑；生产 AI 开关保持关闭。
+
+## 2026-09-29 第十四轮整改独立审计
+
+复核 `807765f`，见 [第十四轮审计报告](./requirements/AiFoundationFourteenthAuditReport.md)。隔离库从空库升级至 `042`，pytest 793 passed / 23 skipped / 230 subtests，Vitest 94，Ruff/compileall/vue-tsc 通过。Q104/Q106 指定路径关闭；Q105 新候选通过，但旧 041 候选哈希 NULL 可在 chunk 改写后接受并写旧摘录（Q107，P1）。审核页跨 run 题库筛选依赖选中 run，且可携带旧批次条件（Q108，P2）。Q105 先审后改测试尚需确定性锁等待证据。P5 整体不签收；本轮只更新审计文档，生产 AI 开关保持关闭。
+
+## 2026-09-29 第十四轮审计整改：Q104～Q106 + Q103 残余（迁移 041→042）
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。判定权在审计方。
+> 审计依据：[AiFoundationThirteenthAuditReport.md](./requirements/AiFoundationThirteenthAuditReport.md)。
+
+- **Q104（P1）同候选并发终态覆写**：锁后候选读取改
+  `select(...).execution_options(populate_existing=True).with_for_update()`——锁前普通
+  `db.get` 已把旧 pending 放进 identity map，不强制刷新的话第二会话会把已接受候选覆写为
+  conflict。⚠️ 次生坑：`db.commit()` 默认 expire 属性，之后读 `item.status` 会重新 SELECT、
+  与并发终态竞跑（审计观察到 `ok=True,status='conflict'`）——返回值 status 改在 commit **前**
+  捕获。真库四形态：预读旧 pending 后 accept/accept、accept/reject、双线程 barrier 竞速、
+  单项后批量。
+- **Q105（P1）引用校验与提交间的 chunk 变更窗口**：**迁移 042**——
+  `ai_proposal_citations.chunk_content_hash`（String(64) nullable），提交时记录 chunk 正文
+  哈希；`_ensure_citations_current` 按 chunk ID 稳定排序逐一 `FOR UPDATE` 锁行后再校验
+  （版本归属 + 快照 + 新增哈希比对 + 绑定行锁），锁持有至审批提交——`store_chunks` 原地
+  改正文/重挂版本的窗口被锁+哈希双保险关闭。041 旧行为 NULL 跳过正文比对。真库用例：
+  先改后审（正文/重挂 → `CITATION_STALE` 零写入）、先审后改（持锁提交成功，引用为接受时
+  快照，变更随后生效）。
+- **Q106（P1）批量重复 ID**：入口按整数归一化判重，重复抛 `DUPLICATE_ITEM_IDS`（422）；
+  否则 results_by_id 归并会让第二轮的 ALREADY_REVIEWED 覆盖第一轮成功结果 → 报告全失败
+  而库内已写入、缓存不失效。SQLite：纯重复/混合整批拒绝 + 合法批次缓存 spy 断言。
+- **Q103 残余**：`batch_id` 筛选（服务层 + REST）、`GET /ai-review/batches?run_id=`、
+  候选视图补 `batch_id`；页面批次下拉、题库 ID 筛选（跨 run 模式批量按钮禁用）与批次列。
+- 第十五轮门禁全绿（归档 `2026-09-29-ai-fifteenth/`）：pytest 默认 693/119/185、注入
+  789/23/230、unittest OK(117)、DRILL head 042、迁移车道 4、fullchain rc0、harness 22 项、
+  vue-tsc rc0、Vitest 94。
+
+---
+
+## 2026-09-29 第十三轮审计整改：Q98～Q103（无新迁移，head 保持 041）
+
+> 分支 `feature/ai-foundation`。生产三个 AI 开关保持 `false`。完整判定权在审计方。
+
+- **Q98（P1）审批行锁**：`decide_proposal` 固定锁序——题目行 `SELECT … FOR UPDATE` →
+  锁内 `with_for_update` 重读候选 → 状态 / run 归属 / base hash 全在锁内判定；
+  `batch_decide` 按题目 ID 排序处理（结果按入参顺序返还），并发事务加锁全序一致。
+  真库双会话双线程屏障用例（双轮换先手）：恰好一个 accepted、另一个锁内 `QUESTION_CHANGED`，
+  最终题干与被接受会话一致。
+- **Q99（P1）引用有效性前置复核**：`_ensure_citations_current()` 在改题**之前**逐条复核
+  ① chunk 存在且版本归属未变、② 版本在运行快照 `ai_audit_runs.source_version_ids` 内、
+  ③ 题库绑定当前启用（绑定行 `FOR UPDATE` 与并发解绑串行化）；失败 `CITATION_STALE`→409
+  且零部分写入。⚠️ 首版把校验放在 `_apply_to_question` 之后，SQLite 实测暴露「失败后题目
+  脏对象残留、二次决策哈希漂移」——部分写入必须排在所有校验之后，已重排。真库四态用例：
+  禁用 / 解绑 / chunk 重挂版本 / 恢复后可接受。
+- **Q100（P2）**：`require_run_id` 逐项校验 `item.run_id`，跨 run 失败 `RUN_ITEM_MISMATCH`
+  且候选不消耗。
+- **Q101（P2）**：`frontend/src/utils/proposalEdit.ts`——容器字段（options/tags，与后端
+  `_AFTER_FIELD_TYPES` 同源）一律 JSON.parse，字符串字段原样；Vitest 5 项。
+- **Q102（P2）**：`GET /api/v1/ai-review/citations?question_id=`（仅管理员）+
+  审核页「当前正式引用」独立展示区。
+- **Q103（P2）**：服务端 `bank_id`/`kind`/`risk_flag` 筛选（风险过滤 = JSON cast 文本后
+  带引号元素子串匹配，PG/SQLite 一致）+ 前端 kind/风险下拉 + runs/proposals 双分页
+  （20/页、50/页，服务端 total 驱动）。
+- 定向回归：`test_ai_review.py` 22 passed、`test_ai_review_live.py` 7 passed + 2 subtests、
+  Vitest 94 passed、vue-tsc rc 0、ruff 全绿。
+
+---
+
+## 2026-09-29 AI P5 审核链 + 自主恢复演练 + 容量基线（迁移 041，head 040→041）
+
+> **2026-09-29 第十三轮整改独立审计**：本轮 P5 整改仍未整体签收。真库复现同一候选并发终态覆写 Q104、引用检查后的 chunk 变更窗口 Q105；重复批量 ID 使成功写入漏报并跳过缓存失效 Q106；批次/题库筛选 Q103 仍不完整。全量回归 782 passed / 23 skipped、前端 94 passed。详见 [第十三轮审计报告](./requirements/AiFoundationThirteenthAuditReport.md)。
+
+> **2026-09-29 独立验收**：上述 P5 施工结果未获整体签收。真库双会话复现同题审批双成功并覆盖（Q98），资料解绑后仍可接受引用（Q99），批量跨 run 误接受（Q100）；前端数组编辑、正式引用读取和筛选分页另有 Q101～Q103。合成容量阈值与预设 HTTP 客户端恢复演练通过，真实模型/真实外部 Agent 证据待补。完整记录见 [P5 验收报告](./requirements/AiFoundationP5AcceptanceReport.md)。
+
+> 分支 `feature/ai-foundation`，不进入发布候选。生产三个 AI 开关保持 `false`。
+
+**P5 审核链（代码侧完成）**：
+
+- 迁移 `041`：正式引用表 `question_source_citations`（题目/分块双 CASCADE，
+  `(question_id, chunk_id, ordinal)` 唯一）——与暂存引用（RESTRICT）语义相反。
+- 服务层 `ai_review.py` + REST `/api/v1/ai-review/*`（runs / proposals / decision /
+  batch-decision；`QUESTION_CHANGED`→409；不挂 AI 开关）+ 前端 `AdminAiReview.vue`
+  （路由 `/admin/ai-review`，后台菜单已加「AI 审核」）。
+- 语义：base hash 冲突→409/conflict 不覆盖现题；批量 SAVEPOINT 逐项部分成功；
+  风险标记候选拒绝批量接受；接受后同事务写题目+citations+状态，提交后失效统计缓存。
+- 测试：SQLite 13 项 + 隔离库真库 3 项全绿。
+
+**AC-AI-36 自主恢复演练**（`scripts/mcp_agent_recovery_drill.py`，6/6 PASS）：真实 HTTP
+客户端两处断线注入（取页/提交响应丢失），仅凭 status + 客户端已知游标自主恢复 ×2，
+页面 redelivered 幂等重放 + 丢失批次原样重放，DB 级 (question_id, kind) 零重复。
+注意：`submit_audit_proposals` 的逐项 rejection **不是**工具级错误，客户端必须检查
+`results[].status`（首跑静默吞掉全部 BASE_HASH_REQUIRED 的教训，已加留痕）。
+
+**AC-AI-14 容量基线**（`scripts/ai_capacity_baseline.py`，2/2 PASS）：隔离库 10,000 资料 /
+100,000 chunks / halfvec(2560) + HNSW，semantic 检索部分 **P95 15.93ms**（阈值 500ms），
+keyword P95 353ms、hybrid P95 401ms；Q86 大批次（1,000 候选）status P95 15.9ms、
+tracemalloc 峰值 ≤0.057MB、finish 34.5ms。
+
+**性能坑（查询规划器，半精度向量检索通用）**：
+
+1. `ORDER BY distance` 里加**任何第二排序键（tie-break）都会让 HNSW 索引序匹配失效**
+   —— 纯单表查询也会退回全表 Seq Scan（10 万行 × 2560 维实测 550~640ms）。
+   需要确定 tie 顺序时在应用层处理，不要写进 SQL。
+2. 范围过滤与距离排序同条 SQL（宽 IN 列表 / IN 子查询 / EXISTS+ANY 均试过）同样会
+   放弃索引路径。解法：单表索引序前缀 + PK 批量取归属 + 应用层过滤 + 单调加宽，
+   并把 `hnsw.ef_search` 提到与批大小同档（默认 40，超过它索引只返回截断前缀）。
+
+门禁与归档：`~/acceptance-archive/exam-system/2026-09-29-ai-capacity-baseline/`、
+`2026-09-29-ai-recovery-drill/`。Alembic head 分支上为 `041`（`main` 仍 030）。
+
+---
+
+## 2026-09-29 AI P4 场景 3 双题反向移库加强（验收证据限度收口，无新迁移）
+
+[第十二轮整改验收报告](./requirements/AiFoundationTwelfthFixAcceptanceReport.md) §3 指出：语句中场景只移动一道边界题，允许集合恰好覆盖其在库/不在库两种结果，单靠该测试不能证明多题并发变动下绝无混合快照。本段按其建议收口：
+
+- 屏障事务在成员 `INSERT … SELECT` 等待窗口内**同一事务**提交两道边界题的**反向移库**：
+  93005 移出 BANK、93999（id 更大）移入 BANK（成为新上界）。
+- 成员集合改为**精确断言**两个完整快照之一：`{93001, 93005}`（启动快照）或
+  `{93001, 93999}`（移库后快照）——两集合恰好是同一次提交的前/后形态，
+  任何混杂形态（如 `{93001, 93005, 93999}` 或 `{93001}`）直接失败。
+- 「多题并发变动下无混合快照」由此获得独立确定性证据，不再只由
+  PostgreSQL 单语句快照语义背书；恢复函数同步覆盖 93999（回 OTHER_BANK）。
+
+门禁归档 `~/acceptance-archive/exam-system/2026-09-29-ai-twelfth-fix2/` 全绿
+（各项结果与第十二轮整改归档一致）。生产 AI 开关仍关闭，Alembic head 保持 `040`。
+
+---
+
+## 2026-09-29 AI P4 第十二轮整改验收（无新迁移）
+
+[第十二轮整改验收报告](./requirements/AiFoundationTwelfthFixAcceptanceReport.md) 对 `ff1d0aa` 的 Q97 补证给出通过结论：隔离库真库文件 18 passed、全量回归 753 passed / 23 skipped，Ruff、后端编译及前端类型检查通过。移库提交在成员插入前/后的精确快照与锁等待 PID 绑定满足前轮判据。下文“语句中绝不混杂”的施工表述由单条 SQL 的语句快照语义支持；当前只有一道边界题变化，该测试本身不足以证明多题并发变动下绝无混合。生产 AI 开关仍关闭。
+
+---
+
+## 2026-09-29 AI P4 第十二轮审计复核（无新迁移）
+
+[第十二轮审计报告](./requirements/AiFoundationTwelfthAuditReport.md) 确认 Q96 的条件过期更新收口原竞态；Q97 的 Q93/Q94 锁竞争证据有效，Q95 的移库账目仅证明线程曾提交，未证明提交穿插在某次启动的成员插入前后。下文第十一轮整改段保留施工记录；其“全部确定性交错”“实际发生过移入/移出”是当时施工判断，最新验收以本段及第十二轮报告为准。AI 开关继续关闭，Alembic head 保持 `040`。
+
+---
+
+## 2026-09-29 AI P4 第十二轮审计整改：启动快照确定性屏障与锁等待身份绑定（无新迁移，Q97）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。生产三个 AI 开关保持 `false`，
+> Alembic head 保持 `040`（本轮无新迁移，全部改动在 `backend/tests/ai/test_ai_mcp_audit_live.py`）。
+
+第十二轮审计（§ 上方复核段）接受 Q96 收口与 Q93/Q94 锁竞争补证，指出 Q97 的两个证据缺口：
+锁等待观测只按数据库筛选、未绑定目标会话；Q95 启动快照用例的移库账目只证明线程曾提交，
+未证明提交穿插在任一次 `start_run` 的成员 `INSERT … SELECT` 前后。本轮整改：
+
+1. **锁等待观测双身份绑定**：`_wait_for_blocked_session` 返回等待者 PID（超时 `None`），
+   新增 `expected_blocker_pid`（等待者的 `pg_blocking_pids` 必须包含持锁方连接的
+   `pg_backend_pid()`，测试里持锁线程先记 PID 再取 `FOR UPDATE`）与 `blocked_table`
+   （等待者的**未授予锁**必须落在目标表上）。Q93 时序 A/B 与 Q94 两个分支的四处调用点
+   全部绑定持锁方 PID——阻塞方/持锁方与阻塞点都有身份证据，不再可能是库里其他阻塞。
+2. **启动快照三场景确定性屏障**（`test_start_snapshot_move_commit_barriers_on_postgres`，
+   替换 `len(moves)>0` 时间碰撞取证）：
+   - **提交在成员插入前**：屏障会话 `LOCK TABLE ai_audit_runs IN SHARE MODE` 挡住
+     start_run 首条写语句（run 行 INSERT 需 RowExclusive），阻塞方 PID 绑定后移库提交
+     → 成员精确等于移库后完整快照 `{93001}`，总数/上界从成员行派生逐项相等；
+   - **提交在成员插入后**：屏障会话以非成员题 93999 的行锁开启并发事务（独立连接核实
+     `idle in transaction`，事务横跨 start_run 全程），start_run 完整落库后才提交移库
+     → 成员保持启动快照 `{93001, 93005}`，移库不回溯改写成员；
+   - **提交落在成员插入语句中**：屏障会话 `LOCK TABLE ai_audit_run_questions IN SHARE MODE`
+     挡住成员 INSERT…SELECT 本身（`blocked_table` 绑定等待落点，证明 run 行已插入），
+     移库在该窗口内提交 → 成员集合必为**某一个完整快照**（语句级快照原子性，绝不混杂
+     前后两态）。
+   三场景工作线程经 `_run_in_thread` 收集异常，join 后断言零异常且 `is_alive` 为假。
+3. 原 Q95 持续移库压力用例保留为不变量抽查（docstring 注明确定性取证已由屏障用例承担）。
+
+**教训**：在一条连接上查询自己的 `pg_stat_activity.state` 恒为 `active`
+（查询执行中）——要核实某会话的事务状态，必须用**另一条连接**探测。
+
+---
+
+## 2026-09-28 AI P4 第十一轮审计整改：惰性过期条件化与并发取证补强（无新迁移，Q96～Q97）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **无新迁移——Alembic head 保持 `040`**（Q96 是代码级过期写入语义修复、
+> Q97 是测试取证补强）。`main` 仍是 `f6b47cd`、head 仍 `030`。
+> 施工台账见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.36，
+> 审计结论见 [`requirements/AiFoundationEleventhAuditReport.md`](./requirements/AiFoundationEleventhAuditReport.md)。
+
+- **惰性过期改条件 UPDATE**（Q96）：`_refresh_run` 原先基于普通读取的
+  旧快照盲写 `status='expired'` 并提交——这条路径在 `_own_run` 内、
+  **run 行锁之前**，取页/收尾/候选提交/status/同键重放全部会经过，
+  在 READ COMMITTED 下可能把并发提交的 completed 覆盖回 expired、
+  或误过期刚恢复活跃的运行。现改为
+  `UPDATE … WHERE id=:id AND status='running' AND last_activity_at=:读到的值`
+  ——并发写入使 WHERE 不再匹配（rowcount=0），提交后 `db.refresh`
+  按最新状态判断；锁外路径从此不可能覆盖并发终态或活动更新。
+  真库用例三分支：① 旧 running 快照 + 并发终态提交 → 过期路径返回
+  completed、落库仍 completed；② 旧 running 快照 + 并发活动时间提交 →
+  保持 running 不误杀；③ 无并发时真过期仍落 expired（功能不回退）。
+  用例注记：finish_run 自身的 `_own_run` 在活动时间越限后调用会先行
+  过期——那是另一条正确路径（真过期优先于收尾），不属本竞态。
+- **并发取证改为确定性交错**（Q97）：
+  - 新增 `_wait_for_blocked_session`：轮询 `pg_stat_activity` 的
+    `pg_blocking_pids`，确认当前库存在**真实阻塞在行锁上**的会话——
+    Q93 时序 A 与 Q94 时序 1 的"后到者"都先被观测到已读旧状态并进入
+    锁等待，主线程才释放先持锁者（替换原先 `sleep(0.3)` 碰时间）。
+  - Q93 时序 B 与 Q94 时序 2（"先完成"分支）改为同样的构造：持锁方
+    等待观测信号再提交，后到者锁后按最新状态行动；Q93 时序 B 用真实
+    客户端重试模式——旧 cursor 收尾锁后得 `AUDIT_INCOMPLETE`（Q90
+    语义顺带取证），重读 status 后按新 delivered 完整收尾（checked=2）。
+  - 全部工作线程经 `_run_in_thread` 包装，join 后统一断言零异常。
+  - Q95 移库线程记录每次已提交的归属变更（`moves` 账目），断言实际
+    发生过移入/移出、成员 ID 集合 ⊆ 已知题集、从未移动的 93001 恒在
+    成员内。
+- **门禁归档** `~/acceptance-archive/exam-system/2026-09-28-ai-eleventh-fix/`：
+  ruff/compileall rc0、pytest 默认、注入隔离库（tests/ai 真库 **17 项
+  全绿**——新增 Q96 三分支用例）、unittest、迁移演练 **DRILL PASSED
+  （head 040）**、迁移车道 **4 passed**、全链路演练 rc0、MCP harness
+  **22 项 PASS**（T11 真实 HTTP 断线续跑复跑不回退）。
+
+---
+
+## 2026-09-28 AI P4 第十轮审计整改：run 事务边界统一与启动快照原子性（无新迁移，Q93～Q95）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **无新迁移——Alembic head 保持 `040`**（Q93～Q95 全部是代码级事务边界/快照语义修复）。
+> `main` 仍是 `f6b47cd`、head 仍 `030`。
+> 施工台账见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.35，
+> 审计结论见 [`requirements/AiFoundationTenthAuditReport.md`](./requirements/AiFoundationTenthAuditReport.md)。
+
+- **run 事务边界统一**（Q93/Q94）：新增 `_lock_run`（run 行
+  `SELECT … FOR UPDATE` + `db.refresh`）作为取页/收尾/候选提交共用的
+  串行化原语（SQLite 车道忽略 FOR UPDATE，退化为顺序执行、语义不变）。
+  - `get_audit_page` 改**先锁后判**：状态判定移到锁后——等锁期间被
+    并发收尾的运行在锁后重检到 completed/expired，同样 `RUN_CLOSED`，
+    不再交付题目、改写游标或刷新活动时间（Q88 的门控从只覆盖顺序
+    调用升级为覆盖并发语义）。
+  - `finish_run` 在 `_own_run` 后先取同一行锁：并发双 finish 恰有一个
+    真正写终态，另一个锁后看到 completed 走幂等重放。
+  - `submit_proposals` 在重放检查之前取同一行锁：收尾先提交时新键
+    `RUN_CLOSED` 且**零落库**（批次行也不留）；提交先完成时收尾锁后
+    统计必然包含先落库的批次；锁后重放查询可见并发提交者的批次，
+    同键幂等重放在 closed 后仍然可用（AC-AI-28）。
+- **启动快照原子化**（Q95）：`start_run` 重构——run 先以
+  `max_question_id=0`/`snapshot_question_count=0` 占位 flush，随后
+  **单条** `INSERT … SELECT` 同时定上界（`id <= (SELECT max(id) …)`
+  子查询与成员行同一条语句、PG 语句级快照）并冻结成员；
+  `snapshot_question_count` 与 `max_question_id` 从**实际插入的成员行**
+  派生（`count(*)`/`max(question_id)`）——冻结总数恒等于成员行数，
+  原先「COUNT → INSERT」之间可被并发移库穿插出不一致的窗口不复存在，
+  进度永不超分母。
+- **真库新增 4 项双连接/并发用例**（`test_ai_mcp_audit_live.py`，
+  tests/ai 真库 16 项全绿）：
+  `test_page_after_concurrent_finish_is_closed_on_postgres`（收尾线程
+  先持锁并 partial 收尾提交 → 取页锁后重检 `RUN_CLOSED`、两游标不变）、
+  `test_finish_after_page_delivery_includes_page_on_postgres`（取页先
+  提交 → 收尾确认整库交付 checked=2）、
+  `test_submit_and_finish_race_serialized_on_postgres`（收尾持锁 →
+  提交 `RUN_CLOSED` 且无批次行；先提交后收尾 `candidate_count=1`；
+  completed 后同键重放 `replayed=true`）、
+  `test_start_snapshot_matches_member_rows_on_postgres`（并发移库线程
+  反复移动边界题 93005 制造穿插窗口，6 次 start_run 逐一断言
+  总数==成员行数、上界==成员上界、交付 ≤ 分母）。
+- **门禁归档** `~/acceptance-archive/exam-system/2026-09-28-ai-tenth-fix/`：
+  ruff/compileall rc0、pytest 默认 **666 passed / 108 skipped / 185
+  subtests**（新增 4 项在默认车道 skip）、注入隔离库 **751 passed /
+  23 skipped / 222 subtests**、unittest **OK (skipped=106)**、迁移演练
+  **DRILL PASSED（head 040）**、迁移车道 **4 passed**、全链路演练 rc0、
+  MCP harness **22 项 PASS**（T11 真实 HTTP 断线续跑复跑不回退）。
+
+---
+
+## 2026-09-26 AI P4 第九轮审计整改：终态门控、并发行锁、失败事务、成员快照与真实 HTTP 断线（迁移 040，Q88～Q92）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **分支上的 Alembic head 已前进到 `040`**（新增 `ai_audit_run_questions`
+> 成员快照表：`(run_id, question_id)` 复合 PK、旧行确定性回填、expand-only）。
+> `main` 仍是 `f6b47cd`、head 仍 `030`。
+> 施工台账见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.34，
+> 审计结论见 [`requirements/AiFoundationNinthAuditReport.md`](./requirements/AiFoundationNinthAuditReport.md)。
+
+- **终态取页门控**（Q88）：`get_audit_page` 开头强制 `run.status == "running"`，
+  completed/expired（含惰性过期）取页一律 `RUN_CLOSED`——结束的运行只读保留，
+  进度与统计走 `get_audit_status`，不再交付题目、推进游标或刷新活动时间；
+  部分收尾后取页不再破坏 finish 同游标幂等重放。
+- **同 run 并发取页行锁**（Q89）：游标判定前 `SELECT … FOR UPDATE` +
+  `db.refresh`（SQLite 车道忽略 FOR UPDATE，行为退化为顺序执行、语义不变）。
+  后到者在锁上等待，读到的 confirmed/delivered 已含先到者的交付；配合
+  未确认页的幂等重取语义，**任一成功响应的 cursor 都不失效**。真库用例：
+  双连接 Barrier 同 `cursor=0`、不同 `limit=1/2` → 同一已交付页、其一
+  `redelivered=true`，回传后按剩余成员推进直至空页，全程无 `INVALID_CURSOR`
+  （断言以实际交付页为基准，不依赖线程调度顺序）。
+- **失败收尾不改状态**（Q90）：`finish_run` 重排为「prospective **只读**
+  完整性校验 → 之后才赋值游标并 completed」，校验发生在会话尚无任何 run
+  变更时；MCP 分发层 `except ToolInputError` 分支补 `db.rollback()`，失败
+  工具的残留状态不再被审计提交夹带落库。SQLite 用 `db.expire_all()` 断言
+  错误前后两游标与 status 不变；真库用例经 `_handle_payload` 请求入口断言
+  isError 信封 `error.code=AUDIT_INCOMPLETE`，再开全新 Session 核对持久状态。
+- **快照从冻结总数升级为冻结成员**（Q91）：迁移 `040` 建
+  `ai_audit_run_questions`（`question_id` 无题目外键——删除/移库后成员行
+  保留供 missing 披露；随 run CASCADE）。`start_run` 以 `INSERT … SELECT`
+  一次性冻结启动时成员；取页、`checked_count`、`_live_counts` 全部改按
+  「成员快照 ∩ 现存题目」查询——运行中移入的题目（无论 ID 高低）不在
+  成员内，永远进不了旧 run；SQLite 低 ID 移入、移出+移入同时发生两用例，
+  真库用例验证 missing/remaining 与 finish 完整性。
+- **真实 HTTP 断线续跑取证**（Q92）：实测 harness `mcp_agent_live_test.py`
+  新增 `phase_audit_resume`（T11a～T11f）：`_send_and_drop` 以原始 socket
+  发送 `get_audit_page` 后**不读响应即断开**（发送后等待 0.5s 确保服务端
+  读完 body 并提交——立即关闭会让 uvicorn 在读 body 阶段撞
+  `ClientDisconnect`，工具从未执行，注入失真）；随后新连接按 status 轮询
+  确认点前移 → 旧 cursor 幂等重取丢失页（`redelivered=true`）→ 确认后取
+  空页 → finish completed 且 `checked=2`；各步 cursor 与最终题目 ID 集合
+  写入报告 JSON `audit_resume`。harness 配套：seed 改**双令牌**
+  （`sources:read` 供资料检索、`proposals:write` 供审计链——取页要求
+  ≥ `questions:read`，单一令牌被 `SCOPE_NOT_ALLOWED` 拒绝）；工具级错误
+  负载直接打到 stdout 便于取证排障。
+- **门禁归档** `~/acceptance-archive/exam-system/2026-09-26-ai-ninth-fix/`：
+  ruff/compileall rc0、pytest 默认 **666 passed / 104 skipped / 185 subtests**、
+  注入隔离库 **747 passed / 23 skipped / 222 subtests**、unittest **OK
+  (skipped=102)**、迁移演练 **DRILL PASSED（head 040）**、迁移车道
+  **4 passed**（`014→head`、`023→head`）、全链路演练 rc0、MCP harness
+  **22 项 PASS**。首轮归档保留三处失败现场不覆盖（注入车道 2 failed、
+  harness 守卫拒生产库目标 rc=3），修因见台账 §3.34 与 §8。
+
+---
+
+## 2026-09-25 AI P4 第八轮审计整改：确认制游标、冻结分母、聚合统计与清理属主（迁移 039，Q82～Q87）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **分支上的 Alembic head 已前进到 `039`**（`ai_audit_runs` 加
+> `confirmed_cursor_question_id` 与 `snapshot_question_count` 两列，旧行
+> 确定性回填）。`main` 仍是 `f6b47cd`、head 仍 `030`。
+> 施工台账见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.32，
+> 审计结论见 [`requirements/AiFoundationEighthAuditReport.md`](./requirements/AiFoundationEighthAuditReport.md)。
+
+- **游标改确认制**（Q82，AC-AI-36 的丢包恢复）：服务端进度只在**可恢复的
+  确认点**推进。回传上一页 `next_cursor` = 确认已处理并索取下一页；
+  提交成功但响应丢失时，重传手里已有的旧游标（= 已确认边界）会**幂等
+  重取同一页**（`redelivered=true`，按 `(confirmed, delivered]` 的确定性
+  ID 区间重放，进度不动）；倒退越过确认点/跳页仍被 `INVALID_CURSOR` 拒绝。
+  `checked_count`、finish 完整性均基于已确认游标；`finish` 传最后交付
+  游标时自动确认最后一页，运行完成后同游标重试幂等返回原终态
+  （`replayed=true`，与批次重放同一语义）。
+- **快照分母冻结**（Q87）：`start_run` 把快照题目总数冻结进行里
+  （`snapshot_question_count`），运行中删除/移库不再静默缩小分母；
+  消失的题目以 `missing_question_count` 单独披露，finish 完整性改为按
+  「快照范围内尚未确认读取的**现存**题目数（`remaining_question_count`）」
+  判定 —— 现存未读为 0 即完整，消失计数照报。
+- **统计走 PG 聚合**（Q86）：`status`/`finish` 的候选计数在 PostgreSQL 上
+  是单条聚合 SQL（`count(*) FILTER` + `risk_flags::jsonb @>`），不再把该
+  run 的全部候选行物化进应用内存（批次键无数量上限，累计候选无界）；
+  SQLite 测试车道保留有界流式循环，返回形状两车道一致。
+- **after 嵌套结构校验**（Q85）：顶层类型之外，`options` 的键/值与
+  `tags` 元素按题型结构检查（`AFTER_FIELD_STRUCTURE_INVALID`）——
+  `{"tags":[1,"x"]}`、`{"options":{"A":{"nested":"x"}}}` 这类容器类型对
+  但嵌套值错的载荷进不了暂存区；validate 与 submit 共用同一校验。
+- **harness 清理属主边界**（Q84）：`purge_script_owned` 的令牌清理改为
+  「harness 管理员属主 + `mcp_live_` 前缀标记」双条件（实测令牌由脚本
+  自建、明文带标记；同名管理员签发给其他演练的令牌不再被误删）；候选链
+  citations → items → batches → runs 按引用依赖**先**于题目/题库清理，
+  RESTRICT 外键不再阻断、旧 run 不残留；真库用例
+  （含同名管理员外部令牌不变、已有候选后重跑清理）在
+  `tests/ai/test_mcp_agent_live_seed.py` 的 `PurgeScriptOwnedPostgresTests`。
+- **门禁证据更正**（Q83）：第七轮归档 `gate-ruff-compileall.log` 实际含
+  3 个 F401（台账当时误记"全绿"）。已删未用导入，重跑原 ruff 命令并记
+  **独立退出码**（`gate-ruff.log`，rc=0）；原始失败日志保留在
+  `2026-09-24-ai-seventh-fix/` 不覆盖，台账 §3.31 已更正并指向新证据。
+
+---
+
+## 2026-09-24 AI P4：MCP 审计运行与候选暂存（迁移 037/038，第七轮审计整改 Q75～Q81）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **分支上的 Alembic head 已前进到 `038`**（`037` 建审计运行与候选暂存四张表，
+> `038` 给 `ai_proposal_batches` 加逐项结果存档列）。`main` 仍是 `f6b47cd`、head 仍 `030`。
+> 施工台账见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.27～§3.31，
+> 审计结论见 [`requirements/AiFoundationSeventhAuditReport.md`](./requirements/AiFoundationSeventhAuditReport.md)。
+
+**MCP 从"四个只读工具"变成"十个工具"**（`/mcp` 的 `tools/list` 与白名单都以
+`ai_mcp_tools.TOOL_NAMES` 为准）：
+
+- 四个只读工具的 `search_bank_sources` / `read_source_chunks` 输入从 `bank_id`
+  **收紧为 `run_id`**：可访问范围 = 审计运行启动时冻结的资料版本快照
+  （AC-AI-26）。快照在**候选检索与排名之前**生效（`resolve_scope(snapshot_strict=True)`，
+  Q76）——运行启动后新绑定的资料即使得分更高也不占 top_k 名额；
+  快照即范围、不回查实时绑定：旧资料被停用不影响已启动的运行，
+  search 与 read 对停用资料的语义一致；停用后**新开**的运行快照为空，
+  两个工具都返回结构化 `unavailable`。
+- 新增六个审计运行工具：`start_bank_audit` / `get_audit_page` /
+  `validate_question_candidate` / `submit_audit_proposals` / `get_audit_status` /
+  `finish_bank_audit`，全部只写暂存区（`ai_proposal_*`），正式写题/审批不存在
+  （AC-AI-17 的 P4 收窄口径）。scope 层级：`proposals:write(3) ⊃ questions:read(2)
+  ⊃ sources:read(1)`，validate/submit 需要 `proposals:write`。
+- **游标是服务端状态**（Q77）：`get_audit_page` 的 cursor 必须等于服务端已推进
+  到的游标（首次传 0，之后用 `next_cursor`），倒退/跳页被 `INVALID_CURSOR` 拒绝；
+  `finish_bank_audit` 只接受与服务端一致的游标，完整性判定基于真实题目计数
+  （`checked_count` vs `snapshot_question_count`），不用最大 ID 冒充题目数 ——
+  题目 ID 有空洞时统计不漂移。`partial` 必须是严格布尔值。
+- **统计与幂等在 PostgreSQL 上才算数**（Q75/Q78）：`risk_flags` 是 `json` 列
+  （无相等运算符），统计走"按行取回 + 服务层计数"，两条车道同一条代码路径；
+  批次/条目唯一约束冲突在 flush 阶段就有明确的冲突处理（条目用 SAVEPOINT
+  隔离，冲突项改报 duplicate），逐项结果（含 rejected/duplicate）持久化在
+  `ai_proposal_batches.item_results`，同键重放**原样**返回 —— 真库双连接屏障
+  并发用例见 `tests/ai/test_ai_mcp_audit_live.py`。
+- **候选载荷受白名单约束**（Q79）：`candidate.after` 只允许
+  `content/options/answer/explanation/tags` 且逐字段类型检查；after 应用到原题
+  副本后复检确定性规则 —— 引入新问题是 error，没修掉的原有问题降为
+  `AFTER_PREEXISTING_ISSUE` 警告留人工复核；`candidate.before` 由服务端从当前
+  题目构造，客户端伪造值被忽略。
+- **实测 harness 的数据范围**（Q81）：`scripts/mcp_agent_live_test.py` 的种子
+  改为按属主定向清理（`purge_script_owned`：管理员用户名 + 题库名前缀），
+  每轮创建带随机后缀的新题库，不再全表删令牌/审计、不再覆盖固定 ID 题库；
+  外部行不变由 `tests/ai/test_mcp_agent_live_seed.py` 钉住。
+
+**门禁（本轮整改实测）**：迁移 `037 → 038` 于隔离测试库实跑；真库闭环
+（start → 分页 → search/read → validate → 混合批次 submit → status → finish →
+重放）+ 双连接并发幂等 6 项全绿（`test_ai_mcp_audit_live.py`）；
+全量门禁数字见 `AiFoundationProgress.md` §3.31。
+
+---
+
+## 2026-09-23 AI 审计整改：持久化、worker、边界与覆盖核验（Q51～Q58）
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。
+> **分支上的 Alembic head 已从 `034` 前进到 `035`**（新增 `ai_jobs.warnings`）。
+> `main` 仍是 `f6b47cd`、head 仍 `030`，R11-S3 冻结项未动。
+> 本轮起点是一次**静态**审计（[`requirements/AiFoundationAuditReport.md`](./requirements/AiFoundationAuditReport.md)），
+> 结论是"不具备生产启用条件"；8 项发现（`AUD-AI-01～08` ↔ 需求池 Q51～Q58）已在代码侧全部关闭。
+> 施工台账与逐条判据见 [`requirements/AiFoundationProgress.md`](./requirements/AiFoundationProgress.md) §3.16。
+
+**运行形态新增了第二个进程：worker。**
+
+- **`backend/app/ai_worker.py`**：`python -m app.ai_worker` 是任务消费者入口。
+  `JobDispatcher` 按 `job_type` 分派 `extract` / `index` / `reindex`；抽取成功后**按功能开关与
+  active profile** 决定是否排索引任务（并做在途去重，同一份工作不排两次）。
+  `--once` 跑完队列即退出（CI/演练用），`--max-jobs`、`--poll-interval`、`--worker-id` 可调。
+  `run_forever()` 的 SIGTERM/SIGINT **只置停止标志，不打断在跑的任务** ——
+  被打断的任务会被心跳超时回收，等于白跑一遍。
+- **Compose 新增 `worker` 服务**，挂在 `ai-worker` profile 下（`docker compose --profile ai-worker up -d`），
+  与 backend 同镜像、同六个 `EMBEDDING_*`、同三个开关、**挂同一个原件卷**，
+  `depends_on: db(service_healthy)`、`restart: unless-stopped`。
+  只跑 backend 不带 profile 时，队列会一直停在 `queued` —— 这是刻意的：资料库与 worker 可以分开上。
+- **心跳**：`ai_jobs.supervise_heartbeat()` 起一个**独立会话**的守护线程，每 30 秒把
+  `heartbeat_at` 推到当前时间（`HEARTBEAT_STALE_SECONDS=300`，10× 余量）。
+  独立会话是必须的：任务自己的会话可能长时间持着事务，用它去写心跳会把锁时间拉长。
+
+**原件持久化（Q51）与备份/恢复。**
+
+- 顶层新增独立具名卷 `source_documents`；`backend` 与 `worker` 都挂到
+  `${SOURCE_STORAGE_ROOT:-/data/source_documents}`。**挂载目标与配置项由同一个变量插值**，
+  所以"配置改了、挂载忘了改"这种漂移在结构上不可能发生。
+- **备份/恢复要成对做**：`pgdata` 与 `source_documents` 必须同一批次备份/恢复。
+  只恢复数据库会留下指向不存在原件的 `storage_key`，重处理与按页追溯都会失败；
+  只恢复原件则库里没有版本行，等于文件被遗弃。原件的键是内容寻址的
+  （`sha256/<前2位>/<64位>.<ext>`），所以**只增不改**，增量备份是安全的。
+- **`scripts/ai_compose_assert.sh`** 把这个要求变成可执行断言：它读的是
+  `docker compose --profile ai-worker config --format json` 的**渲染结果**（不是文件原文），
+  逐条检查"每个声明了 `SOURCE_STORAGE_ROOT` 的服务都有该路径的挂载、挂载类型合法、
+  具名卷已在顶层声明、**不与 db 的 `pgdata` 重叠**、存在 `app.ai_worker` 消费者"。
+  已接进 `scripts/ai_switch_off_smoke.sh` 的收尾判据。
+  ⚠️ **`docker compose config` 不渲染 profile 门控的服务**：不加 `--profile` 时
+  worker 根本不在渲染结果里，那两条判断会静默变成空操作 —— 守卫的渲染口径必须与部署口径一致。
+
+**任务提示与真实进度（Q53）。**
+
+- `POST …/process` 与 `…/reindex` 现在**只做廉价探针**（`probe_source_structure()`：开容器 + 数页），
+  正文抽取一行都不在 HTTP 请求里做。响应字段由 `warnings` 改成 `probed_page_or_block_count` ——
+  名字就是"探针数"，不要把它当抽取结果读。
+- 抽取期的提示（含"该项由 worker 完成"这类说明）落到迁移 **`035`** 新增的
+  `ai_jobs.warnings`（JSON 列，`MAX_WARNING_CHARS=500` 截断，`MAX_WARNINGS=20` 上限）。
+  用 JSON 而不是分隔符拼接的 Text：提示里可能出现任何分隔符。
+  管理端「AI 资料库」页在失败框下方渲染这些提示，任务标题上带"（N 条提示）"。
+
+**四条边界口径（Q54/Q55/Q56/Q57），评审会问。**
+
+- **去重边界是"一份逻辑资料"，不是"整个库"**：新建资料接口在**创建 `SourceDocument` 之前**
+  调用 `assert_content_unowned()`，命中即拒绝（`SOURCE_CONTENT_ALREADY_EXISTS`，
+  context 里带 `existing_document_id`），因此不会留下没有 current version 的孤儿资料；
+  给既有资料加版本时按 `document_id` 判定复用，跨资料一律拒绝。
+- **按 ID 读原文与检索共用同一个可用范围函数**（`ai_search.bank_source_state()`）：
+  停用绑定、未就绪版本一律读不到。读取**不传 `profile_id`** —— 读的是原文，不需要向量，
+  所以"换过 profile 没重建"不影响按 ID 读。
+- **鉴权失败不写 bearer 的任何子串**，一律写固定匿名标记 `(anonymous)`；
+  `arguments` 形状错误与未知方法也各记一条 `denied` 审计。
+- **profile 启用前核验覆盖度**：目标 profile 必须对每个可检索版本的**全部**当前 chunk
+  都有向量，且 `text_hash` 与当前模板渲染出来的文本一致，否则
+  `EMBEDDING_PROFILE_INCOMPLETE` 拒绝启用。于是 §5.5 的顺序被机制强制住：
+  `create_profile()` → **`rebuild_profile()`** → `activate_profile()`。
+  检索热路径只比向量**条数**（一条带索引的 GROUP BY，AC-AI-14 要求 P95 < 500ms），
+  `text_hash` 的新鲜度放在启用这个**冷路径**上把关 —— 这处不对称写在两处函数文档串里。
+- **版本号并发（Q58）**：取号前 `SELECT … FOR UPDATE` 锁住对应 `source_documents` 行
+  （`lock_document_row()`，只在 PostgreSQL 上发语句），并发上传依次拿到 1、2；
+  真撞上唯一约束时翻成带码的 `SOURCE_VERSION_CONFLICT` / `SOURCE_CONTENT_ALREADY_EXISTS`，
+  不再是 500，且**不删内容寻址的文件**（赢家正引用着同一个文件）。
+
+**门禁（本轮实测，原始输出归档于 `~/acceptance-archive/exam-system/2026-09-23-ai-audit-fix/`）**
+
+| 车道 | 结果 |
+|---|---|
+| `pytest`（默认） | **566 passed / 79 skipped / 148 subtests** |
+| `pytest`（注入隔离测试库） | **378 passed / 83 subtests** |
+| `pytest tests/ai`（含 39 项真库） | 全绿 |
+| `unittest discover` | **Ran 641 — OK (skipped=77)** |
+| `ruff check app tests ../scripts` / `compileall` | `All checks passed!` / rc 0 |
+| 前端 `type-check` / `test` / `build` | vue-tsc 退出 0 / **89 passed** / 构建成功 |
+| `ai_migration_drill.sh` | **DRILL PASSED**（head `035`、`035 ↔ 034` 往返、判据 a/b/c/d 全过、public 表 28） |
+| `ai_switch_off_smoke.sh` | **SMOKE PASSED**（判据甲/乙 + 本轮新增的原件卷断言） |
+| `ai_compose_assert.sh` | **COMPOSE ASSERT PASSED** |
+
+- **生产影响为零**：未接线 pgvector 镜像到 compose、未动 `exampracticesystem_pgdata`、
+  未改 `main`、未启用任何 AI 开关；实测全部发生在隔离测试库与一次性临时目录。
+- ⚠️ **真库车道的清理必须记账式**：原件内容寻址，漏删一行会让下一次跑到同一份内容时
+  撞上 `SOURCE_CONTENT_ALREADY_EXISTS` —— 失败信息指向 Q54，实际是测试没扫干净。
+  写新真库用例时照 `tests/ai/test_source_documents_live.py` 的做法记 document id 精确删除。
+
+---
+
+## 2026-09-23 AI 接入 P3：MCP 令牌、`/mcp` 只读端点与审计
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。**分支上的 Alembic head 已从 `033`
+> 前进到 `034`。** 台账见 `requirements/AiFoundationProgress.md` §3.14。
+
+- **迁移 `034_ai_mcp_tokens.py`**：§5.9 的 `mcp_access_tokens`（只存 **SHA-256 哈希** +
+  展示前缀 + 所有者 + scope + 过期/撤销/最后使用）与 `mcp_audit_events`
+  （调用者 / 工具名 / 资源 ID / 状态 / 耗时 / 返回条数 —— **字段就是白名单**，
+  query 全文、chunk 正文、令牌明文想记也塞不进去，AC-AI-19 的形状保证）。
+  审计事件与令牌行是 `ondelete=SET NULL` 的弱关联 + 冗余 `token_prefix`：
+  物理删除令牌时审计历史必须幸存。
+- **为什么手写 JSON-RPC 而不引官方 `mcp` SDK**：§10.1 只要求 Streamable HTTP +
+  挂 FastAPI + 业务下沉 service；P3 的工具面是四个只读工具、无 SSE 推送、无会话状态，
+  恰好是「无状态 JSON 应答」这一档最薄的切片。仓库一贯零新增依赖（P2 用 stdlib urllib），
+  SDK 换来的 SSE/OAuth/会话管理在局域网第一阶段一样用不上，而**工具白名单（AC-AI-17）
+  用一张 schema 表 + dict 分发就能逐条测试**，SDK 反而把"到底暴露了什么"藏进注册器。
+  协议覆盖：`initialize` / `notifications/initialized` / `ping` / `tools/list` /
+  `tools/call`，响应一律 `application/json`（规范允许 JSON 或 SSE 二选一），
+  无状态服务器不维护 `Mcp-Session-Id`。
+- **四个只读工具**（P3 子集）：`resolve_bank`（重名 `ambiguous` 不自动选，AC-AI-16）、
+  `get_bank_ai_context`（§8.1 五态 + §8.2 能力矩阵）、`search_bank_sources`
+  （委托 P2 的 `ai_search`，无资料返回结构化 `unavailable` 而非空结果，§8.3）、
+  `read_source_chunks`（一次 ≤20、只读**绑定版本内**的 chunk；不存在与"属于别的题库"
+  对外同报 `out_of_scope`，不给探测信号，AC-AI-18）。
+  ⚠️ **run_id 与 P4 的边界**：§10.2 给 search/read 写的输入是 `run_id`（审计运行快照），
+  但运行表是 P4 的；P3 以**题库绑定**收口（输入 `bank_id`），P4 落地快照后收紧为
+  run_id ∩ 绑定 —— 边界只会更紧不会更松。已写进工具 service 文档串。
+- **鉴权链**：`MCP_ENABLED` 闸门（503）→ Bearer 校验（401，四种稳定 reason：
+  `MALFORMED` / `UNKNOWN` / `REVOKED` / `EXPIRED`）→ 协议处理 → scope 检查
+  （P3 全部工具需要 `sources:read`，错 scope 得 `SCOPE_NOT_ALLOWED`）。
+  **鉴权失败也写审计（`denied`），但错误响应与审计都不回显令牌的任何部分** ——
+  连前缀都不给，不教别人"这把钥匙长什么样"。`expires_at` 默认 30 天，
+  永不过期必须显式选择（把"这把钥匙不会过期"变成有意识的决定）。
+- **令牌管理 REST**（§11.1）：`POST/GET/DELETE /api/v1/mcp-tokens`，
+  管理员 + `MCP_ENABLED` 闸门（关掉 MCP 后就不应该还能发新钥匙）。
+  创建响应是**明文唯一出现的一次**；`DELETE` 是撤销（`revoked_at` 留痕），不物理删除。
+- **前端「MCP 访问」页**：`AdminMcpAccess.vue`（路由 `/admin/mcp-access`）——
+  创建（scope/有效期）、明文一次性弹窗 + 复制、列表（前缀/状态/最后使用）、撤销确认；
+  503 + `FEATURE_DISABLED` 渲染为说明而非报错。
+- **坑与修复**：SQLite 车道 `DateTime(timezone=True)` 读回 **naive** datetime，
+  与 aware 的当前时间比较直接 TypeError —— 在模型比较入口统一按 UTC 归一化
+  （`_aware`），两条车道行为一致；`ai_switch_off_smoke.sh` 的判据乙路径清单
+  沿用 P1 的 5 条资料库路径，**MCP 路径的关闸拦截由契约测试直接钉住**（503 + code）。
+
+**门禁（本轮实测）**
+
+| 车道 | 结果 |
+|---|---|
+| 迁移演练 `ai_migration_drill.sh` | **DRILL PASSED**（head `034`、public 表 26 → 28、判据 a/b/c/d 全过） |
+| 关闸烟测 `ai_switch_off_smoke.sh` | **SMOKE PASSED**（空库 → `034` 由应用 lifespan 完成、判据甲乙全过） |
+| `pytest`（默认） | **528 passed / 71 skipped / 144 subtests** |
+| `pytest`（注入 `AI_TEST_DATABASE_URL`） | **576 passed / 23 skipped / 171 subtests**（P2 的 19 项 + P3 的 12 项真库用例全绿） |
+| `pytest tests/ai/test_ai_mcp_live.py`（真库单跑） | **12 passed / 10 subtests** |
+| `unittest discover` | **Ran 594 — OK (skipped=69)** |
+| `ruff check app tests ../scripts` / `compileall` | `All checks passed!` / rc 0 |
+| 前端 `type-check` / `test` / `build` | vue-tsc 退出 0 / **89 passed** / 构建成功 |
+
+- **⚠️ AC 口径**：AC-AI-15（无令牌/错 scope/过期/撤销均被拒）、16（ambiguous）、
+  17（白名单无写工具）、18（不跨题库/不读任意路径）、19（审计无令牌/原文/答案）
+  均有自动化测试；**AC-AI-20 的"注入不扩大 scope"在 P3 落实为机制面**
+  （无写路径 + 白名单 + 审计不含正文），其完整判定含 proposal 审核交互，属 P4。
+  实际经 Nginx + 内部 CA HTTPS 暴露属**部署侧**，compose 未接线前只存在于测试环境。
+- **生产影响为零**：未接线 pgvector 镜像、未动 `exampracticesystem_pgdata`、
+  未改 `main`（仍 `f6b47cd`）、生产 `MCP_ENABLED` 等三个开关保持 `false`。
+
+---
+
+## 2026-09-23 AI 检索 P2：embedding 表、服务层与混合检索
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。**分支上的 Alembic head 已从 `032`
+> 前进到 `033`。** 台账见 `requirements/AiFoundationProgress.md` §3.13。
+
+- **迁移 `033_ai_embedding_tables.py`**：§5.5 的 `embedding_profiles`（部分唯一索引
+  `uq_embedding_profiles_single_active`，`postgresql_where=is_active`，保证至多一个 active）
+  与 `chunk_embeddings`（`halfvec(2560)`，FK 级联删除，`(chunk_id, profile_id)` 唯一）。
+  HNSW 索引用**原生 SQL** 建（`op.create_index` 表达不了 `USING hnsw (列 opclass) WITH (...)`），
+  opclass 绑定余弦。**为什么必须是 halfvec**：实测 `vector(2560)` 建不出 HNSW
+  （`column cannot have more than 2000 dimensions for hnsw index`），`halfvec(2560)` 可以 ——
+  §5.5 选 `halfvec` 不是偏好而是硬约束；半精度往返误差实测 `1.208e-04`。
+- **三个新服务**（互不依赖 HTTP 框架，测试可整层替换）：
+  - `ai_embedding.py` —— llama.cpp（OpenAI 兼容）客户端，stdlib `urllib`（延续仓库零新依赖选择）。
+    错误全部编码化（`EMBEDDING_DISABLED / NOT_CONFIGURED / DIMENSION_MISMATCH / TIMEOUT /
+    UNREACHABLE / HTTP_ERROR / INVALID_RESPONSE / COUNT_MISMATCH / NON_FINITE`），
+    重试只给可重试错误（5xx/429/网络类），4xx 立即抛 —— 配置错误不能靠重试掩盖。
+    `EMBEDDING_BASE_URL` **刻意无默认值**：未配置时 `require_available()` 直接
+    `EMBEDDING_NOT_CONFIGURED`，而不是"看起来能用"。
+  - `ai_search.py` —— keyword / semantic / hybrid（RRF k=60）。范围限定是**交集**：
+    题库绑定版本 ∩ 审计快照版本，只交不并；默认 8 条、上限 20、有界摘录 ≤320 字、
+    绝不返回整份文档（§7）；`degraded` 必带原因码；`embedding_ms` 与 `search_ms` 分开上报。
+    **降级不对称是设计决定**：keyword 容忍 stale（关键词本就不依赖向量）、hybrid 降级带原因、
+    semantic 直接抛 `SourceUnavailable` —— 语义腿永不静默变成关键词腿。
+  - `ai_indexing.py` —— profile 生命周期与向量写入。`create_profile` **没有 `is_active` 参数**
+    （让"同时两个 active"无法被表达，而不是靠报错解释）；`activate_profile` 先清后设、
+    单事务；索引**先探针后写**、按批提交 —— 崩溃保留已完成批次，但版本只在全部成功后
+    `ready`（AC-AI-10 的"无半成品 ready"落在机制上）；`rebuild_profile` **不动版本状态**，
+    旧 profile 继续服务到新索引验完再原子切换（§5.5 回滚语义）。
+- **§14.1 六个 `EMBEDDING_*` 配置项**完成三处同步（`config.py` / `.env.example` /
+  `docker-compose.yml` / 本文件）。`AI_EMBEDDING_ENABLED` 的读取点在服务层闸门，不在路由。
+- **坑与修复**（细节见台账 §3.13）：无 relationship 的两表同批 flush 在真库上必撞外键
+  （版本行先 `flush()`）；`.op("<=>")` 必须传 `return_type=Float()`，否则标量距离被列类型
+  反序列化；`ai_jobs` 只认 `UploadValidationError`，服务层须先把维度错误翻译成编码错误。
+
+**门禁（本轮实测）**
+
+| 车道 | 结果 |
+|---|---|
+| 迁移演练 `ai_migration_drill.sh` | **DRILL PASSED**（head `033`、public 表 24 → 26、判据 a/b/c/d 全过） |
+| `pytest`（默认） | **470 passed / 59 skipped / 123 subtests** |
+| `pytest`（注入 `AI_TEST_DATABASE_URL`） | **506 passed / 23 skipped / 140 subtests**（19 项真库用例全绿） |
+| `pytest tests/ai/test_ai_search_live.py`（真库单跑） | **19 passed / 9 subtests** |
+| `unittest discover` | **Ran 525 — OK (skipped=57)** |
+| `ruff check app tests ../scripts` / `compileall` | `All checks passed!` / rc 0 |
+| 前端 `type-check` / `test` / `build` | vue-tsc 退出 0 / **89 passed** / 构建成功 |
+
+- **⚠️ AC 口径**：AC-AI-09～13 代码侧与自动化测试就绪，但 **AC-AI-09 不可判通过** ——
+  llama.cpp 的 base URL 与**实测**维度仍缺（`AiMcpIntegration.md` §19、台账 §9.3），
+  探针从未对过真实服务；**AC-AI-14**（10,000 资料 / ≥100,000 chunks、P95 < 500ms）
+  容量基线未执行。
+- **生产影响为零**：未接线 pgvector 镜像到 compose、未动 `exampracticesystem_pgdata`、
+  未改 `main`（仍 `f6b47cd`）、未启用任何 AI 开关。
+
+---
+
+## 2026-09-23 AI 资料库 P1 收口：AC-AI-02 实测与功能开关闸门
+
+> 同属分支 `feature/ai-foundation`，**仍不进入发布候选**。本节把 AC-AI-02 判通过，
+> 并修掉实测中查出的两处「开关形同虚设」。**分支上的 Alembic head 已从 `031` 前进到 `032`。**
+> 台账见 `requirements/AiFoundationProgress.md` §3.12。
+
+- **新增迁移 `032_ai_enable_pgvector_extension.py`**：`create extension if not exists vector`，
+  **`downgrade()` 有意留空**（§14.2：紧急回滚不删 extension）。
+  为什么单开一个 revision 而不并进 `031`：`031` 已推送，**同版本号配不同内容**会让任何
+  已经跑过旧 `031` 的库在 `alembic_version` 上说谎（版本号一致、扩展的实际状态不同），
+  这类静默发散正是本项目最忌讳的。
+- **为什么扩展必须由迁移来建**：§14.2 的口径是「迁移采用 expand-only：新增表、**扩展**和索引」，
+  而 §16.1 的 AC-AI-02 要求应用能在「保留新增表和 extension」的前提下运行。
+  在此之前 `031` 不建扩展，compose、entrypoint 和任何部署脚本也都不建 ——
+  只有 `ai_p0_pgvector_precheck.sh` 与 `ai_migration_drill.sh` 在**验证流程**里手工建，
+  而那句「预装扩展」恰好把「迁移到底建不建扩展」这个真问题**遮住了**。
+  演练脚本已相应改为「先确认没有扩展、再由迁移建出」，判据 b 由此实测的正是
+  `032` 的空操作降级不会把扩展带走。
+- **⚠️ 新增发布顺序约束**：`032` 要求底座已带 pgvector 制品（§14.2 的
+  `epcs-postgres-pgvector:16-alpine-0.8.6`，**尚未接线到 compose**）。所以「换镜像」与
+  「跑 AI 迁移」必须同批发布，且**先换镜像、后跑迁移**；在此之前 `032` 只应出现在
+  隔离测试库与未来的候选环境上。
+- **功能开关闸门 `app/core/features.py`**：`AI_SOURCE_ENABLED=false` 时资料库整块接口返回
+  **503 + `FEATURE_DISABLED`**（`context.setting` 指明是哪个开关）。
+  闸门挂在 **router 级 `dependencies`** 上，因此是逐请求判定的 —— 测试里改 `settings` 立刻生效，
+  不需要重新导入模块。**为什么不选「按开关决定要不要注册路由」**：路由保持注册可以让
+  OpenAPI 里仍看得到该功能存在（运维能分辨「有但被关了」而不是「这个版本没有」），
+  前端也能拿到结构化 code 做降级。**为什么用 503 而不是 403**：403 说的是「你没有权限」，
+  而这里与调用者身份无关，是服务端把功能面关掉了。
+- **实测到的依赖顺序**：router 级依赖排在路由级之前，所以**未认证**请求也会先撞闸门拿到 503，
+  而不是先被鉴权拒成 401。不泄露任何数据，但反直觉，已写进 `features.py` 的文档串。
+- **前端同步降级** `AdminSourceLibrary.vue`：识别 `503 / FEATURE_DISABLED` 后改为渲染一条
+  「功能未启用」说明并**停掉轮询**（否则每 2.5 秒再撞一次），而不是当报错弹窗。
+- **AC-AI-02 实测脚本 `scripts/ai_switch_off_smoke.sh`**：全新空库上让应用**自己的 lifespan**
+  把迁移跑到 head，三个开关全程 `false`，断言健康检查、管理员登录与强制改密、用户/题库/公告健康
+  全部可用，且五张 AI 表与 `vector` 扩展在运行结束后仍在（判据甲）；再断言关掉开关时 5 条 AI 路径
+  全部 503 + `FEATURE_DISABLED`（判据乙）。脚本自带隔离库身份守卫、临时原文根与生产隔离自检。
+
+**门禁（本轮实测）**
+
+| 车道 | 结果 |
+|---|---|
+| 迁移演练 `ai_migration_drill.sh` | **DRILL PASSED**（head `032`、`vector 0.8.6` 由迁移建出、判据 a/b/c/d 全通过） |
+| AC-AI-02 烟测 `ai_switch_off_smoke.sh` | **SMOKE PASSED**（判据甲、乙均通过） |
+| `pytest`（默认） | **387 passed / 40 skipped / 117 subtests** |
+| `pytest`（注入隔离测试库） | **404 passed / 23 skipped / 125 subtests** |
+| `pytest tests/ai`（含真库） | **160 passed / 28 subtests** |
+| `unittest discover` | **Ran 423 — OK (skipped=21)** |
+| `ruff check app tests ../scripts` / `compileall` | `All checks passed!` / rc 0 |
+| 前端 `type-check` / `test` / `build` | vue-tsc 退出 0 / **89 passed** / 构建成功 |
+
+- **生产影响为零**：未接线 pgvector 镜像到 compose、未动 `exampracticesystem_pgdata`、
+  未改 `main`（仍 `f6b47cd`）、未启用任何 AI 开关。
+
+---
+
+## 2026-09-23 AI 资料库 P1：抽取、分块、任务队列、REST API 与进度页
+
+> 本节同属分支 `feature/ai-foundation`，**不进入发布候选**：`main` 的 R11-S3 冻结项未动，
+> 但**分支上的 Alembic head 已从 `030` 前进到 `031`**（次节的 `032` 又把它推到 `032`，
+> 涉及当前 head 的说法**以次节为准**）。合回 `main` 前必须先完成 R11-S3
+> 外部验收并重新导出发布包。施工台账见 `requirements/AiFoundationProgress.md` §3.11。
+
+- **迁移 `031_ai_source_library.py`**：建出 `source_documents` / `source_document_versions` /
+  `bank_source_versions` / `source_chunks` / `ai_jobs` 五张表。
+  `source_documents.current_version_id` 与版本表互为外键，用 `use_alter=True` **延后**建约束；
+  `downgrade()` 与 `upgrade()` 完全对称。演练结果：head `031`、公有表 19 → **24**、
+  `031 → 030 → 031` 往返干净。该迁移**自动进入**既有 `014 → head` 迁移车道，
+  实测 4 项全通过（`INTEGRATION_DATABASE_URL` 指向隔离测试库即可，车道自建一次性数据库）。
+- **上传期 vs 处理期的校验分工**（AC-AI-05 的判定点）：超限字节、伪造 MIME、ZIP 炸弹、
+  非受支持类型、损坏文件、PDF 页数超限都在**上传期**判定并返回结构化 413/422，
+  且**不落任何数据库行**；「无文本资料」（扫描件）由抽取任务或 `POST …/process` 的完整预检判定。
+  正文抽取是耗时的那部分，必须留在带真实进度的任务里，所以上传期只做"开容器、数页"级别的廉价探针。
+- **文件安全存储** `app/services/source_storage.py`：内容寻址键
+  `sha256/<前2位>/<64位>.<ext>`（用户文件名永不进磁盘路径）、扩展名/声明 MIME/魔数与容器结构
+  **三重校验**、DOCX 的 OOXML 成员校验（**换个扩展名的普通 ZIP 不是 DOCX**）、
+  交给解析库之前的 ZIP 炸弹元数据检查、`os.replace` 原子写入 + 旧文件损坏时自愈。
+- **抽取与分块** `app/services/source_extract.py`：PDF **按页**抽取（locator 是页码，
+  **不跨页合并**，所以每页是独立的合并上下文）；DOCX 按标题/段落/**表格单元格**抽取
+  （locator 含表格号与行列）。分块按 §6.3：目标 1000 字、重叠 150 字、标题强制开新块；
+  重跑时用**归一化内容哈希**（全角 ASCII 宽度折叠 + 空白折叠，2026-10-04 起收窄、不再做广义 NFKC）判断，未变化的 chunk **保留原行与 ID**。
+- **任务队列** `app/services/ai_jobs.py`：`SELECT … FOR UPDATE SKIP LOCKED` 领取，
+  心跳超过 `HEARTBEAT_STALE_SECONDS=300` 的 `running` 任务可被重新领取；
+  每条任务独立事务，异常只影响它自己；`JobOutcome.status` 由计数**推导**
+  （`error_code or completed==0` → `failed`；`failed_units>0` → `partial_failed`；否则 `succeeded`），
+  避免出现"状态说成功、计数说失败"的自相矛盾。
+- **REST API** `app/api/v1/source_documents.py`（10 个端点，全部仅管理员）。
+  除 `AiMcpIntegration.md` §11.1 既定项外，补了两个**必要**的读接口：
+  `GET /source-document-versions/{id}/chunks`（核对"块 → 原件位置"可回溯）与
+  `GET /banks/{bank_id}/source-versions`（`PUT` 是整体替换语义，没有它就只能在盲写，
+  一次保存会顺手解绑该题库的其他资料）。
+- **前端「AI 资料库」** `frontend/src/pages/admin/AdminSourceLibrary.vue`
+  （路由 `/admin/source-library`，后台菜单「AI 资料库」）：上传、版本历史、失败原因与重试、
+  服务端真实进度、分块 locator 查看、题库绑定。**进度百分比只由服务端真实计数计算**，
+  `total_units` 还是 0 时显示"准备中（尚未确定分块数）"，绝不编一个数字出来；
+  轮询仅在确有在途任务时启动，并随全部落定自动停止。
+- **依赖**：新增 `pypdf==6.19.0`（BSD-3-Clause、纯 Python、无强制传递依赖）。
+  `uv.lock` 必须在 `UV_DEFAULT_INDEX=https://pypi.org/simple/` 下更新 —— 本机
+  `~/.config/uv/uv.toml` 配了阿里云源，直接 `uv lock` 会把 registry 全改写成镜像地址。
+  即使如此 uv 仍会把 `https://pypi.org/simple` 归一化成带尾斜杠的写法（66 行噪声），
+  属正常，已按名字/版本逐个核对过"只有 pypdf 变"。
+- **门禁（WSL，2026-09-23）**：`compileall` rc 0；pytest 默认车道 **384 passed / 40 skipped /
+  107 subtests**，注入隔离测试库 **401 passed / 23 skipped / 115 subtests**，
+  `tests/ai` **157 passed**；unittest **Ran 420 — OK (21 skipped)**；
+  `ruff check app tests ../scripts` 全绿；前端 `vue-tsc` rc 0、Vitest **89 passed**、`vite build` 成功。
+- ⚠️ **写 sqlite 车道测试时要知道的两件事**：
+  1. **SQLite 只对 `INTEGER PRIMARY KEY` 自增**（rowid 别名）。§5 规定这批表是 `bigint PK`，
+     所以模型不能改成普通 `Integer`。仓库里现成的 sqlite 用例**全部显式传 id**，没踩到这个问题，
+     但服务层（`enqueue` 等）不传 id ⇒ 需要测试侧垫片
+     `backend/tests/ai/sqlite_compat.py`（只改 SQLite 方言的渲染，PostgreSQL 侧仍是 `BIGINT`）。
+  2. **`zipfile.BadZipFile` 直接继承 `Exception`，不是 `OSError`。**
+     `except (…, OSError)` 捕不到它 —— 损坏的 DOCX 会让 500 冒到接口层，
+     而不是结构化的 `SOURCE_EXTRACT_FAILED`。这是一个真实修掉的 bug。
+- ⚠️ **`INTEGRATION_DATABASE_URL` 不要拿来指业务库**（`Review4ConstructionPlan.md`）。
+  `tests/test_postgres_concurrency.py` 用的是**应用侧 `DATABASE_URL`**（经 `SessionLocal`），
+  `INTEGRATION_DATABASE_URL` 只是"允许跑集成车道"的开关。两者都指向同一个**已迁移、库名带专用标识**
+  的隔离库才行；把 `DATABASE_URL` 留成 compose 形态（`…@db:5432/exam_system`）时会连接失败。
+- 施工台账见 `requirements/AiFoundationProgress.md` §3.11；同步更新的还有
+  `requirements/AiMcpIntegration.md` §11.1／§11.2／§19／§20 与 `.env.example`（新增 `SOURCE_MAX_PAGES`）。
+
+## 2026-09-23 AI 基础建设 P0：隔离测试库、迁移演练与文件存储临时根
+
+> 本节属于分支 `feature/ai-foundation`，**不进入发布候选**：`main` 的 R11-S3 冻结项、
+> Alembic head `030`、`STATISTICS_FACT_*` 开关一律未动。授权与边界见
+> `requirements/AiMcpIntegration.md` §1.1，施工台账见 `requirements/AiFoundationProgress.md`。
+
+- **隔离测试库**：新增 `docker-compose.ai-test.yml` —— 独立 compose 项目（`name: epcs-ai-test`）、
+  独立卷 `epcs-ai-test_ai_test_pgdata`、独立容器名 `epcs-ai-test-db`、端口只绑
+  `127.0.0.1:55436`，镜像按摘要固定
+  `pgvector/pgvector:pg16@sha256:ccc6e83d…`。它与生产 compose 零引用关系：误执行 `down -v`
+  也碰不到 `exampracticesystem_pgdata`。
+- **入口脚本** `scripts/ai_test_env.sh`（`up`/`down`/`reset`/`status`/`url`/`psql`）不做"记得别连错"的
+  口头约定，而是校验**渲染后的**配置（`docker compose config`，注释不参与）：项目名与卷名必须精确匹配、
+  不得出现生产标识、端口必须 `host_ip: 127.0.0.1` 且不得为 `0.0.0.0`；删卷前卷名逐字符比对。
+  ⚠️ 校验必须看渲染结果而不是文件原文——第一版守卫 grep 文件原文，被自己注释里的
+  `exampracticesystem_pgdata` 字样误伤而拒绝启动，是一次真实的假阳性。
+- **迁移与降级演练** `scripts/ai_migration_drill.sh`：在隔离库上跑 `reset → create extension vector →
+  upgrade head → 放哨兵数据 → downgrade -1 → upgrade head`。判定口径按 §14.2（回滚靠功能开关，
+  不是"能降回 0"）：**a)** 最新一步 downgrade 可执行；**b)** downgrade 不得删除 extension；
+  **c)** 往返不得破坏无关数据；**d)** 往返后精确回到 head。实测（2026-09-23）：全新空库 upgrade 到
+  `030`、建出 19 张表；`030 → 029 → 030` 往返通过，`vector 0.8.6` 与哨兵数据全程无损
+  → **DRILL PASSED**。
+- **测试环境隔离守卫** `backend/tests/ai/guard.py`（对应 AC-AI-03）：目标数据库必须是**回环主机**+
+  精确库名 `exam_system_ai_test`；命中生产库名、compose 服务名 `db`、局域网地址一律拒绝；
+  存储根不得等于生产根、不得是其父目录、不得是容器内 `/data/...` 路径。守卫是纯字符串/路径判断，
+  不需要数据库就能单测。
+- **文件存储临时根与清理机制** `backend/tests/ai/storage.py`：临时根先过守卫，退出上下文后删除并
+  **断言已删除**（删不掉抛 `StorageRootCleanupError`，不允许静默残留）；测试体抛异常时同样清理。
+- **配置面**（§14.1 要求同步 `.env.example`、Compose 与本文）：新增 `AI_SOURCE_ENABLED`、
+  `AI_EMBEDDING_ENABLED`、`MCP_ENABLED`（默认全 `false`）与 `SOURCE_STORAGE_ROOT`
+  （默认 `/data/source_documents`）。其余 §14.1 项（`SOURCE_MAX_PAGES`、`EMBEDDING_*`、
+  `AI_AUDIT_TTL_DAYS`）随使用它们的阶段一起落地，避免出现没有任何读取者的死配置。
+  `backend` 服务只传这四个变量；**原文卷在 P1 随功能落地**，现在不挂卷，免得建出无人管理的宿主目录。
+- **门禁（WSL，2026-09-23）**：pytest **271 passed / 31 skipped / 97 subtests**；
+  unittest **298 项 OK（29 skipped）**；`ruff check app tests ../scripts` 与 `compileall app` 全绿。
+  相对上一条基线（244 / 23 / 97、263 OK）的全部增量 = 本次新增的 35 项 AI 测试
+  （其中 8 项是需要 `AI_TEST_DATABASE_URL` 才跑的真库用例，未设置时按设计跳过）。
+  设 `AI_TEST_DATABASE_URL="$(bash scripts/ai_test_env.sh url)"` 时这 8 项全部通过。
+  前端零改动，但 L3 门禁要求 L1 通过，故一并重跑留证：`vue-tsc` rc 0、
+  Vitest **89 passed**（5 个测试文件），与上一条基线一致。
+- **生产侧零影响复核（2026-09-23 实测）**：生产三容器全程 Up、`main` 仍在 `f6b47cd`、
+  `exampracticesystem_pgdata` 未被触碰、`docker port exampracticesystem-db-1` 输出为空
+  （生产库根本没向宿主发布端口，测试环境无从直连）。本轮无 AI 迁移，head 仍是 `030`。
+- 原始日志归档在仓库外 `~/acceptance-archive/exam-system/2026-09-23-ai-p0-infra/`
+  （含脚本本身 `capture.sh`）；施工台账与 AC 映射见
+  `requirements/AiFoundationProgress.md` §3.4～3.8。
+- ⚠️ **env 前缀只作用于同一条命令**：写成 `DATABASE_URL=… python -m compileall app && python -m pytest`
+  时，`pytest` 拿不到那几个变量，收集阶段会报 2 个 Settings 校验错误（缺 `DATABASE_URL` 与
+  `SECRET_KEY`，`ADMIN_PASSWORD` 由 `tests/conftest.py` 兜底）。每条命令各自带前缀，
+  或先 `set -a; . .env; set +a`。
+
+## 2026-09-23 生产 db 底座选型：自建 Alpine 等效 pgvector 镜像
+
+> 属于分支 `feature/ai-foundation`。**该镜像尚未被任何 compose 引用** —— 把生产 db 服务切过去
+> 是发布变更，要与 AI 迁移一起、在 R11-S3 之后走。台账见
+> `requirements/AiFoundationProgress.md` §3.10 / §5.1。
+
+- **为什么自建而不直接用 `pgvector/pgvector:pg16`**：那个官方镜像基于 Debian(glibc)。
+  实测同一批比较表达式在两边**结果全相反**（musl 的 `en_US.utf8` 实际表现为字节序），
+  而 musl 侧 `datcollversion=NULL` 使 PostgreSQL **不报** collation 版本不匹配 ——
+  既有文本 btree 索引会**静默漏行**。所以不能换底座，只能让 pgvector 长在原底座上。
+- **构建**：`bash docker/pgvector-pg16-alpine/build.sh`。多阶段 —— builder 在
+  `postgres:16-alpine` 里编译 pgvector 0.8.6，final 用**同一个**镜像只拷产物，
+  镜像里不留 gcc/make/clang。底座固定为 `@sha256:721873c3…`（可变 tag 漂移会直接构建失败），
+  源码包 sha256 固定为 `10bf9938…`。底座是 `--with-llvm` 编的，故 builder 额外装
+  `clang21` + `llvm21-dev`，否则 PGXS 不产 bitcode、会与官方镜像产生差异。
+- **制品**：`epcs-postgres-pgvector:16-alpine-0.8.6`，体积 **420MB（与底座完全相同）**，
+  PostgreSQL 16.15 on `x86_64-pc-linux-musl`。
+- ⚠️ **镜像 ID 会漂的坑**：BuildKit 默认额外导出 attestation manifest（含**构建时间戳**），
+  而 `docker image inspect .Id` 报的是 manifest list 摘要 ⇒ 即使层全部命中缓存、文件系统
+  逐字节相同，`.Id` 每次都不一样（实测 `e26e7bd7…` → `5bd44e48…`，而 `exporting manifest`
+  与 `config` 摘要两次都是 `4853d463…` / `4960a7a8…`）。
+  本项目发布链要按「镜像 ID + baked commit」双比对，故构建一律加 `--provenance=false`；
+  现在 `.Id == 平台 manifest 摘要`，连续两次构建恒为
+  `sha256:4853d463fa1fd377527a8de82cb6c441142188e8b474be8da5efc55c2e91bb49`。
+- **验证**：`bash scripts/pg_base_image_ab.sh` —— 从运行中的 db 在线取一份 `pg_basebackup`
+  一致性副本（**源库全程只读、不停机**），分别挂给「生产底座镜像」与候选镜像两个隔离实例，
+  两边建**相同**的文本数据与 btree 索引，比对排序 / 范围查询 / 唯一约束 /
+  **索引路径 vs 顺序扫描** / `alembic_version` / collation 字段，并与源库三方对照。
+  实测 **A/B PASSED、逐项一致**。脚本末尾自带容器列表复原自检（逐字符比对）与全量清理。
+- ⚠️ **不要用 `ldd` 去验证 PG 扩展能不能加载**：扩展模块引用 `palloc` / `errstart` /
+  `table_open` 这类**只存在于 `postgres` 可执行文件里**的服务端符号，任何动态加载器单独
+  加载它都会报一屏 `symbol not found` —— 那是**预期行为**，不是缺陷。首版 Dockerfile 就是
+  拿 `ldd` 当"自检"，导致构建在一个完全正常的产物上失败。能不能用只能在运行时
+  （`create extension vector`）证明。
 
 ## 2026-09-22 发布车道两处缺陷修复（Q49、Q50）
 
@@ -45,6 +1824,9 @@ S3-4 首跑（记录见 `requirements/R11S3AcceptancePlan.md` §8）暴露出发
 
 ## 2026-09-21 WSL 侧发布链闭环（POSIX 出包与包级演练）
 
+> **2026-10-22（Q140）更新**：本节的 Schema v1、双镜像、两份 tar 描述是当时记录；当前契约已由顶部
+> 「Q140 离线包携带 pgvector 镜像」取代（Schema v2、三镜像身份、三份镜像 tar）。
+
 - 发布链最后两个 **PowerShell-only 环节已补齐 POSIX 孪生实现**：`scripts/export-images.sh`（生成最终不可变包）与 `scripts/verify_release_package.sh`（包级演练）。此前"生成最终不可变包"和"验证包可用"只能在 Windows 侧完成，主开发环境（WSL）与发布链分裂；现在两条环节在 WSL/Linux 上可独立走完。`.ps1` 版本保留，两条车道**共用** `scripts/verify_release_manifest.py`，不存在第二套更宽松的 Schema。两个新脚本在 Git 索引中带可执行位（`100755`），可直接 `./scripts/export-images.sh` 调用；仓库里既有的 `.sh` 多为 `100644`，仍按原文档用 `bash scripts/...` 调用。
 - `export-images.sh` 与 PowerShell 版逐条对齐，不得任一条车道放宽：默认拒绝脏工作树（仅 `--allow-dirty` 放行并记 `worktree_dirty=true`）；`--no-archive` 记 `production_blockers=no_source_archive` 且 `production_candidate=false`；`docker compose build` 之后**重读** backend 与 frontend 两个镜像内的 baked commit 并与 HEAD 比对（`--no-build` 同样必须两个都通过，防止陈旧 frontend 冒充新 HEAD）；frontend tar 使用 manifest 记录的 tag 而非硬编码 `:latest`；manifest 固定写 `schema_version`/`backend_image_id`/`frontend_image_id`/`frontend_build_commit`/`production_blockers`。
 - **导出脚本自检**：生产候选包写完 manifest 后立即用共享校验器验自己一遍，不通过即 `FAIL-STOP`（导出器的输出必须能过目标机的门禁，否则是打包缺陷而不是目标机问题）。非生产候选包**不自检**——校验器本来就会拒绝，属预期行为。
@@ -66,6 +1848,9 @@ S3-4 首跑（记录见 `requirements/R11S3AcceptancePlan.md` §8）暴露出发
 ---
 
 ## 2026-09-16 第十一轮发布不可变性约束（R11-S0～S2 已施工）
+
+> **2026-10-22（Q140）更新**：本节的 Schema v1、backend+frontend 双身份、两份 tar 描述是当时记录；
+> 当前契约已由顶部「Q140 离线包携带 pgvector 镜像」取代（Schema v2、三镜像身份、三份镜像 tar）。
 
 - 生产 runner（`scripts/release.ps1` / `scripts/release.sh`）**没有任何构建路径**：`-SkipBuild` / `SKIP_BUILD` 已删除，旧 `--skip-build` 显式退出 2。runner 从 manifest 的 `backend_image`/`frontend_image` 解析 tag 并导出 `RELEASE_IMAGE_TAG`，使 compose 实际运行的镜像就是被验证的镜像；每次启动前做 `docker image inspect --format {{.Id}}` + 镜像内 baked commit 双重比对，不符即在任何 `compose stop`/`compose run` 之前中止。
 - `scripts/verify_release_manifest.py` 是 manifest 的**唯一**判定（版本化 Schema v1）：固定四个 required artifacts（多一个少一个都拒）、路径安全 basename、`worktree_dirty=false`、`production_candidate=true`、backend/frontend 非空引用 + `sha256:<64hex>` image ID、`frontend_build_commit==build_commit`、全量 SHA-256。Windows runner、Linux runner 与包级 drill 共用它，不得再写内联副本。
@@ -335,15 +2120,15 @@ pnpm run dev                         # 启动开发服务器 → http://127.0.0.
 │   ├── audit_question_integrity.py # 只读题目答案/选项完整性审计
 │   ├── audit_time_contract.py      # 只读数据库时间列/运行时区审计
 │   ├── export-images.ps1           # Windows：生成内网迁移包（build + save images + archive）
-│   ├── export-images.sh            # Linux/WSL 孪生实现；共用同一 Manifest Schema v1 校验器
-│   ├── verify_release_package.ps1  # Windows：离线包级演练（manifest + 双 tar + --pull never）
+│   ├── export-images.sh            # Linux/WSL 孪生实现；共用同一 Manifest Schema v2 校验器
+│   ├── verify_release_package.ps1  # Windows：离线包级演练（manifest + 三 tar + --pull never）
 │   ├── verify_release_package.sh   # Linux/WSL 孪生实现（跑演练前需先 docker compose down，不带 -v）
-│   ├── verify_release_manifest.py  # manifest 的唯一判定（Schema v1），四条车道共用
+│   ├── verify_release_manifest.py  # manifest 的唯一判定（Schema v2），四条车道共用
 │   ├── release.ps1                 # Windows 发布编排（fail-stop，永不构建镜像）
 │   └── release.sh                  # Linux 发布编排（fail-stop，永不构建镜像）
 │
 ├── migration_package/      # 迁移包输出目录（gitignored）
-│   ├── postgres-16-alpine.tar
+│   ├── postgres-pgvector-16-alpine.tar
 │   ├── exam-backend.tar
 │   ├── exam-frontend.tar
 │   └── exam-system-source.tar
@@ -619,7 +2404,7 @@ upload picker rejects an oversized file before issuing a request. Change the env
 - **GET /api/v1/analysis/questions** – 每题分析：按历史答题快照计算总次数、正确数、正确率和错误数（可选 `bank_id`/`min_attempts`/`sort`/`limit`；已删除题目仍可显示）
 - **GET /api/v1/analysis/admin-dashboard** – 管理员数据看板：用户活跃排行、题库使用统计、题型正确率、最近提交记录（仅管理员）
 - **POST /api/v1/analysis/generate-bank** – 生成易错题题库（`name`/`threshold`/`max_questions`/`source_bank_id`），命中题目会完整复制进新题库（原题库不变），`source_config` 记录分析源与来源题目 ID
-- **POST /api/v1/analysis/record-practice-attempt** – 记录自由练习答案（`bank_id`、可选 `event_id`、`answers`）；服务端校验题目归属、重新判分，并在同一事务中更新错题；同一用户重复使用 `event_id` 幂等返回 204
+- **POST /api/v1/analysis/record-practice-attempt** – 记录自由练习答案（`bank_id`、**必填 `event_id`**、`answers`）；服务端校验题目归属、重新判分，并在同一事务中更新错题；同一用户重复使用 `event_id` 幂等返回 204，**缺少 `event_id` 返回 400（`EVENT_ID_REQUIRED`）**
 - **POST /api/v1/analysis/record-practice-mistakes** – 兼容旧客户端记录自由练习中的错题（`list[{question_id, user_answer}]`），服务端校验为错误后 upsert 到 Wrong 表；新客户端应使用 `record-practice-attempt`
 
 ### 4.6 答题记录详情
@@ -797,7 +2582,7 @@ Copy-Item (Join-Path $PackageDir ".env.example") (Join-Path $ProjectDir ".env")
 notepad (Join-Path $ProjectDir ".env")
 
 docker compose config --quiet
-docker load -i (Join-Path $PackageDir "postgres-16-alpine.tar")
+docker load -i (Join-Path $PackageDir "postgres-pgvector-16-alpine.tar")
 docker load -i (Join-Path $PackageDir "exam-backend.tar")
 docker load -i (Join-Path $PackageDir "exam-frontend.tar")
 tar -xf (Join-Path $PackageDir "exam-system-source.tar") -C $ProjectDir
@@ -828,7 +2613,7 @@ if [ ! -f "$PROJECT_DIR/.env" ]; then
   nano "$PROJECT_DIR/.env"
 fi
 
-docker load -i "$PACKAGE_DIR/postgres-16-alpine.tar"
+docker load -i "$PACKAGE_DIR/postgres-pgvector-16-alpine.tar"
 docker load -i "$PACKAGE_DIR/exam-backend.tar"
 docker load -i "$PACKAGE_DIR/exam-frontend.tar"
 tar -xf "$PACKAGE_DIR/exam-system-source.tar" -C "$PROJECT_DIR"
@@ -838,6 +2623,8 @@ docker compose up -d --no-build
 docker compose ps
 docker compose logs --tail=100 backend
 ~~~
+
+迁移包内的数据库镜像是含 pgvector 的 `epcs-postgres-pgvector:16-alpine-0.8.6`（或出包时 `POSTGRES_IMAGE` 指定的镜像）；manifest 的 `database_image` / `database_image_id` 记录其身份。目标机 `.env` 若设置 `POSTGRES_IMAGE`，必须与 manifest 一致，否则 Compose 会去找另一个未随包交付的镜像。原版 `postgres:16-alpine` 没有 `vector` 扩展，迁移 032 会失败。
 
 如果当前用户不在 docker 用户组，备份命令也要使用 sudo bash ...，并给每条 docker compose/docker load 命令加 sudo。
 
@@ -852,7 +2639,7 @@ Ubuntu 旧版本没有 .env 时，必须填写原数据库的 POSTGRES_DB、POST
 ### 6.3 服务说明
 | 服务 | 镜像 | 端口映射 | 说明 |
 |------|------|---------|------|
-| db | postgres:16-alpine | — | PostgreSQL 数据库，凭据由 `.env` 提供，数据持久化到 `pgdata` 卷 |
+| db | `${POSTGRES_IMAGE:-epcs-postgres-pgvector:16-alpine-0.8.6}` | — | PostgreSQL 16 + pgvector 0.8.6（与生产同 Alpine/musl 底座）；凭据由 `.env` 提供，数据持久化到 `pgdata` 卷。离线包内为 `postgres-pgvector-16-alpine.tar` |
 | backend | 本地构建 | `${BACKEND_PORT:-8000}:8000` | FastAPI + Uvicorn，自动 Alembic 迁移 + 种子管理员；宿主机端口冲突时可设置 `BACKEND_PORT` |
 | frontend | 本地构建 | 4074:80 | Nginx 托管前端静态文件 + 反向代理 `/api/` |
 
@@ -1080,7 +2867,7 @@ run with `--dry-run` before any write pass.
 
 - facts 排行榜考试卡使用 PostgreSQL 聚合 Attempt 标量列，避免在统计请求中装载历史 JSON；白卷仍计入考试次数、总分和平均分。
 - `backend/tests/conftest.py` 固定 pytest 的最小环境默认值，允许单文件测试独立运行；新增回归覆盖同用户多次考试聚合。
-- 隔离数据库 `exam_system_r4_ci` 上 facts off/on 基础并发测试通过；业务库仅全局 facts 对账通过，bank 553 定向对账失败。生产开关保持 writes=true、reads=false。
+- 隔离数据库 `exam_system_r4_ci` 上 facts off/on 基础并发测试通过；业务库仅全局 facts 对账通过，bank 553 定向对账失败。生产开关历史上为 writes=true、reads=false（代码/compose 默认 false，线上以 .env 实测为准）。
 
 ### 8.10 2026-09-15 第四轮发布工程约束
 
@@ -1172,4 +2959,4 @@ UPDATE attempts SET session_id = NULL WHERE id = <冗余 attempt id>;  -- 保留
 
 **本机脚本经验**：PowerShell 脚本里不要用 `Remove-Item` 清理输出文件——该命令在本机会被拦截，且**被拦截后其后的语句会静默不执行**，表现为"脚本 exit 1 且输出文件根本没生成"。改用 `Out-File`（不加 `-Append` 即为覆盖）直接写。
 
-最后更新：2026-09-16
+最后更新：2026-09-29
