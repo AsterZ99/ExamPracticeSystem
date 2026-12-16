@@ -25,7 +25,7 @@ AI_SOURCE_ENABLED=true    # 资料库接口与检索的闸门
 |---|---|---|
 | `sources:read` | 1 | `resolve_bank`、`get_bank_ai_context`、`search_bank_sources`、`read_source_chunks` |
 | `questions:read` | 2 | 上述 + `start_bank_audit`、`get_audit_status`、`finish_bank_audit`、`get_audit_page` |
-| `proposals:write` | 3 | 上述 + `validate_question_candidate`、`submit_audit_proposals` |
+| `proposals:write` | 3 | 上述 + `validate_question_candidate`、`submit_audit_proposals`、`withdraw_audit_proposal` |
 
 > **明文只在创建时返回一次**；关闭弹窗后无法再查看，忘记请撤销重发。
 > 审核是「开跑 → 读页 → 收尾」的闭环，因此三个运行类工具与 `get_audit_page` 同为 level 2。

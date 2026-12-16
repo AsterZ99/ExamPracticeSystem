@@ -501,11 +501,34 @@ def generate_mistake_bank(
     description: str = Query(""),
     source_bank_id: int | None = Query(None),
     threshold: float = Query(0.4, ge=0.0, le=1.0),
+    thresholds: str | None = Query(
+        None,
+        description="按题型覆盖阈值的 JSON 对象，如 {\"single\":0.5,\"judge\":0.6}；未列出的题型用 threshold",
+    ),
     max_questions: int = Query(50, ge=1, le=500),
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
-    """Generate a new bank from difficult questions (correct_rate <= threshold)."""
+    """Generate a new bank from difficult questions (correct_rate <= type threshold)."""
+    import json
+
+    per_type_thresholds: dict[str, float] = {}
+    if thresholds:
+        try:
+            raw = json.loads(thresholds)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="thresholds 必须是合法的 JSON 对象") from exc
+        if not isinstance(raw, dict):
+            raise HTTPException(status_code=400, detail="thresholds 必须是 JSON 对象")
+        for key, value in raw.items():
+            try:
+                number = float(value)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=f"thresholds[{key!r}] 必须是 0~1 的数字") from exc
+            if not 0.0 <= number <= 1.0:
+                raise HTTPException(status_code=400, detail=f"thresholds[{key!r}] 必须在 0~1 之间")
+            per_type_thresholds[str(key)] = number
+
     # Auto-construct name if not provided
     if not name:
         if source_bank_id:
@@ -533,7 +556,8 @@ def generate_mistake_bank(
             continue
         cc = correct_count.get(q.id, 0)
         rate = cc / tc
-        if rate <= threshold:
+        limit = per_type_thresholds.get(str(q.type), threshold)
+        if rate <= limit:
             selected.append(q.id)
 
     if not selected:
@@ -550,6 +574,7 @@ def generate_mistake_bank(
             "type": "auto_mistake",
             "question_ids": selected,
             "threshold": threshold,
+            "thresholds": per_type_thresholds,
             "source_bank_id": source_bank_id,
             "generated_at": now_beijing().isoformat(),
             "total_questions": len(selected),

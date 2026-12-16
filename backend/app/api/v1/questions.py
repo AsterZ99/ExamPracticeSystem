@@ -696,11 +696,24 @@ def import_preview(
 def deduplicate_questions(
     bank_id: int = Form(...),
     confirm: bool = Form(False),
+    type: str | None = Form(None),
+    tag: str | None = Form(None),
+    search: str | None = Form(None),
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
-    """Find and optionally remove duplicate questions (same content) in a bank."""
-    questions = db.query(Question).filter(Question.bank_id == bank_id).order_by(Question.id).all()
+    """Find and optionally remove duplicate questions (same content) in a bank.
+
+    支持与题目列表一致的 type/tag/search 筛选：仅在筛选结果内去重。
+    """
+    query = db.query(Question).filter(Question.bank_id == bank_id)
+    if type:
+        query = query.filter(Question.type == type)
+    if tag:
+        query = query.filter(Question.tags.cast(JSONB).contains([tag]))
+    if search:
+        query = query.filter(Question.content.ilike(f"%{search}%"))
+    questions = query.order_by(Question.id).all()
     groups: dict[str, list[dict]] = {}
     for q in questions:
         groups.setdefault(q.content, []).append({

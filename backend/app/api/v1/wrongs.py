@@ -71,12 +71,19 @@ def list_wrongs(
 
 
 @router.post("/retry")
-def retry_wrongs(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_password_ready)):
+def retry_wrongs(
+    user_id: int,
+    bank_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_password_ready),
+):
     require_self_or_admin(user_id, current_user)
     wrongs = db.query(Wrong).filter(Wrong.user_id == user_id, Wrong.mastered == False).all()
     qids = [w.question_id for w in wrongs]
-    questions = db.query(Question).filter(Question.id.in_(qids)).all()
-    return questions
+    query = db.query(Question).filter(Question.id.in_(qids))
+    if bank_id is not None:
+        query = query.filter(Question.bank_id == bank_id)
+    return query.all()
 
 
 @router.post("/retry-submit", status_code=status.HTTP_200_OK)

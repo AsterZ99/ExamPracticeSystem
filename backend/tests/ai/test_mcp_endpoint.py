@@ -194,6 +194,7 @@ class HandleRequestTests(unittest.TestCase):
                     "start_bank_audit",
                     "submit_audit_proposals",
                     "validate_question_candidate",
+                    "withdraw_audit_proposal",
                 ],
             )
             # AC-AI-17 的 P4 收窄口径：暂存候选（submit_audit_proposals）合法；

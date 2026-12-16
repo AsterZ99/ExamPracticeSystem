@@ -49,6 +49,9 @@
         <div class="progress-info">
           <span class="q-position">第 {{ currentIndex + 1 }}/{{ questions.length }} 题</span>
           <el-tag>{{ typeLabel(currentQuestion.type) }}</el-tag>
+          <el-button size="small" :type="markedIds.has(currentIndex) ? 'warning' : 'default'" @click="toggleMark">
+            {{ markedIds.has(currentIndex) ? '取消待查' : '标记待查' }}
+          </el-button>
         </div>
         <div class="score-info">
           <span>正确: {{ correctCount }}</span>
@@ -202,6 +205,7 @@ interface AnswerState {
   userAnswer: UserAnswer
 }
 const answerStates = ref<Record<number, AnswerState>>({})
+const markedIds = ref<Set<number>>(new Set())
 const loadError = ref('')
 const savingAnswer = ref(false)
 const eventIds = ref<Record<number, string>>({})
@@ -231,15 +235,28 @@ function rebuildNavigatorItems() {
     index,
     type: question.type,
     state: answerStates.value[index] ? (answerStates.value[index].correct ? 'correct' : 'wrong') : 'unanswered',
-    marked: false,
+    marked: markedIds.value.has(index),
   }))
+}
+
+function toggleMark() {
+  const index = currentIndex.value
+  if (markedIds.value.has(index)) {
+    markedIds.value.delete(index)
+  } else {
+    markedIds.value.add(index)
+  }
+  // 触发 Set 的响应式更新
+  markedIds.value = new Set(markedIds.value)
+  const item = navigatorItems.value[index]
+  if (item) navigatorItems.value[index] = { ...item, marked: markedIds.value.has(index) }
 }
 
 function refreshNavigatorItem(index: number) {
   const item = navigatorItems.value[index]
   if (!item) return
   const state = answerStates.value[index]
-  navigatorItems.value[index] = { ...item, state: state ? (state.correct ? 'correct' : 'wrong') : 'unanswered' }
+  navigatorItems.value[index] = { ...item, state: state ? (state.correct ? 'correct' : 'wrong') : 'unanswered', marked: markedIds.value.has(index) }
 }
 
 const correctCount = computed(() => {
@@ -587,7 +604,7 @@ onMounted(async () => {
 .summary-stat .num { display: block; font-size: 32px; font-weight: 700; color: #409eff; }
 .summary-stat .lbl { font-size: 14px; color: #909399; }
 
-.practice-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; gap: 12px; align-items: flex-start; }
+.practice-layout { box-sizing: border-box; overflow-anchor: none; width: 100%; max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; gap: 12px; align-items: flex-start; }
 /* 与考试页 `.nav-panel` 同口径：宽度、最大高度、内部滚动方式都一致。 */
 .practice-sidebar { width: clamp(220px, 28vw, 420px); flex-shrink: 0; max-height: calc(100vh - 160px); overflow-y: auto; position: sticky; top: 12px; }
 .practice-main { flex: 1; min-width: 0; }
@@ -599,10 +616,12 @@ onMounted(async () => {
 .score-info { display: flex; align-items: center; gap: 12px; font-size: 14px; color: #606266; }
 
 .question-card { margin-bottom: 16px; }
-.question-content { font-size: 16px; line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap; }
+.question-content { font-size: 16px; line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap; word-break: break-word; }
 
 .options { display: flex; flex-direction: column; gap: 8px; }
 .option-item { border: 1px solid var(--el-border-color); border-radius: 6px; padding: 10px 16px; cursor: pointer; transition: all 0.15s; word-break: break-word; white-space: pre-wrap; }
+.option-item :deep(.el-radio), .option-item :deep(.el-checkbox) { white-space: normal; height: auto; align-items: flex-start; }
+.option-item :deep(.el-radio__label), .option-item :deep(.el-checkbox__label) { white-space: normal; word-break: break-word; }
 .option-item:hover { border-color: var(--el-color-primary); background: var(--el-fill-color); }
 .option-item.correct-option { border-color: var(--el-color-success); background: var(--el-color-success-light-9); }
 .option-item.wrong-option { border-color: var(--el-color-danger); background: var(--el-color-danger-light-9); }

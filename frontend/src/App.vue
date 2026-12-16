@@ -255,6 +255,7 @@ function handleLogout() {
   --el-mask-color: rgba(18, 40, 18, 0.5);
 }
 html.theme-eyecare, html.theme-eyecare body, .theme-eyecare #app { background: #c7edcc; }
+html { scrollbar-gutter: stable; }
 .theme-eyecare .el-card { --el-card-bg-color: #d4e6d8; }
 .theme-eyecare .el-table { --el-table-bg-color: #d4e6d8; --el-table-tr-bg-color: #d4e6d8; --el-table-header-bg-color: #c0d6c4; --el-table-row-hover-bg-color: #c0d6c4; }
 .theme-eyecare .el-menu { --el-menu-bg-color: #c7edcc; --el-menu-hover-bg-color: #b8dabb; }
@@ -300,4 +301,13 @@ html.theme-eyecare, html.theme-eyecare body, .theme-eyecare #app { background: #
 .md-editor, .md-editor-toolbar, .md-editor-content, .md-preview { background: transparent !important; }
 .md-editor-toolbar { border-bottom-color: var(--el-border-color-light) !important; }
 .md-preview { color: var(--el-text-color-primary); }
+/* 选项文本允许换行：Element Plus 默认 .el-radio/.el-checkbox 为 nowrap + 固定高，长选项会被截断 */
+.option-item .el-radio, .option-item .el-checkbox { white-space: normal; height: auto; align-items: flex-start; }
+.option-item .el-radio__label, .option-item .el-checkbox__label { white-space: normal; word-break: break-word; }
+/* 暗色主题下解析区对比度：warning-light-9 在暗色仍偏亮，改为低透明度背景 + 主文字色 */
+.theme-dark .explanation-box { background: rgba(255, 255, 255, 0.06) !important; border-left-color: var(--el-color-warning) !important; }
+.theme-dark .explanation-box .md-preview,
+.theme-dark .explanation-box .md-preview p,
+.theme-dark .explanation-box .explanation-content,
+.theme-dark .explanation-box .explanation-content * { color: var(--el-text-color-primary) !important; }
 </style>

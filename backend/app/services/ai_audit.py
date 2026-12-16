@@ -1119,6 +1119,30 @@ def audit_status(db: Session, *, run_id: object, token_id: int | None) -> dict[s
     return {**_run_view(run), **_live_counts(db, run)}
 
 
+def withdraw_proposal(
+    db: Session, *, run_id: object, token_id: int | None, item_id: object
+) -> dict[str, object]:
+    """§10.2 withdraw_audit_proposal：Agent 撤回自己运行中提交的待审候选。
+
+    仅允许撤回 pending 候选；物理删除条目（citations 外键 CASCADE），
+    不触碰题目、不保留已审结记录（已审结的撤回必须走管理员驳回）。
+    """
+
+    run = _own_run(db, run_id, token_id)
+    try:
+        iid = int(item_id)
+    except (TypeError, ValueError) as exc:
+        raise ToolInputError("INVALID_INPUT", f"item_id 必须是整数，收到 {item_id!r}") from exc
+    item = db.get(AiProposalItem, iid)
+    if item is None or int(item.run_id) != int(run.id):
+        raise ToolInputError("PROPOSAL_NOT_FOUND", f"候选不存在或不属于该运行：{iid}")
+    if item.status != "pending":
+        raise ToolInputError("PROPOSAL_NOT_PENDING", "只能撤回待审候选")
+    db.delete(item)
+    db.commit()
+    return {"ok": True, "item_id": iid, "run_id": int(run.id)}
+
+
 def finish_run(
     db: Session,
     *,

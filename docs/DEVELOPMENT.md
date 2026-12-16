@@ -19,6 +19,14 @@ backfill/parity 已通过，负责人确认）**。新部署仍按升级卡 §3.
   `python:3.14-slim-trixie`、`uv lock` 重锁、`.python-version`/`UV_PYTHON` 改 3.14、ruff target py314，
   并做全量测试与真机验证。当前 Docker/CI 均固定 3.13。
 
+## 2026-12-16 实机反馈集中修复（Q161）
+
+- 练习模式：`待查` 按钮 + 导航筛选联动；修复横向滚动条、选项换行截断、暗色解析对比度。
+- AI 审核：单条完成后自动打开下一条待审；新增「接受全部待审」（跨页分批）、单条删除、MCP `withdraw_audit_proposal`。
+- 错题重练按 `bank_id` 过滤（前后端）；题目去重支持 `type/tag/search`；学情分析易错题库支持按题型 `thresholds`。
+- 本轮不包含 `.doc` 导入（用户决定保留 `.pdf/.docx`）。
+- 本地门禁：后端 883 passed / 135 skipped / 462 subtests；前端 type-check + 138 vitest + build。
+
 ## 2026-12-16 CI 托管切换（GitHub Actions 运行，Gitea 仅托管）
 
 - CI 由 **GitHub Actions** 运行：`https://github.com/AsterZ99/ExamPracticeSystem/actions`；workflow 仍为 `.github/workflows/quality-gates.yml`。

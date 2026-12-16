@@ -299,6 +299,28 @@
 
 **P3 已修**：多选分隔符描述补 `,`/`，`/`、`。
 
+### Q161: 实机测试反馈集中修复（2026-12-16）
+
+**练习模式**
+- 「标记不确定」统一改为 **「待查」**：练习模式新增「标记待查/取消待查」按钮并接入左侧导航筛选（此前练习模式无标记入口但导航有「已标记」死筛选）。
+- 修复练习模式横向滚动条（`.practice-layout` 未 `box-sizing:border-box`，max-width+padding 在窄屏溢出）。
+- 修复选项换行显示不全（Element Plus `.el-radio/.el-checkbox` 默认 `white-space:nowrap;height:32px`，长选项被截断）。
+- 暗色主题解析区对比度：`.theme-dark` 下解析背景改为低透明度、文字统一主文字色。
+
+**AI 审核**
+- 单条审核完成后**自动打开下一条待审**（此前关闭弹窗回列表，需反复点开）。
+- 新增「接受全部待审」：按当前批次/类型/风险筛选跨页收集全部 pending，分批（≤200/批）调用批量决策。
+- 新增「删除候选」：`DELETE /ai-review/proposals/<built-in function id>` 仅允许删除 pending（物理删除，citations 级联）。
+- MCP 新增 `withdraw_audit_proposal` 工具：Agent 可撤回本运行中自己提交的 pending 候选。
+
+**其他**
+- 错题重练支持按题库：`POST /users/<built-in function id>/wrongs/retry?bank_id=`（此前忽略题库加载全部错题）。
+- 题目去重支持 `type/tag/search` 筛选（后端 Form + 前端去重弹窗筛选条件）。
+- 学情分析生成易错题题库支持**按题型阈值**（`thresholds` JSON，未列题型沿用全局 threshold）。
+- 导入 AI 资料 `.doc` 支持本轮**不做**（用户决定；当前仍 `.pdf/.docx`）。
+
+**验证**：后端 883 passed / 135 skipped / 462 subtests；前端 type-check、138 vitest、build 通过。
+
 ### Q160: 单选答案含 `，`/`、`/`,` 时前端显示被截断（2026-12-14，已修）
 
 **现象**：线上单选题答案文本本身含逗号断句（如「北京，上海」），背题模式「正确答案」只显示逗号前的

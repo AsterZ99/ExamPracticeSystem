@@ -73,7 +73,7 @@
               {{ !hasAnswered(question) ? '未作答' : (detail?.correct ? '正确' : '错误') }}
             </el-tag>
             <el-button v-if="!submitted" size="small" text :type="isMarked(question.id) ? 'warning' : 'default'" @click="toggleMarked(question.id)">
-              {{ isMarked(question.id) ? '取消标记' : '标记不确定' }}
+              {{ isMarked(question.id) ? '取消待查' : '标记待查' }}
             </el-button>
           </div>
         </template>
@@ -789,7 +789,7 @@ async function submit() {
   if (submitted.value || submitting.value) return
   try {
     await ElMessageBox.confirm(
-      `确定提交答案吗？未答 ${unansweredCount.value} 题，已标记 ${markedCount.value} 题。`,
+      `确定提交答案吗？未答 ${unansweredCount.value} 题，待查 ${markedCount.value} 题。`,
       '提交确认',
     )
   } catch { return }
@@ -827,6 +827,8 @@ async function submit() {
 .q-content { font-size: 15px; line-height: 1.7; margin-bottom: 20px; white-space: pre-wrap; }
 .options-group { display: flex; flex-direction: column; gap: 10px; }
 .option-item { margin: 0; width: 100%; word-break: break-word; white-space: pre-wrap; }
+.option-item :deep(.el-radio), .option-item :deep(.el-checkbox) { white-space: normal; height: auto; align-items: flex-start; }
+.option-item :deep(.el-radio__label), .option-item :deep(.el-checkbox__label) { white-space: normal; word-break: break-word; }
 .option-item.correct-option { background: var(--el-color-success-light-9); border-color: var(--el-color-success); }
 .option-item.wrong-option { background: var(--el-color-danger-light-9); border-color: var(--el-color-danger); }
 .nav-buttons { display: flex; justify-content: space-between; margin-top: 24px; }

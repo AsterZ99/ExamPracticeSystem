@@ -115,6 +115,16 @@
             >
               批量驳回
             </el-button>
+            <el-button
+              type="primary"
+              plain
+              :disabled="!activeRun || !!bankFilter"
+              :loading="batchLoading"
+              title="按当前筛选（批次/类型/风险）接受本次运行全部待审候选"
+              @click="acceptAllPending"
+            >
+              接受全部待审
+            </el-button>
           </div>
         </div>
       </template>
@@ -359,6 +369,7 @@
           </el-button>
           <el-button type="danger" plain :loading="decideLoading" @click="decide('reject')">驳回</el-button>
         </template>
+        <el-button v-if="editable" type="danger" text :loading="decideLoading" @click="deleteCurrent">删除候选</el-button>
         <el-button @click="detailVisible = false">关闭</el-button>
       </template>
     </el-dialog>
@@ -832,12 +843,16 @@ async function decide(decision: 'accept' | 'accept_edited' | 'reject') {
       body.edited_after = parseEdited()
       if (body.edited_after === null) return
     }
+    const currentId = detail.value.item_id
+    const next = proposals.value.find((row) => row.status === 'pending' && row.item_id !== currentId)
     const res = await http.post(`/ai-review/proposals/${detail.value.item_id}/decision`, body)
     if (res.data.ok) {
       ElMessage.success(`已${decision === 'reject' ? '驳回' : '接受'}候选 #${res.data.item_id}`)
     }
     detailVisible.value = false
     await refreshAll()
+    // 审核完成一条后自动打开下一条待审，避免反复回列表再点开
+    if (next) openDetail(next, 'accept')
   } catch (err: unknown) {
     handleApiError(err)
   } finally {
@@ -884,6 +899,73 @@ async function batchAccept() {
     failures.forEach((f: { item_id: number; code: string; message: string }) => {
       ElMessage.warning(`候选 #${f.item_id}：${f.code} —— ${f.message}`)
     })
+    await refreshAll()
+  } catch (err: unknown) {
+    handleApiError(err)
+  } finally {
+    batchLoading.value = false
+  }
+}
+
+async function deleteCurrent() {
+  if (!detail.value) return
+  try {
+    await ElMessageBox.confirm('确定从审核队列删除该候选？仅移除待审项，不改变题目。', '提示')
+  } catch {
+    return
+  }
+  decideLoading.value = true
+  try {
+    await http.delete(`/ai-review/proposals/${detail.value.item_id}`)
+    ElMessage.success('已删除候选')
+    detailVisible.value = false
+    await refreshAll()
+  } catch (err: unknown) {
+    handleApiError(err)
+  } finally {
+    decideLoading.value = false
+  }
+}
+
+async function acceptAllPending() {
+  if (!activeRun.value) return
+  batchLoading.value = true
+  try {
+    const ids: number[] = []
+    let offset = 0
+    const pageSize = 200
+    while (true) {
+      const res = await http.get('/ai-review/proposals', {
+        params: {
+          run_id: activeRun.value.run_id,
+          batch_id: batchFilter.value || undefined,
+          kind: kindFilter.value || undefined,
+          risk_flag: riskFilter.value || undefined,
+          status: 'pending',
+          limit: pageSize,
+          offset,
+        },
+      })
+      const rows = res.data.proposals ?? []
+      ids.push(...rows.map((row: { item_id: number }) => row.item_id))
+      offset += rows.length
+      if (!rows.length || offset >= (res.data.total ?? 0)) break
+    }
+    if (!ids.length) {
+      ElMessage.info('没有待审候选')
+      return
+    }
+    let accepted = 0
+    let failed = 0
+    for (let i = 0; i < ids.length; i += 200) {
+      const res = await http.post(`/ai-review/runs/${activeRun.value.run_id}/batch-decision`, {
+        item_ids: ids.slice(i, i + 200),
+        decision: 'accept',
+      })
+      accepted += res.data.accepted_count ?? 0
+      failed += res.data.failed_count ?? 0
+    }
+    ElMessage.success(`接受全部完成：成功 ${accepted}，失败 ${failed}`)
     await refreshAll()
   } catch (err: unknown) {
     handleApiError(err)

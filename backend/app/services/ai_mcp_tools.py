@@ -58,6 +58,7 @@ TOOL_NAMES: tuple[str, ...] = (
     "submit_audit_proposals",
     "get_audit_status",
     "finish_bank_audit",
+    "withdraw_audit_proposal",
 )
 
 _READ_CHUNKS_MAX = 20
@@ -414,4 +415,12 @@ def finish_bank_audit(
     return ai_audit.finish_run(
         db, run_id=run_id, token_id=token_id, cursor=cursor,
         summary=summary, partial=partial,
+    )
+
+
+def withdraw_audit_proposal(
+    db: Session, *, token_id: int | None, run_id: object, item_id: object,
+) -> dict[str, object]:
+    return ai_audit.withdraw_proposal(
+        db, run_id=run_id, token_id=token_id, item_id=item_id
     )

@@ -610,6 +610,23 @@ def _copy_citations(
     return copied, updated, removed
 
 
+def delete_proposal(db: Session, *, item_id: int, admin_user_id: int) -> dict[str, Any]:
+    """从审核队列删除一条**待审**候选（管理员操作）。
+
+    仅允许 pending：已审结的候选必须保留审计痕迹。物理删除条目及其引用
+    （citations 外键 CASCADE），不修改题目。
+    """
+
+    item = db.get(AiProposalItem, item_id)
+    if item is None:
+        raise ToolInputError("PROPOSAL_NOT_FOUND", f"候选不存在：{item_id}")
+    if item.status != "pending":
+        raise ToolInputError("PROPOSAL_NOT_PENDING", "只能删除待审候选")
+    db.delete(item)
+    db.commit()
+    return {"ok": True, "item_id": int(item_id)}
+
+
 def decide_proposal(
     db: Session,
     *,

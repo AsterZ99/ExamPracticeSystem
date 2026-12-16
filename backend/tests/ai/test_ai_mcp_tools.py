@@ -465,6 +465,7 @@ class WhitelistTests(unittest.TestCase):
                 "submit_audit_proposals",
                 "get_audit_status",
                 "finish_bank_audit",
+                "withdraw_audit_proposal",
             },
         )
 

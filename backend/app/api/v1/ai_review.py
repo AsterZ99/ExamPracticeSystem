@@ -146,6 +146,21 @@ def get_proposal(
         raise _error(exc) from exc
 
 
+@router.delete("/proposals/{item_id}")
+def delete_proposal(
+    item_id: int,
+    db: Session = Depends(get_db),
+    admin: object = Depends(require_admin),
+) -> dict:
+    """从审核队列删除一条待审候选（管理员）。"""
+    try:
+        return ai_review.delete_proposal(
+            db, item_id=item_id, admin_user_id=int(getattr(admin, "id"))
+        )
+    except ToolInputError as exc:
+        raise _error(exc) from exc
+
+
 @router.post("/proposals/{item_id}/decision")
 def decide_proposal(
     item_id: int,

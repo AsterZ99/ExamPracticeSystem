@@ -148,6 +148,26 @@ tags: 地理</pre>
     </div>
 
     <el-dialog v-model="dedupVisible" title="题目去重" width="600px">
+      <el-form :model="dedupFilter" inline style="margin-bottom:10px">
+        <el-form-item label="题型">
+          <el-select v-model="dedupFilter.type" clearable placeholder="全部" style="width:110px">
+            <el-option label="单选题" value="single" />
+            <el-option label="多选题" value="multiple" />
+            <el-option label="判断题" value="judge" />
+            <el-option label="填空题" value="fill" />
+            <el-option label="简答题" value="essay" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="标签">
+          <el-input v-model="dedupFilter.tag" clearable placeholder="精确标签" style="width:110px" />
+        </el-form-item>
+        <el-form-item label="关键词">
+          <el-input v-model="dedupFilter.search" clearable placeholder="题干包含" style="width:130px" />
+        </el-form-item>
+        <el-form-item>
+          <el-button size="small" @click="previewDedup">按筛选检查</el-button>
+        </el-form-item>
+      </el-form>
       <template v-if="dedupLoading">
         <el-skeleton :rows="3" animated />
       </template>
@@ -481,6 +501,7 @@ const unparsedText = ref<string[]>([])
 
 const dedupVisible = ref(false)
 const dedupLoading = ref(false)
+const dedupFilter = reactive({ type: '', tag: '', search: '' })
 const dedupGroups = ref<{ id: number; type: string; content: string; answer: string; options?: string[] }[][]>([])
 const dedupTotalDups = computed(() => dedupGroups.value.reduce((s, g) => s + g.length - 1, 0))
 const dedupExecuting = ref(false)
@@ -981,6 +1002,9 @@ async function previewDedup() {
   try {
     const fd = new FormData()
     fd.append('bank_id', String(bankId))
+    if (dedupFilter.type) fd.append('type', dedupFilter.type)
+    if (dedupFilter.tag) fd.append('tag', dedupFilter.tag)
+    if (dedupFilter.search) fd.append('search', dedupFilter.search)
     const res = await http.post('/questions/deduplicate', fd)
     dedupGroups.value = res.data.groups || []
   } catch {

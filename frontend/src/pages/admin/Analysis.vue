@@ -143,6 +143,14 @@
           <el-form-item label="正确率阈值">
             <el-slider v-model="genForm.threshold" :min="0" :max="1" :step="0.05" show-input style="width:200px" />
           </el-form-item>
+          <el-form-item label="按题型阈值（可选覆盖）">
+            <el-space wrap>
+              <span v-for="item in typeThresholdFields" :key="item.type" class="type-threshold">
+                <span>{{ item.label }}</span>
+                <el-input-number v-model="genForm.thresholds[item.type]" :min="0" :max="1" :step="0.05" size="small" style="width:100px" />
+              </span>
+            </el-space>
+          </el-form-item>
           <el-form-item label="最多题数">
             <el-input-number v-model="genForm.maxQuestions" :min="1" :max="500" />
           </el-form-item>
@@ -217,8 +225,16 @@ const genForm = reactive({
   name: '',
   sourceBankId: null as number | null,
   threshold: 0.4,
+  thresholds: { single: 0.4, multiple: 0.4, judge: 0.4, fill: 0.4, essay: 0.4 } as Record<string, number>,
   maxQuestions: 50,
 })
+const typeThresholdFields = [
+  { type: 'single', label: '单选' },
+  { type: 'multiple', label: '多选' },
+  { type: 'judge', label: '判断' },
+  { type: 'fill', label: '填空' },
+  { type: 'essay', label: '简答' },
+]
 
 interface BankSummary {
   type_counts: Record<string, number>
@@ -339,6 +355,7 @@ async function generateBank() {
         name: genForm.name || undefined,
         source_bank_id: genForm.sourceBankId || undefined,
         threshold: genForm.threshold,
+        thresholds: JSON.stringify(genForm.thresholds),
         max_questions: genForm.maxQuestions,
       },
     })

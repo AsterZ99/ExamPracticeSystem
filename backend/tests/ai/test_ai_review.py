@@ -1872,6 +1872,49 @@ class EvidenceRequirementTests(unittest.TestCase):
             )
 
 
+class DeleteProposalTests(unittest.TestCase):
+    def test_delete_pending_proposal_removes_row(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = ai_audit.start_run(db, token_id=TOKEN, bank_id=BANK, page_size=10)["run_id"]
+            item = make_proposal(db, run_id, key="item-del")
+            item_id = int(item.id)
+            result = ai_review.delete_proposal(db, item_id=item_id, admin_user_id=1)
+            self.assertTrue(result["ok"])
+            self.assertIsNone(db.get(AiProposalItem, item_id))
+
+    def test_delete_rejects_reviewed_proposal(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = ai_audit.start_run(db, token_id=TOKEN, bank_id=BANK, page_size=10)["run_id"]
+            item = make_proposal(db, run_id, key="item-del2")
+            item.status = "accepted"
+            db.commit()
+            with self.assertRaises(ToolInputError):
+                ai_review.delete_proposal(db, item_id=int(item.id), admin_user_id=1)
+
+
+class WithdrawProposalTests(unittest.TestCase):
+    def test_withdraw_pending_proposal_removes_row(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = ai_audit.start_run(db, token_id=TOKEN, bank_id=BANK, page_size=10)["run_id"]
+            item = make_proposal(db, run_id, key="item-withdraw")
+            item_id = int(item.id)
+            result = ai_audit.withdraw_proposal(db, run_id=run_id, token_id=TOKEN, item_id=item_id)
+            self.assertTrue(result["ok"])
+            self.assertIsNone(db.get(AiProposalItem, item_id))
+
+    def test_withdraw_rejects_other_run(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=2)
+            run_id = ai_audit.start_run(db, token_id=TOKEN, bank_id=BANK, page_size=10)["run_id"]
+            other_run = ai_audit.start_run(db, token_id=TOKEN, bank_id=BANK, page_size=10)["run_id"]
+            item = make_proposal(db, other_run, key="item-other")
+            with self.assertRaises(ToolInputError):
+                ai_audit.withdraw_proposal(db, run_id=run_id, token_id=TOKEN, item_id=int(item.id))
+
+
 if __name__ == "__main__":
     unittest.main()
 

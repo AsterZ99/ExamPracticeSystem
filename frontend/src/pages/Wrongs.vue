@@ -432,7 +432,10 @@ async function clearAll() {
 
 async function startRetry() {
   if (!store.user) return
-  const res = await http.post(`/users/${store.user.id}/wrongs/retry`)
+  const retryUrl = bankId.value !== null
+    ? `/users/${store.user.id}/wrongs/retry?bank_id=${bankId.value}`
+    : `/users/${store.user.id}/wrongs/retry`
+  const res = await http.post(retryUrl)
   retryQuestions.value = res.data
   retryIndex.value = 0
   retryAnswer.value = ''

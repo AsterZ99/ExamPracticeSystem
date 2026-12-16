@@ -394,6 +394,15 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         },
         ["run_id", "cursor"],
     ),
+    _tool_schema(
+        "withdraw_audit_proposal",
+        "撤回本次运行中自己提交的**待审**候选（物理删除；已审结的必须走管理员驳回）。",
+        {
+            "run_id": {"type": "integer"},
+            "item_id": {"type": "integer"},
+        },
+        ["run_id", "item_id"],
+    ),
 )
 
 #: 每个 run 资源出现在哪个参数里（审计 resource_id 用）。
@@ -406,6 +415,7 @@ _RUN_TOOLS = frozenset(
         "submit_audit_proposals",
         "get_audit_status",
         "finish_bank_audit",
+        "withdraw_audit_proposal",
     }
 )
 
@@ -436,6 +446,7 @@ _TOOL_MIN_SCOPE_LEVEL: dict[str, int] = {
     "get_audit_page": 2,
     "validate_question_candidate": 3,
     "submit_audit_proposals": 3,
+    "withdraw_audit_proposal": 3,
 }
 
 
@@ -540,6 +551,11 @@ def _call_tool(
                 db, token_id=token_id, run_id=args.get("run_id"),
                 cursor=args.get("cursor"), summary=args.get("summary"),
                 partial=args.get("partial"),
+            )
+        elif name == "withdraw_audit_proposal":
+            payload = ai_mcp_tools.withdraw_audit_proposal(
+                db, token_id=token_id, run_id=args.get("run_id"),
+                item_id=args.get("item_id"),
             )
         else:  # 分发表与白名单脱节时的保险丝，正常到不了
             payload = {"error": {"code": "UNKNOWN_TOOL", "message": name}}

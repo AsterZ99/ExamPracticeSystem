@@ -18,7 +18,7 @@
         <select :value="localFilter" @change="changeFilter">
           <option value="all">全部题目</option>
           <option value="unanswered">未答题</option>
-          <option value="marked">已标记</option>
+          <option value="marked">待查</option>
         </select>
       </label>
     </div>
@@ -85,7 +85,7 @@
         <span><i class="legend-dot correct-dot" />正确</span>
         <span><i class="legend-dot wrong-dot" />错误</span>
       </template>
-      <span v-if="hasMarked"><i class="legend-dot marked-dot" />已标记</span>
+      <span v-if="hasMarked"><i class="legend-dot marked-dot" />待查</span>
     </div>
   </section>
 </template>
@@ -193,8 +193,8 @@ const NavigatorCell = defineComponent({
         cellProps.item.state ? `state-${cellProps.item.state}` : 'state-unanswered',
         cellProps.item.marked ? 'is-marked' : '',
       ],
-      title: `第 ${cellProps.item.index + 1} 题${cellProps.item.type ? ` · ${TYPE_LABELS[cellProps.item.type] || cellProps.item.type}` : ''}${cellProps.item.marked ? ' · 已标记' : ''}`,
-      'aria-label': `第 ${cellProps.item.index + 1} 题${stateLabel(cellProps.item.state) ? `，${stateLabel(cellProps.item.state)}` : ''}${cellProps.item.marked ? '，已标记' : ''}`,
+      title: `第 ${cellProps.item.index + 1} 题${cellProps.item.type ? ` · ${TYPE_LABELS[cellProps.item.type] || cellProps.item.type}` : ''}${cellProps.item.marked ? ' · 待查' : ''}`,
+      'aria-label': `第 ${cellProps.item.index + 1} 题${stateLabel(cellProps.item.state) ? `，${stateLabel(cellProps.item.state)}` : ''}${cellProps.item.marked ? '，待查' : ''}`,
       onClick: onSelect,
       onKeydown,
     }, [
