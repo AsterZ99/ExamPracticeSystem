@@ -11,8 +11,8 @@ backfill/parity 已通过，负责人确认）**。新部署仍按升级卡 §3.
 
 ## 2026-12-16 CI action 升级（Node24）与 Python 3.14 评估
 
-- GitHub Actions 的 action 升级到 Node24 版本：`actions/checkout@v5`、`actions/setup-node@v5`、
-  `astral-sh/setup-uv@v10.4.2`、`pnpm/action-setup@v6`；消除 Node20 deprecated warning（CI 全绿、无 annotation）。
+- GitHub Actions 的 action 升级到 Node24 版本：`actions/checkout@v7.0.1`、`actions/setup-node@v7.2.0`、
+  `astral-sh/setup-uv@v10.4.2`、`pnpm/action-setup@v6.1.1`（均为 2026-12 最新 release）；消除 Node20 deprecated warning（CI 全绿、无 annotation）。
 - **Python 3.14 暂不升级**：当前 `pydantic-core 2.27.1`（pydantic 2.10.3）无 cp314 wheel 且源码构建失败
   （GitHub ubuntu-latest 3.14 已复现）；`psycopg2-binary 2.9.10` 也无 cp314 wheel（需源码编译 libpq）。
   升级到 3.14 需同步：`pydantic>=2.12`（pydantic-core≥2.41）、`psycopg2-binary>=2.9.11`、Docker 基础镜像
