@@ -9,6 +9,16 @@ backfill/parity 已通过，负责人确认）**。新部署仍按升级卡 §3.
 
 > **历史发布状态（2026-09-16；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
 
+## 2026-12-16 CI action 升级（Node24）与 Python 3.14 评估
+
+- GitHub Actions 的 action 升级到 Node24 版本：`actions/checkout@v5`、`actions/setup-node@v5`、
+  `astral-sh/setup-uv@v10.4.2`、`pnpm/action-setup@v6`；消除 Node20 deprecated warning（CI 全绿、无 annotation）。
+- **Python 3.14 暂不升级**：当前 `pydantic-core 2.27.1`（pydantic 2.10.3）无 cp314 wheel 且源码构建失败
+  （GitHub ubuntu-latest 3.14 已复现）；`psycopg2-binary 2.9.10` 也无 cp314 wheel（需源码编译 libpq）。
+  升级到 3.14 需同步：`pydantic>=2.12`（pydantic-core≥2.41）、`psycopg2-binary>=2.9.11`、Docker 基础镜像
+  `python:3.14-slim-trixie`、`uv lock` 重锁、`.python-version`/`UV_PYTHON` 改 3.14、ruff target py314，
+  并做全量测试与真机验证。当前 Docker/CI 均固定 3.13。
+
 ## 2026-12-16 CI 托管切换（GitHub Actions 运行，Gitea 仅托管）
 
 - CI 由 **GitHub Actions** 运行：`https://github.com/AsterZ99/ExamPracticeSystem/actions`；workflow 仍为 `.github/workflows/quality-gates.yml`。
