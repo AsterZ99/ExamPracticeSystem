@@ -13,6 +13,13 @@ backfill/parity 已通过，负责人确认）**。新部署仍按升级卡 §3.
 
 > **历史发布状态（2026-09-16；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
 
+## 2026-12-18 视觉增强（页面转场/粘性顶栏/滚动条/焦点环/首页 Hero）
+
+- `App.vue`：`router-view` 包 `<transition name="page-fade">`（150ms 淡入上移，`prefers-reduced-motion` 下由 tokens 归零）；顶栏 `position: sticky` + 轻阴影。
+- `styles/tokens.css`：主题化滚动条（Firefox `scrollbar-color` + WebKit）、`:focus-visible` 键盘焦点环、`body` 顶部径向底色层次（跟随三套主题）。
+- `Home.vue`：Hero 增加圆角渐变面板（`--primary-soft` 径向渐变 + 装饰性柔光圆），不增加区块数量。
+- 门禁：`pnpm run type-check` 通过；`pnpm test -- --run` 179 passed / 22 files；`pnpm run build` 通过；`git diff --check` 通过。无后端/迁移改动。
+
 ## 2026-12-18 后端大模块拆分（模块瘦身，无行为变化）
 
 - 从 `api/v1/exams.py`（52,356 B）拆出三个 service：

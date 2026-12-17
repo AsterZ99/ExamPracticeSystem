@@ -393,7 +393,10 @@ onUnmounted(() => {
 <style scoped>
 .home-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 
-.hero { text-align: center; padding: 32px 0 28px; }
+.hero { position: relative; overflow: hidden; text-align: center; margin: 12px 0 28px; padding: 40px 16px 36px; border: 1px solid var(--border-color-lighter); border-radius: var(--radius-lg); background: radial-gradient(120% 160% at 50% 0%, var(--primary-soft) 0%, var(--bg-surface) 58%, var(--bg-page) 100%); }
+.hero::before { content: ''; position: absolute; top: -120px; right: -80px; width: 280px; height: 280px; border-radius: 50%; background: radial-gradient(circle, var(--primary-soft-border) 0%, transparent 70%); pointer-events: none; }
+.hero::after { content: ''; position: absolute; bottom: -140px; left: -60px; width: 240px; height: 240px; border-radius: 50%; background: radial-gradient(circle, var(--primary-soft-border) 0%, transparent 70%); pointer-events: none; }
+.hero > * { position: relative; z-index: 1; }
 /* hero 标题品牌渐变：起点 --primary，终点为品牌专属紫，已用新 token --brand-gradient-to。 */
 .hero-title { font-size: 32px; font-weight: 700; margin: 0 0 8px; background: linear-gradient(135deg, var(--primary), var(--brand-gradient-to)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
 .hero-subtitle { font-size: 14px; color: var(--el-text-color-secondary); margin: 0; }

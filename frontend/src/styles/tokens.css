@@ -884,3 +884,31 @@ html .md-editor .md-editor-toolbar {
     scroll-behavior: auto !important;
   }
 }
+
+/* ----------------------------------------------------------------------------
+ * 9. 视觉增强（2026-12-18）：主题化滚动条、键盘焦点环与页面底色层次
+ * -------------------------------------------------------------------------- */
+html {
+  scrollbar-color: var(--border-color) transparent;
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-color-dark);
+  background-clip: content-box;
+}
+:where(a, button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+body {
+  background-image: radial-gradient(1100px 520px at 50% -180px, var(--primary-soft) 0%, transparent 70%);
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}

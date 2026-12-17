@@ -1250,3 +1250,10 @@ compileall/unittest、PostgreSQL Alembic 升级、前端 type-check/build/audit�
 - 无行为变化（接口/Schema/迁移不变）。门禁：compileall、ruff、pytest 893 passed / 135 skipped / 462 subtests、unittest 1024 OK (133 skipped)。
 
 最后更新：2026-12-18
+
+### 2026-12-18 视觉增强
+
+- 页面转场（page-fade）、粘性顶栏 + 阴影、主题化滚动条、`:focus-visible` 焦点环、body 径向底色、首页 Hero 渐变面板。
+- 门禁：`pnpm run type-check`、`pnpm test -- --run` 179 passed / 22 files、`pnpm run build` 通过。无后端/迁移改动。
+
+最后更新：2026-12-18

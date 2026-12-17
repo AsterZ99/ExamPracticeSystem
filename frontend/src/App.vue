@@ -68,10 +68,18 @@
         </div>
       </el-header>
       <el-main>
-        <router-view />
+        <router-view v-slot="{ Component }">
+          <transition name="page-fade" mode="out-in">
+            <component :is="Component" :key="route.path" />
+          </transition>
+        </router-view>
       </el-main>
     </el-container>
-    <router-view v-else />
+    <router-view v-else v-slot="{ Component }">
+      <transition name="page-fade" mode="out-in">
+        <component :is="Component" :key="route.path" />
+      </transition>
+    </router-view>
     <el-dialog v-model="showPassword" :title="mustChangePassword ? '首次登录请修改密码' : '修改密码'" width="400px" :close-on-click-modal="!mustChangePassword" :close-on-press-escape="!mustChangePassword" :show-close="!mustChangePassword">
       <el-alert v-if="mustChangePassword" title="为保障账号安全，请先修改初始密码。" type="warning" :closable="false" show-icon style="margin-bottom:12px" />
       <el-form :model="pwForm" label-width="100px" @submit.prevent="changePassword">
@@ -223,7 +231,11 @@ function goFeedback() {
 <style>
 @import 'element-plus/theme-chalk/dark/css-vars.css';
 
-.app-header { height: auto !important; min-height: 60px; padding: 0 20px; overflow: visible; position: relative; z-index: 10; background: var(--bg-header); border-bottom: 1px solid var(--border-color-lighter); }
+.app-header { height: auto !important; min-height: 60px; padding: 0 20px; overflow: visible; position: sticky; top: 0; z-index: 10; background: var(--bg-header); border-bottom: 1px solid var(--border-color-lighter); box-shadow: var(--shadow-sm); }
+/* 路由切换：轻量淡入上移（prefers-reduced-motion 下由 tokens.css 全局归零）。 */
+.page-fade-enter-active, .page-fade-leave-active { transition: opacity 150ms ease, transform 150ms ease; }
+.page-fade-enter-from { opacity: 0; transform: translateY(4px); }
+.page-fade-leave-to { opacity: 0; }
 .header-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'nav tools'; align-items: center; gap: 8px; min-width: 0; min-height: 60px; }
 .nav-menu { grid-area: nav; min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; border-bottom: none !important; white-space: nowrap; }
 .nav-menu > .el-menu-item, .nav-menu > .el-sub-menu { flex-shrink: 0; }
