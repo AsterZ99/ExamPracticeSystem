@@ -2335,7 +2335,7 @@ upload picker rejects an oversized file before issuing a request. Change the env
 
 ### 4.0 权限访问矩阵
 | 健康检查（/about/health） | 读取 | ✅ | ❌ 403 |
-| 系统资源（/about 中的 system 字段） | 读取 | ✅ | ❌ 仅返回 stats/tech_stack |
+| 系统资源（`/about` 全端点） | 读取 | ✅ 完整响应 | ❌ 403（整端点仅管理员） |
 
 | 资源 | 操作 | 管理员 (admin) | 普通用户 (user) |
 |------|------|---------------|-----------------|
@@ -2359,6 +2359,7 @@ upload picker rejects an oversized file before issuing a request. Change the env
 - `require_self_or_admin()` — 用户私有资源校验
 - `_ensure_exam_visible()` — 试卷可见性校验（admin 可见全部，user 仅可见官方或本人创建）
 - `get_results` 对非管理员自动过滤 `user_id == current_user.id`
+- `GET /about` 整端点挂 `require_admin`：响应含 `hostname`、`platform`、`python_version`、`uptime_seconds`、CPU/内存/磁盘明细、技术栈版本号与全站业务计数，属运维敏感信息；`_about_cache` 是无角色维度的进程级单槽缓存，按角色裁剪响应体存在把管理员完整响应串给普通用户的越权风险，故用依赖层门禁而非响应裁剪。
 
 ### 4.1 用户管理
 - **POST /api/v1/users/register** – 注册新用户（201）
@@ -2449,12 +2450,12 @@ upload picker rejects an oversized file before issuing a request. Change the env
 
 ### 4.8.1 首页系统信息与统计接口性能
 
-- **GET /api/v1/about** – 首页系统信息、资源使用率和全局统计；接口结果在后端进程内缓存 5 秒，CPU 采样使用非阻塞方式，避免首页请求被系统资源采样阻塞。
+- **GET /api/v1/about** – 管理员专用（`require_admin`）的首页系统信息、资源使用率和全局统计接口，普通用户访问整端点返回 403；接口结果在后端进程内缓存 5 秒（进程级无角色维度单槽缓存，靠依赖层门禁保证不跨角色泄漏），CPU 采样使用非阻塞方式，避免首页请求被系统资源采样阻塞。
 - **GET /api/v1/about/health** – 管理员健康探测：数据库连接、后端运行信息、系统资源及时间契约诊断。`database.timezone` 返回当前 PostgreSQL 会话时区；`clock` 返回应用规范时区（`Asia/Shanghai`）、带 `+08:00` 的当前时间和仅用于对照的 UTC 同一时刻。
 - **GET /api/v1/about/health/logs** – 管理员读取后端进程最近日志，`limit` 范围为 1–5000，默认 200；日志仅保留内存环形缓冲中的最近 5000 条。
 - **GET /api/v1/about/health/logs/export** – 管理员下载限定条数的纯文本日志，`limit` 范围为 1–5000，默认 1000。
 - `/analysis/dashboard`、`/analysis/questions`、`/analysis/admin-dashboard`、`/users/{id}/dashboard` 和 `/pk/rankings/summary` 均应优先复用一次解析后的历史快照，避免按题库或用户重复扫描历史记录。
-- 首页每 5 秒刷新一次 `/about` 以更新资源指标；短缓存只影响资源/数量展示的实时性，不影响考试、提交和历史统计数据。
+- 首页仅管理员每 30 秒轮询一次 `/about` 以更新资源指标；普通用户不请求该接口，首页个人数据改由 `/users/{id}/dashboard` 获取。短缓存只影响资源/数量展示的实时性，不影响考试、提交和历史统计数据。
 
 后端日志输出到 stdout，并由 Docker `json-file` 驱动按 10 MB × 3 个文件轮转；应用、Uvicorn 和 PostgreSQL 日志使用 `Asia/Shanghai`。题库导入日志只记录数量和题库 ID，不记录答案、选项、解析或 SQL 参数。健康页日志来自当前后端进程，不读取宿主机日志文件，多 worker 部署时各 worker 的内存日志相互独立。健康页中的 `clock.now` 与 `clock.utc_now` 描述同一瞬时点，不能相加；服务器操作系统即使已经是北京时间，`now_beijing()` 也只进行带时区表示，不会再次增加 8 小时。
 

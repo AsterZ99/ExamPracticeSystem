@@ -30,6 +30,22 @@ AI_SOURCE_ENABLED=true    # 资料库接口与检索的闸门
 > **明文只在创建时返回一次**；关闭弹窗后无法再查看，忘记请撤销重发。
 > 审核是「开跑 → 读页 → 收尾」的闭环，因此三个运行类工具与 `get_audit_page` 同为 level 2。
 
+### 2.1 撤回候选（`withdraw_audit_proposal`）
+
+审核过程中，Agent 可撤回**本次运行**里自己提交、且**尚未审结**的候选（例如发现提交错了）。
+边界如下：
+
+| 项 | 说明 |
+|---|---|
+| 所需 scope | `proposals:write`（level 3） |
+| 可撤回对象 | 仅归属当前令牌的 `run_id`、且 `status=pending` 的候选条目 |
+| 撤回效果 | **物理删除**该候选（其 citations 随外键级联删除），**候选内容不留痕**；`mcp_audit_events` 只留一条调用审计（工具名、状态、`resource_id`=run_id、耗时），不保存 `after_payload` 等正文 |
+| 不可撤回 | 已审结候选（`accepted` / `rejected` / `conflict` / `invalid`）不能撤回，必须走管理员驳回流程 |
+| 越界报错 | 条目不存在或不属于该运行 → `PROPOSAL_NOT_FOUND`；`status≠pending` → `PROPOSAL_NOT_PENDING` |
+
+> 也就是说，「某令牌在某 run 撤回过一条」可被审计追溯，但**被撤回候选的具体内容本身不可恢复**
+> （不触碰题目、不保留已审结记录）。这是有意为之的设计边界，审核者需知悉。
+
 ## 3. 连接方式
 
 | 项 | 值 |
@@ -38,7 +54,7 @@ AI_SOURCE_ENABLED=true    # 资料库接口与检索的闸门
 | 认证 | `Authorization: Bearer <令牌明文>` |
 | 协议版本 | `2025-06-18` |
 | 传输 | 无状态 Streamable HTTP；**无 SSE、无会话 ID**；通知类请求返回 `202` |
-| 工具数 | 10 个 |
+| 工具数 | 11 个 |
 
 > 也可直连后端 `http://<内网IP>:8000/mcp`（绕过 Nginx，仅排障用）。生产客户端建议用 `:4074/mcp`。
 
@@ -55,7 +71,7 @@ curl -sS -X POST "http://$IP:4074/mcp" \
   -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}'
 
-# ② 列工具（应有 10 个）
+# ② 列工具（应有 11 个）
 curl -sS -X POST "http://$IP:4074/mcp" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \

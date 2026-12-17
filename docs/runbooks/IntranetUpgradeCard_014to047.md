@@ -1,6 +1,6 @@
-# 内网升级操作卡：`014 → 046`（迁移包以 `manifest.json` 为准）
+# 内网升级操作卡：`014 → 047`（迁移包以 `manifest.json` 为准）
 
-> **本卡用途**：把迁移包部署到仍是 `014` 的内网实例并升级到最新版本（`046`），供运维 / 内网 Agent 直接按步骤执行。
+> **本卡用途**：把迁移包部署到仍是 `014` 的内网实例并升级到最新版本（`047`），供运维 / 内网 Agent 直接按步骤执行。
 > **每次重出包后，包的具体身份以包内 `manifest.json` 为准**，本卡第 0 节的 SHA 是当前包的快照。
 
 ## 0. 包信息
@@ -30,11 +30,11 @@
 
 > 包**不含**真实 `.env`、不含数据库数据。已有实例升级必须沿用目标机自己的 `.env`、Compose 项目名与 `pgdata` 卷。
 
-## 1. 包内 `014 → 046` 迁移流程
+## 1. 包内 `014 → 047` 迁移流程
 
 包内含完整迁移链与发布工具：
 
-- `alembic/versions/014_… → … → 032_ai_enable_pgvector_extension.py → … → 044_… → 045_statistics_query_indexes.py → 046_ai_proposal_applied_payload.py`
+- `alembic/versions/014_… → … → 032_ai_enable_pgvector_extension.py → … → 044_… → 045_statistics_query_indexes.py → 046_ai_proposal_applied_payload.py → 047_ai_proposal_deletions.py`
 - `scripts/release.sh`、`scripts/release_check.py`、`scripts/backfill_attempt_bank_snapshots.py`、`scripts/verify_answer_facts.py`
 - `scripts/onsite_014_copy_drill.sh`（副本预演，数据不出机）、`scripts/verify_release_package.sh`（包级演练）、`scripts/backup.sh` / `restore.sh`、`scripts/health_watch.sh`
 
@@ -42,7 +42,7 @@
 
 1. 读 `manifest` 并核对 backend/frontend/database 三镜像身份（image ID / baked commit）
 2. 停止 backend/frontend，**自动备份**
-3. `release-check --phase database`：precheck(014) → `alembic upgrade head`（014→…→046）→ 回填 → 只读对账 → 046 复核
+3. `release-check --phase database`：precheck(014) → `alembic upgrade head`（014→…→047）→ 回填 → 只读对账 → 047 复核
 4. 失败即 **fail-stop**，不写库；通过后才进入 `--phase service`（只绑回环探针 → 开放 LAN）
 
 ## 2. 执行清单（Ubuntu，原 Compose 目录）
@@ -92,9 +92,9 @@ docker compose ps && docker compose logs --tail=100 backend
 
 > **升级前强烈建议先预演**：`bash scripts/onsite_014_copy_drill.sh`（在临时容器里对副本跑完整 database 阶段，输出 `status=pass` 再动真库；数据不出机）。
 
-## 2.1 从 044 / 045 升级（实例已升过 044 或 045 的走这一节）
+## 2.1 从 044 / 045 / 046 升级（实例已升过 044、045 或 046 的走这一节）
 
-本卡默认按 `014` 起点写。**若目标实例已经升到 `044` 或 `045`**，不要用默认
+本卡默认按 `014` 起点写。**若目标实例已经升到 `044`、`045` 或 `046`**，不要用默认
 `--expect-revision 014`（`release_check` 会与库内实际版本**精确比对**，不一致直接拒绝），
 而是显式声明起点：
 
@@ -103,13 +103,13 @@ cd "$PROJECT_DIR"
 # 若第 2 节第 ⑥ 步已跑过 verify_release_package.sh，可跳过这一行（幂等）
 bash scripts/verify_release_package.sh "$PACKAGE_DIR"
 bash scripts/release.sh --phase all \
-  --expect-revision <库内实际版本，写 044 或 045> \
+  --expect-revision <库内实际版本，写 044、045 或 046> \
   --build-commit "$(python3 -c "import json;print(json.load(open('$PACKAGE_DIR/manifest.json'))['build_commit'])")" \
   --package-dir "$PACKAGE_DIR" --report-dir release-reports
 ```
 
-- 第 2 节的 load 镜像/换库镜像/备份步骤不变，只是把 `release.sh` 的起点换成库内实际版本（`044` 或 `045`）。
-- `045` 是纯索引迁移（`CREATE INDEX CONCURRENTLY`，大库按数据量耗时）；`046` 是 `ADD COLUMN`（nullable、无默认，很快）。两者都必须走 `release.sh`
+- 第 2 节的 load 镜像/换库镜像/备份步骤不变，只是把 `release.sh` 的起点换成库内实际版本（`044`、`045` 或 `046`）。
+- `045` 是纯索引迁移（`CREATE INDEX CONCURRENTLY`，大库按数据量耗时）；`046` 是 `ADD COLUMN`（nullable、无默认，很快）；`047` 是**新建一张表**（`ai_proposal_deletions`，无外键、expand-only，很快）。三者都必须走 `release.sh`
   的停机+备份+对账车道**，不要依赖应用启动自动迁移（启动迁移不做 precheck/对账/流量门禁）。
 - 迁移前请先跑一次 `scripts/onsite_014_copy_drill.sh`（或等价副本演练）确认。
 
@@ -124,7 +124,7 @@ union all select ''questions=''||count(*) from questions
 union all select ''attempts=''||count(*) from attempts"'
 ```
 
-期望：`alembic=046`、`vector=0.8.6`，行数与升级前基线一致；随后抽查登录、题库、练习提交、错题、排行榜。
+期望：`alembic=047`、`vector=0.8.6`，行数与升级前基线一致；随后抽查登录、题库、练习提交、错题、排行榜。
 
 **额外验收（本轮新增）**：
 
@@ -171,6 +171,7 @@ docker run --rm --network <副本网络> --entrypoint /bin/sh <backend-image> -c
 
 > **线上记录（2026-12-16）**：本系统线上实例已成功开启 `STATISTICS_FACT_READS=true`，统计以 v2 facts
 > 路径运行（已完成回填与 parity 校验，负责人确认）。**新部署/新实例仍按本节判定后再开启**，不要照抄线上状态。
+> **已在运行且已开启 `STATISTICS_FACT_READS=true` 的实例，升级后保持不变**；本节判定主要针对新部署或此前未开启的实例（生产实例已确认开启 v2 facts，backfill/parity 已通过）。
 
 ### 本包在 READS=false 下的性能边界（重要）
 
@@ -181,7 +182,7 @@ docker run --rm --network <副本网络> --entrypoint /bin/sh <backend-image> -c
 
 ### 与升级的关系
 
-- 升级流程（`014/044/045 → 046`）**不依赖** `READS`，可以先升级、后评估再开；
+- 升级流程（`014/044/045/046 → 047`）**不依赖** `READS`，可以先升级、后评估再开；
 - 运行时保护：若误开且 `answer_facts` 为空，后端会**自动回退 legacy** 并记录 error（不会静默 0，也不会比现在更慢/更错）；
 - 本包在 `READS=false` 下已包含缓存失效收窄、列表真分页、facts 空回退等优化，**不开 facts 也有收益**。
 
