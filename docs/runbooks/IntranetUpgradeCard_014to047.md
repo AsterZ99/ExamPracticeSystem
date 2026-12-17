@@ -13,20 +13,20 @@
 | 项 | 值 |
 |---|---|
 | schema_version | 2 |
-| build_commit | `5a5e7d2338bdfdcf9d18b987640f547178f7e0b2`（= 5a5e7d2） |
+| build_commit | `263041fdee362b8609e3627253a8d47dbe90b139`（= 263041f） |
 | worktree_dirty / production_candidate | `false` / `true` |
-| backend_image / id | `exampracticesystem-backend:latest` / `sha256:724696062a5f7e464e9b45a14021eb5cecab5bcefa9f0436cabea68df61339c7` |
-| frontend_image / id | `exampracticesystem-frontend:latest` / `sha256:232957295866d143d7b325f5b3e3c5b4ff28b7d703e78aaa67aa91310dc8b7c0` |
-| database_image / id | `epcs-postgres-pgvector:16-alpine-0.8.6` / `sha256:4853d463fa1fd377527a8de82cb6c441142188e8b474be8da5efc55c2e91bb49` |
+| backend_image / id | `exampracticesystem-backend:latest` / `sha256:024834f32d8d4b1b14eed62a7cbe48d535ea50103d2b26682f9bd177dbb20f85` |
+| frontend_image / id | `exampracticesystem-frontend:latest` / `sha256:5246b9e8ccbc5a6ffce4b414699c18c4d7e8c88bebcc97196bf08d0150251b16` |
+| database_image / id | `epcs-postgres-pgvector:16-alpine-0.8.6` / `sha256:41eb2d49f8bc3850b737628c8dc63fdca4f0074ddeec999b033f45101809f7c4` |
 
 制品与 SHA-256（在 `migration_package/`）：
 
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
-| `postgres-pgvector-16-alpine.tar` | 111 MB | `32a1be9d4cfb39571cced44ce0677993e2b7043926febf64001625b67c50f6a7` |
-| `exam-backend.tar` | 104 MB | `5db07fd6a2a84ca8935f5b95c2799219e5f2d4034837a842cc12f3528d925eb0` |
-| `exam-frontend.tar` | 28 MB | `1f29d5d5ae1855576432a1ebb9f644119b7c76cdc0cc2eb21582d2e7f117bd11` |
-| `exam-system-source.tar` | 6 MB | `368a8cbbd5103863dde97dec4cbb0aed67d1479b2d6dc02ece38a1432522a074` |
+| `postgres-pgvector-16-alpine.tar` | 111 MB | `a7a3637a935023044a2dab62bc7a08bd6fe8026ce7c95640cd660c6818970ac7` |
+| `exam-backend.tar` | 104 MB | `e24bde6139ab1be5d7a2e9ee7dd846189fcb4b1aaae80bef23c4f4ff4f8f45bf` |
+| `exam-frontend.tar` | 28 MB | `803ccea24ac9d82fed6a010ec0cc21a127827d9609afdcd3739e13c4aff2abef` |
+| `exam-system-source.tar` | 6 MB | `d4c10db4ff3ccab85982996ef0bcb9afd57cf664a734f5cb3f0724c1e0f11b76` |
 
 > 包**不含**真实 `.env`、不含数据库数据。已有实例升级必须沿用目标机自己的 `.env`、Compose 项目名与 `pgdata` 卷。
 
