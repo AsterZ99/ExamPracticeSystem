@@ -9,6 +9,18 @@ backfill/parity 已通过，负责人确认）**。新部署仍按升级卡 §3.
 
 > **历史发布状态（2026-09-16；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
 
+## 2026-12-17 文档刷新：README 重写 + 系统更新日志 + 重出包
+
+- **README 重写为成熟项目主页**：新增目录、项目简介、功能特性、系统架构、技术栈、快速开始、
+  质量门禁、部署与升级入口、项目结构、文档导航与参与贡献，补齐 CI / 许可证信息；
+  原「离线部署与迁移」长章节拆分到 [DEPLOYMENT.md](./DEPLOYMENT.md)（内容无损，README 只留简介与入口）。
+- **新增 [LICENSE](../LICENSE)**（MIT）。
+- **系统内更新日志**：`frontend/src/data/changelog.ts` 顶部新增 `2026.12.17`（AI 题库助手与全新界面）
+  与 `2026.10.13`（解析来源标记与题目查看）两条记录；`/changelog` 页「当前版本」随之更新。
+- **重出包**：在最新主线（迁移 head `047`）上按 POSIX 车道重新导出内网迁移升级包并做包级演练。
+  包身份以 `migration_package/manifest.json` 为准；升级卡 §0 已由出包脚本自动同步。
+- **门禁**：`pnpm run type-check` 通过；前端 Vitest 通过；`git diff --check` 通过。
+
 ## 2026-12-16 CI action 升级（Node24）与 Python 3.14 评估
 
 - GitHub Actions 的 action 升级到 Node24 版本：`actions/checkout@v7.0.1`、`actions/setup-node@v7.2.0`、
@@ -2583,7 +2595,7 @@ uv run alembic revision --autogenerate -m "描述变更"
 
 ### 6.2 已有内网实例升级（数据库安全要求）
 
-内网已有数据时，升级只替换应用镜像和源码，不重建数据库。以下命令在目标机器原 Compose 项目目录执行；完整说明和变量解释见 README 的“已有内网系统升级”。
+内网已有数据时，升级只替换应用镜像和源码，不重建数据库。以下命令在目标机器原 Compose 项目目录执行；完整说明和变量解释见 [DEPLOYMENT.md](./DEPLOYMENT.md) 的「已有内网系统升级（保留原数据库）」。
 
 > **发布阻断提示**：以下历史命令只说明如何保留原 pgdata，不构成 014→030 完整验收。第七轮确认当前流程缺少 014 预检、回填和 parity 的失败即停编排；在 `Review7AcceptanceReport.md` 的 R7-S0 完成前，不得直接用于正式线上升级。
 
