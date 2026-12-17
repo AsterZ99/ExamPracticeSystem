@@ -3,27 +3,27 @@
     <h1>个人看板</h1>
 
     <div class="stat-row">
-      <el-card shadow="hover">
+      <el-card shadow="never">
         <div class="stat-value">{{ data.global.practice_questions }}</div>
         <div class="stat-label">练习题数</div>
       </el-card>
-      <el-card shadow="hover">
+      <el-card shadow="never">
         <div class="stat-value">{{ data.global.total_attempts }}</div>
         <div class="stat-label">考试次数</div>
       </el-card>
-      <el-card shadow="hover">
+      <el-card shadow="never">
         <div class="stat-value">{{ data.global.accuracy }}%</div>
         <div class="stat-label">正确率</div>
       </el-card>
-      <el-card shadow="hover">
+      <el-card shadow="never">
         <div class="stat-value">{{ data.global.wrong_count }}</div>
         <div class="stat-label">错题数</div>
       </el-card>
-      <el-card shadow="hover">
+      <el-card shadow="never">
         <div class="stat-value">{{ data.global.avg_score }}</div>
         <div class="stat-label">平均分</div>
       </el-card>
-      <el-card shadow="hover">
+      <el-card shadow="never">
         <div class="stat-value">{{ data.global.highest_score }}</div>
         <div class="stat-label">最高分</div>
       </el-card>
@@ -38,27 +38,27 @@
 
     <template v-if="currentBank">
       <div class="stat-row">
-        <el-card shadow="hover">
+        <el-card shadow="never">
           <div class="stat-value">{{ currentBank.practice_questions }}</div>
           <div class="stat-label">练习题数</div>
         </el-card>
-        <el-card shadow="hover">
+        <el-card shadow="never">
           <div class="stat-value">{{ currentBank.total_attempts }}</div>
           <div class="stat-label">考试次数</div>
         </el-card>
-        <el-card shadow="hover">
+        <el-card shadow="never">
           <div class="stat-value">{{ currentBank.accuracy }}%</div>
           <div class="stat-label">正确率</div>
         </el-card>
-        <el-card shadow="hover">
+        <el-card shadow="never">
           <div class="stat-value">{{ currentBank.wrong_count }}</div>
           <div class="stat-label">错题数</div>
         </el-card>
-        <el-card shadow="hover">
+        <el-card shadow="never">
           <div class="stat-value">{{ currentBank.avg_score }}</div>
           <div class="stat-label">平均分</div>
         </el-card>
-        <el-card shadow="hover">
+        <el-card shadow="never">
           <div class="stat-value">{{ currentBank.highest_score }}</div>
           <div class="stat-label">最高分</div>
         </el-card>
@@ -66,18 +66,18 @@
 
       <el-row :gutter="20">
         <el-col :span="12">
-          <el-card>
+          <el-card shadow="never">
             <template #header>{{ currentBank.bank_name }} — 各题型正确率</template>
             <div v-for="item in typeStatsArray" :key="item.type" class="type-stat-row">
               <span class="type-label">{{ typeLabel(item.type) }}</span>
-              <el-progress :percentage="item.accuracy" :color="item.accuracy >= 60 ? '#67c23a' : item.accuracy >= 30 ? '#e6a23c' : '#f56c6c'" />
+              <el-progress :percentage="item.accuracy" :color="item.accuracy >= 60 ? 'var(--success)' : item.accuracy >= 30 ? 'var(--warning)' : 'var(--danger)'" />
               <span class="type-count">{{ item.correct }}/{{ item.total }}</span>
             </div>
             <el-empty v-if="!typeStatsArray.length" description="暂无数据" />
           </el-card>
         </el-col>
         <el-col :span="12">
-          <el-card>
+          <el-card shadow="never">
             <template #header>{{ currentBank.bank_name }} — 最近成绩</template>
             <el-table :data="currentBank.score_history" border stripe size="small" v-if="currentBank.score_history.length" @row-click="goAttempt">
               <el-table-column prop="exam_id" label="组卷ID" width="80" />
@@ -191,9 +191,9 @@ onMounted(async () => {
 .stat-row { margin-bottom: 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px; }
 .bank-select-row { margin-bottom: 20px; display: flex; align-items: center; gap: 8px; }
 .filter-label { font-size: 14px; color: var(--el-text-color-secondary); white-space: nowrap; }
-.stat-value { font-size: 28px; font-weight: 700; color: #409eff; text-align: center; }
-.stat-label { font-size: 13px; color: #909399; text-align: center; margin-top: 4px; }
+.stat-value { font-size: 28px; font-weight: 700; color: var(--primary); text-align: center; }
+.stat-label { font-size: 13px; color: var(--text-secondary); text-align: center; margin-top: 4px; }
 .type-stat-row { display: flex; align-items: center; margin-bottom: 12px; gap: 12px; }
-.type-label { width: 60px; flex-shrink: 0; font-size: 13px; color: #606266; }
-.type-count { flex-shrink: 0; font-size: 12px; color: #909399; }
+.type-label { width: 60px; flex-shrink: 0; font-size: 13px; color: var(--text-regular); }
+.type-count { flex-shrink: 0; font-size: 12px; color: var(--text-secondary); }
 </style>

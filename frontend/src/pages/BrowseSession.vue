@@ -34,7 +34,7 @@
         <el-tag>{{ typeLabel(currentQuestion.type) }}</el-tag>
       </div>
 
-      <el-card class="question-card">
+      <el-card class="question-card" shadow="never">
         <div class="question-content">{{ currentQuestion.content }}</div>
 
         <div v-if="currentQuestion.options" class="options">
@@ -261,7 +261,7 @@ async function ensurePage(index: number, token: number): Promise<void> {
 .browse-sidebar { width: clamp(220px, 28vw, 420px); flex-shrink: 0; max-height: calc(100vh - 160px); overflow-y: auto; position: sticky; top: 12px; }
 .browse-main { flex: 1; min-width: 0; }
 .top-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
-.q-position { font-size: 16px; font-weight: 600; }
+.q-position { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .question-card { margin-bottom: 16px; }
 .question-content { font-size: 16px; line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap; }
 .options { display: flex; flex-direction: column; gap: 8px; padding: 0; }
@@ -277,6 +277,7 @@ async function ensurePage(index: number, token: number): Promise<void> {
 .bottom-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
 .nav-buttons { display: flex; gap: 8px; }
 @media (max-width: 767px) {
+  .top-bar { flex-wrap: wrap; }
   .browse-layout { flex-direction: column; }
   .browse-sidebar { width: 100%; max-height: none; position: static; }
   .browse-main { width: 100%; }

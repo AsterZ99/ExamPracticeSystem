@@ -9,7 +9,7 @@
     <template #reference>
       <span class="notification-trigger" :aria-label="unreadCount ? `通知，${unreadCount} 条未读` : '通知'">
         <el-button text class="notification-button" aria-label="通知">
-          <span class="notification-icon">🔔</span>
+          <el-icon :size="20" class="notification-icon"><Bell /></el-icon>
         </el-button>
         <span v-if="unreadCount > 0" class="notification-count" aria-hidden="true">
           {{ unreadCount > 99 ? '99+' : unreadCount }}
@@ -63,6 +63,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { Bell } from '@element-plus/icons-vue'
 import http from '../services/http'
 import { formatBeijingShortTime } from '../utils/time'
 import type { NotificationFeed, NotificationFeedItem } from '../types'
@@ -117,9 +118,8 @@ onMounted(loadFeed)
 
 <style scoped>
 .notification-trigger { position: relative; display: inline-flex; width: 40px; height: 36px; align-items: center; justify-content: center; flex: 0 0 40px; }
-.notification-button { width: 36px; height: 36px; padding: 0; font-size: 20px; }
-.notification-icon { line-height: 1; }
-.notification-count { position: absolute; top: -2px; right: 0; z-index: 1; min-width: 18px; max-width: 100%; height: 18px; padding: 0 4px; border: 2px solid var(--el-bg-color); border-radius: 10px; background: var(--el-color-danger); color: #fff; font-size: 11px; font-weight: 700; line-height: 14px; text-align: center; white-space: nowrap; pointer-events: none; box-sizing: border-box; }
+.notification-button { width: 36px; height: 36px; padding: 0; }
+.notification-count { position: absolute; top: -2px; right: 0; z-index: 1; min-width: 18px; max-width: 100%; height: 18px; padding: 0 4px; border: 2px solid var(--el-bg-color); border-radius: 10px; background: var(--el-color-danger); color: var(--on-accent); font-size: 11px; font-weight: 700; line-height: 14px; text-align: center; white-space: nowrap; pointer-events: none; box-sizing: border-box; }
 .notification-panel { max-height: 520px; overflow-y: auto; }
 .notification-header { display: flex; align-items: center; justify-content: space-between; font-weight: 600; margin-bottom: 8px; }
 .notification-loading { padding: 8px; }

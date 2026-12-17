@@ -5,63 +5,127 @@
       <p class="hero-subtitle">局域网在线练习平台 · 多题库支持 · 智能组卷 · 实时排行</p>
     </div>
 
-    <div class="nav-row">
-      <el-card shadow="hover" :body-style="{ padding: '24px 12px', textAlign: 'center' }" v-for="item in menu" :key="item.path" @click="$router.push(item.path)" class="nav-card">
-        <div class="nav-icon">{{ item.icon }}</div>
-        <div class="nav-label">{{ item.label }}</div>
-      </el-card>
-    </div>
+    <!-- 三个学习模式：首屏视觉重心 -->
+    <section class="mode-section" aria-label="学习模式">
+      <div class="mode-grid">
+        <el-card
+          shadow="hover"
+          v-for="item in modeEntries"
+          :key="item.path"
+          class="mode-card"
+          data-testid="mode-entry"
+          @click="$router.push(item.path)"
+        >
+          <div class="mode-icon"><el-icon :size="36"><component :is="item.icon" /></el-icon></div>
+          <div class="mode-body">
+            <div class="mode-label">{{ item.label }}</div>
+            <div class="mode-desc">{{ item.desc }}</div>
+          </div>
+        </el-card>
+      </div>
+    </section>
 
-    <div class="stats-row">
-      <div class="stat-card" v-for="s in statCards" :key="s.label">
-        <div class="stat-icon" :style="{ background: s.color + '18', color: s.color }">{{ s.icon }}</div>
-        <div class="stat-body">
-          <div class="stat-value">{{ s.value }}</div>
-          <div class="stat-label">{{ s.label }}</div>
+    <!-- 当前登录用户自己的数据（个人看板 global） -->
+    <section v-if="showPersonal" class="personal-section" aria-label="我的数据">
+      <div class="section-head">
+        <span class="section-title"><el-icon :size="16"><DataAnalysis /></el-icon>我的数据</span>
+        <el-button text type="primary" size="small" data-testid="personal-dashboard-link" @click="$router.push('/dashboard')">
+          查看个人看板
+        </el-button>
+      </div>
+      <div class="stats-row">
+        <div class="stat-card" v-for="s in personalStatCards" :key="s.label" data-testid="personal-stat">
+          <div class="stat-icon" :style="{ background: s.bg || s.color + '18', color: s.color }">
+            <el-icon :size="20"><component :is="s.icon" /></el-icon>
+          </div>
+          <div class="stat-body">
+            <div class="stat-value">{{ s.value }}{{ s.suffix }}</div>
+            <div class="stat-label">{{ s.label }}</div>
+          </div>
         </div>
       </div>
-    </div>
+    </section>
 
-    <el-row :gutter="20" class="section-row">
-      <el-col :span="12" class="section-col">
-        <el-card class="section-card">
-          <template #header><span class="section-title">🖥 系统资源</span></template>
-          <div class="metric" v-for="m in systemMetrics" :key="m.label">
-            <div class="metric-header">
-              <span>{{ m.label }}</span>
-              <span>{{ m.usage }}</span>
-            </div>
-            <el-progress :percentage="m.percent" :color="m.color" :stroke-width="16" :format="() => ''" />
-          </div>
-          <el-divider />
-          <div class="info-grid">
-            <div class="info-item" v-for="i in systemInfo" :key="i.label">
-              <span class="info-label">{{ i.label }}</span>
-              <span class="info-value">{{ i.value }}</span>
-            </div>
-          </div>
+    <!-- 次级入口：权重低于三个模式入口 -->
+    <section class="secondary-section" aria-label="更多入口">
+      <div class="section-head">
+        <span class="section-title">更多入口</span>
+      </div>
+      <div class="nav-row">
+        <el-card
+          shadow="hover"
+          :body-style="{ padding: '18px 12px', textAlign: 'center' }"
+          v-for="item in secondaryEntries"
+          :key="item.path"
+          @click="$router.push(item.path)"
+          class="nav-card"
+          data-testid="secondary-entry"
+        >
+          <div class="nav-icon"><el-icon :size="22"><component :is="item.icon" /></el-icon></div>
+          <div class="nav-label">{{ item.label }}</div>
         </el-card>
-      </el-col>
-      <el-col :span="12" class="section-col">
-        <el-card class="section-card">
-          <template #header><span class="section-title">⚙ 技术栈</span></template>
-          <div class="stack-section" v-for="section in techStack" :key="section.title">
-            <h4 class="stack-category">{{ section.title }}</h4>
-            <div class="stack-items">
-              <span class="stack-badge" v-for="item in section.items" :key="item.name">
-                <span class="badge-name">{{ item.name }}</span>
-                <span class="badge-value">{{ item.value }}</span>
-              </span>
-            </div>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
+      </div>
+    </section>
 
-      <el-card class="desc-card">
+    <!-- 管理员专属：全局统计 + 系统资源 + 技术栈；普通用户不请求 /about -->
+    <section v-if="showAdminOverview" class="admin-section" aria-label="管理员概览" data-testid="admin-overview">
+      <div class="section-head">
+        <span class="section-title"><el-icon :size="16"><Monitor /></el-icon>管理员概览</span>
+      </div>
+
+      <div class="stats-row">
+        <div class="stat-card" v-for="s in adminStatCards" :key="s.label">
+          <div class="stat-icon" :style="{ background: s.bg || s.color + '18', color: s.color }">
+            <el-icon :size="20"><component :is="s.icon" /></el-icon>
+          </div>
+          <div class="stat-body">
+            <div class="stat-value">{{ s.value }}</div>
+            <div class="stat-label">{{ s.label }}</div>
+          </div>
+        </div>
+      </div>
+
+      <el-row :gutter="20" class="section-row">
+        <el-col :span="12" class="section-col">
+          <el-card shadow="never" class="section-card">
+            <template #header><span class="section-title"><el-icon :size="16"><Monitor /></el-icon>系统资源</span></template>
+            <div class="metric" v-for="m in systemMetrics" :key="m.label">
+              <div class="metric-header">
+                <span>{{ m.label }}</span>
+                <span>{{ m.usage }}</span>
+              </div>
+              <el-progress :percentage="m.percent" :color="m.color" :stroke-width="16" :format="() => ''" />
+            </div>
+            <el-divider />
+            <div class="info-grid">
+              <div class="info-item" v-for="i in systemInfo" :key="i.label">
+                <span class="info-label">{{ i.label }}</span>
+                <span class="info-value">{{ i.value }}</span>
+              </div>
+            </div>
+          </el-card>
+        </el-col>
+        <el-col :span="12" class="section-col">
+          <el-card shadow="never" class="section-card">
+            <template #header><span class="section-title"><el-icon :size="16"><Setting /></el-icon>技术栈</span></template>
+            <div class="stack-section" v-for="section in techStack" :key="section.title">
+              <h4 class="stack-category">{{ section.title }}</h4>
+              <div class="stack-items">
+                <span class="stack-badge" v-for="item in section.items" :key="item.name">
+                  <span class="badge-name">{{ item.name }}</span>
+                  <span class="badge-value">{{ item.value }}</span>
+                </span>
+              </div>
+            </div>
+          </el-card>
+        </el-col>
+      </el-row>
+    </section>
+
+    <el-card shadow="never" class="desc-card" data-testid="about-card">
       <template #header>
         <div class="desc-header">
-          <span class="section-title">📋 关于系统</span>
+          <span class="section-title"><el-icon :size="16"><Guide /></el-icon>关于系统</span>
           <el-button type="primary" plain size="small" @click="showArchitecture = true">查看系统架构</el-button>
         </div>
       </template>
@@ -94,17 +158,46 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import {
+  Aim,
+  Collection,
+  CollectionTag,
+  DataAnalysis,
+  Document,
+  EditPen,
+  Files,
+  Finished,
+  Guide,
+  Memo,
+  Monitor,
+  Notebook,
+  Reading,
+  Setting,
+  TrendCharts,
+  Trophy,
+  User,
+} from '@element-plus/icons-vue'
 import http from '../services/http'
+import { useUserStore } from '../store/user'
 import { useThemeStore } from '../store/theme'
-const menu = [
-  { path: '/exams', label: '考试模式', icon: '📋' },
-  { path: '/practice', label: '练习模式', icon: '✏️' },
-  { path: '/browse', label: '背题模式', icon: '👁️' },
-  { path: '/dashboard', label: '个人看板', icon: '📊' },
-  { path: '/wrongs', label: '错题本', icon: '❌' },
-  { path: '/rankings', label: '排行榜', icon: '🏆' },
-  { path: '/analysis', label: '学情分析', icon: '📈' },
+
+const store = useUserStore()
+const themeStore = useThemeStore()
+
+// 三个学习模式：首屏视觉重心，入口卡片明显大于次级入口。
+const modeEntries = [
+  { path: '/exams', label: '考试模式', desc: '限时组卷 · 自动批改 · 成绩排行', icon: Document },
+  { path: '/practice', label: '练习模式', desc: '按题库刷题 · 即时解析', icon: EditPen },
+  { path: '/browse', label: '背题模式', desc: '快速浏览题目与答案', icon: Reading },
+]
+
+// 错题本/排行榜/学情分析/个人看板：保留入口，视觉权重低于三个模式入口。
+const secondaryEntries = [
+  { path: '/dashboard', label: '个人看板', icon: DataAnalysis },
+  { path: '/wrongs', label: '错题本', icon: CollectionTag },
+  { path: '/rankings', label: '排行榜', icon: Trophy },
+  { path: '/analysis', label: '学情分析', icon: TrendCharts },
 ]
 
 interface AboutData {
@@ -129,8 +222,29 @@ interface AboutData {
   tech_stack: Record<string, Record<string, string>>
 }
 
-const data = ref<AboutData | null>(null)
-const themeStore = useThemeStore()
+interface PersonalGlobal {
+  practice_questions: number
+  total_attempts: number
+  wrong_count: number
+  accuracy: number
+  avg_score: number
+  highest_score: number
+}
+
+interface DashboardData {
+  practice_questions: number
+  global: PersonalGlobal
+}
+
+const isAdmin = computed(() => store.user?.role === 'admin')
+// 首次登录强制改密期间后端拒绝业务接口（PASSWORD_CHANGE_REQUIRED），
+// 此时不发起数据请求，也不展示依赖数据的区块。
+const mustChangePassword = computed(() => store.user?.must_change_password === true)
+const showPersonal = computed(() => Boolean(store.user?.id) && !mustChangePassword.value)
+const showAdminOverview = computed(() => isAdmin.value && !mustChangePassword.value)
+
+const personal = ref<DashboardData | null>(null)
+const about = ref<AboutData | null>(null)
 const showArchitecture = ref(false)
 let timer: ReturnType<typeof setInterval> | null = null
 
@@ -163,31 +277,50 @@ function fmtUptime(seconds: number): string {
   return parts.join(' ')
 }
 
-const statCards = computed(() => {
-  if (!data.value) return []
-  const s = data.value.stats
+// 个人数据统计卡：当前登录用户自己的数据，来自 /users/{id}/dashboard 的 global。
+// 图标配色：蓝/红/绿/橙映射语义 token；紫色/翠绿为装饰性分类色。
+// 图标（图形）用 --chart-N-text 加深变体以满足 ≥3:1 图形对比度，底色仍用 --chart-N-soft。
+// 数值文字用 --el-text-color-primary（本身已达 AA），不随图标分类色走。
+const personalStatCards = computed(() => {
+  const g = personal.value?.global
+  if (!g) return []
   return [
-    { icon: '👥', value: s.users, label: '用户总数', color: '#409eff' },
-    { icon: '📚', value: s.question_banks, label: '题库数量', color: '#67c23a' },
-    { icon: '📝', value: s.questions, label: '题目总数', color: '#e6a23c' },
-    { icon: '📋', value: s.exams, label: '组卷总数', color: '#9b59b6' },
-    { icon: '🏆', value: s.attempts, label: '考试次数', color: '#f56c6c' },
-    { icon: '📖', value: s.practice_questions, label: '练习题数', color: '#2ecc71' },
+    { icon: Notebook, value: g.practice_questions, suffix: '', label: '练习题数', color: 'var(--primary)', bg: 'var(--primary-soft)' },
+    { icon: Finished, value: g.total_attempts, suffix: '', label: '考试次数', color: 'var(--danger)', bg: 'var(--danger-soft)' },
+    { icon: Aim, value: g.accuracy, suffix: '%', label: '正确率', color: 'var(--success)', bg: 'var(--success-soft)' },
+    { icon: CollectionTag, value: g.wrong_count, suffix: '', label: '错题数', color: 'var(--warning)', bg: 'var(--warning-soft)' },
+    { icon: Memo, value: g.avg_score, suffix: '', label: '平均分', color: 'var(--chart-1-text)', bg: 'var(--chart-1-soft)' },
+    { icon: Trophy, value: g.highest_score, suffix: '', label: '最高分', color: 'var(--chart-2-text)', bg: 'var(--chart-2-soft)' },
+  ]
+})
+
+// 全局统计卡：仅管理员可见，来自 /about。
+// 图标配色同上：紫/翠绿为装饰性分类色，图标（图形）用 --chart-N-text，底色用 --chart-N-soft。
+const adminStatCards = computed(() => {
+  if (!about.value) return []
+  const s = about.value.stats
+  return [
+    { icon: User, value: s.users, label: '用户总数', color: 'var(--primary)', bg: 'var(--primary-soft)' },
+    { icon: Collection, value: s.question_banks, label: '题库数量', color: 'var(--success)', bg: 'var(--success-soft)' },
+    { icon: Memo, value: s.questions, label: '题目总数', color: 'var(--warning)', bg: 'var(--warning-soft)' },
+    { icon: Files, value: s.exams, label: '组卷总数', color: 'var(--chart-1-text)', bg: 'var(--chart-1-soft)' },
+    { icon: Finished, value: s.attempts, label: '考试次数', color: 'var(--danger)', bg: 'var(--danger-soft)' },
+    { icon: Notebook, value: s.practice_questions, label: '练习题数', color: 'var(--chart-2-text)', bg: 'var(--chart-2-soft)' },
   ]
 })
 
 const systemMetrics = computed(() => {
-  const sys = data.value?.system
+  const sys = about.value?.system
   if (!sys) return []
   return [
-    { label: 'CPU 使用率', percent: sys.cpu.percent, usage: sys.cpu.percent + '%', color: sys.cpu.percent > 80 ? '#f56c6c' : sys.cpu.percent > 50 ? '#e6a23c' : '#67c23a' },
-    { label: '内存使用率', percent: sys.memory.percent, usage: fmtBytes(sys.memory.used) + ' / ' + fmtBytes(sys.memory.total), color: sys.memory.percent > 80 ? '#f56c6c' : sys.memory.percent > 50 ? '#e6a23c' : '#67c23a' },
-    { label: '磁盘使用率', percent: sys.disk.percent, usage: fmtBytes(sys.disk.used) + ' / ' + fmtBytes(sys.disk.total), color: sys.disk.percent > 80 ? '#f56c6c' : sys.disk.percent > 50 ? '#e6a23c' : '#67c23a' },
+    { label: 'CPU 使用率', percent: sys.cpu.percent, usage: sys.cpu.percent + '%', color: sys.cpu.percent > 80 ? 'var(--danger)' : sys.cpu.percent > 50 ? 'var(--warning)' : 'var(--success)' },
+    { label: '内存使用率', percent: sys.memory.percent, usage: fmtBytes(sys.memory.used) + ' / ' + fmtBytes(sys.memory.total), color: sys.memory.percent > 80 ? 'var(--danger)' : sys.memory.percent > 50 ? 'var(--warning)' : 'var(--success)' },
+    { label: '磁盘使用率', percent: sys.disk.percent, usage: fmtBytes(sys.disk.used) + ' / ' + fmtBytes(sys.disk.total), color: sys.disk.percent > 80 ? 'var(--danger)' : sys.disk.percent > 50 ? 'var(--warning)' : 'var(--success)' },
   ]
 })
 
 const systemInfo = computed(() => {
-  const sys = data.value?.system
+  const sys = about.value?.system
   if (!sys) return []
   return [
     { label: '操作系统', value: sys.platform },
@@ -195,13 +328,13 @@ const systemInfo = computed(() => {
     { label: '主机名', value: sys.hostname },
     { label: 'CPU 核心', value: `${sys.cpu.physical_cores} 物理 / ${sys.cpu.cores} 逻辑` },
     { label: '系统运行时间', value: fmtUptime(sys.uptime_seconds) },
-    { label: '系统构建时间', value: data.value?.build_time || 'unknown' },
+    { label: '系统构建时间', value: about.value?.build_time || 'unknown' },
   ]
 })
 
 const techStack = computed(() => {
-  if (!data.value) return []
-  const ts = data.value.tech_stack
+  if (!about.value) return []
+  const ts = about.value.tech_stack
   return [
     { title: '后端', items: Object.entries(ts.backend).map(([k, v]) => ({ name: k, value: v })) },
     { title: '前端', items: Object.entries(ts.frontend).map(([k, v]) => ({ name: k, value: v })) },
@@ -209,14 +342,47 @@ const techStack = computed(() => {
   ]
 })
 
-async function fetchData() {
-  const res = await http.get('/about')
-  data.value = res.data
+async function fetchPersonal() {
+  const userId = store.user?.id
+  if (!userId || mustChangePassword.value) return
+  try {
+    const res = await http.get<DashboardData>(`/users/${userId}/dashboard`)
+    personal.value = res.data
+  } catch {
+    // The shared HTTP interceptor reports request failures; keep the last data.
+  }
 }
 
+async function fetchAbout() {
+  // 普通用户不请求 /about：全局计数、系统资源、技术栈仅管理员可见。
+  if (!isAdmin.value || mustChangePassword.value) return
+  try {
+    const res = await http.get<AboutData>('/about')
+    about.value = res.data
+  } catch {
+    // The shared HTTP interceptor reports request failures; keep the last data.
+  }
+}
+
+async function refreshData() {
+  await Promise.all([fetchPersonal(), fetchAbout()])
+}
+
+// 强制改密完成后 / 角色或账号切换时，补拉刚解锁的区块数据，
+// 不必等 30 秒轮询；切换账号时清掉上一个账号的旧数据。
+watch([() => store.user?.id, showPersonal, showAdminOverview], ([, personalVisible, adminVisible], previous) => {
+  const accountChanged = previous !== undefined && previous[0] !== store.user?.id
+  if (!personalVisible || accountChanged) personal.value = null
+  if (!adminVisible || accountChanged) about.value = null
+  if (personalVisible) void fetchPersonal()
+  if (adminVisible) void fetchAbout()
+})
+
 onMounted(() => {
-  fetchData()
-  timer = setInterval(fetchData, 30000)
+  void refreshData()
+  timer = setInterval(() => {
+    void refreshData()
+  }, 30000)
 })
 
 onUnmounted(() => {
@@ -228,26 +394,47 @@ onUnmounted(() => {
 .home-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 
 .hero { text-align: center; padding: 32px 0 28px; }
-.hero-title { font-size: 32px; font-weight: 700; margin: 0 0 8px; background: linear-gradient(135deg, #409eff, #9b59b6); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
+/* hero 标题品牌渐变：起点 --primary，终点为品牌专属紫，已用新 token --brand-gradient-to。 */
+.hero-title { font-size: 32px; font-weight: 700; margin: 0 0 8px; background: linear-gradient(135deg, var(--primary), var(--brand-gradient-to)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
 .hero-subtitle { font-size: 14px; color: var(--el-text-color-secondary); margin: 0; }
 
-.nav-row { margin-bottom: 24px; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 16px; }
-.nav-card { cursor: pointer; transition: transform .15s; }
-.nav-card:hover { transform: translateY(-3px); }
-.nav-icon { font-size: 28px; margin-bottom: 8px; }
-.nav-label { font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; }
+.section-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 16px; color: var(--el-text-color-primary); }
 
+/* 三个模式大入口：首屏视觉重心 */
+.mode-section { margin-bottom: 28px; }
+.mode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.mode-card { cursor: pointer; transition: transform .15s, box-shadow .15s; }
+.mode-card:hover { transform: translateY(-3px); }
+.mode-card :deep(.el-card__body) { display: flex; align-items: center; gap: 16px; padding: 26px 22px; }
+.mode-icon { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 64px; height: 64px; border-radius: 14px; background: var(--el-color-primary-light-9); color: var(--el-color-primary); }
+.mode-body { min-width: 0; }
+.mode-label { font-size: 20px; font-weight: 700; line-height: 1.3; color: var(--el-text-color-primary); }
+.mode-desc { margin-top: 6px; font-size: 13px; line-height: 1.5; color: var(--el-text-color-secondary); }
+
+/* 个人数据统计卡 */
+.personal-section { margin-bottom: 28px; }
 .stats-row { display: flex; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
-.stat-card { flex: 1; min-width: 140px; display: flex; align-items: center; gap: 14px; background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 8px; padding: 18px 20px; box-shadow: 0 1px 4px rgba(0,0,0,.04); }
-.stat-icon { width: 44px; height: 44px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 20px; flex-shrink: 0; }
+.stat-card { flex: 1; min-width: 140px; display: flex; align-items: center; gap: 14px; background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 8px; padding: 18px 20px; box-shadow: var(--shadow-sm); }
+.stat-icon { width: 44px; height: 44px; border-radius: 10px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .stat-body { min-width: 0; }
 .stat-value { font-size: 24px; font-weight: 700; line-height: 1.2; color: var(--el-text-color-primary); }
 .stat-label { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 2px; }
 
+/* 次级入口：比模式入口更小、更轻 */
+.secondary-section { margin-bottom: 28px; }
+.nav-row { margin-bottom: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; }
+.nav-card { cursor: pointer; transition: transform .15s; }
+.nav-card:hover { transform: translateY(-2px); }
+.nav-card :deep(.el-card__body) { padding: 18px 12px; text-align: center; }
+.nav-icon { display: flex; justify-content: center; margin-bottom: 8px; line-height: 1; color: var(--el-text-color-regular); }
+.nav-label { font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); }
+
+/* 管理员专属区 */
+.admin-section { margin-bottom: 28px; }
 .section-row { display: flex; align-items: stretch; }
 .section-col { display: flex; }
 .section-card { margin-bottom: 20px; flex: 1; }
-.section-title { font-weight: 600; font-size: 16px; color: var(--el-text-color-primary); }
 
 .metric { margin-bottom: 16px; }
 .metric-header { display: flex; justify-content: space-between; font-size: 13px; color: var(--el-text-color-regular); margin-bottom: 4px; }
@@ -270,6 +457,12 @@ onUnmounted(() => {
 .desc-card p { font-size: 14px; line-height: 1.8; color: var(--el-text-color-regular); margin: 0 0 8px; }
 .desc-card p:last-child { margin-bottom: 0; }
 .architecture-frame { display: block; width: 100%; height: min(68vh, 780px); border: 1px solid var(--el-border-color-light); border-radius: 6px; background: var(--el-bg-color-page); }
+
+@media (max-width: 700px) {
+  .mode-card :deep(.el-card__body) { padding: 18px 16px; gap: 12px; }
+  .mode-icon { width: 52px; height: 52px; }
+  .mode-label { font-size: 18px; }
+}
 </style>
 
 <style>

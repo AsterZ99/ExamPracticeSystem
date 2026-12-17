@@ -4,8 +4,10 @@
 
     <el-row :gutter="16" style="margin-bottom:20px">
       <el-col :span="12">
-        <el-card>
-          <template #header>👥 用户活跃排行</template>
+        <el-card shadow="never">
+          <template #header>
+            <span class="card-title"><el-icon :size="16"><User /></el-icon>用户活跃排行</span>
+          </template>
           <el-table :data="data.user_activity" border stripe v-loading="loading" size="small" empty-text="暂无数据">
             <el-table-column label="#" type="index" width="50" />
             <el-table-column prop="username" label="用户名" min-width="100" />
@@ -15,8 +17,10 @@
         </el-card>
       </el-col>
       <el-col :span="12">
-        <el-card>
-          <template #header>📚 题库使用统计</template>
+        <el-card shadow="never">
+          <template #header>
+            <span class="card-title"><el-icon :size="16"><Collection /></el-icon>题库使用统计</span>
+          </template>
           <el-table :data="data.bank_usage" border stripe v-loading="loading" size="small" empty-text="暂无数据">
             <el-table-column prop="bank_name" label="题库名称" min-width="140" />
             <el-table-column prop="attempt_count" label="答题题数" width="100" sortable />
@@ -27,8 +31,10 @@
 
     <el-row :gutter="16" style="margin-bottom:20px">
       <el-col :span="24">
-        <el-card>
-          <template #header>🕐 最近提交记录</template>
+        <el-card shadow="never">
+          <template #header>
+            <span class="card-title"><el-icon :size="16"><Clock /></el-icon>最近提交记录</span>
+          </template>
           <el-table :data="data.recent_submissions" border stripe v-loading="loading" size="small" empty-text="暂无提交" max-height="300">
             <el-table-column prop="username" label="用户" width="80" />
             <el-table-column prop="attempt_id" label="编号" width="60" />
@@ -46,6 +52,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import { Clock, Collection, User } from '@element-plus/icons-vue'
 import http from '../../services/http'
 import { formatBeijingDateTime } from '../../utils/time'
 
@@ -80,4 +87,5 @@ onMounted(fetchData)
 <style scoped>
 .page-header h1 { font-size: 20px; }
 .admin-dashboard-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
+.card-title { display: inline-flex; align-items: center; gap: 6px; }
 </style>

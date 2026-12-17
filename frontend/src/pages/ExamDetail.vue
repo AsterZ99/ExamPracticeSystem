@@ -1,25 +1,28 @@
 <template>
   <div class="exam-layout">
-    <el-card shadow="always" class="top-bar">
+    <el-card shadow="never" class="top-bar">
       <div class="top-bar-inner">
         <span class="exam-title">{{ exam.name }}</span>
         <el-tag v-if="exam.visibility" :type="visibilityTagType(exam.visibility)" size="small" effect="plain" class="visibility-tag">
           {{ visibilityLabel(exam.visibility) }}
         </el-tag>
-        <span v-if="!submitted" class="exam-timer" :class="{ warning: remaining <= 300 }">
+        <span v-if="!submitted" class="exam-timer" :class="timerLevel">
           {{ formatTime(remaining) }}
         </span>
         <span v-if="submitted" class="exam-score">
           得分: {{ result?.score }} / {{ result?.total }}
         </span>
-        <span class="exam-progress">已答 {{ answeredCount }} / {{ questions.length }} 题</span>
-        <el-button v-if="!submitted" type="primary" size="small" @click="submit" :loading="submitting">提交答案</el-button>
-        <el-tag v-if="!submitted && draftSyncStatus !== 'synced'" size="small" effect="plain" :type="draftStatusTagType">
+        <span class="exam-progress">
+          <span class="exam-progress-full">已答 {{ answeredCount }} / {{ questions.length }} 题</span>
+          <span class="exam-progress-compact" aria-hidden="true">{{ answeredCount }}/{{ questions.length }}</span>
+        </span>
+        <el-button v-if="!submitted" class="top-bar-action" type="primary" size="small" @click="submit" :loading="submitting">提交答案</el-button>
+        <el-tag v-if="!submitted && draftSyncStatus !== 'synced'" class="draft-sync-tag" size="small" effect="plain" :type="draftStatusTagType">
           {{ draftStatusLabel }}
         </el-tag>
         <template v-if="submitted">
-          <el-button v-if="isAdmin" size="small" type="success" @click="exportResults">导出成绩 CSV</el-button>
-          <el-button size="small" @click="$router.push('/exams')">返回考试列表</el-button>
+          <el-button v-if="isAdmin" class="top-bar-action" size="small" type="success" @click="exportResults">导出成绩 CSV</el-button>
+          <el-button class="top-bar-action" size="small" @click="$router.push('/exams')">返回考试列表</el-button>
         </template>
       </div>
     </el-card>
@@ -38,13 +41,13 @@
         class="draft-conflict-alert"
         type="warning"
         :closable="false"
-        title="Draft conflict: choose which version to keep"
+        title="草稿冲突：请选择保留哪个版本"
       >
         <template #default>
           <div class="draft-conflict-actions">
-            <span>Another tab saved a newer draft.</span>
-            <el-button size="small" @click="acceptServerDraft">Use server draft</el-button>
-            <el-button size="small" type="warning" @click="keepLocalDraft">Keep local and retry</el-button>
+            <span>另一个标签页保存了更新的草稿。</span>
+            <el-button size="small" @click="acceptServerDraft">使用服务器草稿</el-button>
+            <el-button size="small" type="warning" @click="keepLocalDraft">保留本地并重试</el-button>
           </div>
         </template>
       </el-alert>
@@ -238,6 +241,13 @@ const markedCount = computed(() => markedQuestionIds.value.length)
 const unansweredCount = computed(() => questions.value.length - answeredCount.value)
 const draftStatusLabel = computed(() => formatDraftStatusLabel(draftSyncStatus.value))
 const draftStatusTagType = computed(() => formatDraftStatusTagType(draftSyncStatus.value))
+const TIMER_WARNING_SECONDS = 300
+const TIMER_DANGER_SECONDS = 60
+const timerLevel = computed<'warning' | 'danger' | ''>(() => {
+  if (remaining.value <= TIMER_DANGER_SECONDS) return 'danger'
+  if (remaining.value <= TIMER_WARNING_SECONDS) return 'warning'
+  return ''
+})
 
 const allQuestionIds = computed(() => questions.value.map((q) => q.id))
 
@@ -799,24 +809,30 @@ async function submit() {
 
 <style scoped>
 .exam-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; flex-direction: column; gap: 12px; }
-.top-bar { border-radius: 8px; }
+.top-bar { border-radius: var(--el-border-radius-base); }
 .top-bar-inner { display: flex; align-items: center; gap: 20px; }
 .exam-title { font-size: 16px; font-weight: 600; flex: 1; }
 .visibility-tag { flex-shrink: 0; }
-.exam-timer { font-size: 18px; font-weight: bold; color: var(--el-color-primary); }
-.exam-timer.warning { color: var(--el-color-warning); animation: pulse 1s infinite; }
+.exam-timer { font-size: 18px; font-weight: bold; color: var(--el-color-primary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.exam-timer.warning { color: var(--el-color-warning); animation: pulse 2.2s ease-in-out infinite; }
+.exam-timer.danger { color: var(--el-color-danger); animation: danger-pulse 1.1s ease-in-out infinite; text-shadow: 0 0 8px var(--el-color-danger-light-5); }
 .exam-score { font-size: 18px; font-weight: bold; color: var(--el-color-success); }
-.exam-progress { color: var(--el-text-color-secondary); font-size: 13px; }
+.exam-progress { color: var(--el-text-color-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
+.exam-progress-compact { display: none; }
 .draft-conflict-alert { width: 100%; flex: 1 0 100%; }
 .draft-conflict-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.75; } }
+@keyframes danger-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.6; transform: scale(1.04); } }
+@media (prefers-reduced-motion: reduce) {
+  .exam-timer.warning, .exam-timer.danger { animation: none; }
+}
 .loading-wrap { padding: 40px 0; }
 .exam-body { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
 .nav-panel { width: clamp(220px, 28vw, 420px); flex-shrink: 0; max-height: calc(100vh - 160px); overflow-y: auto; position: sticky; top: 12px; }
 .nav-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -4px 0 10px; flex-wrap: wrap; }
 .q-num { font-weight: 700; font-size: 14px; }
 .legend { display: flex; gap: 12px; font-size: 12px; color: var(--el-text-color-secondary); }
-.dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: var(--el-border-radius-small); margin-right: 4px; vertical-align: middle; }
 .current-dot { background: var(--el-color-primary-light-9); border: 2px solid var(--el-color-primary); }
 .answered-dot { background: var(--el-color-success-light-9); }
 .unanswered-dot { background: var(--el-fill-color-light); }
@@ -833,11 +849,21 @@ async function submit() {
 .option-item.wrong-option { background: var(--el-color-danger-light-9); border-color: var(--el-color-danger); }
 .nav-buttons { display: flex; justify-content: space-between; margin-top: 24px; }
 .answer-review { margin-top: 12px; padding: 10px 12px; border-radius: 6px; background: var(--el-fill-color-light); color: var(--el-text-color-regular); line-height: 1.7; }
-.explanation-box { margin-top: 16px; padding: 12px 16px; background: var(--el-color-warning-light-9); border-left: 4px solid var(--el-color-warning); border-radius: 4px; }
+.explanation-box { margin-top: 16px; padding: 12px 16px; background: var(--el-color-warning-light-9); border-left: 4px solid var(--el-color-warning); border-radius: var(--el-border-radius-base); }
 .explanation-title { font-weight: 600; font-size: 14px; color: var(--el-color-warning); margin-bottom: 6px; }
 .explanation-content { margin-top: 6px; }
 .supplement-wrapper { margin-top: 8px; }
 @media (max-width: 767px) {
+  .top-bar-inner { flex-wrap: wrap; gap: 8px 12px; }
+  .exam-title { flex: 1 1 100%; font-size: var(--el-font-size-medium); line-height: 1.4; }
+  .exam-timer, .exam-score { order: 1; }
+  .exam-progress { order: 2; flex: 1 1 auto; }
+  .top-bar-action { order: 3; }
+  .top-bar-inner::after { content: ''; order: 9; flex: 0 0 100%; height: 0; }
+  .visibility-tag { order: 10; }
+  .draft-sync-tag { order: 11; }
+  .exam-progress-full { display: none; }
+  .exam-progress-compact { display: inline; }
   .exam-body { flex-direction: column; }
   .nav-panel { width: 100%; max-height: none; position: static; }
   .question-panel { width: 100%; box-sizing: border-box; }

@@ -1,0 +1,886 @@
+/* ============================================================================
+ * ExamPracticeSystem 设计 token 层（唯一主题真源）
+ * ----------------------------------------------------------------------------
+ * 约定：
+ * 1. 颜色、字号、间距、圆角、阴影、动效全部在此定义；组件代码只消费 --el-*
+ *    或本文件的 --* token，不写硬编码色值。
+ * 2. 三套主题各一个覆盖块，只覆写 token 值：
+ *      - 白天（默认）：:root, :root.theme-light
+ *      - 暗色        ：:root.theme-dark
+ *      - 护眼        ：:root.theme-eyecare
+ * 3. Element Plus 的 --el-* 变量映射只写一次（见「Element Plus 变量映射」块），
+ *    三套主题共享；主题差异只体现在 token 值上。
+ * 4. 选择器写成 :root.theme-* 是为了盖过 Element Plus 官方
+ *    theme-chalk/dark/css-vars.css 的 html.dark 规则（0,1,1）。
+ *    本文件在 main.ts 中于 element-plus/dist/index.css 之后引入。
+ * 5. 少量 EP 把值写死在组件根选择器上的变量（如 --el-card-border-radius、
+ *    --el-empty-fill-color-*、--el-color-white 用作强调色前景）无法通过
+ *    继承覆盖，统一放在「Element Plus 组件级变量桥接」里做 token 级重定向，
+ *    不包含任何视觉样式规则。
+ * ========================================================================== */
+
+/* ----------------------------------------------------------------------------
+ * 1. 基础 token + 白天主题（默认基准）
+ * -------------------------------------------------------------------------- */
+:root,
+:root.theme-light {
+  color-scheme: light;
+
+  /* 字体栈 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC",
+    sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+
+  /* 字号阶梯（12 / 14 / 16 / 20 / 24，另加 32 用于大标题） */
+  --fs-xs: 12px;
+  --fs-sm: 14px;
+  --fs-base: 16px;
+  --fs-lg: 20px;
+  --fs-xl: 24px;
+  --fs-2xl: 32px;
+
+  /* 字重与行高 */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --lh-tight: 1.25;
+  --lh-base: 1.5;
+  --lh-relaxed: 1.7;
+
+  /* 间距（4 / 8 / 12 / 16 / 24 / 32） */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+
+  /* 圆角（4 / 8 / 12） */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+
+  /* 阴影三级 */
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08), 0 2px 4px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.16), 0 4px 10px rgba(15, 23, 42, 0.06);
+  --table-fixed-shadow: rgba(15, 23, 42, 0.12);
+
+  /* 动效 */
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slow: 320ms;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* 中性色阶（0 最浅 → 900 最深，仅白天基准值，主题块会按主题语义覆写） */
+  --neutral-0: #ffffff;
+  --neutral-50: #f7f8fa;
+  --neutral-100: #eef1f5;
+  --neutral-200: #dfe4ea;
+  --neutral-300: #b9c3cf;
+  --neutral-400: #9aa5b4;
+  --neutral-500: #5b6675;
+  --neutral-600: #374151;
+  --neutral-700: #1f2937;
+  --neutral-800: #111827;
+  --neutral-900: #0b1220;
+
+  /* 文本 */
+  --text-primary: #1f2937;
+  --text-regular: #374151;
+  --text-secondary: #5b6675;
+  --text-placeholder: #5f6c7f;
+  --text-disabled: #a0a8b4;
+
+  /* 背景 */
+  --bg-page: #f4f6f9;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-header: #ffffff;
+
+  /* 边框 */
+  --border-color: #b9c3cf;
+  --border-color-light: #d5dce4;
+  --border-color-lighter: #e3e8ee;
+  --border-color-extra-light: #eef1f5;
+  --border-color-dark: #9aa5b4;
+  --border-color-darker: #7d8998;
+
+  /* 填充 */
+  --fill-color: #e8ecf1;
+  --fill-color-light: #eef1f5;
+  --fill-color-lighter: #f7f8fa;
+  --fill-color-extra-light: #fbfcfd;
+  --fill-color-dark: #dfe4ea;
+  --fill-color-darker: #d6dce4;
+  --fill-color-blank: #ffffff;
+
+  /* 品牌与语义色（每色 7 级：base / hover=light-3 / active=dark-2 /
+     soft=light-9 / soft-border=light-8 / border=light-7 / muted=light-5） */
+  --primary: #1d4ed8;
+  --primary-hover: #3f69de;
+  --primary-active: #1e40af;
+  --primary-soft: #e8edfb;
+  --primary-soft-border: #d2dcf7;
+  --primary-border: #bbcaf3;
+  --primary-muted: #8ea6eb;
+  --primary-rgb: 29, 78, 216;
+
+  --success: #1a7a3e;
+  --success-hover: #2f8548;
+  --success-active: #14612f;
+  --success-soft: #e8f2ec;
+  --success-soft-border: #d1e4d8;
+  --success-border: #bad7c5;
+  --success-muted: #8dbd9f;
+  --success-rgb: 26, 122, 62;
+
+  --warning: #7f580e;
+  --warning-hover: #8e6c2b;
+  --warning-active: #684807;
+  --warning-soft: #f2eee7;
+  --warning-soft-border: #e5decf;
+  --warning-border: #d9cdb7;
+  --warning-muted: #bfac87;
+  --warning-rgb: 127, 88, 14;
+
+  --danger: #b32b2b;
+  --danger-hover: #bc4444;
+  --danger-active: #922222;
+  --danger-soft: #f7eaea;
+  --danger-soft-border: #f0d5d5;
+  --danger-border: #e8bfbf;
+  --danger-muted: #d99595;
+  --danger-rgb: 179, 43, 43;
+
+  --info: #4b5b70;
+  --info-hover: #616f81;
+  --info-active: #3d4b5c;
+  --info-soft: #edeff1;
+  --info-soft-border: #dbdee2;
+  --info-border: #c9ced4;
+  --info-muted: #a5adb8;
+  --info-rgb: 75, 91, 112;
+
+  /* 分类色板（统计卡 / 榜单顶边等「无语义」分类展示，刻意区别于成功/危险等业务语义；
+     白天基准沿用原页面取值以保证视觉等价） */
+  --chart-1: #9b59b6;
+  --chart-1-rgb: 155, 89, 182;
+  --chart-1-soft: #f6eff8;
+  --chart-2: #2ecc71;
+  --chart-2-rgb: 46, 204, 113;
+  --chart-2-soft: #ebfaf2;
+  --chart-3: #00bcd4;
+  --chart-3-rgb: 0, 188, 212;
+  --chart-3-soft: #e7f9fb;
+  --chart-4: #e67e22;
+  --chart-4-rgb: 230, 126, 34;
+  --chart-4-soft: #fdf3ea;
+
+  /* 排行榜奖牌色（金 / 银 / 铜，仅前三名装饰） */
+  --rank-gold: #e6b422;
+  --rank-gold-soft: rgba(230, 180, 34, 0.12);
+  --rank-silver: #888888;
+  --rank-silver-soft: rgba(136, 136, 136, 0.1);
+  --rank-bronze: #cd7f32;
+  --rank-bronze-soft: rgba(205, 127, 50, 0.12);
+
+  /* 分类色 / 奖牌色「文字专用」变体：同色相但更深，保证在 surface 与对应 -soft 浅底上
+     作为文字/图标达到 WCAG AA（文字 ≥4.5:1）。原 --chart-* / --rank-* 仍作装饰用色
+     （顶边、浅底、图标色块），视觉不变。 */
+  --chart-1-text: #7d3d9a;
+  --chart-2-text: #1b7340;
+  --chart-3-text: #0e7490;
+  --chart-4-text: #a34e00;
+  --rank-gold-text: #806000;
+  --rank-silver-text: #616161;
+  --rank-bronze-text: #8a4f1a;
+
+  /* 品牌渐变终点（hero 标题渐变，起点为 --primary） */
+  --brand-gradient-to: #9b59b6;
+
+  /* 强调色上的前景（EP 用 --el-color-white 承载，暗色主题改深墨） */
+  --on-accent: #ffffff;
+
+  /* 头像 / 开关 */
+  --avatar-bg: #1d4ed8;
+  --avatar-text: #ffffff;
+  --switch-on: #1d4ed8;
+  --switch-off: #667385;
+
+  /* 遮罩与浮层 */
+  --overlay-color: rgba(0, 0, 0, 0.8);
+  --overlay-color-light: rgba(0, 0, 0, 0.7);
+  --overlay-color-lighter: rgba(0, 0, 0, 0.5);
+  --mask-color: rgba(255, 255, 255, 0.9);
+  --mask-color-extra-light: rgba(255, 255, 255, 0.3);
+}
+
+/* ----------------------------------------------------------------------------
+ * 2. 暗色主题（只覆写 token 值）
+ * -------------------------------------------------------------------------- */
+:root.theme-dark {
+  color-scheme: dark;
+
+  --text-primary: #e7ecf3;
+  --text-regular: #c5ccd6;
+  --text-secondary: #9aa6b5;
+  --text-placeholder: #8b97a8;
+  --text-disabled: #5f6a79;
+
+  --bg-page: #0b0f14;
+  --bg-surface: #151b23;
+  --bg-elevated: #1d2530;
+  --bg-header: #151b23;
+
+  --border-color: #3a4554;
+  --border-color-light: #2f3946;
+  --border-color-lighter: #29323e;
+  --border-color-extra-light: #242c37;
+  --border-color-dark: #4a5768;
+  --border-color-darker: #5b6a7d;
+
+  --fill-color: #2a333f;
+  --fill-color-light: #242c37;
+  --fill-color-lighter: #1b222b;
+  --fill-color-extra-light: #181f27;
+  --fill-color-dark: #303a48;
+  --fill-color-darker: #374252;
+  --fill-color-blank: #151b23;
+
+  --primary: #7aa7ff;
+  --primary-hover: #6f97e5;
+  --primary-active: #95b9ff;
+  --primary-soft: #252e3f;
+  --primary-soft-border: #2e3c55;
+  --primary-border: #38496a;
+  --primary-muted: #4b6495;
+  --primary-rgb: 122, 167, 255;
+
+  --success: #6fd08c;
+  --success-hover: #65bb80;
+  --success-active: #8cd9a3;
+  --success-soft: #233334;
+  --success-soft-border: #2c443e;
+  --success-border: #345647;
+  --success-muted: #45795b;
+  --success-rgb: 111, 208, 140;
+
+  --warning: #f0b04a;
+  --warning-hover: #d69f46;
+  --warning-active: #f3c06e;
+  --warning-soft: #302f2d;
+  --warning-soft-border: #463e30;
+  --warning-border: #5b4c34;
+  --warning-muted: #86693a;
+  --warning-rgb: 240, 176, 74;
+
+  --danger: #ff8a8a;
+  --danger-hover: #e47d7e;
+  --danger-active: #ffa1a1;
+  --danger-soft: #322c34;
+  --danger-soft-border: #49363d;
+  --danger-border: #5f4147;
+  --danger-muted: #8d565a;
+  --danger-rgb: 255, 138, 138;
+
+  --info: #a8b6c8;
+  --info-hover: #97a4b5;
+  --info-active: #b9c5d3;
+  --info-soft: #29303a;
+  --info-soft-border: #373f4a;
+  --info-border: #454e59;
+  --info-muted: #626c79;
+  --info-rgb: 168, 182, 200;
+
+  /* 分类色板：暗色下提高亮度、降低饱和度，避免亮色刺眼并保证图形可辨识 */
+  --chart-1: #c9a6e8;
+  --chart-1-rgb: 201, 166, 232;
+  --chart-1-soft: #323143;
+  --chart-2: #7fd99b;
+  --chart-2-rgb: 127, 217, 155;
+  --chart-2-soft: #263936;
+  --chart-3: #6fd6e6;
+  --chart-3-rgb: 111, 214, 230;
+  --chart-3-soft: #233942;
+  --chart-4: #f0a860;
+  --chart-4-rgb: 240, 168, 96;
+  --chart-4-soft: #38322d;
+
+  /* 排行榜奖牌色：暗色下提亮，保持金银铜可辨 */
+  --rank-gold: #f0cd66;
+  --rank-gold-soft: rgba(240, 205, 102, 0.18);
+  --rank-silver: #c4c9d1;
+  --rank-silver-soft: rgba(196, 201, 209, 0.14);
+  --rank-bronze: #e0a86a;
+  --rank-bronze-soft: rgba(224, 168, 106, 0.18);
+
+  /* 分类色 / 奖牌色文字变体：暗色下原值在深底与 -soft 上均已达标，-text 直接沿用原值 */
+  --chart-1-text: #c9a6e8;
+  --chart-2-text: #7fd99b;
+  --chart-3-text: #6fd6e6;
+  --chart-4-text: #f0a860;
+  --rank-gold-text: #f0cd66;
+  --rank-silver-text: #c4c9d1;
+  --rank-bronze-text: #e0a86a;
+
+  /* 品牌渐变终点 */
+  --brand-gradient-to: #c9a6e8;
+
+  --on-accent: #0e131a;
+
+  --avatar-bg: #33415a;
+  --avatar-text: #e7ecf3;
+  --switch-on: #3f6fd6;
+  --switch-off: #6b7688;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 12px 36px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.45);
+  --table-fixed-shadow: rgba(0, 0, 0, 0.5);
+
+  --overlay-color: rgba(0, 0, 0, 0.82);
+  --overlay-color-light: rgba(0, 0, 0, 0.72);
+  --overlay-color-lighter: rgba(0, 0, 0, 0.6);
+  --mask-color: rgba(11, 15, 20, 0.82);
+  --mask-color-extra-light: rgba(11, 15, 20, 0.4);
+}
+
+/* ----------------------------------------------------------------------------
+ * 3. 护眼主题（低饱和暖绿 / 米色，只覆写 token 值）
+ *    与白天同样保持 WCAG AA：正文 ≥ 4.5:1，按钮白字 ≥ 4.5:1。
+ * -------------------------------------------------------------------------- */
+:root.theme-eyecare {
+  color-scheme: light;
+
+  --text-primary: #22352b;
+  --text-regular: #3a4a3f;
+  --text-secondary: #5a6a5e;
+  --text-placeholder: #5c6a60;
+  --text-disabled: #9aa69d;
+
+  --bg-page: #edf1e4;
+  --bg-surface: #fffdf8;
+  --bg-elevated: #fffdf8;
+  --bg-header: #fffdf8;
+
+  --border-color: #a9b6a6;
+  --border-color-light: #c7d0c1;
+  --border-color-lighter: #d8dfd1;
+  --border-color-extra-light: #e4e9dc;
+  --border-color-dark: #93a290;
+  --border-color-darker: #7f8e7c;
+
+  --fill-color: #e9ecdd;
+  --fill-color-light: #eff1e3;
+  --fill-color-lighter: #f5f4ea;
+  --fill-color-extra-light: #fbfaf4;
+  --fill-color-dark: #e0e5d1;
+  --fill-color-darker: #d7dec7;
+  --fill-color-blank: #fffdf8;
+
+  --primary: #2b6a55;
+  --primary-hover: #407965;
+  --primary-active: #29604d;
+  --primary-soft: #eaeee8;
+  --primary-soft-border: #d5e0d7;
+  --primary-border: #bfd1c7;
+  --primary-muted: #95b4a7;
+  --primary-rgb: 43, 106, 85;
+
+  --success: #3f6f26;
+  --success-hover: #527d3b;
+  --success-active: #3a6527;
+  --success-soft: #ecefe3;
+  --success-soft-border: #d9e1ce;
+  --success-border: #c5d2b9;
+  --success-muted: #9fb68f;
+  --success-rgb: 63, 111, 38;
+
+  --warning: #8a5a06;
+  --warning-hover: #966a1e;
+  --warning-active: #77530d;
+  --warning-soft: #f3ede0;
+  --warning-soft-border: #e8dcc8;
+  --warning-border: #dcccaf;
+  --warning-muted: #c5ac7f;
+  --warning-rgb: 138, 90, 6;
+
+  --danger: #a8403a;
+  --danger-hover: #b1534d;
+  --danger-active: #903e37;
+  --danger-soft: #f6eae5;
+  --danger-soft-border: #eed7d2;
+  --danger-border: #e5c4bf;
+  --danger-muted: #d49f99;
+  --danger-rgb: 168, 64, 58;
+
+  --info: #52645f;
+  --info-hover: #63736e;
+  --info-active: #495c56;
+  --info-soft: #eeeee9;
+  --info-soft-border: #dcded9;
+  --info-border: #cbcfca;
+  --info-muted: #a9b1ac;
+  --info-rgb: 82, 100, 95;
+
+  /* 分类色板：护眼主题用低饱和暖调，保持与米色底协调且正文级对比度 */
+  --chart-1: #7d5a8f;
+  --chart-1-rgb: 125, 90, 143;
+  --chart-1-soft: #eae3e7;
+  --chart-2: #3f7d55;
+  --chart-2-rgb: 63, 125, 85;
+  --chart-2-soft: #e0e9de;
+  --chart-3: #2f7d87;
+  --chart-3-rgb: 47, 125, 135;
+  --chart-3-soft: #dee9e6;
+  --chart-4: #96601f;
+  --chart-4-rgb: 150, 96, 31;
+  --chart-4-soft: #eee4d5;
+
+  /* 排行榜奖牌色：护眼主题降低饱和、加深以适配米色底 */
+  --rank-gold: #8a6614;
+  --rank-gold-soft: rgba(138, 102, 20, 0.12);
+  --rank-silver: #6f7276;
+  --rank-silver-soft: rgba(111, 114, 118, 0.12);
+  --rank-bronze: #8a5a26;
+  --rank-bronze-soft: rgba(138, 90, 38, 0.12);
+
+  /* 分类色 / 奖牌色文字变体：护眼主题原值在 -soft 浅底上不足 4.5:1，文字变体再加深一档，
+     保证名次徽标（文字）在浅底上达标 */
+  --chart-1-text: #714d82;
+  --chart-2-text: #356b48;
+  --chart-3-text: #276b74;
+  --chart-4-text: #85551a;
+  --rank-gold-text: #7d5c10;
+  --rank-silver-text: #636669;
+  --rank-bronze-text: #8a5a26;
+
+  /* 品牌渐变终点 */
+  --brand-gradient-to: #7d5a8f;
+
+  --on-accent: #ffffff;
+
+  --avatar-bg: #2b6a55;
+  --avatar-text: #ffffff;
+  --switch-on: #2b6a55;
+  --switch-off: #5a6a5e;
+
+  --shadow-sm: 0 1px 2px rgba(46, 58, 40, 0.06), 0 1px 3px rgba(46, 58, 40, 0.05);
+  --shadow-md: 0 4px 12px rgba(46, 58, 40, 0.09), 0 2px 4px rgba(46, 58, 40, 0.05);
+  --shadow-lg: 0 12px 32px rgba(46, 58, 40, 0.16), 0 4px 10px rgba(46, 58, 40, 0.07);
+  --table-fixed-shadow: rgba(46, 58, 40, 0.14);
+
+  --overlay-color: rgba(24, 38, 24, 0.8);
+  --overlay-color-light: rgba(24, 38, 24, 0.68);
+  --overlay-color-lighter: rgba(24, 38, 24, 0.5);
+  --mask-color: rgba(237, 241, 228, 0.88);
+  --mask-color-extra-light: rgba(237, 241, 228, 0.35);
+}
+
+/* ----------------------------------------------------------------------------
+ * 4. Element Plus 变量映射（只写一次，三套主题共享）
+ *    这里的每个 --el-* 都是 var(--token)，主题切换时自动跟随。
+ * -------------------------------------------------------------------------- */
+:root,
+:root.theme-light,
+:root.theme-dark,
+:root.theme-eyecare {
+  /* 主色 */
+  --el-color-primary: var(--primary);
+  --el-color-primary-light-3: var(--primary-hover);
+  --el-color-primary-light-5: var(--primary-muted);
+  --el-color-primary-light-7: var(--primary-border);
+  --el-color-primary-light-8: var(--primary-soft-border);
+  --el-color-primary-light-9: var(--primary-soft);
+  --el-color-primary-dark-2: var(--primary-active);
+  --el-color-primary-rgb: var(--primary-rgb);
+
+  /* 成功 */
+  --el-color-success: var(--success);
+  --el-color-success-light-3: var(--success-hover);
+  --el-color-success-light-5: var(--success-muted);
+  --el-color-success-light-7: var(--success-border);
+  --el-color-success-light-8: var(--success-soft-border);
+  --el-color-success-light-9: var(--success-soft);
+  --el-color-success-dark-2: var(--success-active);
+  --el-color-success-rgb: var(--success-rgb);
+
+  /* 警告 */
+  --el-color-warning: var(--warning);
+  --el-color-warning-light-3: var(--warning-hover);
+  --el-color-warning-light-5: var(--warning-muted);
+  --el-color-warning-light-7: var(--warning-border);
+  --el-color-warning-light-8: var(--warning-soft-border);
+  --el-color-warning-light-9: var(--warning-soft);
+  --el-color-warning-dark-2: var(--warning-active);
+  --el-color-warning-rgb: var(--warning-rgb);
+
+  /* 危险 */
+  --el-color-danger: var(--danger);
+  --el-color-danger-light-3: var(--danger-hover);
+  --el-color-danger-light-5: var(--danger-muted);
+  --el-color-danger-light-7: var(--danger-border);
+  --el-color-danger-light-8: var(--danger-soft-border);
+  --el-color-danger-light-9: var(--danger-soft);
+  --el-color-danger-dark-2: var(--danger-active);
+  --el-color-danger-rgb: var(--danger-rgb);
+
+  /* 错误（EP 中 error 为 danger 别名） */
+  --el-color-error: var(--danger);
+  --el-color-error-light-3: var(--danger-hover);
+  --el-color-error-light-5: var(--danger-muted);
+  --el-color-error-light-7: var(--danger-border);
+  --el-color-error-light-8: var(--danger-soft-border);
+  --el-color-error-light-9: var(--danger-soft);
+  --el-color-error-dark-2: var(--danger-active);
+  --el-color-error-rgb: var(--danger-rgb);
+
+  /* 信息 */
+  --el-color-info: var(--info);
+  --el-color-info-light-3: var(--info-hover);
+  --el-color-info-light-5: var(--info-muted);
+  --el-color-info-light-7: var(--info-border);
+  --el-color-info-light-8: var(--info-soft-border);
+  --el-color-info-light-9: var(--info-soft);
+  --el-color-info-dark-2: var(--info-active);
+  --el-color-info-rgb: var(--info-rgb);
+
+  /* 文本 */
+  --el-text-color-primary: var(--text-primary);
+  --el-text-color-regular: var(--text-regular);
+  --el-text-color-secondary: var(--text-secondary);
+  --el-text-color-placeholder: var(--text-placeholder);
+  --el-text-color-disabled: var(--text-disabled);
+
+  /* 背景 */
+  --el-bg-color: var(--bg-elevated);
+  --el-bg-color-page: var(--bg-page);
+  --el-bg-color-overlay: var(--bg-elevated);
+
+  /* 边框 */
+  --el-border-color: var(--border-color);
+  --el-border-color-light: var(--border-color-light);
+  --el-border-color-lighter: var(--border-color-lighter);
+  --el-border-color-extra-light: var(--border-color-extra-light);
+  --el-border-color-dark: var(--border-color-dark);
+  --el-border-color-darker: var(--border-color-darker);
+  --el-border-color-hover: var(--border-color-dark);
+
+  /* 填充 */
+  --el-fill-color: var(--fill-color);
+  --el-fill-color-light: var(--fill-color-light);
+  --el-fill-color-lighter: var(--fill-color-lighter);
+  --el-fill-color-extra-light: var(--fill-color-extra-light);
+  --el-fill-color-dark: var(--fill-color-dark);
+  --el-fill-color-darker: var(--fill-color-darker);
+  --el-fill-color-blank: var(--fill-color-blank);
+
+  /* 禁用态 */
+  --el-disabled-bg-color: var(--fill-color-light);
+  --el-disabled-text-color: var(--text-placeholder);
+  --el-disabled-border-color: var(--border-color-light);
+
+  /* 阴影三级 → EP 四级 */
+  --el-box-shadow: var(--shadow-lg);
+  --el-box-shadow-light: var(--shadow-md);
+  --el-box-shadow-lighter: var(--shadow-sm);
+  --el-box-shadow-dark: var(--shadow-lg);
+
+  /* 字体 / 字号阶梯 */
+  --el-font-family: var(--font-sans);
+  --el-font-size-extra-large: var(--fs-xl);
+  --el-font-size-large: var(--fs-lg);
+  --el-font-size-medium: var(--fs-base);
+  --el-font-size-base: var(--fs-sm);
+  --el-font-size-small: var(--fs-xs);
+  --el-font-size-extra-small: var(--fs-xs);
+  --el-font-weight-primary: var(--fw-medium);
+  --el-font-line-height-primary: 24px;
+
+  /* 圆角 */
+  --el-border-radius-base: var(--radius-md);
+  --el-border-radius-small: var(--radius-sm);
+  --el-border-radius-round: var(--radius-pill);
+  --el-border-radius-circle: 100%;
+
+  /* 动效 */
+  --el-transition-duration: var(--dur-base);
+  --el-transition-duration-fast: var(--dur-fast);
+  --el-transition-function-ease-in-out-bezier: var(--ease);
+  --el-transition-function-fast-bezier: var(--ease);
+
+  /* 遮罩 / 浮层 */
+  --el-mask-color: var(--mask-color);
+  --el-mask-color-extra-light: var(--mask-color-extra-light);
+  --el-overlay-color: var(--overlay-color);
+  --el-overlay-color-light: var(--overlay-color-light);
+  --el-overlay-color-lighter: var(--overlay-color-lighter);
+
+  /* --el-color-white 保持纯白不变（EP 还把它当滑块/开关的白色圆点用）；
+     强调色上的前景改用 --on-accent 局部桥接，见下方 block 5.2。 */
+  --el-color-white: #ffffff;
+  --el-color-black: #000000;
+  --el-svg-monochrome-grey: var(--border-color);
+}
+
+/* ----------------------------------------------------------------------------
+ * 5. Element Plus 组件级变量桥接
+ *    5.1 EP 在组件根选择器上写死的值（继承的 --el-* 覆盖不到，只能做局部变量重定向）
+ *    5.2 暗色强调色为浅色时，把「强调色上的前景」从 --el-color-white（白）改成 --on-accent
+ * -------------------------------------------------------------------------- */
+
+/* 5.1 圆角 / 字号 / 内边距：全部指向 token */
+.el-card {
+  --el-card-border-radius: var(--radius-lg);
+  --el-card-padding: var(--sp-5);
+}
+.el-dialog {
+  --el-dialog-border-radius: var(--radius-lg);
+  --el-dialog-padding-primary: var(--sp-4);
+}
+.el-message-box {
+  --el-messagebox-border-radius: var(--radius-lg);
+}
+.el-notification {
+  --el-notification-radius: var(--radius-lg);
+  --el-notification-padding: var(--sp-3) var(--sp-4);
+}
+.el-tag {
+  --el-tag-font-size: var(--fs-xs);
+  --el-tag-border-radius: var(--radius-sm);
+}
+.el-pagination {
+  --el-pagination-border-radius: var(--radius-sm);
+  --el-pagination-font-size: var(--fs-sm);
+}
+.el-alert {
+  --el-alert-padding: var(--sp-2) var(--sp-4);
+}
+.el-popper {
+  --el-popper-border-radius: var(--radius-md);
+}
+.el-popover {
+  --el-popover-border-radius: var(--radius-md);
+}
+
+/* 5.1b 表格：表头底色 / 表头文字 / hover / 当前行 / 斑马纹 / 固定列投影
+   （斑马纹直接用 EP 的 --el-fill-color-lighter，已映射到 --fill-color-lighter） */
+.el-table {
+  --el-table-header-bg-color: var(--fill-color-lighter);
+  --el-table-header-text-color: var(--text-regular);
+  --el-table-row-hover-bg-color: var(--fill-color-light);
+  --el-table-current-row-bg-color: var(--primary-soft);
+  --el-table-border-color: var(--border-color-light);
+  --el-table-fixed-left-column: inset 10px 0 10px -10px var(--table-fixed-shadow);
+  --el-table-fixed-right-column: inset -10px 0 10px -10px var(--table-fixed-shadow);
+}
+
+/* 5.1c 菜单弹层：弹层用浮起色，圆角与其它浮层统一 */
+.el-menu--popup {
+  --el-menu-bg-color: var(--bg-elevated);
+  border-radius: var(--radius-md);
+}
+
+/* 5.1d 空状态插画：EP 在 .el-empty / html.dark .el-empty 里写死 10 级填色，
+   这里映射到 token 色阶（:root.theme-dark 提高特异性以盖过 html.dark .el-empty） */
+.el-empty,
+:root.theme-dark .el-empty {
+  --el-empty-fill-color-0: var(--fill-color-blank);
+  --el-empty-fill-color-1: var(--fill-color-extra-light);
+  --el-empty-fill-color-2: var(--fill-color-lighter);
+  --el-empty-fill-color-3: var(--fill-color-light);
+  --el-empty-fill-color-4: var(--fill-color);
+  --el-empty-fill-color-5: var(--fill-color-dark);
+  --el-empty-fill-color-6: var(--fill-color-darker);
+  --el-empty-fill-color-7: var(--border-color-light);
+  --el-empty-fill-color-8: var(--border-color);
+  --el-empty-fill-color-9: var(--border-color-dark);
+}
+
+/* 5.2 on-accent：仅在“前景=强调色上的文字/图标”的组件根上把 --el-color-white
+   重定向到 --on-accent（白天/护眼为 #ffffff，暗色为深墨 #0e131a）。
+   不动全局 --el-color-white，避免把滑块/开关的白色圆点也变成深色。 */
+.el-button--primary,
+.el-button--success,
+.el-button--warning,
+.el-button--danger,
+.el-button--info,
+.el-badge,
+.el-checkbox,
+.el-radio,
+.el-checkbox-button,
+.el-radio-button,
+.el-tag--dark {
+  --el-color-white: var(--on-accent);
+}
+.el-segmented {
+  --el-segmented-item-selected-color: var(--on-accent);
+}
+.el-avatar {
+  --el-avatar-bg-color: var(--avatar-bg);
+  --el-avatar-text-color: var(--avatar-text);
+}
+.el-switch {
+  --el-switch-on-color: var(--switch-on);
+  --el-switch-off-color: var(--switch-off);
+}
+
+/* 5.3 EP 少数规则把 #fff 写死在 CSS 里（不是变量），暗色主题下会与浅强调色撞色：
+   日期选择器选中日、分页 background 激活项、表头右侧固定列补丁。用 --on-accent / 底色 token 兜底。 */
+.el-date-table td.current:not(.disabled) .el-date-table-cell__text {
+  color: var(--on-accent);
+}
+.el-pagination.is-background .btn-prev.is-active,
+.el-pagination.is-background .btn-next.is-active,
+.el-pagination.is-background .el-pager li.is-active {
+  color: var(--on-accent);
+}
+.el-table__header-wrapper tr td.el-table__fixed-right-patch,
+.el-table__header-wrapper tr th.el-table__fixed-right-patch,
+.el-table__body-wrapper tr td.el-table__fixed-right-patch,
+.el-table__body-wrapper tr th.el-table__fixed-right-patch,
+.el-table__footer-wrapper tr td.el-table__fixed-right-patch,
+.el-table__footer-wrapper tr th.el-table__fixed-right-patch {
+  background: var(--fill-color-lighter);
+}
+
+/* ----------------------------------------------------------------------------
+ * 6. 文档级基础样式（字体栈 / 背景 / 数字等宽）
+ * -------------------------------------------------------------------------- */
+html {
+  scrollbar-gutter: stable;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  min-height: 100vh;
+  background-color: var(--bg-page);
+  color: var(--text-regular);
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-base);
+  /* 让倒计时、分数、排名等数字等宽，值变化时不抖动 */
+  font-variant-numeric: tabular-nums;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-mono);
+}
+
+/* 表单控件默认不继承字体，这里统一继承中文栈 */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+::selection {
+  background-color: var(--primary-soft-border);
+  color: var(--text-primary);
+}
+
+/* ----------------------------------------------------------------------------
+ * 7. 第三方组件桥接：md-editor-v3（其内部变量不读 --el-*，需显式映射）
+ *    用 html 前缀提高特异性，覆盖异步路由加载的 md-editor 样式表。
+ * -------------------------------------------------------------------------- */
+html .md-editor,
+html .md-editor-modal-container {
+  --md-color: var(--text-regular);
+  --md-hover-color: var(--text-primary);
+  --md-bk-color: transparent;
+  --md-bk-color-outstand: var(--fill-color-light);
+  --md-bk-hover-color: var(--fill-color);
+  --md-border-color: var(--border-color-light);
+  --md-border-hover-color: var(--border-color-dark);
+  --md-border-active-color: var(--primary);
+  --md-modal-mask: var(--overlay-color);
+  --md-modal-shadow: var(--shadow-lg);
+  --md-scrollbar-bg-color: var(--fill-color-light);
+  --md-scrollbar-thumb-color: var(--border-color);
+  --md-scrollbar-thumb-hover-color: var(--border-color-dark);
+  --md-scrollbar-thumb-active-color: var(--border-color-darker);
+  font-family: var(--font-sans);
+}
+
+/* 预览区主题变量（@vavt/markdown-theme 的默认色值，跟随 token） */
+html .md-editor .md-editor-preview {
+  --md-theme-color: var(--md-color);
+  --md-theme-link-color: var(--primary);
+  --md-theme-link-hover-color: var(--primary-hover);
+  --md-theme-border-color: var(--border-color-light);
+  --md-theme-bg-color: transparent;
+  --md-theme-bg-color-inset: var(--fill-color-light);
+  --md-theme-table-stripe-color: var(--fill-color-lighter);
+  --md-theme-table-td-border-color: var(--border-color-light);
+}
+
+/* 编辑器透明底（原 App.vue 的 md-editor 规则迁移至此，并修正 .md-preview → .md-editor-preview） */
+html .md-editor,
+html .md-editor .md-editor-toolbar,
+html .md-editor .md-editor-content,
+html .md-editor .md-editor-preview,
+html .md-editor .md-editor-preview-wrapper,
+html .md-editor .md-editor-input-wrapper {
+  background: transparent !important;
+}
+
+html .md-editor .md-editor-toolbar {
+  border-bottom-color: var(--border-color-light) !important;
+}
+
+/* 选项文本允许换行：Element Plus 默认 .el-radio/.el-checkbox 为 nowrap + 固定高，长选项会被截断
+   （原 App.vue 全局规则迁移至此） */
+.option-item .el-radio,
+.option-item .el-checkbox {
+  white-space: normal;
+  height: auto;
+  align-items: flex-start;
+}
+.option-item .el-radio__label,
+.option-item .el-checkbox__label {
+  white-space: normal;
+  word-break: break-word;
+}
+
+/* ----------------------------------------------------------------------------
+ * 8. 减少动效偏好：把 --dur-* 归零（--el-transition-duration* 引用它们，自动生效）
+ * -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  :root.theme-light,
+  :root.theme-dark,
+  :root.theme-eyecare {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-slow: 0ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

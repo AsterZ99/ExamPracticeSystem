@@ -7,7 +7,7 @@
       </h1>
     </div>
 
-    <el-card style="margin-bottom:20px">
+    <el-card shadow="never" style="margin-bottom:20px">
       <template #header>导入题目（到 {{ bankName }}）</template>
       <el-tabs v-model="importTab">
         <el-tab-pane label="直接导入" name="direct">

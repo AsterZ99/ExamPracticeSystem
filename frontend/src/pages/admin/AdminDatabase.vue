@@ -16,7 +16,7 @@
 
     <el-row :gutter="16" style="margin-bottom: 20px">
       <el-col :span="6">
-        <el-card>
+        <el-card shadow="never">
           <div class="stat">
             <div class="stat-label">当前库版本</div>
             <div class="stat-value">{{ status?.current_revision || '未初始化' }}</div>
@@ -24,7 +24,7 @@
         </el-card>
       </el-col>
       <el-col :span="6">
-        <el-card>
+        <el-card shadow="never">
           <div class="stat">
             <div class="stat-label">程序目标版本</div>
             <div class="stat-value">{{ status?.head_revision || '-' }}</div>
@@ -32,7 +32,7 @@
         </el-card>
       </el-col>
       <el-col :span="6">
-        <el-card>
+        <el-card shadow="never">
           <div class="stat">
             <div class="stat-label">升级状态</div>
             <div class="stat-value">
@@ -44,7 +44,7 @@
         </el-card>
       </el-col>
       <el-col :span="6">
-        <el-card>
+        <el-card shadow="never">
           <div class="stat">
             <div class="stat-label">维护模式</div>
             <div class="stat-value">
@@ -56,7 +56,7 @@
       </el-col>
     </el-row>
 
-    <el-card v-if="task" style="margin-bottom: 20px">
+    <el-card v-if="task" shadow="never" style="margin-bottom: 20px">
       <template #header>
         <span>恢复进度（任务 {{ task.id.slice(0, 8) }}）</span>
       </template>
@@ -70,7 +70,7 @@
       </p>
     </el-card>
 
-    <el-card>
+    <el-card shadow="never">
       <template #header>
         <div class="card-header">
           <span>数据库备份</span>

@@ -22,7 +22,15 @@
         </div>
 
         <div v-loading="loading" class="feedback-list">
-          <el-empty v-if="!loading && items.length === 0" description="还没有反馈，欢迎提出第一个建议" />
+          <EmptyState
+            v-if="!loading && items.length === 0"
+            :icon="ChatDotRound"
+            title="还没有反馈"
+            description="欢迎提出第一个建议，或者报告你遇到的问题。"
+            action-text="提交反馈"
+            data-testid="feedback-empty"
+            @action="activeTab = 'submit'"
+          />
           <el-card v-for="item in items" :key="item.id" class="feedback-card" shadow="never">
             <div class="feedback-card-header">
               <div class="feedback-heading">
@@ -109,7 +117,14 @@
         </el-descriptions>
 
         <el-divider content-position="left">留言（{{ detail.comments.length }}）</el-divider>
-        <el-empty v-if="detail.comments.length === 0" description="暂无留言" :image-size="60" />
+        <EmptyState
+          v-if="detail.comments.length === 0"
+          :icon="ChatLineRound"
+          title="暂无留言"
+          description="还没有人参与讨论，来补充第一条信息吧。"
+          compact
+          data-testid="feedback-comments-empty"
+        />
         <div v-else class="comment-list">
           <div v-for="comment in detail.comments" :key="comment.id" class="comment-item">
             <div class="comment-top"><strong>{{ comment.username }}</strong><span>{{ formatTime(comment.created_at) }}</span></div>
@@ -138,6 +153,8 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { ChatDotRound, ChatLineRound } from '@element-plus/icons-vue'
+import EmptyState from '../components/EmptyState.vue'
 import http from '../services/http'
 import { useUserStore } from '../store/user'
 import type { FeedbackDetail, FeedbackItem } from '../types'

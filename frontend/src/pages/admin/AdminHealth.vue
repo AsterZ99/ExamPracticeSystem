@@ -4,7 +4,7 @@
 
     <el-row :gutter="16" style="margin-bottom:20px">
       <el-col :span="6">
-        <el-card>
+        <el-card shadow="never">
           <div class="status-card">
             <span class="status-dot" :class="health === 'healthy' ? 'green' : 'red'" />
             <div>
@@ -15,7 +15,7 @@
         </el-card>
       </el-col>
       <el-col :span="6">
-        <el-card>
+        <el-card shadow="never">
           <div class="status-card">
             <span class="status-dot" :class="dbStatus === 'connected' ? 'green' : 'red'" />
             <div>
@@ -26,7 +26,7 @@
         </el-card>
       </el-col>
       <el-col :span="6">
-        <el-card>
+        <el-card shadow="never">
           <div class="status-card">
             <div>
               <div class="status-label">后端版本</div>
@@ -36,7 +36,7 @@
         </el-card>
       </el-col>
       <el-col :span="6">
-        <el-card>
+        <el-card shadow="never">
           <div class="status-card">
             <div>
               <div class="status-label">运行时间</div>
@@ -49,8 +49,10 @@
 
     <el-row :gutter="16" style="margin-bottom:20px">
       <el-col :span="12">
-        <el-card>
-          <template #header>🖥 系统资源</template>
+        <el-card shadow="never">
+          <template #header>
+            <span class="card-title"><el-icon :size="16"><Monitor /></el-icon>系统资源</span>
+          </template>
           <div class="metric" v-for="m in metrics" :key="m.label">
             <div class="metric-header">
               <span>{{ m.label }}</span>
@@ -61,8 +63,10 @@
         </el-card>
       </el-col>
       <el-col :span="12">
-        <el-card style="margin-bottom:16px">
-          <template #header>🔌 数据库连接</template>
+        <el-card shadow="never" style="margin-bottom:16px">
+          <template #header>
+            <span class="card-title"><el-icon :size="16"><Connection /></el-icon>数据库连接</span>
+          </template>
           <div class="db-info">
             <div class="db-row">
               <span class="db-label">状态</span>
@@ -80,8 +84,10 @@
             </div>
           </div>
         </el-card>
-        <el-card>
-          <template #header>📦 后端信息</template>
+        <el-card shadow="never">
+          <template #header>
+            <span class="card-title"><el-icon :size="16"><Cpu /></el-icon>后端信息</span>
+          </template>
           <div class="db-info">
             <div class="db-row"><span class="db-label">版本</span><span class="db-value">{{ data?.backend?.version }}</span></div>
             <div class="db-row"><span class="db-label">Python 版本</span><span class="db-value">{{ data?.backend?.python_version }}</span></div>
@@ -95,10 +101,10 @@
       </el-col>
     </el-row>
 
-    <el-card class="logs-card">
+    <el-card shadow="never" class="logs-card">
       <template #header>
         <div class="logs-header">
-          <span>📜 后端日志</span>
+          <span class="card-title"><el-icon :size="16"><Document /></el-icon>后端日志</span>
           <div class="logs-actions">
             <span class="logs-count">最近 {{ logs.length }} / {{ logLimit }} 条</span>
             <el-select v-model="logLimit" size="small" style="width:100px" @change="fetchLogs">
@@ -129,6 +135,7 @@
 
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { Connection, Cpu, Document, Monitor } from '@element-plus/icons-vue'
 import http from '../../services/http'
 
 interface HealthData {
@@ -166,9 +173,9 @@ const metrics = computed(() => {
   const sys = data.value?.system
   if (!sys) return []
   return [
-    { label: 'CPU 使用率', percent: sys.cpu.percent, usage: sys.cpu.percent + '%', color: sys.cpu.percent > 80 ? '#f56c6c' : sys.cpu.percent > 50 ? '#e6a23c' : '#67c23a' },
-    { label: '内存使用率', percent: sys.memory.percent, usage: fmtBytes(sys.memory.used) + ' / ' + fmtBytes(sys.memory.total), color: sys.memory.percent > 80 ? '#f56c6c' : sys.memory.percent > 50 ? '#e6a23c' : '#67c23a' },
-    { label: '磁盘使用率', percent: sys.disk.percent, usage: fmtBytes(sys.disk.used) + ' / ' + fmtBytes(sys.disk.total), color: sys.disk.percent > 80 ? '#f56c6c' : sys.disk.percent > 50 ? '#e6a23c' : '#67c23a' },
+    { label: 'CPU 使用率', percent: sys.cpu.percent, usage: sys.cpu.percent + '%', color: sys.cpu.percent > 80 ? 'var(--danger)' : sys.cpu.percent > 50 ? 'var(--warning)' : 'var(--success)' },
+    { label: '内存使用率', percent: sys.memory.percent, usage: fmtBytes(sys.memory.used) + ' / ' + fmtBytes(sys.memory.total), color: sys.memory.percent > 80 ? 'var(--danger)' : sys.memory.percent > 50 ? 'var(--warning)' : 'var(--success)' },
+    { label: '磁盘使用率', percent: sys.disk.percent, usage: fmtBytes(sys.disk.used) + ' / ' + fmtBytes(sys.disk.total), color: sys.disk.percent > 80 ? 'var(--danger)' : sys.disk.percent > 50 ? 'var(--warning)' : 'var(--success)' },
   ]
 })
 
@@ -252,18 +259,19 @@ onUnmounted(() => {
 
 <style scoped>
 .page-header h1 { font-size: 20px; }
+.card-title { display: inline-flex; align-items: center; gap: 6px; }
 .status-card { display: flex; align-items: center; gap: 12px; }
 .status-dot { width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0; }
-.status-dot.green { background: #67c23a; box-shadow: 0 0 6px rgba(103,194,58,.4); }
-.status-dot.red { background: #f56c6c; box-shadow: 0 0 6px rgba(245,108,108,.4); }
-.status-label { font-size: 12px; color: #909399; }
+.status-dot.green { background: var(--success); box-shadow: 0 0 6px rgba(var(--success-rgb), 0.4); }
+.status-dot.red { background: var(--danger); box-shadow: 0 0 6px rgba(var(--danger-rgb), 0.4); }
+.status-label { font-size: 12px; color: var(--text-secondary); }
 .status-value { font-size: 16px; font-weight: 600; margin-top: 2px; }
 .metric { margin-bottom: 16px; }
-.metric-header { display: flex; justify-content: space-between; font-size: 13px; color: #606266; margin-bottom: 4px; }
+.metric-header { display: flex; justify-content: space-between; font-size: 13px; color: var(--text-regular); margin-bottom: 4px; }
 .db-info { display: flex; flex-direction: column; gap: 10px; }
 .db-row { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
 .admin-health-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
-.db-label { color: #909399; }
+.db-label { color: var(--text-secondary); }
 .db-value { font-weight: 500; }
 .logs-card { margin-bottom: 24px; }
 .logs-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

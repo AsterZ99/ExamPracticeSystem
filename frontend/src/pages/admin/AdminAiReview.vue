@@ -1,6 +1,6 @@
 <template>
   <div class="ai-review-page">
-    <el-card class="toolbar-card">
+    <el-card shadow="never" class="toolbar-card">
       <template #header>
         <div class="card-header">
           <span>AI 审核候选</span>
@@ -61,7 +61,7 @@
     </el-card>
 
     <!-- Q108：题库视图（bankFilter）与运行视图都可达——未选 run 时按题库跨运行查。 -->
-    <el-card v-if="activeRun || bankFilter" class="proposals-card">
+    <el-card shadow="never" v-if="activeRun || bankFilter" class="proposals-card">
       <template #header>
         <div class="card-header">
           <span>{{ proposalsTitle }}</span>
@@ -119,7 +119,7 @@
               type="primary"
               plain
               :disabled="!activeRun || !!bankFilter"
-              :loading="batchLoading"
+              :loading="batchLoading || batchFetching"
               title="按当前筛选（批次/类型/风险）接受本次运行全部待审候选"
               @click="acceptAllPending"
             >
@@ -467,6 +467,9 @@ const detailVisible = ref(false)
 const detailLoading = ref(false)
 const decideLoading = ref(false)
 const batchLoading = ref(false)
+// 方案 A：接受全部的「分页拉取」阶段用独立 loading，与「提交」阶段（batchLoading）
+// 分开——这样「等待用户确认」期间两者都为 false（对齐 deleteCurrent 的确认后再置 loading）。
+const batchFetching = ref(false)
 const detail = ref<DetailRow | null>(null)
 const detailMode = ref<'accept' | 'accept_edited'>('accept')
 const reviewComment = ref('')
@@ -929,9 +932,10 @@ async function deleteCurrent() {
 
 async function acceptAllPending() {
   if (!activeRun.value) return
-  batchLoading.value = true
+  // 分页拉取阶段：用 batchFetching 单独表示，确认框弹出时不处于任何 loading。
+  const ids: number[] = []
+  batchFetching.value = true
   try {
-    const ids: number[] = []
     let offset = 0
     const pageSize = 200
     while (true) {
@@ -951,10 +955,32 @@ async function acceptAllPending() {
       offset += rows.length
       if (!rows.length || offset >= (res.data.total ?? 0)) break
     }
-    if (!ids.length) {
-      ElMessage.info('没有待审候选')
-      return
-    }
+  } catch (err: unknown) {
+    handleApiError(err)
+    return
+  } finally {
+    batchFetching.value = false
+  }
+  if (!ids.length) {
+    ElMessage.info('没有待审候选')
+    return
+  }
+  // 二次确认：本操作会把当前筛选下整个 run 的待审候选全部接受并写入正式题库，
+  // 属于不可撤销的批量写入；确认前不得发出任何 batch-decision 请求。
+  try {
+    await ElMessageBox.confirm(
+      `按当前筛选（批次/类型/风险）接受本次运行全部待审候选？` +
+        `将尝试提交 ${ids.length} 条候选并立即写入正式题库、落正式引用；` +
+        `带风险标记的候选会被后端拒绝，实际接受数以处理结果为准。`,
+      '接受全部待审',
+      { type: 'warning', confirmButtonText: '接受全部', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  // 提交阶段才进入 loading（用户确认之后）。
+  batchLoading.value = true
+  try {
     let accepted = 0
     let failed = 0
     for (let i = 0; i < ids.length; i += 200) {

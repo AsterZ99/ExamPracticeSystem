@@ -12,7 +12,7 @@
   </el-result>
 
   <div v-else class="exam-layout">
-    <el-card shadow="always" class="top-bar">
+    <el-card shadow="never" class="top-bar">
       <div class="top-bar-inner">
         <span class="exam-title">{{ detail.exam_name }}</span>
         <span class="exam-score">得分: {{ detail.score }} / {{ detail.total }}</span>
@@ -198,12 +198,12 @@ onMounted(async () => {
 
 <style scoped>
 .exam-layout { max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; flex-direction: column; gap: 12px; }
-.top-bar { border-radius: 8px; }
+.top-bar { border-radius: var(--el-border-radius-base); }
 .top-bar-inner { display: flex; align-items: center; gap: 20px; }
 .exam-title { font-size: 16px; font-weight: 600; flex: 1; }
-.exam-score { font-size: 18px; font-weight: bold; color: var(--el-color-success); }
-.exam-progress { color: var(--el-text-color-secondary); font-size: 13px; }
-.exam-time { color: var(--el-text-color-secondary); font-size: 13px; }
+.exam-score { font-size: 18px; font-weight: bold; color: var(--el-color-success); font-variant-numeric: tabular-nums; }
+.exam-progress { color: var(--el-text-color-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
+.exam-time { color: var(--el-text-color-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
 .loading-wrap { padding: 40px 0; }
 .exam-body { display: flex; gap: 16px; align-items: flex-start; }
 .nav-panel { width: clamp(220px, 28vw, 420px); flex-shrink: 0; }
@@ -216,10 +216,15 @@ onMounted(async () => {
 .option-item.wrong-option { background: var(--el-color-danger-light-9); border-color: var(--el-color-danger); }
 .nav-buttons { display: flex; justify-content: space-between; margin-top: 24px; }
 .submit-bar { display: flex; justify-content: center; padding: 12px 0; }
-.explanation-box { margin-top: 16px; padding: 12px 16px; background: var(--el-color-warning-light-9); border-left: 4px solid var(--el-color-warning); border-radius: 4px; }
+.explanation-box { margin-top: 16px; padding: 12px 16px; background: var(--el-color-warning-light-9); border-left: 4px solid var(--el-color-warning); border-radius: var(--el-border-radius-base); }
 .explanation-title { font-weight: 600; font-size: 14px; color: var(--el-color-warning); margin-bottom: 6px; }
 .explanation-content { margin-top: 6px; }
 @media (max-width: 767px) {
+  .top-bar-inner { flex-wrap: wrap; gap: 8px 12px; }
+  .exam-title { flex: 1 1 100%; font-size: var(--el-font-size-medium); line-height: 1.4; }
+  .exam-score { order: 1; }
+  .exam-progress { order: 2; flex: 1 1 auto; }
+  .exam-time { order: 3; }
   .exam-body { flex-direction: column; }
   .nav-panel { width: 100%; }
   .question-panel { width: 100%; box-sizing: border-box; }

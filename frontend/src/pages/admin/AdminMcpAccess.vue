@@ -10,7 +10,7 @@
     />
 
     <template v-else>
-      <el-card class="toolbar-card">
+      <el-card class="toolbar-card" shadow="never">
         <template #header>
           <div class="card-header">
             <span>MCP 访问令牌</span>
@@ -64,7 +64,7 @@
         </el-table>
       </el-card>
 
-      <el-card class="connection-card">
+      <el-card class="connection-card" shadow="never">
         <template #header>
           <div class="card-header">
             <span>连接方式</span>

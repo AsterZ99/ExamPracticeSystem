@@ -59,7 +59,7 @@
         </div>
       </div>
 
-      <el-card class="question-card">
+      <el-card class="question-card" shadow="never">
         <div class="question-content">{{ currentQuestion.content }}</div>
 
         <div v-if="currentQuestion.type === 'single'" class="options">
@@ -138,7 +138,9 @@
         </div>
 
         <div v-if="answered" class="feedback" :class="lastCorrect ? 'correct' : 'wrong'">
-          <div class="feedback-icon">{{ lastCorrect ? '✓' : '✗' }}</div>
+          <div class="feedback-icon">
+            <el-icon :size="24"><CircleCheck v-if="lastCorrect" /><CircleClose v-else /></el-icon>
+          </div>
           <div class="feedback-text">
             <strong>{{ lastCorrect ? '正确!' : '错误!' }}</strong>
             <span v-if="!lastCorrect">正确答案:</span>
@@ -176,6 +178,7 @@ import { useRoute } from 'vue-router'
 import http from '../services/http'
 import type { Question } from '../types'
 import { ElMessage } from 'element-plus'
+import { CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import SupplementSubmit from '../components/SupplementSubmit.vue'
 import QuestionNavigator from '../components/QuestionNavigator.vue'
 import type { NavigatorItem } from '../utils/questionNavigator'
@@ -601,8 +604,8 @@ onMounted(async () => {
 .summary-container { max-width: min(500px, calc(100% - 32px)); margin: 60px auto; }
 .summary-stats { display: flex; justify-content: center; gap: 40px; margin-bottom: 24px; }
 .summary-stat { text-align: center; }
-.summary-stat .num { display: block; font-size: 32px; font-weight: 700; color: #409eff; }
-.summary-stat .lbl { font-size: 14px; color: #909399; }
+.summary-stat .num { display: block; font-size: 32px; font-weight: 700; color: var(--el-color-primary); }
+.summary-stat .lbl { font-size: 14px; color: var(--el-text-color-secondary); }
 
 .practice-layout { box-sizing: border-box; overflow-anchor: none; width: 100%; max-width: 1400px; margin: 0 auto; padding: 0 16px; display: flex; gap: 12px; align-items: flex-start; }
 /* 与考试页 `.nav-panel` 同口径：宽度、最大高度、内部滚动方式都一致。 */
@@ -613,7 +616,7 @@ onMounted(async () => {
 .top-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .progress-info { display: flex; align-items: center; gap: 12px; }
 .q-position { font-size: 16px; font-weight: 600; }
-.score-info { display: flex; align-items: center; gap: 12px; font-size: 14px; color: #606266; }
+.score-info { display: flex; align-items: center; gap: 12px; font-size: 14px; color: var(--el-text-color-regular); }
 
 .question-card { margin-bottom: 16px; }
 .question-content { font-size: 16px; line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap; word-break: break-word; }
@@ -635,7 +638,7 @@ onMounted(async () => {
 .feedback { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 6px; margin-top: 16px; }
 .feedback.correct { background: var(--el-color-success-light-9); color: var(--el-color-success); }
 .feedback.wrong { background: var(--el-color-danger-light-9); color: var(--el-color-danger); }
-.feedback-icon { font-size: 24px; font-weight: 700; }
+.feedback-icon { display: flex; align-items: center; }
 .feedback-text { font-size: 14px; }
 .feedback-text span { display: block; margin-top: 2px; color: var(--el-text-color-secondary); }
 
@@ -646,6 +649,9 @@ onMounted(async () => {
 .explanation-content { margin-top: 6px; }
 .supplement-wrapper { margin-top: 8px; }
 @media (max-width: 767px) {
+  .top-bar { flex-wrap: wrap; gap: 8px 12px; }
+  .progress-info { flex-wrap: wrap; gap: 8px; }
+  .score-info { flex-wrap: wrap; gap: 8px; }
   .practice-layout { flex-direction: column; }
   .practice-sidebar { width: 100%; max-height: none; position: static; }
   .practice-main { width: 100%; }
