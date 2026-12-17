@@ -60,3 +60,6 @@ Thumbs.db
 
 # 离线升级包（大文件，勿提交）
 exam-upgrade-*.tar.gz
+
+# 离线升级包校验文件
+exam-upgrade-*.sha256
