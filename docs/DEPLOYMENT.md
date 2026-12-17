@@ -3,6 +3,14 @@
 > 本文件由原 README 的「离线部署与迁移」章节拆分而来，保留完整的出包、包级演练、已有内网实例升级与全新离线部署操作步骤。
 > 项目总览与快速开始见 [README](../README.md)；最新包身份以包内 `manifest.json` 为准。
 
+## 单个整合包（交付给内网）
+
+可把 `migration_package/` 与升级文档打成一个 `exam-upgrade-<build_commit 前 7 位>.tar.gz` 交付：
+
+- 内容：`exam-upgrade-<short>/migration_package/`、`IntranetUpgradeCard_014to047.md`、`IntranetUpgradeRunbook20261023.md`、`README-升级说明.txt`、`SHA256SUMS.txt`
+- 附带 `exam-upgrade-<short>.tar.gz.sha256` 校验文件；解压后可在包目录执行 `sha256sum -c SHA256SUMS.txt` 逐项校验
+- 包身份仍以 `migration_package/manifest.json` 为唯一依据
+
 ## 离线部署与迁移
 
 ### 生成迁移包（在可联网的开发机上执行）

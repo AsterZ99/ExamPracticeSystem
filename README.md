@@ -170,7 +170,7 @@ pnpm run dev
 ./scripts/verify_release_package.sh # 包级演练（消费真实 migration_package）
 ```
 
-产物在 `migration_package/`：`manifest.json`（Schema v2）、三份镜像 tar、`exam-system-source.tar`、`.env.example`。
+产物在 `migration_package/`：`manifest.json`（Schema v2）、三份镜像 tar、`exam-system-source.tar`、`.env.example`。也可打为单个整合包 `exam-upgrade-<build_commit 前 7 位>.tar.gz`（详见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)）。
 生产 runner 只接受 manifest 指定的不可变镜像，**不现场构建 / 不拉取**。
 
 ## 项目结构
