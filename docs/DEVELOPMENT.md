@@ -13,6 +13,19 @@ backfill/parity 已通过，负责人确认）**。新部署仍按升级卡 §3.
 
 > **历史发布状态（2026-09-16；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
 
+## 2026-12-18 后端大模块拆分（模块瘦身，无行为变化）
+
+- 从 `api/v1/exams.py`（52,356 B）拆出三个 service：
+  - `services/exam_composition.py`（13.4 KB）：组卷规则（总分/库存校验、`_auto_compose_counts` 自动组卷数量搜索）、组卷预览凭证签发/校验、`_resolve_exam_sections`。
+  - `services/exam_content.py`（6.1 KB）：`_select_exam_questions`、`_snapshot_question`、`_session_out`、`_session_question_ids`。
+  - `services/exam_results.py`（5.3 KB）：`_attempt_result_from_record`、`_ensure_exam_visible`、`_attempt_display_names`、`_compute_exam_rankings`。
+  - `api/v1/exams.py` 52,356 → 30,049 B（-43%）；原私有辅助函数名经 import 保留，测试与其它模块的调用不变。
+- 从 `api/v1/questions.py`（36,458 B）拆出 `services/question_import.py`（17.9 KB）：文件解析、字段归一化、行级校验、答案/选项校验、XLSX 预览（含 `VALID_TYPES` / `TYPE_ALIASES`）。
+  - `api/v1/questions.py` 36,458 → 19,571 B（-46%）；`practice_sessions.py` 改从新 service import。
+- `core/security.py`（7.6 KB）不动：职责聚焦、处于认证依赖链上，不属于体积热点。
+- 无行为变化：接口、Schema、迁移 head 均未改。
+- 门禁：`compileall app` 通过；`ruff check app tests ../scripts` 通过；pytest **893 passed / 135 skipped / 462 subtests**；unittest **1024 OK (133 skipped)**。
+
 ## 2026-12-18 外部评审回应（路线图，无代码改动）
 
 - 新增 [requirements/ExternalReview20261218.md](./requirements/ExternalReview20261218.md)：对外部静态评审做事实核对（E2E 只有 2 条 smoke、exams.py 52KB / questions.py 36KB 等属实），确认 P0→P3 排序与 XZS / SurveyKing 借鉴清单。无代码改动。

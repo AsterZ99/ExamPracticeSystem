@@ -1242,3 +1242,11 @@ compileall/unittest、PostgreSQL Alembic 升级、前端 type-check/build/audit�
 - 门禁：前端 `pnpm run type-check` 通过；`pnpm test -- --run` 179 passed / 22 files；`git diff --check` 通过。无后端与迁移改动。
 
 最后更新：2026-12-18
+
+### 2026-12-18 后端大模块拆分（模块瘦身）
+
+- `api/v1/exams.py` 52,356 → 30,049 B（-43%）：拆出 `services/exam_composition.py` / `exam_content.py` / `exam_results.py`。
+- `api/v1/questions.py` 36,458 → 19,571 B（-46%）：拆出 `services/question_import.py`；`practice_sessions.py` 改 import。
+- 无行为变化（接口/Schema/迁移不变）。门禁：compileall、ruff、pytest 893 passed / 135 skipped / 462 subtests、unittest 1024 OK (133 skipped)。
+
+最后更新：2026-12-18

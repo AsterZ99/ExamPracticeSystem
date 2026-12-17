@@ -25,7 +25,7 @@ from app.services.postgres_locks import (
     PRACTICE_SESSION_LOCK_NAMESPACE,
     acquire_advisory_xact_lock,
 )
-from app.api.v1.questions import VALID_TYPES, _matches_answer_filters
+from app.services.question_import import VALID_TYPES, _matches_answer_filters
 from app.services.answers import JUDGE_FALSE_VALUES, JUDGE_TRUE_VALUES, normalize_judge
 
 def _normalized_answer_expr(column):
