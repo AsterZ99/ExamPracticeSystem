@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const httpMock = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
+  delete: vi.fn(),
 }))
 
 vi.mock('../../services/http', () => ({ default: httpMock }))
@@ -905,6 +906,78 @@ describe('AdminAiReview 删除候选按钮仅对待审候选显示（P3）', () 
     await openDialog(wrapper, '接受')
 
     expect(wrapper.text()).toContain('删除候选')
+    wrapper.unmount()
+  })
+})
+
+describe('AdminAiReview 候选列表行内删除（2026-12-18 实机反馈）', () => {
+  const pendingRow = {
+    item_id: 41,
+    run_id: 11,
+    batch_id: 6,
+    question_id: 41,
+    kind: 'answer_fix',
+    status: 'pending',
+    summary: '答案纠错',
+    risk_flags: [],
+    before_snapshot: null,
+    after_payload: { answer: '北京' },
+    citations: [],
+  }
+
+  function mockPendingRow() {
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') return Promise.resolve({ data: { runs: [runRow], total: 1 } })
+      if (url === '/ai-review/batches') return Promise.resolve({ data: { batches: [] } })
+      if (url === '/ai-review/proposals') {
+        return Promise.resolve({ data: { proposals: [pendingRow], total: 1 } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+  }
+
+  async function mountOnRun() {
+    const wrapper = mountPage()
+    await flushPromises()
+    wrapper.findComponent(ElTable).vm.$emit('current-change', runRow)
+    await flushPromises()
+    return wrapper
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('待审候选的列表行有「删除」按钮，确认后调用 DELETE /ai-review/proposals/{id}', async () => {
+    mockPendingRow()
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
+    confirmSpy.mockResolvedValue({ action: 'confirm' } as never)
+    httpMock.delete.mockResolvedValue({ data: { ok: true } })
+    const wrapper = await mountOnRun()
+
+    const button = wrapper.findAll('button').find((b) => b.text() === '删除')
+    expect(button, '候选列表行应有「删除」按钮').toBeTruthy()
+    await button!.trigger('click')
+    await flushPromises()
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    const calls = httpMock.delete.mock.calls.filter((c) => String(c[0]).includes('/ai-review/proposals/'))
+    expect(calls.length).toBeGreaterThan(0)
+    expect(String(calls[0]![0])).toBe('/ai-review/proposals/41')
+    wrapper.unmount()
+  })
+
+  it('取消确认时不发出任何删除请求', async () => {
+    mockPendingRow()
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
+    confirmSpy.mockRejectedValue(new Error('cancel'))
+    const wrapper = await mountOnRun()
+
+    const button = wrapper.findAll('button').find((b) => b.text() === '删除')
+    await button!.trigger('click')
+    await flushPromises()
+
+    expect(httpMock.delete.mock.calls.length).toBe(0)
     wrapper.unmount()
   })
 })

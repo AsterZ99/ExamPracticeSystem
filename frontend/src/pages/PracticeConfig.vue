@@ -2,30 +2,11 @@
   <div class="config-container">
     <h1>自由练习</h1>
     <el-card class="config-card" shadow="never">
-      <el-form label-width="100px">
+      <el-form label-width="100px" class="config-form">
         <el-form-item label="选择题库">
           <el-select v-model="bankId" placeholder="请选择题库" style="width:300px" @change="onBankChange">
             <el-option v-for="b in banks" :key="b.id" :label="b.name" :value="b.id" />
           </el-select>
-        </el-form-item>
-
-        <el-form-item label="题型选择">
-          <el-checkbox-group v-model="selectedTypes">
-            <el-checkbox v-for="t in allTypes" :key="t.value" :label="t.value" :value="t.value">
-              {{ t.label }}
-            </el-checkbox>
-          </el-checkbox-group>
-        </el-form-item>
-
-        <el-form-item label="练习顺序">
-          <el-radio-group v-model="order">
-            <el-radio value="sequential">顺序练习（按题型选择出题）</el-radio>
-            <el-radio value="random">乱序练习（所有题型混合随机出题）</el-radio>
-          </el-radio-group>
-        </el-form-item>
-
-        <el-form-item label="打乱选项顺序">
-          <el-checkbox v-model="shuffleOptions">随机打乱单选题/多选题的选项顺序</el-checkbox>
         </el-form-item>
 
         <el-form-item label="题目数量">
@@ -37,14 +18,32 @@
               :min="1"
               :max="Math.max(1, maxCount)"
               :disabled="maxCount === 0"
-              style="width:300px"
             />
             <span v-if="maxCount === 0" class="count-label">该题库暂无符合条件的题目</span>
             <span v-else class="count-label">{{ count }} 题（题库共 {{ maxCount }} 题）</span>
           </div>
         </el-form-item>
 
-        <el-divider content-position="left">专项过滤（可选）</el-divider>
+        <el-form-item label="题型选择" class="span-2">
+          <el-checkbox-group v-model="selectedTypes">
+            <el-checkbox v-for="t in allTypes" :key="t.value" :label="t.value" :value="t.value">
+              {{ t.label }}
+            </el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+
+        <el-form-item label="练习顺序" class="span-2">
+          <el-radio-group v-model="order">
+            <el-radio value="sequential">顺序练习（按题型选择出题）</el-radio>
+            <el-radio value="random">乱序练习（所有题型混合随机出题）</el-radio>
+          </el-radio-group>
+        </el-form-item>
+
+        <el-form-item label="打乱选项顺序" class="span-2">
+          <el-checkbox v-model="shuffleOptions">随机打乱单选题/多选题的选项顺序</el-checkbox>
+        </el-form-item>
+
+        <el-divider class="span-2" content-position="left">专项过滤（可选）</el-divider>
 
         <el-form-item label="单选题答案">
           <el-checkbox-group v-model="singleAnswer">
@@ -168,9 +167,14 @@ async function start() {
 </script>
 
 <style scoped>
-.config-container { max-width: min(600px, calc(100% - 32px)); margin: 0 auto; }
+.config-container { max-width: min(960px, calc(100% - 32px)); margin: 0 auto; }
 .config-card { padding: 20px; }
-.count-row { display: flex; align-items: center; gap: 16px; }
-.count-label { font-size: 14px; color: var(--el-text-color-regular); white-space: nowrap; }
+/* 页面空间利用：基础设置与专项过滤两列排布，避免窄单列把页面拉长、出现无谓的页面滚动条。 */
+.config-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; align-items: start; }
+.config-form :deep(.el-form-item) { margin-bottom: 18px; }
+.config-form .span-2 { grid-column: 1 / -1; }
+.count-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.count-row :deep(.el-slider) { flex: 1 1 200px; min-width: 160px; }
+.count-label { font-size: 14px; color: var(--el-text-color-regular); min-width: 0; overflow-wrap: anywhere; }
 .actions { text-align: center; margin-top: 24px; }
 </style>

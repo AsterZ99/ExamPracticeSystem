@@ -35,7 +35,7 @@
       </div>
       <div class="stats-row">
         <div class="stat-card" v-for="s in personalStatCards" :key="s.label" data-testid="personal-stat">
-          <div class="stat-icon" :style="{ background: s.bg || s.color + '18', color: s.color }">
+          <div class="stat-icon">
             <el-icon :size="20"><component :is="s.icon" /></el-icon>
           </div>
           <div class="stat-body">
@@ -75,7 +75,7 @@
 
       <div class="stats-row">
         <div class="stat-card" v-for="s in adminStatCards" :key="s.label">
-          <div class="stat-icon" :style="{ background: s.bg || s.color + '18', color: s.color }">
+          <div class="stat-icon">
             <el-icon :size="20"><component :is="s.icon" /></el-icon>
           </div>
           <div class="stat-body">
@@ -415,8 +415,8 @@ onUnmounted(() => {
 /* 个人数据统计卡 */
 .personal-section { margin-bottom: 28px; }
 .stats-row { display: flex; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
-.stat-card { flex: 1; min-width: 140px; display: flex; align-items: center; gap: 14px; background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 8px; padding: 18px 20px; box-shadow: var(--shadow-sm); }
-.stat-icon { width: 44px; height: 44px; border-radius: 10px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.stat-card { flex: 1; min-width: 140px; display: flex; align-items: center; gap: 12px; padding: 10px 4px; }
+.stat-icon { width: 40px; height: 40px; border-radius: 10px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; background: var(--el-fill-color-light); color: var(--el-text-color-secondary); }
 .stat-body { min-width: 0; }
 .stat-value { font-size: 24px; font-weight: 700; line-height: 1.2; color: var(--el-text-color-primary); }
 .stat-label { font-size: 12px; color: var(--el-text-color-secondary); margin-top: 2px; }

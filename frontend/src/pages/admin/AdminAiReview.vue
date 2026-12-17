@@ -162,12 +162,21 @@
             <el-tag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" width="330" fixed="right">
           <template #default="{ row }">
             <template v-if="row.status === 'pending'">
               <el-button size="small" type="primary" @click="openDetail(row, 'accept')">接受</el-button>
               <el-button size="small" @click="openDetail(row, 'accept_edited')">编辑后接受</el-button>
               <el-button size="small" type="danger" plain @click="reject(row)">驳回</el-button>
+              <el-button
+                size="small"
+                type="danger"
+                text
+                :loading="deletingId === row.item_id"
+                @click="deleteRow(row)"
+              >
+                删除
+              </el-button>
             </template>
             <el-button v-else size="small" @click="openDetail(row, 'accept')">查看</el-button>
           </template>
@@ -466,6 +475,7 @@ const selectedIds = computed(() => selected.value.map((r) => r.item_id))
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const decideLoading = ref(false)
+const deletingId = ref<number | null>(null)
 const batchLoading = ref(false)
 // 方案 A：接受全部的「分页拉取」阶段用独立 loading，与「提交」阶段（batchLoading）
 // 分开——这样「等待用户确认」期间两者都为 false（对齐 deleteCurrent 的确认后再置 loading）。
@@ -907,6 +917,25 @@ async function batchAccept() {
     handleApiError(err)
   } finally {
     batchLoading.value = false
+  }
+}
+
+async function deleteRow(row: ProposalRow) {
+  try {
+    await ElMessageBox.confirm('确定从审核队列删除该候选？仅移除待审项，不改变题目。', '提示')
+  } catch {
+    return
+  }
+  deletingId.value = row.item_id
+  try {
+    await http.delete(`/ai-review/proposals/${row.item_id}`)
+    ElMessage.success('已删除候选')
+    if (detail.value?.item_id === row.item_id) detailVisible.value = false
+    await refreshAll()
+  } catch (err: unknown) {
+    handleApiError(err)
+  } finally {
+    deletingId.value = null
   }
 }
 

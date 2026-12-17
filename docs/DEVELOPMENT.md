@@ -13,6 +13,13 @@ backfill/parity 已通过，负责人确认）**。新部署仍按升级卡 §3.
 
 > **历史发布状态（2026-09-16；Q140 于 2026-10-22 更新 Schema v2）**：最新判定以 [`requirements/Review11AuditReport.md`](./requirements/Review11AuditReport.md) 为准——系统仍**不可发布**，AI 接入继续冻结。R11-S0～S2 已代码侧关闭：生产 runner 删除全部构建路径、只认 manifest 指定已 load 镜像（image ID + baked commit 双比对）、manifest 为版本化 Schema v2（Q140 起强制 backend+frontend+database 三镜像身份，数据库制品为 `postgres-pgvector-16-alpine.tar`）、探针前无条件停 frontend 且 backend 只绑回环、新增 PowerShell 动态故障注入车道。剩余阻断为 R11-S3 外部验收（线上 014 备份副本、Chromium/Edge/Chrome、容量、恢复/灰度与具名签字）。下文历史结论冲突时以本块为准。
 
+## 2026-12-18 实机反馈三项 UI 修复（Q162）
+
+- **首页色块收敛**：`Home.vue` 统计卡去掉多色图标底块（统一中性图标底 `--el-fill-color-light`）与白色卡片底/边框/阴影，只留数字与标签。
+- **AI 审核候选列表可直接删除**：列表行新增「删除」按钮（`DELETE /ai-review/proposals/{id}`，仅 pending；确认后刷新），此前只在详情弹窗可删。补列表删除组件回归 2 项。
+- **自由练习配置页布局**：`PracticeConfig.vue` 改为 960px 两列网格（基础设置 / 专项过滤）；题目数量滑块自适应、计数标签可换行——大数字量不再被卡片裁切，页面不再被单列拉长。
+- 门禁：`pnpm run type-check` 通过；`pnpm test -- --run` 179 passed / 22 files；`git diff --check` 通过。无后端与迁移改动。
+
 ## 2026-12-17 文档刷新：README 重写 + 系统更新日志 + 重出包
 
 - **README 重写为成熟项目主页**：新增目录、项目简介、功能特性、系统架构、技术栈、快速开始、

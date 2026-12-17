@@ -1235,3 +1235,10 @@ compileall/unittest、PostgreSQL Alembic 升级、前端 type-check/build/audit�
 - **门禁**：前端 `pnpm run type-check` 通过；`pnpm test -- --run` 177 passed；`git diff --check` 通过。本轮无业务代码改动。
 
 最后更新：2026-12-17
+
+### 2026-12-18 实机反馈三项 UI 修复（Q162）
+
+- **首页色块收敛**：统计卡去掉多色图标底块与白色卡片底；**AI 审核列表行新增「删除」按钮**（此前仅详情弹窗可删）；**自由练习配置页改 960px 两列网格**，题目数量滑块/标签自适应不裁切。
+- 门禁：前端 `pnpm run type-check` 通过；`pnpm test -- --run` 179 passed / 22 files；`git diff --check` 通过。无后端与迁移改动。
+
+最后更新：2026-12-18
