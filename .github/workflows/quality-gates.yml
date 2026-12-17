@@ -7,9 +7,18 @@ on:
 permissions:
   contents: read
 
+# 同一分支（github.ref）新推送会取消仍在跑的前一次 run，但 main 分支例外：
+# main 是发布分支，每次提交的完整 run 都会跑完并保留，作为发布/回归证据。
+# 需要保留“上一次完整 run 的证据”时，特性分支可先在本机/本地 runner 复跑，
+# 或临时关闭本项的 cancel-in-progress；main 分支无需处理，本就始终保留。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +108,7 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     env:
       # 自托管宿主上 4074 可能被生产前端占用；预览服务用独立端口。
       # 冷门端口，避免与宿主其它服务/临时端口（大规模 4xxxx ephemeral）碰撞；
@@ -159,6 +169,7 @@ jobs:
 
   postgres-integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       SECRET_KEY: ci-secret-key-with-at-least-32-characters
       ADMIN_PASSWORD: ci-admin-password
@@ -214,6 +225,7 @@ jobs:
     # 先迁移到 head 再注入 AI_TEST_DATABASE_URL，守卫要求回环 +
     # 库名精确为 exam_system_ai_test。
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       SECRET_KEY: ci-secret-key-with-at-least-32-characters
       ADMIN_PASSWORD: ci-admin-password
@@ -266,6 +278,7 @@ jobs:
 
   repository:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       POSTGRES_DB: exam_system
       POSTGRES_USER: postgres

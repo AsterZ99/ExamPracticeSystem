@@ -1,7 +1,7 @@
 <template>
   <div class="config-container">
     <h1>背题模式</h1>
-    <el-card class="config-card">
+    <el-card class="config-card" shadow="never">
       <el-form label-width="100px">
         <el-form-item label="选择题库">
           <el-select v-model="bankId" placeholder="全部题库" clearable style="width:300px" @change="updateCount">
@@ -138,6 +138,6 @@ async function start() {
 .config-container { max-width: min(600px, calc(100% - 32px)); margin: 0 auto; }
 .config-card { padding: 20px; }
 .count-row { display: flex; align-items: center; gap: 16px; }
-.count-label { font-size: 14px; color: #606266; white-space: nowrap; }
+.count-label { font-size: 14px; color: var(--el-text-color-regular); white-space: nowrap; }
 .actions { text-align: center; margin-top: 24px; }
 </style>

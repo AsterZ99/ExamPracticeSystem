@@ -1,7 +1,7 @@
 <template>
   <el-row justify="center" align="middle" class="login-page">
     <div class="theme-switcher"><el-segmented :model-value="themeStore.theme" :options="themeOptions" @change="themeStore.setTheme" /></div>
-    <el-card class="login-card">
+    <el-card class="login-card" shadow="never">
       <template #header><h2>{{ isRegister ? '注册' : '登录' }}</h2></template>
       <el-alert v-if="errorMsg" type="error" :closable="true" show-icon style="margin-bottom:12px" @close="errorMsg = ''">
         {{ errorMsg }}

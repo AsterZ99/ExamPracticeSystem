@@ -12,6 +12,7 @@ from app.models.ai_audit import (
     AiAuditRun,
     AiProposalBatch,
     AiProposalCitation,
+    AiProposalDeletion,
     AiProposalItem,
 )
 from app.models.attempt import Attempt
@@ -1873,26 +1874,85 @@ class EvidenceRequirementTests(unittest.TestCase):
 
 
 class DeleteProposalTests(unittest.TestCase):
-    def test_delete_pending_proposal_removes_row(self) -> None:
+    def test_delete_pending_proposal_removes_row_and_writes_trace(self) -> None:
         with sqlite_session() as db:
             seed_ready(db, questions=1)
             run_id = ai_audit.start_run(db, token_id=TOKEN, bank_id=BANK, page_size=10)["run_id"]
             item = make_proposal(db, run_id, key="item-del")
             item_id = int(item.id)
-            result = ai_review.delete_proposal(db, item_id=item_id, admin_user_id=1)
+            item_run_id = int(item.run_id)
+            item_question_id = int(item.question_id)
+            result = ai_review.delete_proposal(db, item_id=item_id, admin_user_id=42)
             self.assertTrue(result["ok"])
             self.assertIsNone(db.get(AiProposalItem, item_id))
 
-    def test_delete_rejects_reviewed_proposal(self) -> None:
+            traces = db.query(AiProposalDeletion).filter_by(item_id=item_id).all()
+            self.assertEqual(len(traces), 1, "删除必须留下且只留下一条留痕")
+            trace = traces[0]
+            # 操作人：本次删除必须可追溯到发起删除的管理员。
+            self.assertEqual(int(trace.admin_user_id), 42)
+            self.assertEqual(result["deletion_id"], int(trace.id))
+            # 被删候选的标识。
+            self.assertEqual(int(trace.run_id), item_run_id)
+            self.assertEqual(int(trace.question_id), item_question_id)
+            self.assertEqual(trace.kind, "format_fix")
+            self.assertEqual(trace.status, "pending")
+            # 删除时间与被删内容（含引用快照）都已固化。
+            self.assertIsNotNone(trace.deleted_at)
+            self.assertIsNotNone(trace.base_question_hash)
+            self.assertIsNotNone(trace.agent_idempotency_key)
+            self.assertIsNotNone(trace.after_payload)
+            self.assertIn("content", trace.after_payload)
+            self.assertEqual(len(trace.citations or []), 1, "暂存引用快照随留痕保留")
+
+    def test_delete_rejects_reviewed_proposal_without_trace(self) -> None:
         with sqlite_session() as db:
             seed_ready(db, questions=1)
             run_id = ai_audit.start_run(db, token_id=TOKEN, bank_id=BANK, page_size=10)["run_id"]
             item = make_proposal(db, run_id, key="item-del2")
             item.status = "accepted"
             db.commit()
+            before = db.query(AiProposalDeletion).count()
             with self.assertRaises(ToolInputError):
                 ai_review.delete_proposal(db, item_id=int(item.id), admin_user_id=1)
+            self.assertEqual(db.query(AiProposalDeletion).count(), before, "拒绝时不得写留痕")
+            self.assertIsNotNone(db.get(AiProposalItem, int(item.id)))
 
+    def test_delete_missing_proposal_rejected_without_trace(self) -> None:
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            before = db.query(AiProposalDeletion).count()
+            with self.assertRaises(ToolInputError):
+                ai_review.delete_proposal(db, item_id=999999, admin_user_id=1)
+            self.assertEqual(db.query(AiProposalDeletion).count(), before, "不存在时不得写留痕")
+
+    def test_trace_write_failure_rolls_back_deletion(self) -> None:
+        """留痕写不进去时删除必须整体回滚（不得出现"删了但没记"）。"""
+
+        from sqlalchemy import event
+
+        def _boom(mapper, connection, target) -> None:  # noqa: ANN001 - 事件签名
+            raise RuntimeError("audit write failed")
+
+        with sqlite_session() as db:
+            seed_ready(db, questions=1)
+            run_id = ai_audit.start_run(db, token_id=TOKEN, bank_id=BANK, page_size=10)["run_id"]
+            item = make_proposal(db, run_id, key="item-del-atomic")
+            item_id = int(item.id)
+            # 在留痕行 INSERT 的 flush 阶段强制抛错：删除与留痕同事务，必须一起回滚。
+            event.listen(AiProposalDeletion, "before_insert", _boom)
+            try:
+                with self.assertRaises(RuntimeError):
+                    ai_review.delete_proposal(db, item_id=item_id, admin_user_id=1)
+            finally:
+                event.remove(AiProposalDeletion, "before_insert", _boom)
+            db.rollback()
+            self.assertIsNotNone(
+                db.get(AiProposalItem, item_id), "留痕失败时删除必须回滚"
+            )
+            self.assertEqual(
+                db.query(AiProposalDeletion).filter_by(item_id=item_id).count(), 0
+            )
 
 class WithdrawProposalTests(unittest.TestCase):
     def test_withdraw_pending_proposal_removes_row(self) -> None:

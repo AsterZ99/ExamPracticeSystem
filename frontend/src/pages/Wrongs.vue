@@ -74,7 +74,7 @@
           </div>
         </div>
 
-        <el-card class="question-card">
+        <el-card class="question-card" shadow="never">
           <div class="question-content">{{ currentRetryQuestion.content }}</div>
 
           <div v-if="currentRetryQuestion.type === 'single'" class="options">
@@ -432,8 +432,11 @@ async function clearAll() {
 
 async function startRetry() {
   if (!store.user) return
-  const retryUrl = bankId.value !== null
-    ? `/users/${store.user.id}/wrongs/retry?bank_id=${bankId.value}`
+  // el-select 清空时会把 v-model 置为 undefined（而不是 null），仅用 `!== null`
+  // 判断会拼出 `bank_id=undefined` 触发后端 int 解析 422。只有确实选中题库时才携带。
+  const selectedBankId = bankId.value
+  const retryUrl = selectedBankId !== null && selectedBankId !== undefined
+    ? `/users/${store.user.id}/wrongs/retry?bank_id=${selectedBankId}`
     : `/users/${store.user.id}/wrongs/retry`
   const res = await http.post(retryUrl)
   retryQuestions.value = res.data

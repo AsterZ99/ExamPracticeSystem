@@ -175,9 +175,11 @@ describe('ExamDetail draft restore boundaries (AUD7-04)', () => {
     })
 
     const wrapper = await mountPage()
-    expect(wrapper.text()).toContain('Use server draft')
+    expect(wrapper.text()).toContain('草稿冲突：请选择保留哪个版本')
+    expect(wrapper.text()).toContain('另一个标签页保存了更新的草稿。')
+    expect(wrapper.text()).toContain('使用服务器草稿')
 
-    const useServer = wrapper.findAll('button').find((node) => node.text() === 'Use server draft')
+    const useServer = wrapper.findAll('button').find((node) => node.text() === '使用服务器草稿')
     expect(useServer).toBeDefined()
     await useServer!.trigger('click')
     await flushPromises()
@@ -189,7 +191,7 @@ describe('ExamDetail draft restore boundaries (AUD7-04)', () => {
     expect(storedDraft().answers).toEqual({ '1': 'A', '2': ['A', 'C'] })
     expect(wrapper.text()).toContain('已答 2 / 3 题')
     expect(wrapper.findAll('.navigator-cell.state-answered')).toHaveLength(2)
-    expect(wrapper.text()).not.toContain('Use server draft')
+    expect(wrapper.text()).not.toContain('使用服务器草稿')
 
     wrapper.unmount()
   })

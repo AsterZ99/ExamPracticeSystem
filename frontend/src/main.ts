@@ -3,7 +3,10 @@ import { createPinia } from 'pinia'
 import ElementPlus, { ElMessage } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/dist/index.css'
+// 设计 token 层：必须在 element-plus/dist/index.css 之后（覆盖 EP 默认值），
+// 也必须在 App.vue 之后，才能盖过 App.vue <style> 里 @import 的 dark/css-vars。
 import App from './App.vue'
+import './styles/tokens.css'
 import router from './router'
 
 const app = createApp(App)

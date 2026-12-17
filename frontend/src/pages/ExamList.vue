@@ -99,7 +99,15 @@
       </el-table-column>
     </el-table>
 
-    <el-empty v-if="!officialExams.length && !personalExams.length && !sharedExams.length" description="暂无组卷" />
+    <EmptyState
+      v-if="!officialExams.length && !personalExams.length && !sharedExams.length"
+      :icon="Document"
+      title="暂无组卷"
+      description="还没有任何试卷。创建一个个人试卷开始练习，或由管理员创建官方试卷。"
+      action-text="创建个人试卷"
+      data-testid="exam-list-empty"
+      @action="openCreate(false)"
+    />
 
     <el-dialog v-model="showCreate" :title="examDialogTitle" width="520px">
       <el-form :model="form" label-width="100px">
@@ -271,7 +279,14 @@
             <template #default="{ row }">{{ formatTime(row.time) }}</template>
           </el-table-column>
         </el-table>
-        <el-empty v-if="!rankingsLoading && rankings.length === 0" description="暂无成绩记录" />
+        <EmptyState
+          v-if="!rankingsLoading && rankings.length === 0"
+          :icon="Trophy"
+          title="暂无成绩记录"
+          description="还没有人提交这份试卷，成绩会在这里按分数排序展示。"
+          compact
+          data-testid="exam-rankings-empty"
+        />
       </template>
       <template #footer>
         <template v-if="rankingsExam">
@@ -289,6 +304,8 @@ import http from '../services/http'
 import { useUserStore } from '../store/user'
 import type { Exam, QuestionBank } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Document, Trophy } from '@element-plus/icons-vue'
+import EmptyState from '../components/EmptyState.vue'
 import { preferredBankId } from '../utils/banks'
 import { formatBeijingDateTime } from '../utils/time'
 

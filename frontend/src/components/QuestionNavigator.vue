@@ -268,18 +268,18 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 <style>
 .question-navigator { min-width: 0; width: 100%; }
 .navigator-toolbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 0 10px; }
-.jump-control, .filter-control { display: inline-flex; align-items: center; gap: 5px; color: var(--el-text-color-secondary); font-size: 12px; }
-.jump-control input, .filter-control select { box-sizing: border-box; height: 28px; border: 1px solid var(--el-border-color); border-radius: 4px; background: var(--el-bg-color); color: var(--el-text-color-primary); padding: 0 7px; font-size: 12px; }
+.jump-control, .filter-control { display: inline-flex; align-items: center; gap: 5px; color: var(--el-text-color-secondary); font-size: var(--el-font-size-extra-small); }
+.jump-control input, .filter-control select { box-sizing: border-box; height: 28px; border: 1px solid var(--el-border-color); border-radius: var(--el-border-radius-base); background: var(--el-bg-color); color: var(--el-text-color-primary); padding: 0 7px; font-size: var(--el-font-size-extra-small); }
 .jump-control input { width: 68px; }
 .filter-control select { min-width: 94px; }
 .navigator-viewport { box-sizing: border-box; width: 100%; min-height: 54px; overflow-y: auto; overflow-x: hidden; padding: 2px 2px 6px; scrollbar-gutter: stable; }
 .navigator-group { margin-bottom: 0; }
-.navigator-group-title { box-sizing: border-box; height: 34px; color: var(--el-text-color-secondary); font-size: 12px; font-weight: 600; line-height: 34px; }
+.navigator-group-title { box-sizing: border-box; height: 34px; color: var(--el-text-color-secondary); font-size: var(--el-font-size-extra-small); font-weight: 600; line-height: 34px; }
 .navigator-row { display: grid; gap: 4px; height: 34px; margin-bottom: 4px; }
 .virtual-group-row { display: block; box-sizing: border-box; }
 .virtual-spacer { position: relative; width: 100%; }
 .virtual-window { position: absolute; inset: 0 0 auto; width: 100%; }
-.navigator-cell { position: relative; display: flex; align-items: center; justify-content: center; gap: 3px; box-sizing: border-box; min-width: 48px; height: 34px; padding: 0 4px; border: 2px solid transparent; border-radius: 6px; background: var(--el-fill-color-light); color: var(--el-text-color-regular); cursor: pointer; font: inherit; font-size: 12px; line-height: 1; overflow: hidden; white-space: nowrap; transition: border-color .12s, background-color .12s, color .12s; }
+.navigator-cell { position: relative; display: flex; align-items: center; justify-content: center; gap: 3px; box-sizing: border-box; min-width: 48px; height: 34px; padding: 0 4px; border: 2px solid transparent; border-radius: 6px; background: var(--el-fill-color-light); color: var(--el-text-color-regular); cursor: pointer; font: inherit; font-size: var(--el-font-size-extra-small); line-height: 1; overflow: hidden; white-space: nowrap; transition: border-color .12s, background-color .12s, color .12s; }
 .navigator-cell:hover { border-color: var(--el-color-primary-light-5); }
 .navigator-cell:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 1px; }
 .navigator-cell.is-current { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); color: var(--el-color-primary); }
@@ -290,7 +290,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 .navigator-number { min-width: 1.2em; font-weight: 700; font-variant-numeric: tabular-nums; }
 .navigator-type { flex: 0 0 auto; font-size: 10px; opacity: .78; }
 .navigator-marked { position: absolute; top: 1px; right: 4px; color: var(--el-color-warning); font-size: 15px; line-height: 10px; }
-.navigator-empty { padding: 18px 8px; color: var(--el-text-color-secondary); text-align: center; font-size: 12px; }
+.navigator-empty { padding: 18px 8px; color: var(--el-text-color-secondary); text-align: center; font-size: var(--el-font-size-extra-small); }
 .navigator-summary { padding-top: 3px; color: var(--el-text-color-secondary); font-size: 11px; text-align: right; }
 .navigator-legend { display: flex; flex-wrap: wrap; gap: 8px 12px; padding-top: 6px; color: var(--el-text-color-secondary); font-size: 11px; }
 .navigator-legend span { white-space: nowrap; }

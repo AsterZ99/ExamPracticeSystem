@@ -11,7 +11,7 @@
           </el-select>
         </div>
         <div class="left-grid">
-          <el-card v-for="card in leftCards" :key="card.type" class="rank-card" :header="card.label" :data-type="card.type">
+          <el-card shadow="never" v-for="card in leftCards" :key="card.type" class="rank-card" :header="card.label" :data-type="card.type">
             <div v-if="card.loading" class="card-loading">加载中...</div>
             <div v-else-if="card.data.length === 0" class="card-empty">暂无数据</div>
             <div v-else class="card-body">
@@ -29,7 +29,7 @@
           <span class="section-title">总排行榜</span>
         </div>
         <div class="right-grid">
-          <el-card v-for="card in rightCards" :key="card.type" class="rank-card" :header="card.label" :data-type="card.type">
+          <el-card shadow="never" v-for="card in rightCards" :key="card.type" class="rank-card" :header="card.label" :data-type="card.type">
             <div v-if="card.loading" class="card-loading">加载中...</div>
             <div v-else-if="card.data.length === 0" class="card-empty">暂无数据</div>
             <div v-else class="card-body">
@@ -155,7 +155,10 @@ onUnmounted(() => {
 .right-header { display: flex; align-items: center; margin-bottom: 16px; min-height: 32px; }
 .left-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .right-grid { display: flex; flex-direction: column; gap: 16px; }
-.rank-card { border-top: 4px solid #e6b422; }
+/* 排行榜专属色：前三名奖牌（金/银/铜）与各榜顶边分类色是刻意区别于语义 token 的展示色，
+   已改用新 token：--rank-gold / --rank-silver / --rank-bronze（含 -soft 浅底）与 --chart-1..4。
+   顶边（4px 装饰条）保留原 token；名次徽标承载文字，改用对应的 -text 加深变体以满足 ≥4.5:1。 */
+.rank-card { border-top: 4px solid var(--rank-gold); }
 .rank-card:deep(.el-card__header) { font-size: 15px; font-weight: bold; padding: 10px 16px; background: var(--el-fill-color-lighter); }
 .rank-card:deep(.el-card__body) { padding: 0 16px 10px; }
 .card-loading, .card-empty { color: var(--el-text-color-placeholder); text-align: center; padding: 16px; }
@@ -163,18 +166,18 @@ onUnmounted(() => {
 .rank-row:not(:last-child) { border-bottom: 1px solid var(--el-border-color-light); margin-bottom: 0; }
 .rank-row:last-child { border-bottom: none; }
 .rank-badge { width: 28px; text-align: center; flex-shrink: 0; font-weight: bold; color: var(--el-text-color-secondary); }
-.rank-row:nth-child(1) { background: linear-gradient(90deg, rgba(230, 180, 34, 0.12), transparent); }
-.rank-row:nth-child(1) .rank-badge { color: #e6b422; font-size: 15px; }
-.rank-row:nth-child(2) { background: linear-gradient(90deg, rgba(136, 136, 136, 0.1), transparent); }
-.rank-row:nth-child(2) .rank-badge { color: #888; font-size: 14px; }
-.rank-row:nth-child(3) { background: linear-gradient(90deg, rgba(205, 127, 50, 0.12), transparent); }
-.rank-row:nth-child(3) .rank-badge { color: #cd7f32; font-size: 14px; }
+.rank-row:nth-child(1) { background: linear-gradient(90deg, var(--rank-gold-soft), transparent); }
+.rank-row:nth-child(1) .rank-badge { color: var(--rank-gold-text); font-size: 15px; }
+.rank-row:nth-child(2) { background: linear-gradient(90deg, var(--rank-silver-soft), transparent); }
+.rank-row:nth-child(2) .rank-badge { color: var(--rank-silver-text); font-size: 14px; }
+.rank-row:nth-child(3) { background: linear-gradient(90deg, var(--rank-bronze-soft), transparent); }
+.rank-row:nth-child(3) .rank-badge { color: var(--rank-bronze-text); font-size: 14px; }
 .rank-username { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--el-text-color-primary); }
 .rank-value { flex-shrink: 0; font-size: 14px; color: var(--el-color-primary); }
 
 .rank-card[data-type="avg_score"] { border-top-color: var(--el-color-primary); }
 .rank-card[data-type="accuracy"] { border-top-color: var(--el-color-success); }
-.rank-card[data-type="attempts"] { border-top-color: #00bcd4; }
-.rank-card[data-type="supplements"] { border-top-color: #9b59b6; }
-.rank-card[data-type="activity"] { border-top-color: #e67e22; }
+.rank-card[data-type="attempts"] { border-top-color: var(--chart-3); }
+.rank-card[data-type="supplements"] { border-top-color: var(--chart-1); }
+.rank-card[data-type="activity"] { border-top-color: var(--chart-4); }
 </style>

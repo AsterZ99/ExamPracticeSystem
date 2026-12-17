@@ -310,3 +310,55 @@ class AiProposalCitation(Base):
     __table_args__ = (
         Index("ix_ai_proposal_citations_id", "id"),
     )
+
+
+class AiProposalDeletion(Base):
+    """待审候选**物理删除**的留痕（`DELETE /ai-review/proposals/{item_id}`）。
+
+    管理员从审核队列删除一条 pending 候选时，`ai_proposal_items` 行与其
+    `ai_proposal_citations` 引用全部消失（citations 外键 CASCADE），删除动作
+    本身在审核链上此前毫无记录。本表把「谁、何时、删了哪一条、删了什么」
+    固化为不可变快照。
+
+    设计取舍：
+
+    - **不设外键**。留痕的语义是"被引用的行删掉之后仍然可读"：若对
+      `ai_proposal_items`/`ai_audit_runs` 建 `SET NULL`/`CASCADE`，恰好会在
+      删除（或后续清理）把定位信息抹掉，违背留痕目的。`item_id`/`run_id`/
+      `question_id` 只作普通列保存，不参与引用完整性。
+    - **同一事务**。`delete_proposal` 把本行 INSERT 与候选行 DELETE 放在
+      一个事务里提交：留痕写不进去，删除随之回滚，不留"删了没记"的窗口。
+    - 字段只复制删除瞬间的值，之后不再回查被删行（它已不存在）。
+    """
+
+    __tablename__ = "ai_proposal_deletions"
+
+    id = Column(BigInteger, primary_key=True)
+    #: 被删候选的可追溯标识。`item_id` 在 `ai_proposal_items` 内已不存在。
+    item_id = Column(BigInteger, nullable=False, index=True)
+    run_id = Column(BigInteger, nullable=True, index=True)
+    batch_id = Column(BigInteger, nullable=True)
+    question_id = Column(Integer, nullable=True, index=True)
+    kind = Column(String(30), nullable=True)
+    #: 删除瞬间的候选状态（当前只允许 pending，仍原样留存以备口径收紧）。
+    status = Column(String(20), nullable=False)
+    #: 被删内容摘要/全文：Agent 的原始提案与基线。
+    base_question_hash = Column(String(64), nullable=True)
+    agent_idempotency_key = Column(String(64), nullable=True)
+    summary = Column(Text, nullable=True)
+    before_snapshot = Column(JSON, nullable=True)
+    after_payload = Column(JSON, nullable=True)
+    risk_flags = Column(JSON, nullable=True)
+    validation_result = Column(JSON, nullable=True)
+    #: 被删候选的暂存引用快照（chunk 定位 + 摘录），随候选一并消失前的固化。
+    citations = Column(JSON, nullable=True)
+    #: 操作人（管理员 user id）。不建外键：管理员账号被删除后留痕仍需可读。
+    admin_user_id = Column(BigInteger, nullable=False, index=True)
+    deleted_at = Column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_ai_proposal_deletions_id", "id"),
+        Index("ix_ai_proposal_deletions_deleted_at", "deleted_at"),
+    )

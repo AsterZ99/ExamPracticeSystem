@@ -13,8 +13,8 @@
  */
 
 import { mount, flushPromises } from '@vue/test-utils'
-import ElementPlus, { ElInputNumber, ElSelect, ElTable } from 'element-plus'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ElementPlus, { ElInputNumber, ElMessageBox, ElSelect, ElTable } from 'element-plus'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const httpMock = vi.hoisted(() => ({
   get: vi.fn(),
@@ -707,5 +707,204 @@ describe('AdminAiReview 原文定位可读化与预览高亮（Q129）', () => {
     await openDialog(wrapper2)
     expect(wrapper2.text()).toContain('摘录不在预览范围内')
     wrapper2.unmount()
+  })
+})
+
+describe('AdminAiReview 接受全部待审二次确认（P2）', () => {
+  const pendingRow = {
+    item_id: 21,
+    run_id: 11,
+    batch_id: 6,
+    question_id: 21,
+    kind: 'answer_fix',
+    status: 'pending',
+    summary: '答案纠错：上海 → 北京',
+    risk_flags: [],
+    before_snapshot: null,
+    after_payload: { answer: '北京' },
+    citations: [],
+  }
+
+  /** 运行/批次/候选列表都返回一条 pending 候选，供「接受全部待审」分页拉取。 */
+  function mockLists() {
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') return Promise.resolve({ data: { runs: [runRow], total: 1 } })
+      if (url === '/ai-review/batches') return Promise.resolve({ data: { batches: [] } })
+      if (url === '/ai-review/proposals') {
+        return Promise.resolve({ data: { proposals: [pendingRow], total: 1 } })
+      }
+      return Promise.resolve({ data: {} })
+    })
+  }
+
+  /** 选中运行行，使候选卡片与「接受全部待审」按钮可用。 */
+  async function mountOnRun() {
+    const wrapper = mountPage()
+    await flushPromises()
+    wrapper.findComponent(ElTable).vm.$emit('current-change', runRow)
+    await flushPromises()
+    return wrapper
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('点「接受全部待审」先弹确认框；取消时不发任何 batch-decision 请求', async () => {
+    mockLists()
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
+    confirmSpy.mockRejectedValue(new Error('cancel'))
+    const wrapper = await mountOnRun()
+
+    const button = wrapper.findAll('button').find((b) => b.text() === '接受全部待审')
+    expect(button, '未找到「接受全部待审」按钮').toBeTruthy()
+    await button!.trigger('click')
+    await flushPromises()
+
+    // 确认框必须弹出；文案区分「尝试提交 N 条」与「实际接受数以结果为准」，不自相矛盾。
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    const message = String(confirmSpy.mock.calls[0]![0])
+    expect(message).toContain('尝试提交 1 条')
+    expect(message).toContain('正式题库')
+    expect(message).toContain('批次/类型/风险')
+    expect(message).toContain('实际接受数以处理结果为准')
+    // 旧措辞「将接受 N 条」与「带风险标记的候选会被拒绝」自相矛盾，必须消失。
+    expect(message).not.toContain('将接受')
+
+    // 用户取消：一条写请求都不能发出。
+    const batchCalls = httpMock.post.mock.calls.filter((c) =>
+      String(c[0]).includes('batch-decision'),
+    )
+    expect(batchCalls).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('确认框弹出期间（confirm 未 resolve）按钮不处于 loading：batchLoading/batchFetching 均为 false', async () => {
+    mockLists()
+    let resolveConfirm!: (value: unknown) => void
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
+    confirmSpy.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveConfirm = resolve
+        }) as never,
+    )
+    httpMock.post.mockResolvedValue({ data: { accepted_count: 1, failed_count: 0 } })
+    const wrapper = await mountOnRun()
+
+    await wrapper.findAll('button').find((b) => b.text() === '接受全部待审')!.trigger('click')
+    await flushPromises()
+
+    // 确认框已弹出但尚未 resolve：此时不应有任何 loading 态（对齐 deleteCurrent 的确认后再置 loading）。
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    const state = (wrapper.vm.$ as unknown as {
+      setupState: { batchLoading: boolean; batchFetching: boolean }
+    }).setupState
+    expect(state.batchLoading).toBe(false)
+    expect(state.batchFetching).toBe(false)
+
+    // 收尾：确认后正常进入提交流程（不应抛错）。
+    resolveConfirm({ action: 'confirm' })
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('确认后发出 batch-decision 请求，且 decision 为 accept', async () => {
+    mockLists()
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
+    confirmSpy.mockResolvedValue({ action: 'confirm' } as never)
+    httpMock.post.mockResolvedValue({ data: { accepted_count: 1, failed_count: 0 } })
+    const wrapper = await mountOnRun()
+
+    await wrapper.findComponent(ElTable).vm.$nextTick()
+    await wrapper.findAll('button').find((b) => b.text() === '接受全部待审')!.trigger('click')
+    await flushPromises()
+
+    const batchCalls = httpMock.post.mock.calls.filter((c) =>
+      String(c[0]).includes('batch-decision'),
+    )
+    expect(batchCalls.length).toBeGreaterThan(0)
+    const body = batchCalls[0]![1] as Record<string, unknown>
+    expect(body.decision).toBe('accept')
+    expect(body.item_ids).toContain(21)
+    wrapper.unmount()
+  })
+})
+
+describe('AdminAiReview 删除候选按钮仅对待审候选显示（P3）', () => {
+  /** 详情对象带指定 status；列表行也带同一 status，决定列表里出现「接受」还是「查看」入口。 */
+  function mockDetailWithStatus(status: string) {
+    const row = {
+      item_id: 31,
+      run_id: 11,
+      batch_id: 6,
+      question_id: 31,
+      kind: 'answer_fix',
+      status,
+      summary: '答案纠错',
+      risk_flags: [],
+      before_snapshot: null,
+      after_payload: { answer: '北京' },
+      citations: [],
+    }
+    httpMock.get.mockImplementation((url: string) => {
+      if (url === '/ai-review/runs') return Promise.resolve({ data: { runs: [runRow], total: 1 } })
+      if (url === '/ai-review/batches') return Promise.resolve({ data: { batches: [] } })
+      if (url === '/ai-review/proposals') {
+        return Promise.resolve({ data: { proposals: [row], total: 1 } })
+      }
+      if (url.startsWith('/ai-review/proposals/')) {
+        return Promise.resolve({
+          data: {
+            ...row,
+            question_current: {
+              type: 'single',
+              content: '中华人民共和国的首都是哪里？',
+              options: ['北京', '上海'],
+              answer: '上海',
+              explanation: null,
+              tags: [],
+              base_question_hash: 'h',
+            },
+          },
+        })
+      }
+      if (url === '/ai-review/citations') return Promise.resolve({ data: { citations: [] } })
+      return Promise.resolve({ data: {} })
+    })
+  }
+
+  async function openDialog(wrapper: ReturnType<typeof mountPage>, label: string) {
+    wrapper.findComponent(ElTable).vm.$emit('current-change', runRow)
+    await flushPromises()
+    const button = wrapper.findAll('button').find((b) => b.text() === label)
+    expect(button, `未找到按钮：${label}`).toBeTruthy()
+    await button!.trigger('click')
+    await flushPromises()
+  }
+
+  it('候选状态为非 pending 时不渲染「删除候选」按钮', async () => {
+    mockDetailWithStatus('accepted')
+    const wrapper = mountPage()
+    await flushPromises()
+    // 非 pending 行在列表里只给「查看」入口。
+    await openDialog(wrapper, '查看')
+
+    const text = wrapper.text()
+    expect(text).toContain('已接受')
+    expect(text).not.toContain('删除候选')
+    expect(text).not.toContain('接受候选内容')
+    expect(text).not.toContain('保存编辑并接受')
+    wrapper.unmount()
+  })
+
+  it('候选状态为 pending 时渲染「删除候选」按钮', async () => {
+    mockDetailWithStatus('pending')
+    const wrapper = mountPage()
+    await flushPromises()
+    await openDialog(wrapper, '接受')
+
+    expect(wrapper.text()).toContain('删除候选')
+    wrapper.unmount()
   })
 })

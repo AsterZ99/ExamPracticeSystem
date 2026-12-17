@@ -10,16 +10,18 @@
     <template v-if="bankFilter">
       <!-- Summary cards -->
       <el-row :gutter="16" style="margin-bottom:20px">
-        <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.exam_attempts }}</span><label>考试次数</label></div></el-card></el-col>
-        <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.practice_items }}</span><label>练习答题数</label></div></el-card></el-col>
-        <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.total_users_active }}</span><label>活跃用户数</label></div></el-card></el-col>
-        <el-col :span="5"><el-card><div class="stat-card"><span class="num">{{ dash.total_questions_attempted }}</span><label>答题总数</label></div></el-card></el-col>
-        <el-col :span="4"><el-card><div class="stat-card"><span class="num" :class="rateColor(dash.overall_correct_rate)">{{ (dash.overall_correct_rate * 100).toFixed(1) }}%</span><label>整体正确率</label></div></el-card></el-col>
+        <el-col :span="5"><el-card shadow="never"><div class="stat-card"><span class="num">{{ dash.exam_attempts }}</span><label>考试次数</label></div></el-card></el-col>
+        <el-col :span="5"><el-card shadow="never"><div class="stat-card"><span class="num">{{ dash.practice_items }}</span><label>练习答题数</label></div></el-card></el-col>
+        <el-col :span="5"><el-card shadow="never"><div class="stat-card"><span class="num">{{ dash.total_users_active }}</span><label>活跃用户数</label></div></el-card></el-col>
+        <el-col :span="5"><el-card shadow="never"><div class="stat-card"><span class="num">{{ dash.total_questions_attempted }}</span><label>答题总数</label></div></el-card></el-col>
+        <el-col :span="4"><el-card shadow="never"><div class="stat-card"><span class="num" :class="rateColor(dash.overall_correct_rate)">{{ (dash.overall_correct_rate * 100).toFixed(1) }}%</span><label>整体正确率</label></div></el-card></el-col>
       </el-row>
 
       <!-- Bank structure analysis -->
-      <el-card style="margin-bottom:20px">
-        <template #header>📋 题库结构分析</template>
+      <el-card shadow="never" style="margin-bottom:20px">
+        <template #header>
+          <span class="card-title"><el-icon :size="16"><PieChart /></el-icon>题库结构分析</span>
+        </template>
         <el-row :gutter="24">
           <el-col :span="8">
             <h4 style="margin:0 0 8px">各类题型数目</h4>
@@ -57,8 +59,10 @@
       </el-card>
 
       <!-- Type accuracy -->
-      <el-card style="margin-bottom:20px">
-        <template #header>📊 各题型正确率</template>
+      <el-card shadow="never" style="margin-bottom:20px">
+        <template #header>
+          <span class="card-title"><el-icon :size="16"><Histogram /></el-icon>各题型正确率</span>
+        </template>
         <div v-if="dash.type_accuracy?.length" class="type-list">
           <div v-for="t in dash.type_accuracy" :key="t.type" class="type-row">
             <span class="type-label">{{ t.label }}</span>
@@ -75,8 +79,10 @@
       </el-card>
 
       <!-- Worst questions -->
-      <el-card style="margin-bottom:20px">
-        <template #header>🔴 难题排行榜（正确率最低）</template>
+      <el-card shadow="never" style="margin-bottom:20px">
+        <template #header>
+          <span class="card-title"><el-icon :size="16" color="var(--el-color-danger)"><Warning /></el-icon>难题排行榜（正确率最低）</span>
+        </template>
         <el-table :data="dash.worst_questions" border stripe v-loading="loading" empty-text="暂无数据（至少需要 3 次答题记录）">
           <el-table-column label="#" type="index" width="50" />
           <el-table-column prop="content" label="题干" min-width="300" show-overflow-tooltip />
@@ -100,8 +106,10 @@
       </el-card>
 
       <!-- High-frequency wrongs -->
-      <el-card style="margin-bottom:20px">
-        <template #header>🟡 高频错题（错误次数最多）</template>
+      <el-card shadow="never" style="margin-bottom:20px">
+        <template #header>
+          <span class="card-title"><el-icon :size="16" color="var(--el-color-warning)"><Collection /></el-icon>高频错题（错误次数最多）</span>
+        </template>
         <el-table :data="dash.most_wrong_questions" border stripe v-loading="loading" empty-text="暂无数据">
           <el-table-column label="#" type="index" width="50" />
           <el-table-column prop="content" label="题干" min-width="300" show-overflow-tooltip />
@@ -129,8 +137,10 @@
       </el-card>
 
       <!-- Generate bank (admin only) -->
-      <el-card v-if="store.user?.role === 'admin'" style="margin-bottom:20px">
-        <template #header>⚙️ 生成易错题题库</template>
+      <el-card v-if="store.user?.role === 'admin'" shadow="never" style="margin-bottom:20px">
+        <template #header>
+          <span class="card-title"><el-icon :size="16"><MagicStick /></el-icon>生成易错题题库</span>
+        </template>
         <el-form :model="genForm" inline>
           <el-form-item label="题库名称（留空自动命名）">
             <el-input v-model="genForm.name" placeholder="留空则自动命名为「原题库名+易错题集」" />
@@ -177,6 +187,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { Collection, Histogram, MagicStick, PieChart, Warning } from '@element-plus/icons-vue'
 import { useUserStore } from '../../store/user'
 import http from '../../services/http'
 import type { AnalysisDashboard, AnalysisQuestion, Question, QuestionBank } from '../../types'
@@ -392,6 +403,7 @@ onUnmounted(() => {
 <style scoped>
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .page-header h1 { font-size: 20px; margin: 0; }
+.card-title { display: inline-flex; align-items: center; gap: 6px; }
 .stat-card { text-align: center; padding: 8px 0; }
 .analysis-page { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
 .stat-card .num { font-size: 28px; font-weight: bold; display: block; }

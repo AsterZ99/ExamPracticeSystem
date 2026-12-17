@@ -3,7 +3,7 @@
     <el-container v-if="store.token">
       <el-header class="app-header">
         <div class="header-inner">
-          <el-menu mode="horizontal" router class="nav-menu">
+          <el-menu mode="horizontal" router :default-active="activeMenu" class="nav-menu">
             <el-menu-item index="/">首页</el-menu-item>
             <el-menu-item index="/exams">考试模式</el-menu-item>
             <el-menu-item index="/practice">练习模式</el-menu-item>
@@ -12,31 +12,35 @@
             <el-menu-item index="/wrongs">错题本</el-menu-item>
             <el-menu-item index="/rankings">排行榜</el-menu-item>
             <el-menu-item index="/analysis">学情分析</el-menu-item>
-            <el-menu-item index="/changelog">更新日志</el-menu-item>
-            <el-menu-item index="/feedback">需求反馈</el-menu-item>
               <el-sub-menu index="/admin" v-if="store.user?.role === 'admin'">
                 <template #title>后台管理</template>
-                <el-menu-item index="/admin/dashboard">数据看板</el-menu-item>
-                <el-menu-item index="/admin/health">系统健康</el-menu-item>
-                <el-menu-item index="/admin/database">数据库维护</el-menu-item>
-                <el-menu-item index="/admin/supplements">
-                  <span class="admin-menu-item-label">知识审批</span>
-                  <span v-if="pendingSupplementCount > 0" class="admin-menu-count">
-                    {{ pendingSupplementCount > 99 ? '99+' : pendingSupplementCount }}
-                  </span>
-                </el-menu-item>
-                <el-menu-item index="/admin/announcements">系统公告</el-menu-item>
-                <el-menu-item index="/admin/source-library">AI 资料库</el-menu-item>
-                <el-menu-item index="/admin/ai-review">AI 审核</el-menu-item>
-                <el-menu-item index="/admin/mcp-access">MCP 访问</el-menu-item>
-                <el-menu-item index="/admin/feedback">
-                  <span class="admin-menu-item-label">反馈处理</span>
-                  <span v-if="pendingFeedbackCount > 0" class="admin-menu-count">
-                    {{ pendingFeedbackCount > 99 ? '99+' : pendingFeedbackCount }}
-                  </span>
-                </el-menu-item>
-                <el-menu-item index="/admin">题库管理</el-menu-item>
-                <el-menu-item index="/admin/users">用户管理</el-menu-item>
+                <el-menu-item-group title="题库与用户">
+                  <el-menu-item index="/admin">题库管理</el-menu-item>
+                  <el-menu-item index="/admin/users">用户管理</el-menu-item>
+                  <el-menu-item index="/admin/supplements">
+                    <span class="admin-menu-item-label">知识审批</span>
+                    <span v-if="pendingSupplementCount > 0" class="admin-menu-count">
+                      {{ pendingSupplementCount > 99 ? '99+' : pendingSupplementCount }}
+                    </span>
+                  </el-menu-item>
+                </el-menu-item-group>
+                <el-menu-item-group title="AI 能力">
+                  <el-menu-item index="/admin/source-library">AI 资料库</el-menu-item>
+                  <el-menu-item index="/admin/ai-review">AI 审核</el-menu-item>
+                  <el-menu-item index="/admin/mcp-access">MCP 访问</el-menu-item>
+                </el-menu-item-group>
+                <el-menu-item-group title="运维">
+                  <el-menu-item index="/admin/dashboard">数据看板</el-menu-item>
+                  <el-menu-item index="/admin/health">系统健康</el-menu-item>
+                  <el-menu-item index="/admin/database">数据库维护</el-menu-item>
+                  <el-menu-item index="/admin/announcements">系统公告</el-menu-item>
+                  <el-menu-item index="/admin/feedback">
+                    <span class="admin-menu-item-label">反馈处理</span>
+                    <span v-if="pendingFeedbackCount > 0" class="admin-menu-count">
+                      {{ pendingFeedbackCount > 99 ? '99+' : pendingFeedbackCount }}
+                    </span>
+                  </el-menu-item>
+                </el-menu-item-group>
               </el-sub-menu>
           </el-menu>
           <div class="header-tools">
@@ -54,7 +58,9 @@
                 </span>
                 <template #dropdown>
                   <el-dropdown-item @click="showPassword = true">修改密码</el-dropdown-item>
-                  <el-dropdown-item @click="handleLogout">退出登录</el-dropdown-item>
+                  <el-dropdown-item @click="goChangelog">更新日志</el-dropdown-item>
+                  <el-dropdown-item @click="goFeedback">需求反馈</el-dropdown-item>
+                  <el-dropdown-item divided @click="handleLogout">退出登录</el-dropdown-item>
                 </template>
               </el-dropdown>
             </div>
@@ -86,7 +92,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from './store/user'
 import { useThemeStore } from './store/theme'
 import type { Theme } from './store/theme'
@@ -96,6 +102,7 @@ import NotificationCenter from './components/NotificationCenter.vue'
 
 const store = useUserStore()
 const themeStore = useThemeStore()
+const route = useRoute()
 const router = useRouter()
 
 const themeOptions: { label: string; value: Theme }[] = [
@@ -103,6 +110,22 @@ const themeOptions: { label: string; value: Theme }[] = [
   { label: '黑夜', value: 'dark' },
   { label: '护眼', value: 'eyecare' },
 ]
+
+// 顶栏高亮跟随当前路由：直接访问/刷新页面时也能命中对应入口。
+// 子页面（答题、练习会话、题库下题目等）归属到其一级入口；不在菜单里的路由不高亮。
+const activeMenu = computed(() => {
+  const path = route.path
+  if (path === '/' || path === '/exams' || path === '/practice' || path === '/browse'
+    || path === '/dashboard' || path === '/wrongs' || path === '/rankings' || path === '/analysis') {
+    return path
+  }
+  if (path.startsWith('/exams/')) return '/exams'
+  if (path.startsWith('/practice/')) return '/practice'
+  if (path.startsWith('/browse/')) return '/browse'
+  if (path === '/admin' || path.startsWith('/admin/banks')) return '/admin'
+  if (path.startsWith('/admin/')) return path
+  return ''
+})
 
 const showPassword = ref(false)
 const pwLoading = ref(false)
@@ -187,12 +210,20 @@ function handleLogout() {
   store.logout()
   router.push('/login')
 }
+
+function goChangelog() {
+  router.push('/changelog')
+}
+
+function goFeedback() {
+  router.push('/feedback')
+}
 </script>
 
 <style>
 @import 'element-plus/theme-chalk/dark/css-vars.css';
 
-.app-header { height: auto !important; min-height: 60px; padding: 0 20px; overflow: visible; position: relative; z-index: 10; }
+.app-header { height: auto !important; min-height: 60px; padding: 0 20px; overflow: visible; position: relative; z-index: 10; background: var(--bg-header); border-bottom: 1px solid var(--border-color-lighter); }
 .header-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'nav tools'; align-items: center; gap: 8px; min-width: 0; min-height: 60px; }
 .nav-menu { grid-area: nav; min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; border-bottom: none !important; white-space: nowrap; }
 .nav-menu > .el-menu-item, .nav-menu > .el-sub-menu { flex-shrink: 0; }
@@ -202,9 +233,9 @@ function handleLogout() {
 .user-info { flex: 0 1 auto; min-width: 0; margin-left: 2px; }
 .el-menu-item { position: relative; }
 .admin-menu-item-label { display: block; min-width: 0; padding-right: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.admin-menu-count { position: absolute; top: 50%; right: 12px; z-index: 1; min-width: 18px; height: 18px; padding: 0 4px; border: 2px solid var(--el-menu-bg-color, var(--el-bg-color-overlay)); border-radius: 10px; background: var(--el-color-danger); color: #fff; font-size: 11px; font-weight: 700; line-height: 14px; text-align: center; transform: translateY(-50%); box-sizing: border-box; }
+.admin-menu-count { position: absolute; top: 50%; right: 12px; z-index: 1; min-width: 18px; height: 18px; padding: 0 4px; border: 2px solid var(--el-menu-bg-color, var(--el-bg-color-overlay)); border-radius: var(--radius-pill); background: var(--el-color-danger); color: var(--on-accent); font-size: var(--fs-xs); font-weight: 700; line-height: 14px; text-align: center; transform: translateY(-50%); box-sizing: border-box; }
 .user-dropdown { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.username { display: block; max-width: 120px; overflow: hidden; font-size: 14px; color: var(--el-text-color-primary); text-overflow: ellipsis; white-space: nowrap; }
+.username { display: block; max-width: 120px; overflow: hidden; font-size: var(--fs-sm); color: var(--el-text-color-primary); text-overflow: ellipsis; white-space: nowrap; }
 
 @media (max-width: 1120px) {
   .app-header { padding: 8px 12px; }
@@ -218,96 +249,9 @@ function handleLogout() {
   .username { max-width: 72px; }
 }
 
-/* dark mode text readability fixes */
-.theme-dark .el-menu-item { --el-menu-text-color: #cfd3dc; }
-.theme-dark .el-menu-item.is-active { --el-menu-active-color: #409eff; }
-.theme-dark .el-table th.el-table__cell { color: #cfd3dc; }
-.theme-dark .el-checkbox__label, .theme-dark .el-radio__label { color: var(--el-text-color-regular); }
-.theme-dark .el-table .cell { color: var(--el-text-color-regular); }
-.theme-dark .el-tag { --el-tag-text-color: #fff; }
-.theme-dark .el-tag.el-tag--success { --el-tag-text-color: #fff; }
-.theme-dark .el-tag.el-tag--danger { --el-tag-text-color: #fff; }
-.theme-dark .el-tag.el-tag--warning { --el-tag-text-color: #fff; }
-.theme-dark .el-tag.el-tag--info { --el-tag-text-color: #fff; }
-.theme-dark .el-alert__title { color: inherit; }
-.theme-dark .el-alert__description { color: inherit; }
-.theme-dark .el-divider__text { background-color: var(--el-card-bg-color, var(--el-bg-color-overlay)); }
+/* 管理员子菜单弹层：分组标题对齐（横向弹层 .el-menu-item 左右 10px，群组标题默认 20px 左内边距） */
+.el-menu--popup .el-menu-item-group__title { padding: 7px 0 7px 10px; }
+.el-menu--popup { max-height: calc(100vh - 80px); overflow-y: auto; }
 
-/* eyecare theme */
-.theme-eyecare {
-  --el-bg-color: #d4e6d8;
-  --el-bg-color-overlay: #d4e6d8;
-  --el-bg-color-page: #c7edcc;
-  --el-color-white: #d4e6d8;
-  --el-text-color-primary: #2d4a2d;
-  --el-text-color-regular: #3a5a3a;
-  --el-text-color-secondary: #4a6a4a;
-  --el-text-color-placeholder: #6a8a6a;
-  --el-border-color: #a8c9ab;
-  --el-border-color-light: #b8d4bb;
-  --el-border-color-lighter: #c8dfcb;
-  --el-border-color-extra-light: #d8eadb;
-  --el-fill-color: #d4e6d8;
-  --el-fill-color-light: #dbeedf;
-  --el-fill-color-lighter: #e2f0e5;
-  --el-fill-color-blank: #d4e6d8;
-  --el-fill-color-dark: #c0d6c4;
-  --el-mask-color: rgba(18, 40, 18, 0.5);
-}
-html.theme-eyecare, html.theme-eyecare body, .theme-eyecare #app { background: #c7edcc; }
-html { scrollbar-gutter: stable; }
-.theme-eyecare .el-card { --el-card-bg-color: #d4e6d8; }
-.theme-eyecare .el-table { --el-table-bg-color: #d4e6d8; --el-table-tr-bg-color: #d4e6d8; --el-table-header-bg-color: #c0d6c4; --el-table-row-hover-bg-color: #c0d6c4; }
-.theme-eyecare .el-menu { --el-menu-bg-color: #c7edcc; --el-menu-hover-bg-color: #b8dabb; }
-.theme-eyecare .el-menu-item { color: #2d4a2d; }
-.theme-eyecare .el-dialog { --el-dialog-bg-color: #d4e6d8; }
-.theme-eyecare .el-header { background: #c7edcc !important; }
-.theme-eyecare .el-main { background: #c7edcc; }
-.theme-eyecare .el-checkbox__label, .theme-eyecare .el-radio__label { color: var(--el-text-color-regular); }
-.theme-eyecare .el-input__wrapper,
-.theme-eyecare .el-textarea__inner { background: #dbeedf; box-shadow: 0 0 0 1px var(--el-border-color) inset; }
-.theme-eyecare .el-input__wrapper.is-focus,
-.theme-eyecare .el-textarea__inner:focus { box-shadow: 0 0 0 1px var(--el-color-primary) inset; }
-.theme-eyecare .el-select-dropdown,
-.theme-eyecare .el-popper,
-.theme-eyecare .el-dropdown-menu { --el-bg-color-overlay: #d4e6d8; background: #d4e6d8; }
-.theme-eyecare .el-pagination { --el-pagination-bg-color: #d4e6d8; }
-.theme-eyecare .el-pagination button:disabled { background: #d4e6d8; }
-.theme-eyecare .el-alert { --el-alert-bg-color: #d4e6d8; }
-.theme-eyecare .el-progress-bar__outer { background: #b8d4bb; }
-.theme-eyecare .el-skeleton__item { background: #c0d6c4; }
-.theme-eyecare .el-empty__description p { color: var(--el-text-color-secondary); }
-.theme-eyecare .el-tabs__item { color: var(--el-text-color-secondary); }
-.theme-eyecare .el-tabs__item.is-active { color: var(--el-color-primary); }
-.theme-eyecare .el-collapse-item__header { color: var(--el-text-color-primary); background: #d4e6d8; }
-.theme-eyecare .el-collapse-item__wrap { background: #d4e6d8; }
-.theme-eyecare .el-drawer { --el-drawer-bg-color: #d4e6d8; }
-.theme-eyecare .el-message-box { --el-messagebox-bg-color: #d4e6d8; }
-.theme-eyecare .el-message { --el-message-bg-color: #d4e6d8; }
-.theme-eyecare .el-notification { --el-notification-bg-color: #d4e6d8; }
-.theme-eyecare .el-breadcrumb__inner { color: var(--el-text-color-regular); }
-
-.theme-eyecare .el-tooltip__popper,
-.theme-eyecare .el-popper.is-dark,
-.theme-eyecare .el-popper.is-light { background: #c0d4c3 !important; --el-popper-bg-color: #c0d4c3; }
-.theme-eyecare .el-tooltip__popper,
-.theme-eyecare .el-popper.is-dark,
-.theme-eyecare .el-popper.is-light,
-.theme-eyecare .el-tooltip__popper .el-tooltip__content { color: #2d4a2d !important; }
-.theme-eyecare .el-tooltip__popper .el-tooltip__arrow::before,
-.theme-eyecare .el-popper .el-popper__arrow::before { background: #c0d4c3 !important; }
-
-/* md-editor-v3 transparent background for all themes */
-.md-editor, .md-editor-toolbar, .md-editor-content, .md-preview { background: transparent !important; }
-.md-editor-toolbar { border-bottom-color: var(--el-border-color-light) !important; }
-.md-preview { color: var(--el-text-color-primary); }
-/* 选项文本允许换行：Element Plus 默认 .el-radio/.el-checkbox 为 nowrap + 固定高，长选项会被截断 */
-.option-item .el-radio, .option-item .el-checkbox { white-space: normal; height: auto; align-items: flex-start; }
-.option-item .el-radio__label, .option-item .el-checkbox__label { white-space: normal; word-break: break-word; }
-/* 暗色主题下解析区对比度：warning-light-9 在暗色仍偏亮，改为低透明度背景 + 主文字色 */
-.theme-dark .explanation-box { background: rgba(255, 255, 255, 0.06) !important; border-left-color: var(--el-color-warning) !important; }
-.theme-dark .explanation-box .md-preview,
-.theme-dark .explanation-box .md-preview p,
-.theme-dark .explanation-box .explanation-content,
-.theme-dark .explanation-box .explanation-content * { color: var(--el-text-color-primary) !important; }
+/* 暗色 / 护眼的颜色、字号、圆角逐组件补丁已全部迁至 src/styles/tokens.css 的 token 层，此处不再保留主题色值。 */
 </style>
