@@ -396,7 +396,8 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     ),
     _tool_schema(
         "withdraw_audit_proposal",
-        "撤回本次运行中自己提交的**待审**候选（物理删除；已审结的必须走管理员驳回）。",
+        "撤回本次运行中自己提交的**待审**候选（物理删除，候选内容不留痕，仅保留一条 "
+        "MCP 调用审计 `mcp_audit_events`；已审结的必须走管理员驳回）。",
         {
             "run_id": {"type": "integer"},
             "item_id": {"type": "integer"},

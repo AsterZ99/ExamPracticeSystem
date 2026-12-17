@@ -48,6 +48,7 @@ from app.models.ai_audit import (
     AiAuditRun,
     AiProposalBatch,
     AiProposalCitation,
+    AiProposalDeletion,
     AiProposalItem,
     RISK_FLAGS,
 )
@@ -615,6 +616,11 @@ def delete_proposal(db: Session, *, item_id: int, admin_user_id: int) -> dict[st
 
     仅允许 pending：已审结的候选必须保留审计痕迹。物理删除条目及其引用
     （citations 外键 CASCADE），不修改题目。
+
+    删除是审核链上的破坏性操作，必须留痕：在同一事务内先把被删候选的
+    标识、内容快照与操作人写入 `ai_proposal_deletions`，再删除候选行。
+    留痕 INSERT 与候选 DELETE 同属一个 `commit()`——留痕写不进去时整体
+    回滚，绝不出现"删了但没记"的状态。
     """
 
     item = db.get(AiProposalItem, item_id)
@@ -622,9 +628,54 @@ def delete_proposal(db: Session, *, item_id: int, admin_user_id: int) -> dict[st
         raise ToolInputError("PROPOSAL_NOT_FOUND", f"候选不存在：{item_id}")
     if item.status != "pending":
         raise ToolInputError("PROPOSAL_NOT_PENDING", "只能删除待审候选")
-    db.delete(item)
-    db.commit()
-    return {"ok": True, "item_id": int(item_id)}
+    #: 引用行随候选 CASCADE 删除；删除前先固化为 JSON 快照，保住证据链。
+    citations = db.execute(
+        select(AiProposalCitation)
+        .where(AiProposalCitation.item_id == item.id)
+        .order_by(AiProposalCitation.ordinal)
+    ).scalars().all()
+    citation_snapshot = [
+        {
+            "chunk_id": int(citation.chunk_id),
+            "ordinal": int(citation.ordinal),
+            "source_version_id": int(citation.source_version_id),
+            "chunk_content_hash": citation.chunk_content_hash,
+            "chunk_content_hash_algo": citation.chunk_content_hash_algo,
+            "excerpt": citation.excerpt,
+        }
+        for citation in citations
+    ]
+    deletion = AiProposalDeletion(
+        item_id=int(item.id),
+        run_id=int(item.run_id) if item.run_id is not None else None,
+        batch_id=int(item.batch_id) if item.batch_id is not None else None,
+        question_id=int(item.question_id) if item.question_id is not None else None,
+        kind=item.kind,
+        status=item.status,
+        base_question_hash=item.base_question_hash,
+        agent_idempotency_key=item.agent_idempotency_key,
+        summary=item.summary,
+        before_snapshot=item.before_snapshot,
+        after_payload=item.after_payload,
+        risk_flags=item.risk_flags,
+        validation_result=item.validation_result,
+        citations=citation_snapshot,
+        admin_user_id=int(admin_user_id),
+    )
+    try:
+        db.add(deletion)
+        db.delete(item)
+        db.commit()
+    except Exception:
+        # 留痕未落库时删除一并回滚：调用方看到明确失败，队列保持原状。
+        db.rollback()
+        raise
+    return {
+        "ok": True,
+        "item_id": int(item_id),
+        "deletion_id": int(deletion.id),
+        "deleted_at": deletion.deleted_at,
+    }
 
 
 def decide_proposal(

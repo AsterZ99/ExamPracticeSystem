@@ -26,8 +26,9 @@ from app.models.ai_audit import (
     AiAuditRunQuestion,
     AiProposalBatch,
     AiProposalCitation,
+    AiProposalDeletion,
     AiProposalItem,
 )
 from app.models.question_citation import QuestionSourceCitation
 
-__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt", "PracticeSession", "ExamSession", "AnswerFact", "Notification", "Announcement", "AnnouncementRead", "Feedback", "FeedbackComment", "SourceDocument", "SourceDocumentVersion", "BankSourceVersion", "SourceChunk", "EmbeddingProfile", "ChunkEmbedding", "AiJob", "McpAccessToken", "McpAuditEvent", "AiAuditRun", "AiAuditRunQuestion", "AiProposalBatch", "AiProposalItem", "AiProposalCitation", "QuestionSourceCitation"]
+__all__ = ["User", "QuestionBank", "Question", "Exam", "ExamSection", "Attempt", "Wrong", "KnowledgeSupplement", "PasswordResetRequest", "PracticeAttempt", "PracticeSession", "ExamSession", "AnswerFact", "Notification", "Announcement", "AnnouncementRead", "Feedback", "FeedbackComment", "SourceDocument", "SourceDocumentVersion", "BankSourceVersion", "SourceChunk", "EmbeddingProfile", "ChunkEmbedding", "AiJob", "McpAccessToken", "McpAuditEvent", "AiAuditRun", "AiAuditRunQuestion", "AiProposalBatch", "AiProposalItem", "AiProposalCitation", "AiProposalDeletion", "QuestionSourceCitation"]

@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy import func, inspect as sa_inspect
 
 from app.core.database import get_db, engine
-from app.core.security import require_password_ready, require_admin
+from app.core.security import require_admin
 from app.core.logging_config import format_recent_logs, get_recent_logs
 from app.core.time import BEIJING_TZ, now_beijing
 from app.models.user import User
@@ -92,7 +92,15 @@ def _collect_release_identity(db: Session) -> dict:
 
 
 @router.get("")
-def get_about(db: Session = Depends(get_db), current_user: User = Depends(require_password_ready)):
+def get_about(db: Session = Depends(get_db), _=Depends(require_admin)):
+    """Admin-only: hostname / OS / python version / uptime / CPU, memory, disk
+    details / tech-stack versions / site-wide counts are operational data and
+    must not be exposed to ordinary users.
+
+    ``_about_cache`` is a process-wide cache without a role dimension.  The
+    admin gate runs as a dependency *before* this handler, so only an admin
+    can ever populate or read it -- there is no cross-role cache leak.
+    """
     global _about_cache
     now = time.monotonic()
     if _about_cache is not None and now - _about_cache[0] < _ABOUT_CACHE_TTL_SECONDS:
