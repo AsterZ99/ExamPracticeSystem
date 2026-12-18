@@ -169,9 +169,14 @@ docker run --rm --network <副本网络> --entrypoint /bin/sh <backend-image> -c
 # ④ 通过后：生产 .env 设 STATISTICS_FACT_READS=true 并重启 backend；未通过则保持 false
 ```
 
-> **线上记录（2026-12-16）**：本系统线上实例已成功开启 `STATISTICS_FACT_READS=true`，统计以 v2 facts
-> 路径运行（已完成回填与 parity 校验，负责人确认）。**新部署/新实例仍按本节判定后再开启**，不要照抄线上状态。
-> **已在运行且已开启 `STATISTICS_FACT_READS=true` 的实例，升级后保持不变**；本节判定主要针对新部署或此前未开启的实例（生产实例已确认开启 v2 facts，backfill/parity 已通过）。
+> **线上记录（2026-12-16 首次确认，2026-12-18 更新）**：本系统线上实例已开启 `STATISTICS_FACT_READS=true`，
+> 统计以 v2 facts 路径运行（已完成回填与 parity 校验，负责人确认）；**2026-12-18 补充确认线上 `STATISTICS_FACT_WRITES` 同样为 `true`**
+> （交卷与练习均写 `answer_facts`）。**新部署/新实例仍按本节判定后再开启**，不要照抄线上状态。
+> **已在运行且已开启的实例，升级后保持不变**；本节判定主要针对新部署或此前未开启的实例。
+>
+> **后续方向（2026-12-18 确认，尚未施工）**：计划只保留 facts 读路径并移除 legacy 与两个开关。施工前必须先满足
+> 需求池 Q170 的四项前置（parity 换独立基准、升级流程内置回填、facts 不完整时显式报错、写侧 flush 位置）。
+> **本节在施工完成前仍然有效**。
 
 ### 本包在 READS=false 下的性能边界（重要）
 

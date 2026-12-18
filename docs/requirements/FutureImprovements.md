@@ -255,6 +255,105 @@
 
 ## 新增待解决问题
 
+### Q168: ~~AI 菜单在开关关闭时仍显示~~（2026-12-18，**已撤回**）
+
+- **撤回原因**：本条依据「生产环境 AI 开关关闭」这一前提，而该前提**不成立**——负责人确认线上版本的 AI 审核与 AI 资料库均已投入使用。审计时依据的是仓库内 `.env` 与代码默认值，这些只反映开发机配置，不能推断生产状态。
+- **原建议若实施会造成什么**：隐藏菜单会遮蔽线上在用的功能入口。
+- **保留的观察（不构成问题）**：`App.vue:27` 无条件渲染菜单组；`AdminSourceLibrary.vue` / `AdminMcpAccess.vue` 在 503 时显示「功能未启用，把开关置回 true 即可恢复」的说明——这是**有意设计**的兜底（页面注释原文：「503 + FEATURE_DISABLED 是发布侧的正常回滚态，不是故障」），在「运行中关开关」时仍然有用。
+- **结论**：无需改动。
+
+### Q169: 统计缓存失效粒度过粗，答题即清空全局统计缓存（2026-12-18，新增，P1）
+
+- **现象**：练习中每答一题、以及每次交卷，都会清空 `analysis/*`、`pk/rankings`、`exams/rankings` 全部全局统计缓存，导致排行榜与学情面板几乎每次请求都全表重算。
+- **诊断**：[statistics_cache.py](../../backend/app/services/statistics_cache.py) 的 `invalidate_statistics_cache(user_id)` 只保留**其他用户**的个人看板，其余全部失效；[practice_sessions.py](../../backend/app/api/v1/practice_sessions.py#L371) 每答一题调用一次，[exams.py](../../backend/app/api/v1/exams.py#L536) 交卷时调用一次。缓存 TTL 为 60 秒。
+- **建议方案**：答题/交卷只失效该用户的 `users/dashboard`，全局聚合改为置「脏」标记惰性失效，或给 `analysis/*` 更长 TTL。验收：连续答题期间排行榜缓存命中率显著上升（记录失效次数）；统计数值不变。代价约 1 人天，无 schema 变更。
+
+### Q170: 只保留 facts 统计路径，移除 legacy 与开关（2026-12-18，方向已确认，待施工）
+
+- **现象**：线上 `STATISTICS_FACT_READS` 与 `STATISTICS_FACT_WRITES` 均为 `true`（负责人 2026-12-18 确认），统计读走 facts、写侧交卷与练习均写 `answer_facts`；而代码、`docker-compose.yml:59-60` 与升级包默认仍是 `false`，新部署会落到 legacy JSON 聚合路径。两条路径都要长期维护，但线上只用其中一条。
+- **诊断**：
+  - legacy 侧 `users._compute_user_dashboard`(205 行)、`rankings._build_rankings`(243 行)、`analysis._compute_admin_dashboard`(162 行)、`analysis._collect_statistics`(92 行) 共 702 行；facts 侧 `users._compute_user_dashboard_from_facts`(403 行)、`rankings._build_rankings_from_facts_v2`(266 行)、`analysis._compute_admin_dashboard_from_facts`(191 行) 加 `services/statistics_facts.py` / `answer_facts.py` / `attempt_scope.py`(444 行) 共 1,304 行。两条路径靠 [display_names.py](../../backend/app/services/display_names.py) 手工保 parity。
+  - 读侧 4 个读点（`analysis.py:83` 学情统计、`analysis.py:329` 管理员看板、`users.py:286` 个人看板、`rankings.py:39` 排行榜）各自带 `if READS` 分支；写侧 2 个点（`exam_sessions.py:200` 交卷、`analysis.py:1118` 练习）带 `if WRITES`。
+  - 运行时回退 `answer_facts_ready`（`statistics_facts.py:59`）的判据是「表里至少一行」，升级卡 §3.1 已写明「部分回填时守卫会放行并返回少算的数据」。
+  - **回退在 047 口径下已无保护价值**：备份是整库 `pg_dump`（`db_backup.py:223-232`，无表过滤），恢复 047 时期备份会一并带回 `answer_facts`；全新部署时无 `attempts` 也无 facts，facts 返回 0 本就是正确结果。
+- **决定（2026-12-18 确认）**：只保留 facts，移除 legacy 读路径与 `STATISTICS_FACT_READS` / `STATISTICS_FACT_WRITES` 两个开关。
+- **施工前必须满足的四项前置**：
+  1. **parity 基准换成独立实现并证明有效**：`verify_answer_facts.py:228-246` 现在靠 `settings.STATISTICS_FACT_READS = False` 强制跑 legacy 当左半边，CI backend job 每次执行（`quality-gates.yml:94-104`）。删 legacy 等于同时删掉 facts 唯一的正确性验证——该门禁正是当年 `bank_id=553` 分题库三榜不一致能被发现的原因。新基准必须能复现 553 那类缺陷。
+  2. **升级流程把 backfill 从「可选」改为「必做」**：升级卡 §3.1 现写「未通过就保持 false，legacy 照常可用」；facts 成为唯一路径后，从旧版本升级来的实例（`answer_facts` 表由迁移 026 新建、为空）会直接显示 0 或少算，而启动流程只跑迁移不回填（`main.py:34-91`）。
+  3. **facts 不完整时显式报错**：删掉回退后没有兜底，`answer_facts_ready` 的「至少一行」弱判据必须换成完整性判据，或改为面板级错误提示，不能静默返回 0。
+  4. **写侧去掉开关时确认 flush 位置**：`analysis.py:1117-1122` 现为 `db.add(pa)` → `if WRITES:` → `db.flush()` → `add_answer_facts(source_id=pa.id)`，去掉条件后 flush 必须无条件执行，否则 `pa.id` 为空。`exam_sessions.py:198-199` 的 flush 本就在条件外，不受影响。
+- **必须保留（不要顺手删除）**：`services/history.py` 整个模块——`exams.py:707` 成绩导出与 `backfill_answer_facts.py:33` 仍在用 `historical_answered_items` / `item_correct`，它不是 legacy 专属；`display_names.py` 为 facts 路径依赖。
+- **可一并清理**：`config.py:26,34` 两个配置项（`config.py:77` 为 `extra = "ignore"`，删后 `.env` 残留键不会导致启动失败）；`.env.example:24,30` 与 `docker-compose.yml:59-60`；`answer_facts_ready` 的 4 处调用与 3 处回退 error 日志。
+- **验收**：AC-1 四个读点只调用 `*_from_facts`（grep 无 legacy 分支，ruff 通过）；AC-2 两个写点无条件写 facts；AC-3 parity 门禁在 legacy 删除后仍能失败（构造少算 fixture 须非零退出）；AC-4 从空 facts 的旧库升级后不静默 0；AC-5 四个 parity 测试（`test_statistics_display_names` / `test_statistics_regressions` / `test_statistics_bounded_queries` / `test_ranking_bank_scope`，约 1,250 行）改写后全绿；AC-6 文档与代码一致。
+- **注意**：删 legacy 涉及四个测试文件的改写，它们当前断言的是「legacy 与 facts 输出必须一致」。
+
+### Q171: 错题重练不写答题事实，重练成绩不进学情与排行榜（2026-12-18，新增，P1）
+
+- **现象**：学生在错题本里重练错题并提交后，学情分析、排行榜与个人看板都不会记录这次作答；统计上等于这次练习没有发生。
+- **诊断**：[wrongs.py](../../backend/app/api/v1/wrongs.py) 的 `retry` / `retry-submit` 未引用 `AnswerFact` / `PracticeAttempt`，只更新 `wrong` 的 `wrong_count` / `streak` 并清缓存；前端 [Wrongs.vue](../../frontend/src/pages/Wrongs.vue#L58) 为重练单独实现了一套作答 UI，未走 `practice-sessions`。
+- **建议方案**：重练改用练习会话（`mode=retry`），提交时写答题事实，保留 `update_wrong_on_correct/incorrect` 的掌握态更新逻辑。验收：重练一次后该题在学情与排行榜中可见；`streak` 与「已掌握」判定不变。规模：约 -150 前端行 / -60 后端行，并修复统计盲区。
+
+### Q172: Word 导入的判断题同义词集合与判分权威集合漂移（2026-12-18，新增，P2）
+
+- **现象**：答案为 `T` / `TRUE` / `是` / `Y` / `YES` / `1` 的判断题在 Word 导入时不会被识别为判断题。
+- **诊断**：[answers.py](../../backend/app/services/answers.py#L14) 的权威集合为真 11 个 / 假 12 个（含上述同义词）；[word_parser.py](../../backend/app/utils/word_parser.py#L22) 的 `JUDGE_ANSWER_SET` 是其子集，缺这 6 个真值同义词且多一个 `x`。前端 `utils/answers.ts` 与后端权威集合一致。
+- **建议方案**：`word_parser` 改为直接复用 `answers.JUDGE_TRUE_VALUES` / `JUDGE_FALSE_VALUES`；前端两份同义词常量收口到一个模块。验收：补正反用例（`T`/`是`/`1` 判为判断题；`x` 不再被单独当作判断题标识）。规模约 60 行。
+
+### Q173: 存在无调用方的接口与注释掉的死代码（2026-12-18，新增，P2）
+
+- **现象**：两条接口在全仓无任何调用方，另有 19 行前端死代码长期保留。
+- **诊断**：`GET /api/v1/questions/practice`（[questions.py](../../backend/app/api/v1/questions.py#L103)）与 `GET /api/v1/notifications/unread-count`（[notifications.py](../../backend/app/api/v1/notifications.py#L128)）在前端、脚本、测试中的命中数均为 0；[Questions.vue](../../frontend/src/pages/admin/Questions.vue#L627) 有被注释掉的 `readXLSXHeaders`（其上方注释已说明解析迁到服务端）。
+- **建议方案**：删除两条路由与注释块，同步清理 OpenAPI 面。验收：`uvicorn` 启动与前端构建通过；OpenAPI 中不再出现这两个路径。
+
+### Q174: 前端可访问性与移动端基础缺陷（2026-12-18，新增，P2）
+
+- **现象**：中文应用声明为英文；读屏用户无法感知倒计时与自动交卷；手机宽度下弹窗横向溢出；错题本单条「移除」无确认即永久删除。
+- **诊断**：[index.html](../../frontend/index.html#L2) 为 `lang="en"`；全仓 `aria-live` 仅 1 处（`QuestionNavigator.vue`），`<nav>` / `<main>` 各 0；22 个 `el-dialog` 中 18 个使用固定 px 宽度（仅 1 个用 `min()`），12 个 admin 页中 11 个无 `@media`；[Wrongs.vue](../../frontend/src/pages/Wrongs.vue#L394) 单条移除直接 DELETE，而「清空错题」反而有确认，危险级别判断倒挂。另有 69 个 `el-form-item` 未使用任何 `:rules`。
+- **建议方案**：分两步——①`lang="zh-CN"`、弹窗统一 `width="min(Xpx, calc(100% - 24px))"`、单条移除加确认或撤销、倒计时容器加 `aria-live="polite"`；②引入 `el-form :rules` 并给首次改密补「确认新密码」与长度提示。验收：375px 下无横向溢出；键盘与读屏可完成一次考试；改密两次输入不一致时不可提交。
+
+### Q175: 演练脚本与审计文档的维护成本超过实际价值（2026-12-18，新增，P2）
+
+- **现象**：scripts 中 38 个脚本（11,006 行）不在 CI，其中演练/压测/冒烟类 14 个共 6,574 行，仅被历史验收文档引用；docs/requirements 下审计/评审/验收类文档去重后 40 份共 4,894 行；近 150 次提交平均每次改动 2.5 份文档。
+- **诊断**：CI（`.github/workflows/quality-gates.yml`）只引用 6 个脚本（1,356 行）；`AiFoundationProgress.md`（293 KB）最后更新 2026-11-26，其余文档每日更新；需求池 154 个 Q 中 94 个（61%）已关闭但仍与开放项混排。`AGENTS.md` 要求「所有相关文档与代码同一提交更新」。
+- **建议方案**：演练/压测脚本移入 `scripts/archive/`，审计/评审/验收文档移入 `docs/archive/`，`DEVELOPMENT.md` 只留当前结论；需求池拆出已关闭项；同步条款改为「只更新受影响文档 + 单一变更记录入口」。验收：归档后 CI 全绿；文档检索仍可找到历史证据。
+
+### Q176: AI 测试体量与 CI 成本（2026-12-18，新增，待决策）
+
+- **现象**：`backend/tests/ai/` 17,632 行 / 29 文件，占全部测试 26,499 行的 **66.5%**，默认门禁每次提交都执行。
+- **诊断**：AI 审核与 AI 资料库线上在用（负责人确认），因此这不是「未启用功能的维护负担」，而是纯粹的 CI 成本与门禁时长问题：改动 AI 之外的模块（如练习、统计）也要跑完 66.5% 的 AI 测试。审计轮次密集（24 份报告集中在 2026-09-24 → 10-13）说明该子集变更频率高，保留在默认门禁有其实用理由。
+- **建议方案**：由负责人按 AI 功能的实际变更频率决定——若日常迭代集中在 AI，保持默认门禁；若 AI 已进入稳定期，改为按需/夜间执行。验收：门禁策略调整后 CI 全绿；AI 相关改动仍有必跑车道。
+- **已撤回**：初稿的「冻结 + 隔离」建议（连同 Q168）建立在「生产零启用」这一错误前提上，前提作废后一并撤回。
+
+### Q163: Chromium 真实业务链 E2E 缺失（2026-12-18，新增）
+
+- **现象**：`frontend/e2e/` 只有两条 smoke（未登录跳转、直接调 `Intl.DateTimeFormat` 的时区断言），不覆盖登录、考试恢复、多选交卷判分、题目标记与 revision、1000+ 题导航、375px、页面北京时间；`AC-R11-09-d`（Chromium 核心链全绿）因此无法判定。
+- **诊断**：`docs/DEVELOPMENT.md` 已写明「直接调 `Intl` 或只列 browser project ≠ 验收」；Q27 长期打开；`R11S3AcceptancePlan.md` §工程缺口仍标「未开始（代码侧）：补核心业务链 e2e」。业务链本身可跑（`scripts/smoke-api.py` 已用 HTTP 跑通登录→改密→造数→组卷→start→draft/revision→冲突→submit→results），缺的是浏览器层用例与隔离环境。
+- **建议方案**：按 [`E2EBusinessChainPlan.md`](./E2EBusinessChainPlan.md) Phase 1–2 落地 P0 四场景与门禁补齐。两个硬事实决定写法：① 抽题按题型 `func.random()` 随机（`services/exam_content.py:73-91`）→ 题库每题型题数必须等于组卷题数、断言按题干内容定位；② 组卷总分必须恰为 100 且单题分 ≥1（`services/exam_composition.py:297-302`）→ **考试卷最多 100 题**，1000+ 题只能走自由练习会话（`limit ≤ 10000`）。验收：AC-E2E-01～07。
+
+### Q164: E2E 缺隔离后端环境与确定性夹具（2026-12-18，新增）
+
+- **现象**：CI `frontend` job 只起 `vite preview`，没有 FastAPI / PostgreSQL / 测试用户 / 试卷夹具；现有 `scripts/seed_parity_fixture.py` 的 9xxx 用户密码哈希不可登录、无多选题、固定题卷缺分值配置，不能当 E2E 夹具。
+- **诊断**：Vite 8.0.13 的 preview 继承 `server.proxy`（`frontend/node_modules/vite/dist/node/chunks/node.js:33730` `proxy: preview?.proxy ?? server.proxy`、`:33793` 挂载 `proxyMiddleware`），因此 `vite preview` + 后端 `127.0.0.1:8000` 即可同源访问 `/api/v1`，不必构建 nginx 镜像或设 `VITE_API_BASE`。后端启动会自动迁移到 head `047` 并建 `admin`（`app/main.py:59-63,94-107`）；迁移 `032` 需要 pgvector 扩展，隔离库必须用 pgvector 镜像。
+- **建议方案**：新增 `scripts/e2e_seed.py`（照抄 `seed_parity_fixture.py` 的三道闸：`--allow-reset` + 库名 marker + `--expect-database` 精确匹配；库名取 `exam_system_e2e_test`；只删自身 `e2e_`/`E2E-` 数据，**不触碰 9xxx 保留区**）与 `scripts/e2e_env.sh`；CI 新增 `e2e` job 起隔离 pgvector + uvicorn + preview。验收：AC-E2E-11 与 Phase 0 冒烟。
+
+### Q165: 管理员导题与自动组卷无浏览器回归（2026-12-18，新增）
+
+- **现象**：导入（选文件 → 列映射 → 预校验 → 确认导入）与自动组卷（预览 → 创建）只有接口层与单测覆盖；列映射、预校验或预览凭证任一回归都会直接阻断管理员建题库与组卷。
+- **诊断**：导入 UI 在 `frontend/src/pages/admin/Questions.vue`（`input.el-upload__input` → 列映射弹窗 → 「预校验」→「确认导入」），`scripts/sample-questions.csv`（15 行）表头可直接自动映射；自动组卷在 `ExamList.vue` 创建对话框（「预览组卷」→ `composition_token` → 「创建」），自动组卷在最优前 20 个分布中随机（`services/exam_composition.py:232-244`），且 ≥3 题型时单题型占比 >60% 会被拒。
+- **建议方案**：按 Phase 3 落地 `p1-import-compose.spec.ts`，断言「校验结果：15 条有效」+ 题库题数增加、自动组卷总分 100 且各题型题数与预览表一致（**不写死题数**）。验收：AC-E2E-08 / AC-E2E-09。
+
+### Q166: AI 审核候选审批链路无浏览器回归（2026-12-18，新增）
+
+- **现象**：`/admin/ai-review` 的接受 / 编辑后接受 / 驳回 / 删除与「审核后自动打开下一条」只有组件单测和后端测试，没有真实浏览器回归；候选只能经 MCP 写入，E2E 缺造数手段。
+- **诊断**：全仓唯一候选写入链是 MCP → `ai_audit.submit_proposals`（`services/ai_audit.py:1849`），没有 REST 写入口；`/api/v1/ai-review` 不挂任何 AI 开关（只 `require_admin`），三个开关全关也能审批；无原文资料时候选**只能改 `tags`**（Q121 规则），改题干/答案/解析会被 `CITATION_REQUIRED_FOR_EVIDENCE` 拒；`scripts/mcp_agent_recovery_drill.py` 与 `scripts/ai_capacity_baseline.py` 的「无引用改正文」旧口径在现行规则下会被拒，不可照抄。
+- **建议方案**：按 Phase 3 用**服务层造数**（`ai_mcp_tokens.create_token(scope='proposals:write')` → `ai_audit.start_run` → `ai_audit.submit_proposals`，tags-only `format_fix`，不需要任何开关 / worker / embedding）；可选增量用 `MCP_ENABLED=true` 走真实 MCP 提交链路。验收：AC-E2E-10。
+
+### Q167: E2E 失败证据（report / trace / 截图）未归档（2026-12-18，新增）
+
+- **现象**：现有 `frontend` job 跑 Playwright 但不上传 `test-results/`、trace 与失败截图，失败后只能看日志，时序类失败无法复盘。
+- **诊断**：Q27 第六轮诊断与 `Review6AcceptanceReport.md` AUD6-03 都要求「无论成功或失败都归档报告，失败归档 trace/截图」；`frontend/playwright.config.ts` 已设 `trace: 'retain-on-failure'`，但没有 artifact 上传步骤。
+- **建议方案**：`e2e` job 增加 `upload-artifact`（`if: always()`），归档 `frontend/playwright-report/`、`frontend/test-results/` 与后端日志。验收：AC-E2E-11。
+
 ### Q154: 学情分析清空题库后仍启动全局聚合（2026-12-12）
 
 - **现象**：清空题库后页面显示「请先选择题库」，两个统计请求仍会发出。没有默认题库可选时也会进入这条请求路径。
