@@ -63,3 +63,4 @@ exam-upgrade-*.tar.gz
 
 # 离线升级包校验文件
 exam-upgrade-*.sha256
+.demo-tmp/

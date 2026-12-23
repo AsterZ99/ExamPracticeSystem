@@ -11,6 +11,7 @@
 
 - [项目简介](#项目简介)
 - [功能特性](#功能特性)
+- [界面预览](#界面预览)
 - [技术栈](#技术栈)
 - [系统架构](#系统架构)
 - [快速开始](#快速开始)
@@ -70,6 +71,47 @@
 - **备份与恢复** — `scripts/backup.sh` / `restore.sh`，管理端也可查看与恢复数据库
 - **健康检查** — `scripts/health_watch.sh` 与探针脚本
 - **质量门禁** — GitHub Actions CI（`.github/workflows/quality-gates.yml`）
+
+## 界面预览
+
+> 以下截图取自本地运行的最新版本（`main` @ `25b6fd7`，数据库迁移 head `047`），演示数据仅用于展示功能。
+
+### AI 能力
+
+**答题练习中的 AI 解析** — 作答后即时判分并展示解析；由 AI 写入并经人工审批的解析会带 `[AI生成]` 来源标记。
+
+![练习模式 AI 解析](docs/images/02-practice-ai-explanation.png)
+
+**AI 审核候选（题目错误纠错）** — 外部 Agent 通过 MCP 提交的修改候选在管理端逐条审阅，列表展示类型、摘要与风险标记。
+
+![AI 审核候选列表](docs/images/03-ai-review-list.png)
+
+**AI 审核详情：字段 diff 与原文引用** — 候选需携带原文 citation；审核页并排展示「当前 → 拟改为」、自动规则校验与高亮的原文证据，接受才写入正式题库。
+
+![AI 审核详情](docs/images/04-ai-review-detail.png)
+
+**AI 资料库与 MCP 接入** — 上传 PDF / DOCX 建立原文依据；外部 Agent 通过 `/mcp` 端点接入（三级 scope）。
+
+![AI 资料库](docs/images/11-source-library.png)
+![MCP 访问](docs/images/12-mcp-access.png)
+
+### 核心功能
+
+| 首页 | 考试模式 |
+|---|---|
+| ![首页](docs/images/01-home.png) | ![考试模式](docs/images/06-exam-list.png) |
+
+| 背题模式 | 错题本 |
+|---|---|
+| ![背题模式](docs/images/05-browse-mode.png) | ![错题本](docs/images/07-wrongs.png) |
+
+| 个人看板 | 学情分析 |
+|---|---|
+| ![个人看板](docs/images/08-dashboard.png) | ![学情分析](docs/images/09-analysis.png) |
+
+**排行榜** — 总分 / 平均分 / 正确率 / 练习题数 / 活跃度等多维排名（可按题库筛选）。
+
+![排行榜](docs/images/10-rankings.png)
 
 ## 技术栈
 
