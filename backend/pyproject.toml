@@ -19,7 +19,7 @@ dependencies = [
     "python-docx==1.1.2",
     # 纯 Python 的 PDF 解析（BSD-3-Clause，无 C 扩展、无强制传递依赖），
     # 用于 P1 的原文抽取：按页取文本并保留页码 locator（AiMcpIntegration.md §6.2）。
-    "pypdf==6.21.4",
+    "pypdf==7.2.0",
     "psutil==7.0.0",
     # Windows does not ship the IANA zoneinfo database used by
     # app.core.time; keep the same Asia/Shanghai behavior in local tests and

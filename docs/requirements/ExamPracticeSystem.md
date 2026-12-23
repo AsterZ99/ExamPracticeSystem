@@ -1286,3 +1286,14 @@ compileall/unittest、PostgreSQL Alembic 升级、前端 type-check/build/audit�
 - 本轮仅文档与截图，无代码 / 迁移 / 接口变更。
 
 最后更新：2026-12-23
+
+### 2026-12-23 修复 CI 依赖审计失败（pypdf / axios）
+
+- `quality-gates` 的 Dependency audit 在文档提交后失败（新披露的漏洞）：
+  - 后端 `pypdf 6.21.4 → 7.2.0`（CVE-2026-150312，pip-audit 修复版本 7.2.0）。
+  - 前端 `axios ^1.20.0 → ^1.23.0`（GHSA-6746-99mh-37fc，pnpm audit，修复版本 ≥1.21.0）。
+- 同步重锁 `backend/uv.lock`（uv 0.12.16）与 `frontend/pnpm-lock.yaml`（pnpm 10.15.1），与 CI 版本一致。
+- 验证：`pip-audit --strict` 通过；`pnpm audit --prod --audit-level high` 通过；`tests/ai/test_source_extract.py` 34 passed；前端 `type-check` 通过、vitest 22 files / 179 passed。
+- 仅依赖与锁文件变更，无业务代码改动。
+
+最后更新：2026-12-23
